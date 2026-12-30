@@ -703,10 +703,7 @@ async fn t03_t05_failed_capabilities_preserve_leases_while_instructions_commit()
         c1i2.config.agent.extensions.time,
         before.configuration().unwrap().config.agent.extensions.time
     );
-    assert_eq!(
-        c1i2.skill_discovery.packages,
-        retained(id).skill_discovery.packages
-    );
+    assert_eq!(c1i2.skills.packages(), retained(id).skills.packages());
     assert_eq!(
         retained(&second).config.agent.extensions.time,
         before.configuration().unwrap().config.agent.extensions.time

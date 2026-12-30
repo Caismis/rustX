@@ -25,6 +25,7 @@ mod locations;
 
 use std::collections::BTreeMap;
 use std::io;
+use std::sync::Arc;
 
 use rustx_confined_fs::{FileMetadata, PackageDirectory};
 use rustx_execution_protocol::EntryKind;
@@ -33,6 +34,7 @@ use super::tree::{Client, Native, SkillTree, SkillWatchObservation};
 use super::workspace::Marker;
 use std::path::{Path, PathBuf};
 
+use crate::local_runtime::session_runtime_manager::{LocalExecutionEndpoint, UserSkillLease};
 use crate::runtime::identity::{SkillId, SkillVersionId};
 use crate::skills::diagnostics::{ShadowedSkill, SkillDiagnostic, SkillProvenance};
 use crate::skills::identity::definition_version_id;
@@ -119,7 +121,7 @@ impl std::error::Error for SkillPackageError {}
 pub struct SkillPackage {
     id: SkillId,
     version_id: SkillVersionId,
-    definition: std::sync::Arc<Frontmatter>,
+    definition: Arc<Frontmatter>,
     plugin: Option<PluginProvenance>,
     location: String,
     offered_source: PathBuf,
@@ -128,8 +130,7 @@ pub struct SkillPackage {
     marker_revision: Option<FileMetadata>,
     pub(crate) client_revision: Option<rustx_execution_protocol::ResourceRevision>,
     enabled_by_host: bool,
-    client_lease:
-        Option<std::sync::Arc<crate::local_runtime::session_runtime_manager::UserSkillLease>>,
+    client_lease: Option<Arc<UserSkillLease>>,
 }
 
 impl SkillPackage {
@@ -155,9 +156,7 @@ impl SkillPackage {
         root: &Path,
         skill: &crate::plugins::PluginSkill,
         source: SkillSource,
-        client_lease: Option<
-            std::sync::Arc<crate::local_runtime::session_runtime_manager::UserSkillLease>,
-        >,
+        client_lease: Option<Arc<UserSkillLease>>,
     ) -> Option<Self> {
         let marker = root.join(&skill.marker_relative);
         let location = marker.to_str()?.to_owned();
@@ -332,7 +331,7 @@ impl SkillDiscoveryConfig {
 /// or shadowed on the way there.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SkillDiscoveryOutcome {
-    pub(crate) observed_workspace: super::tree::ObservedSkillDirectories,
+    pub(crate) observed_workspace: Arc<super::tree::ObservedSkillDirectories>,
     /// Winning malformed identities, retained for source inventory and shadowing.
     pub invalid: Vec<SkillProvenance>,
     /// Resolved collection roots, including roots with no packages.
@@ -590,21 +589,18 @@ impl SkillDiscovery {
 
     pub(crate) fn discover_bound(
         &self,
-        endpoint: &std::sync::Arc<
-            crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint,
-        >,
+        endpoint: &Arc<LocalExecutionEndpoint>,
     ) -> io::Result<SkillDiscoveryOutcome> {
-        self.discover_bound_observed(endpoint, &mut None)
-            .map(|(outcome, _)| outcome)
+        self.discover_bound_observed(endpoint, &mut None, |_| ())
+            .map(|(outcome, ())| outcome)
     }
 
-    pub(crate) fn discover_bound_observed(
+    pub(crate) fn discover_bound_observed<T>(
         &self,
-        endpoint: &std::sync::Arc<
-            crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint,
-        >,
+        endpoint: &Arc<LocalExecutionEndpoint>,
         observed: &mut Option<SkillWatchObservation>,
-    ) -> io::Result<(SkillDiscoveryOutcome, SkillDiscoveryOutcome)> {
+        before_projection: impl FnOnce(&SkillDiscoveryOutcome) -> T,
+    ) -> io::Result<(SkillDiscoveryOutcome, T)> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         let mut user_sync = None;
         for root in self
@@ -629,7 +625,7 @@ impl SkillDiscovery {
         });
         outcome.and_then(|mut outcome| {
             outcome.observed_workspace = paths;
-            let captured = outcome.clone();
+            let captured = before_projection(&outcome);
             if let Some(sync) = user_sync {
                 outcome.project_user_locations(&sync.collection, &sync.paths)?;
                 let cache = sync
@@ -655,7 +651,7 @@ impl SkillDiscovery {
 
     pub(crate) fn verify_bound(
         &self,
-        endpoint: &crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint,
+        endpoint: &LocalExecutionEndpoint,
     ) -> io::Result<SkillDiscoveryOutcome> {
         let mut user_capture = None;
         for root in self
@@ -782,6 +778,9 @@ pub(crate) fn capture_user_skills(
 
 impl SkillDiscoveryOutcome {
     pub(crate) fn admit_plugin_packages(&mut self, packages: Vec<SkillPackage>) {
+        if packages.is_empty() {
+            return;
+        }
         for package in packages {
             if self
                 .packages
@@ -906,7 +905,7 @@ fn resolve_first_candidate_per_name(
     diagnostics.sort();
     diagnostics.dedup();
     Ok(SkillDiscoveryOutcome {
-        observed_workspace: std::collections::BTreeMap::new(),
+        observed_workspace: Arc::default(),
         invalid,
         roots: Vec::new(),
         packages,
@@ -1315,7 +1314,6 @@ fn parse_frontmatter(markdown: &str) -> Result<Frontmatter, String> {
 mod frontmatter_tests {
     use std::io;
     use std::path::{Path, PathBuf};
-    use std::sync::Arc;
 
     use super::{
         AutomaticSkillRoot, SkillDiscovery, SkillDiscoveryConfig, SkillMarkerChanged, SkillPackage,
@@ -2084,12 +2082,17 @@ mod frontmatter_tests {
             SkillDiscovery::with_config(SkillDiscoveryConfig::workspace_root(explicit)).discover();
         assert_eq!(outcome.packages.len(), 1);
         assert!(outcome.packages[0].disable_model_invocation());
-        let snapshot = SkillSnapshot::new(outcome.packages.into_iter().map(Arc::new).collect());
+        let snapshot = SkillSnapshot::from_discovery(outcome);
         assert_eq!(snapshot.packages().len(), 1);
         assert_eq!(snapshot.catalog_entries(), []);
-        assert_eq!(snapshot.visible_bindings(), []);
         assert_eq!(snapshot.bindings().len(), 1);
         assert_eq!(snapshot.locations().len(), 1);
-        assert!(snapshot.locations()[0].ends_with("private-guide/SKILL.md"));
+        assert!(
+            snapshot
+                .locations()
+                .next()
+                .unwrap()
+                .ends_with("private-guide/SKILL.md")
+        );
     }
 }

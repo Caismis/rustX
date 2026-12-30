@@ -343,7 +343,7 @@ fn workflow_test_context_for_generation(
         CapabilityRevision::new(1),
         Arc::new(ToolRegistry::new()),
         Arc::new(crate::capabilities::AvailableToolCatalog::default()),
-        Arc::new(SkillSnapshot::new(Vec::new())),
+        Arc::new(SkillSnapshot::default()),
         ToolEnvironment::new(),
         Arc::new(McpRuntimeLeaseAuthority::empty()),
         Arc::new(std::collections::BTreeMap::new()),

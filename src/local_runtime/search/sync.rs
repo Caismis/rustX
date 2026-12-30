@@ -1397,7 +1397,8 @@ impl ConversationSearchIndex {
         };
         let foreground = interrupt.filter(|condition| condition.deadline().is_some());
         SearchIndexStore::discard_replaced(&mut slot.store, &self.index_path);
-        if slot.store.is_none()
+        let opening = slot.store.is_none();
+        if opening
             && slot.checking.is_none()
             && let Some(condition) = foreground
         {
@@ -1412,13 +1413,13 @@ impl ConversationSearchIndex {
         if let Some(condition) = interrupt {
             condition.check()?;
         }
-        if SearchIndexStore::discard_replaced(&mut slot.store, &self.index_path) {
+        if slot.store.is_none() {
+            slot.store = Some(SearchIndexStore::open_or_rebuild(&self.index_path)?);
+        }
+        if opening && SearchIndexStore::discard_replaced(&mut slot.store, &self.index_path) {
             return Err(SearchError::Unavailable(
                 "search index changed during validation".into(),
             ));
-        }
-        if slot.store.is_none() {
-            slot.store = Some(SearchIndexStore::open_or_rebuild(&self.index_path)?);
         }
         self.use_store(&mut slot.store, work)
     }
@@ -2291,6 +2292,34 @@ mod tests {
         send.send(Ok(store)).unwrap();
         assert_eq!(lookup(None).unwrap(), revision);
         assert!(index.writer.lock().unwrap().checking.is_none());
+    }
+
+    #[test]
+    fn a_replaced_index_cannot_pass_the_pending_writer_check() {
+        let root = TempDir::new().unwrap();
+        let controller = SessionController::open(root.path()).unwrap();
+        let index = controller.search_index();
+        let store = SearchIndexStore::open_or_create(index.index_path()).unwrap();
+        let old = store.current_revision().unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        index.writer.lock().unwrap().checking = Some(receive);
+        send.send(Ok(store)).unwrap();
+        rebuild_atomically(index.index_path()).unwrap();
+        assert!(matches!(
+            index.with_writer::<()>(None, |_| panic!("used the replaced index")),
+            Err(SearchError::Unavailable(_))
+        ));
+        let revision = index
+            .with_writer(None, SearchIndexStore::current_revision)
+            .unwrap();
+        assert_ne!(old, revision);
+        assert_eq!(
+            revision,
+            SearchIndexStore::open_readonly(index.index_path())
+                .unwrap()
+                .current_revision()
+                .unwrap()
+        );
     }
 
     #[test]

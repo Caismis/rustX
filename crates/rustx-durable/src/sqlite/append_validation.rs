@@ -1,40 +1,15 @@
 //! Disposable connection-local evidence for the existing canonical validator.
 //! Never an authority: reads, duplicate checks and head publication checks stay
 //! native. A batch owns provisional evidence; only successful COMMIT seats it.
-use super::statements::FixedStatements;
+use super::schema::Versions;
 use super::{
     Arc, AtomicU64, Connection, ConversationStoreError, MessageBlock, Mutex, Ordering,
     SurfaceRevision, Transaction, TranscriptCursor, canonical::ledger::head_frontier,
-    canonical::ledger::validate_checkpoint_head, nonnegative, storage,
+    canonical::ledger::validate_checkpoint_head, nonnegative,
 };
 use rusqlite::hooks::PreUpdateCase;
 use std::sync::atomic::AtomicBool;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Versions {
-    data: u64,
-    main_schema: u64,
-    temp_schema: u64,
-}
-impl Versions {
-    fn read(connection: &Connection) -> Result<Self, ConversationStoreError> {
-        let read = |sql| {
-            connection
-                .query_row_cached(sql, [], |row| row.get(0))
-                .map_err(|error| {
-                    crate::sqlite::sqlite_error(
-                        &error,
-                        format!("append validation version: {error}"),
-                    )
-                })
-        };
-        Ok(Self {
-            data: read("PRAGMA main.data_version")?,
-            main_schema: read("PRAGMA main.schema_version")?,
-            temp_schema: read("PRAGMA temp.schema_version")?,
-        })
-    }
-}
 #[derive(Clone, Copy)]
 struct Certificate {
     versions: Versions,
@@ -47,51 +22,18 @@ pub struct Owner {
     epoch: AtomicU64,
     identity_rewritten: AtomicBool,
     installed_schema: u64,
-    identity_columns: Option<[i32; 2]>,
-    conversation_record: Option<i32>,
     committed: Mutex<Option<Certificate>>,
 }
 impl Owner {
     pub(super) fn new(
-        connection: &Connection,
+        installed_schema: u64,
         history: Arc<super::history_cache::Owner>,
-    ) -> Result<Arc<Self>, ConversationStoreError> {
-        let mut statement = connection.prepare("SELECT cid,name FROM pragma_table_xinfo('entries') WHERE name IN ('message_ordinal','message_id') ORDER BY name")
-            .map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-        let columns = statement
-            .query_map([], |row| row.get::<_, i32>(0))
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| storage(error.to_string()))?;
-        let identity_columns = columns
-            .try_into()
-            .map_err(|_| storage("append identity columns unavailable"))?;
-        let conversation_record = connection
-            .query_row(
-                "SELECT cid FROM pragma_table_xinfo('conversations') WHERE name='record'",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        Ok(Arc::new(Self {
+    ) -> Arc<Self> {
+        Arc::new(Self {
             history,
             epoch: AtomicU64::new(0),
             identity_rewritten: AtomicBool::new(false),
-            installed_schema: Versions::read(connection)?.main_schema,
-            identity_columns: Some(identity_columns),
-            conversation_record: Some(conversation_record),
-            committed: Mutex::new(None),
-        }))
-    }
-    #[must_use]
-    pub fn uninstalled() -> Arc<Self> {
-        Arc::new(Self {
-            history: super::history_cache::Owner::uninstalled(),
-            epoch: AtomicU64::new(0),
-            identity_rewritten: AtomicBool::new(false),
-            installed_schema: 0,
-            identity_columns: None,
-            conversation_record: None,
+            installed_schema,
             committed: Mutex::new(None),
         })
     }
@@ -113,80 +55,20 @@ impl Owner {
                 Some(n.saturating_add(increment))
             });
     }
-    pub fn observe(&self, table: &str, change: &PreUpdateCase) {
-        let invalidates = match (table, change) {
-            ("entries", PreUpdateCase::Insert(new)) => {
-                self.identity_columns.is_none_or(|columns| {
-                    columns.iter().any(|column| {
-                        !matches!(
-                            new.get_new_column_value(*column),
-                            Ok(rusqlite::types::ValueRef::Null)
-                        )
-                    })
-                })
-            }
-            (
-                "entries",
-                PreUpdateCase::Update {
-                    old_value_accessor: old,
-                    new_value_accessor: new,
-                },
-            ) => self.identity_columns.is_none_or(|columns| {
-                columns.iter().any(|column| {
-                    match (
-                        old.get_old_column_value(*column),
-                        new.get_new_column_value(*column),
-                    ) {
-                        (Ok(a), Ok(b)) => a != b,
-                        _ => true,
-                    }
-                })
-            }),
-            (
-                "conversations",
-                PreUpdateCase::Update {
-                    old_value_accessor: old,
-                    new_value_accessor: new,
-                },
-            ) => self.conversation_record.is_none_or(|column| {
-                #[derive(serde::Deserialize, PartialEq)]
-                struct SurfaceHead {
-                    surface_revision: Option<i64>,
-                    #[serde(rename = "surface_generation")]
-                    surface_compaction_generation: Option<i64>,
-                }
-                let before =
-                    super::schema::record_field::<SurfaceHead>(old.get_old_column_value(column));
-                let after =
-                    super::schema::record_field::<SurfaceHead>(new.get_new_column_value(column));
-                before.is_none() || after.is_none() || before != after
-            }),
-            (_, PreUpdateCase::Unknown) | ("entries" | "conversations", _) => true,
-            _ => false,
+    pub(super) fn invalidate_change(&self, table: &str, change: &PreUpdateCase) {
+        let direct = match change {
+            PreUpdateCase::Delete(old) => old.get_query_depth() == 0,
+            PreUpdateCase::Insert(new)
+            | PreUpdateCase::Update {
+                new_value_accessor: new,
+                ..
+            } => new.get_query_depth() == 0,
+            PreUpdateCase::Unknown => false,
         };
-        if invalidates
-            && table == "entries"
-            && match change {
-                PreUpdateCase::Insert(new) => new.get_query_depth() != 0,
-                PreUpdateCase::Update { .. }
-                | PreUpdateCase::Delete(_)
-                | PreUpdateCase::Unknown => true,
-            }
-        {
+        if table == "entries" && !(direct && matches!(change, PreUpdateCase::Insert(_))) {
             self.identity_rewritten.store(true, Ordering::Release);
         }
-        if invalidates {
-            let direct = match change {
-                PreUpdateCase::Delete(old) => old.get_query_depth() == 0,
-                PreUpdateCase::Insert(new)
-                | PreUpdateCase::Update {
-                    new_value_accessor: new,
-                    ..
-                } => new.get_query_depth() == 0,
-                PreUpdateCase::Unknown => false,
-            };
-            self.invalidate_by(if direct { 1 } else { 3 });
-        }
+        self.invalidate_by(if direct { 1 } else { 3 });
     }
 }
 
@@ -213,10 +95,7 @@ impl Batch {
         let generation = checkpoint
             .as_ref()
             .map_or(0, |head| head.activation.activation.0);
-        let reusable = self.owner.identity_columns.is_some()
-            && self.owner.conversation_record.is_some()
-            && versions.main_schema == self.owner.installed_schema
-            && epoch != u64::MAX;
+        let reusable = versions.schema.main == self.owner.installed_schema && epoch != u64::MAX;
         if self.proof.is_some_and(|proof| {
             reusable
                 && proof.versions == versions

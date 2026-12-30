@@ -111,7 +111,7 @@ fn recall_tools_classify_as_native_read_in_every_mode() {
 fn recall_tools_route_for_root_modes_and_block_one_shot_children() {
     let catalog = native_catalog();
     let availability = CapabilityAvailability::new();
-    let skills = SkillSnapshot::new(Vec::new());
+    let skills = SkillSnapshot::default();
     let workflows = BTreeMap::new();
 
     for (mode, expected_direct, expected_script) in [
@@ -205,14 +205,14 @@ fn inspect_profile_and_select_definitions_expose_recall_tools_by_mode() {
         let resolved = crate::capabilities::inspect_profile(
             &refs,
             &policy,
-            &SkillSnapshot::new(Vec::new()),
+            &SkillSnapshot::default(),
             &CapabilityAvailability::new(),
         )
         .expect("inspect profile");
         let direct = crate::capabilities::select_definitions(
             &refs,
             &policy,
-            &SkillSnapshot::new(Vec::new()),
+            &SkillSnapshot::default(),
             &CapabilityAvailability::new(),
         )
         .expect("select definitions");

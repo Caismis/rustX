@@ -54,14 +54,8 @@ impl ProjectionStore for SqliteConversationStore {
         limits: crate::context_resources::ResourceLimits,
     ) -> Result<rustx_types::context::checkpoint::CanonicalDependency, ConversationStoreError> {
         self.read_transaction(|transaction| {
-            compaction_resources::dependency(
-                transaction,
-                &self.conversation_id,
-                cut,
-                source,
-                body_required,
-                limits,
-            )
+            compaction_resources::validate(transaction, &self.conversation_id, cut, limits, None)?
+                .dependency(source, body_required)
         })
     }
     fn compaction_trajectory_page(

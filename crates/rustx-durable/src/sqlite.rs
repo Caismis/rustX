@@ -1476,6 +1476,7 @@ pub mod append_validation;
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod append_validation;
 mod history_cache;
+mod mutations;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod projection;
 #[cfg(not(any(test, feature = "test-hooks")))]

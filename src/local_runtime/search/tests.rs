@@ -946,8 +946,7 @@ fn lifecycle_reopen_readonly_rebuild_and_transient_preserves_db() {
     {
         let locker = rusqlite::Connection::open(&db_path).expect("locker");
         locker.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; UPDATE index_meta SET value = value WHERE key = 'revision';").expect("lock");
-        let err =
-            SearchIndexStore::open_or_rebuild_with_timeout(&db_path, Duration::from_millis(20));
+        let err = SearchIndexStore::open_or_rebuild(&db_path);
         assert!(matches!(err, Err(SearchError::TransientStorage(_))));
         locker
             .execute_batch("ROLLBACK; PRAGMA locking_mode = NORMAL;")

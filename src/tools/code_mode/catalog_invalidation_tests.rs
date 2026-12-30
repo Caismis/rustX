@@ -298,12 +298,9 @@ fn tool_names(view: &Value) -> Vec<&str> {
 async fn startup(
     coordinator: &CapabilityCoordinator,
 ) -> Arc<crate::capabilities::CapabilitySnapshot> {
-    let discovery =
-        crate::skills::SkillDiscovery::with_config(crate::skills::SkillDiscoveryConfig::default())
-            .discover();
     let candidate = coordinator
         .prepare_startup_candidate(
-            discovery,
+            Arc::default(),
             McpStartupDeadline::default(),
             &CancellationSignal::new(),
         )

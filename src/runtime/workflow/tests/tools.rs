@@ -176,7 +176,7 @@ fn context_with_environment(
                 .unwrap()
                 .validated_registrations(),
         )),
-        Arc::new(SkillSnapshot::new(Vec::new())),
+        Arc::new(SkillSnapshot::default()),
         environment,
         Arc::new(McpRuntimeLeaseAuthority::empty()),
         Arc::new(BTreeMap::new()),
@@ -1463,7 +1463,7 @@ fn scoped_context(
         Arc::new(crate::capabilities::AvailableToolCatalog::new(
             registrations,
         )),
-        Arc::new(SkillSnapshot::new(Vec::new())),
+        Arc::new(SkillSnapshot::default()),
         ToolEnvironment::new(),
         Arc::new(McpRuntimeLeaseAuthority::empty()),
         Arc::new(BTreeMap::new()),

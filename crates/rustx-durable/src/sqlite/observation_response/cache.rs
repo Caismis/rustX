@@ -1,10 +1,11 @@
 use super::{
     ObservationReadCut, ResponsePageItem, ResponsePageSelection, ResponsePageSelectionKind,
 };
-use crate::sqlite::statements::FixedStatements;
-use crate::sqlite::{Connection, ConversationStoreError, storage};
-use rusqlite::{TransactionState, hooks::PreUpdateCase, types::ValueRef};
-use std::collections::{BTreeMap, VecDeque};
+use crate::sqlite::mutations::{Columns, touches};
+use crate::sqlite::schema::{SchemaVersions, Versions};
+use crate::sqlite::{ConversationStoreError, storage};
+use rusqlite::{TransactionState, hooks::PreUpdateCase};
+use std::collections::VecDeque;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
@@ -19,27 +20,6 @@ pub struct Dependencies {
     pub journal: u64,
     pub ledger: u64,
     pub transcript: u64,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Versions {
-    data: u64,
-    main: u64,
-    temp: u64,
-}
-impl Versions {
-    fn read(connection: &Connection) -> Result<Self, ConversationStoreError> {
-        let read = |sql| {
-            connection
-                .query_row_cached(sql, [], |row| row.get(0))
-                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))
-        };
-        Ok(Self {
-            data: read("PRAGMA main.data_version")?,
-            main: read("PRAGMA main.schema_version")?,
-            temp: read("PRAGMA temp.schema_version")?,
-        })
-    }
 }
 
 struct Entry {
@@ -68,75 +48,18 @@ pub struct Owner {
     journal: AtomicU64,
     ledger: AtomicU64,
     transcript: AtomicU64,
-    installed_schema: (u64, u64),
-    columns: BTreeMap<&'static str, Vec<(i32, Domain)>>,
+    installed_schema: SchemaVersions,
     state: Mutex<State>,
-}
-#[derive(Clone, Copy)]
-enum Domain {
-    Journal,
-    Ledger,
-    Transcript,
 }
 
 impl Owner {
-    pub fn new(connection: &Connection) -> Result<Arc<Self>, ConversationStoreError> {
-        let mut columns = BTreeMap::new();
-        for (table, wanted) in [
-            (
-                "entries",
-                vec![
-                    ("wire_sequence", Domain::Journal),
-                    ("observation_assistant_ledger", Domain::Ledger),
-                    ("message_ordinal", Domain::Ledger),
-                    ("id", Domain::Transcript),
-                ],
-            ),
-            ("document_revisions", vec![("position", Domain::Journal)]),
-        ] {
-            // xinfo preserves SQLite's logical column ordinals across virtual columns.
-            let mut statement = connection
-                .prepare(&format!("PRAGMA main.table_xinfo({table})"))
-                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-            let actual = statement
-                .query_map([], |row| {
-                    Ok((row.get::<_, i32>(0)?, row.get::<_, String>(1)?))
-                })
-                .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|error| storage(error.to_string()))?;
-            let selected = wanted
-                .iter()
-                .map(|(name, domain)| {
-                    actual
-                        .iter()
-                        .find(|(_, candidate)| candidate == name)
-                        .map(|(index, _)| (*index, *domain))
-                        .ok_or_else(|| storage("response dependency column unavailable"))
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            columns.insert(table, selected);
-        }
-        let versions = Versions::read(connection)?;
-        Ok(Arc::new(Self {
+    pub(in crate::sqlite) fn new(installed_schema: SchemaVersions) -> Arc<Self> {
+        Arc::new(Self {
             epoch: AtomicU64::new(0),
             journal: AtomicU64::new(0),
             ledger: AtomicU64::new(0),
             transcript: AtomicU64::new(0),
-            installed_schema: (versions.main, versions.temp),
-            columns,
-            state: Mutex::new(State::default()),
-        }))
-    }
-    #[must_use]
-    pub fn uninstalled() -> Arc<Self> {
-        Arc::new(Self {
-            epoch: AtomicU64::new(u64::MAX),
-            journal: AtomicU64::new(0),
-            ledger: AtomicU64::new(0),
-            transcript: AtomicU64::new(0),
-            installed_schema: (0, 0),
-            columns: BTreeMap::new(),
+            installed_schema,
             state: Mutex::new(State::default()),
         })
     }
@@ -147,41 +70,21 @@ impl Owner {
                 Some(epoch.saturating_add(1))
             });
     }
-    fn relevant(&self, value: &rusqlite::Result<ValueRef<'_>>, domain: Domain) -> bool {
-        let frontier = match domain {
-            Domain::Journal => &self.journal,
-            Domain::Ledger => &self.ledger,
-            Domain::Transcript => &self.transcript,
-        }
-        .load(Ordering::Relaxed);
-        match value {
-            Ok(ValueRef::Null) => false,
-            Ok(ValueRef::Integer(value)) => {
-                u64::try_from(*value).map_or(true, |value| value <= frontier)
+    pub(in crate::sqlite) fn observe(
+        &self,
+        table: &str,
+        change: &PreUpdateCase,
+        columns: &Columns,
+    ) {
+        let invalidates = match table {
+            "entries" => {
+                touches(change, columns.wire, &self.journal)
+                    || touches(change, columns.assistant_ledger, &self.ledger)
+                    || touches(change, columns.ordinal, &self.ledger)
+                    || touches(change, columns.id, &self.transcript)
             }
-            _ => true,
-        }
-    }
-    pub fn observe(&self, table: &str, change: &PreUpdateCase) {
-        let invalidates = if let Some(columns) = self.columns.get(table) {
-            columns.iter().any(|(column, domain)| match change {
-                PreUpdateCase::Insert(new) => {
-                    self.relevant(&new.get_new_column_value(*column), *domain)
-                }
-                PreUpdateCase::Delete(old) => {
-                    self.relevant(&old.get_old_column_value(*column), *domain)
-                }
-                PreUpdateCase::Update {
-                    old_value_accessor: old,
-                    new_value_accessor: new,
-                } => {
-                    self.relevant(&old.get_old_column_value(*column), *domain)
-                        || self.relevant(&new.get_new_column_value(*column), *domain)
-                }
-                PreUpdateCase::Unknown => true,
-            })
-        } else {
-            false
+            "document_revisions" => touches(change, columns.position, &self.journal),
+            _ => false,
         };
         if invalidates {
             self.invalidate();
@@ -215,7 +118,7 @@ impl Owner {
             self.transcript.store(0, Ordering::Relaxed);
         }
         drop(state);
-        if epoch == u64::MAX || (versions.main, versions.temp) != self.installed_schema {
+        if epoch == u64::MAX || versions.schema != self.installed_schema {
             return Ok(None);
         }
         let actual = validated.actual();

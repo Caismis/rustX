@@ -42,11 +42,21 @@ binding. It has no dependency manifest, resource file list, or
 materialization root. `rustx.python-dependencies` and
 `rustx.node-dependencies`, when present inside otherwise valid metadata, are
 uninterpreted text.
-`SkillSnapshot` publishes immutable catalog metadata, bindings, provenance and
-diagnostics. The main agent automatically sees eligible skills. Named agents
-retain their explicit selections. During agent execution, normal tools read
-bodies and resource files at the Client-visible catalog paths under the
-existing authorization rules. Discovery grants no command permissions.
+
+Configuration capture freezes one `SkillSnapshot` for startup, inspection
+and execution. A source refresh can reuse it while the generation stays
+current. A new discovery still checks the package contents and source
+decisions before publication. The watch plan shares immutable directory
+observations with that capture. Failed reads keep their own observations
+so a repair can trigger a rescan.
+
+The main agent sees its eligible Skills. Named agents retain their explicit
+selections. Each selected catalog entry carries the position of its binding
+in the snapshot. A header, a page and a field read all resolve the same ID
+and version, even when a hidden or unselected package sorts first. A child
+can hold frozen entries and bindings without owning any packages. Normal
+tools read bodies and resources at Client-visible paths under the existing
+authorization rules. Discovery grants no command permissions.
 
 ## Pausing a skill
 

@@ -551,7 +551,7 @@ selection = ["inspect", "raw.name"]
         };
         let availability =
             CapabilityAvailability::from([(source.clone(), CapabilitySourceState::Unprepared)]);
-        let skills = SkillSnapshot::new(Vec::new());
+        let skills = SkillSnapshot::default();
         let profile = resolve_agent_profile(
             &document.lower().unwrap(),
             &AgentProfileAuthority {
@@ -623,7 +623,7 @@ selection = ["inspect", "raw.name"]
         };
         let profile = document.lower().unwrap();
         let tools = crate::capabilities::AvailableToolCatalog::metadata([]);
-        let skills = SkillSnapshot::new(Vec::new());
+        let skills = SkillSnapshot::default();
         let resolve = |state| {
             let availability =
                 crate::capabilities::CapabilityAvailability::from([(source.clone(), state)]);

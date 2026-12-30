@@ -5,7 +5,7 @@ fn child_capabilities_follow_the_parent_ceiling() {
     use crate::local_runtime::agent_resources::{parse, selection::ResourceContext};
     let mut config = CurrentRuntimeConfig::defaults(None);
     config.agent.tools.native.clear();
-    let skills = crate::skills::SkillSnapshot::new(Vec::new());
+    let skills = crate::skills::SkillSnapshot::default();
     let plugin_servers = crate::tools::mcp::McpServerBindings::new();
     let context = ResourceContext {
         config: &config,

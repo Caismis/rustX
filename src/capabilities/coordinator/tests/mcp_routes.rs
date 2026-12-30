@@ -3,10 +3,7 @@ use std::sync::atomic::Ordering;
 
 use serde_json::{Value, json};
 
-use super::{
-    NoProgress, PeerServer, RAW_TOOL, build_coordinator, empty_discovery, native_binding,
-    plugin_binding,
-};
+use super::{NoProgress, PeerServer, RAW_TOOL, build_coordinator, native_binding, plugin_binding};
 use crate::capabilities::selection::{
     CodeMode, RouteStatus, SourceExposure, SourcePolicyDocument, SourceToolSelection,
 };
@@ -390,7 +387,7 @@ async fn mixed_sources(mode: CodeMode, plugin: bool) {
     }
     select(&mut inputs, mode);
     let candidate = owner
-        .prepare_captured_inputs(inputs, empty_discovery(), &CancellationSignal::new())
+        .prepare_captured_inputs(inputs, Arc::default(), &CancellationSignal::new())
         .await
         .unwrap();
     let snapshot = candidate.configuration_snapshot(&owner.current_snapshot());
@@ -486,11 +483,7 @@ async fn missing_exact_name_blocks_admission_or_first_use_without_partial_dispat
             );
             select(&mut inputs, CodeMode::CodeOnly);
             let result = owner
-                .prepare_captured_inputs(
-                    inputs.clone(),
-                    empty_discovery(),
-                    &CancellationSignal::new(),
-                )
+                .prepare_captured_inputs(inputs.clone(), Arc::default(), &CancellationSignal::new())
                 .await;
             if exposure == SourceExposure::Direct {
                 assert!(
@@ -670,11 +663,7 @@ async fn same_raw_name_keeps_server_and_exact_permissions_across_reviews_and_res
             }
             select(&mut inputs, CodeMode::Hybrid);
             let candidate = owner
-                .prepare_captured_inputs(
-                    inputs.clone(),
-                    empty_discovery(),
-                    &CancellationSignal::new(),
-                )
+                .prepare_captured_inputs(inputs.clone(), Arc::default(), &CancellationSignal::new())
                 .await
                 .unwrap();
             let mut snapshot = candidate.configuration_snapshot(&owner.current_snapshot());
@@ -740,11 +729,7 @@ async fn a_denied_sole_source_removes_both_code_mode_tools_at_admission() {
         }
         select(&mut inputs, CodeMode::Hybrid);
         let candidate = owner
-            .prepare_captured_inputs(
-                inputs.clone(),
-                empty_discovery(),
-                &CancellationSignal::new(),
-            )
+            .prepare_captured_inputs(inputs.clone(), Arc::default(), &CancellationSignal::new())
             .await
             .unwrap();
         let base = candidate.configuration_snapshot(&owner.current_snapshot());

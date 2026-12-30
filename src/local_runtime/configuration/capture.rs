@@ -252,7 +252,8 @@ impl UserConfigManager {
             &previous.plugin_catalogs,
             &previous.plugin_bindings,
         ));
-        if skills.revision() != previous.skill_discovery.revision() {
+        let root = crate::skills::AutomaticSkillRoot::workspace(&previous.locations.workspace);
+        if revisions.get(&root.root)? != &skills.revision() {
             return None;
         }
         self.capture_approval(previous, endpoint, revision, revision)
@@ -1158,7 +1159,7 @@ impl UserConfigManager {
         };
         let (mut skill_discovery, captured_skills) = if let Some(endpoint) = workspace_endpoint {
             discovery
-                .discover_bound_observed(endpoint, &mut observed.skills)
+                .discover_bound_observed(endpoint, &mut observed.skills, Clone::clone)
                 .map_err(skill_error)?
         } else {
             let outcome = discovery.discover();
@@ -1175,7 +1176,12 @@ impl UserConfigManager {
         let decisions = apply_decisions(&mut skill_discovery);
         skill_discovery
             .admit_plugin_packages(plugin_skill_packages(&plugin_catalogs, &plugin_bindings));
-        let skills = crate::skills::SkillSnapshot::from_discovery(skill_discovery.clone());
+        let skill_revision = skill_discovery.revision();
+        let observed_skills = skill_discovery.observed_workspace.clone();
+        let invalid_skills = std::mem::take(&mut skill_discovery.invalid);
+        let skills = std::sync::Arc::new(crate::skills::SkillSnapshot::from_discovery(
+            skill_discovery,
+        ));
         let python_user = host.home_directory.join("rustx/.agents");
         let managed_python = if let Some(catalog) = prefetched_python {
             catalog
@@ -1356,7 +1362,7 @@ impl UserConfigManager {
                 .provenance()
                 .iter()
                 .map(|skill| (skill, true))
-                .chain(skill_discovery.invalid.iter().map(|skill| (skill, false)))
+                .chain(invalid_skills.iter().map(|skill| (skill, false)))
                 .map(|(skill, valid)| ResourceDefinition {
                     plugin: skill.plugin.clone(),
                     family: ResourceFamily::Skill,
@@ -1520,7 +1526,7 @@ impl UserConfigManager {
             || crate::skills::AutomaticSkillRoot::user(&host.home_directory),
             crate::skills::AutomaticSkillRoot::workspace,
         );
-        revisions.insert(skill_scope.root, skill_discovery.revision());
+        revisions.insert(skill_scope.root, skill_revision);
         if let Some(identity) = authored_identity
             && authored_workspace_identity(&locations.workspace)? != identity
         {
@@ -1552,7 +1558,9 @@ impl UserConfigManager {
             plugin_catalogs,
             plugin_bindings,
             plugin_mcp_servers,
-            skill_discovery,
+            skills,
+            observed_skills,
+            invalid_skills: invalid_skills.into(),
             project_context_files,
             inspection,
             input: request.clone(),

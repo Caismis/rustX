@@ -1,7 +1,6 @@
 use super::*;
 use crate::capabilities::{CapabilitySourceState, ToolSourceId, selection::SourcePolicyDocument};
 use crate::runtime::identity::McpServerId;
-use crate::skills::{SkillDiscovery, SkillDiscoveryConfig};
 use crate::tools::mcp::{McpServerBinding, McpTransportConfig};
 use rmcp::model::{
     DiscoverResult, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig,
@@ -233,9 +232,12 @@ async fn terminal_deadline(phase: HeldPhase) {
     let worker_deadline = deadline.clone();
     let worker = coordinator.clone();
     let mut preparing = tokio::spawn(async move {
-        let discovery = SkillDiscovery::with_config(SkillDiscoveryConfig::default()).discover();
         worker
-            .prepare_startup_candidate(discovery, worker_deadline, &CancellationSignal::new())
+            .prepare_startup_candidate(
+                std::sync::Arc::default(),
+                worker_deadline,
+                &CancellationSignal::new(),
+            )
             .await
     });
     held.peer
@@ -368,9 +370,12 @@ async fn loading_owner_cancels_unarmed_paginated_preparation_and_awaits_settleme
     let worker_deadline = deadline.clone();
     let worker = coordinator.clone();
     let preparing = tokio::spawn(async move {
-        let discovery = SkillDiscovery::with_config(SkillDiscoveryConfig::default()).discover();
         worker
-            .prepare_startup_candidate(discovery, worker_deadline, &worker_cancellation)
+            .prepare_startup_candidate(
+                std::sync::Arc::default(),
+                worker_deadline,
+                &worker_cancellation,
+            )
             .await
     });
     held.peer
@@ -434,10 +439,13 @@ async fn completed_live_preparation_needs_no_wait_when_submission_arms_budget() 
         .unwrap()
         .mcp_servers
         .insert(id.clone(), fixture.binding.clone());
-    let discovery = SkillDiscovery::with_config(SkillDiscoveryConfig::default()).discover();
     let deadline = McpStartupDeadline::default();
     let ready = coordinator
-        .prepare_startup_candidate(discovery, deadline.clone(), &CancellationSignal::new())
+        .prepare_startup_candidate(
+            std::sync::Arc::default(),
+            deadline.clone(),
+            &CancellationSignal::new(),
+        )
         .await
         .unwrap();
     assert_eq!(deadline.deadline(), None);
@@ -494,9 +502,12 @@ async fn submission_deadline_bounds_eight_sources_including_unstarted_queue() {
     let worker_deadline = deadline.clone();
     let worker = coordinator.clone();
     let mut preparing = tokio::spawn(async move {
-        let discovery = SkillDiscovery::with_config(SkillDiscoveryConfig::default()).discover();
         worker
-            .prepare_startup_candidate(discovery, worker_deadline, &CancellationSignal::new())
+            .prepare_startup_candidate(
+                std::sync::Arc::default(),
+                worker_deadline,
+                &CancellationSignal::new(),
+            )
             .await
     });
     for (_, fixture) in fixtures.iter().take(4) {
@@ -600,10 +611,9 @@ async fn same_authority_can_publish_declarations_without_waiting_for_live_http()
         (coordinator, id)
     };
     let prepare = |coordinator: CapabilityCoordinator| async move {
-        let skills = SkillDiscovery::with_config(SkillDiscoveryConfig::default()).discover();
         coordinator
             .prepare_startup_candidate(
-                skills,
+                std::sync::Arc::default(),
                 McpStartupDeadline::default(),
                 &CancellationSignal::new(),
             )
@@ -680,10 +690,9 @@ async fn repeated_http_catalog_cursor_refuses_declarations_without_more_requests
         .unwrap()
         .mcp_servers
         .insert(id.clone(), fixture.binding.clone());
-    let skills = SkillDiscovery::with_config(SkillDiscoveryConfig::default()).discover();
     let outcome = coordinator
         .prepare_startup_candidate(
-            skills,
+            std::sync::Arc::default(),
             McpStartupDeadline::default(),
             &CancellationSignal::new(),
         )

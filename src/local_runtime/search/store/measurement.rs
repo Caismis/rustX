@@ -675,13 +675,17 @@ fn writes(store: &SqliteConversationStore, db: &rusqlite::Connection, count: usi
     }
 }
 
-#[test]
-#[ignore = "manual ranked query plan comparison"]
-fn measure_ranked_query_plans() {
-    use super::super::tests::uncompacted_scope;
+fn compare_ranked_plans(
+    db: &rusqlite::Connection,
+    filter: &ConversationSearchScope,
+    expression: &str,
+    postings: u64,
+    role: &str,
+    hits: u64,
+) {
     use super::{
-        DocumentScan, PlannedMatch, SearchMessageRole, build_conversation_scope_sql,
-        count_distinct_messages, fetch_page_hits, plan_match,
+        DocumentScan, PlannedMatch, build_conversation_scope_sql, count_distinct_messages,
+        fetch_page_hits, plan_match,
     };
 
     fn measure<T: PartialEq>(run: impl Fn() -> T) -> (T, String) {
@@ -703,15 +707,60 @@ fn measure_ranked_query_plans() {
         )
     }
 
+    let visible = filter.history.readable_end_ordinal;
+    let scope = build_conversation_scope_sql(filter).unwrap().unwrap();
+    let costs = |documents| {
+        let query = PlannedMatch {
+            expression,
+            documents,
+        };
+        let (total, count) = measure(|| count_distinct_messages(db, query, &scope).unwrap());
+        assert_eq!(total, hits);
+        let (rows, page) = measure(|| {
+            fetch_page_hits(db, query, &scope, RankingMode::StrictBm25, None, 0, 20).unwrap()
+        });
+        assert_eq!(rows.len() as u64, hits.min(20));
+        (rows, count, page)
+    };
+    let (base, ordinal_count, ordinal_page) = costs(DocumentScan::Ordinal);
+    let (ranked, fts_count, fts_page) = costs(DocumentScan::Postings);
+    assert_eq!(base, ranked);
+    let name = |plan: PlannedMatch<'_>| {
+        if plan.documents == DocumentScan::Ordinal {
+            "ordinal"
+        } else {
+            "fts"
+        }
+    };
+    let ((count_plan, page_plan), probe) = measure(|| {
+        let plan = plan_match(db, &scope, expression).unwrap().unwrap();
+        (name(plan), name(plan.for_ranked_page(hits)))
+    });
+    println!(
+        "{postings}\t{visible}\t{role}\t{hits}\t{ordinal_count}\t{fts_count}\t{ordinal_page}\t{fts_page}\t{probe}\t{count_plan}\t{page_plan}"
+    );
+}
+
+#[test]
+#[ignore = "manual ranked query plan comparison"]
+fn measure_ranked_query_plans() {
+    println!(
+        "postings\tvisible\tfilter\thits\tordinal_count_us\tfts_count_us\tordinal_page_us\tfts_page_us\tprobe_us\tcount_plan\tpage_plan"
+    );
+    measure_ranked_filters();
+    measure_small_ranked_pages();
+}
+
+fn measure_ranked_filters() {
+    use super::super::tests::uncompacted_scope;
+    use super::SearchMessageRole;
+
     let db = rusqlite::Connection::open_in_memory().unwrap();
     db.execute_batch(super::SCHEMA_SQL).unwrap();
     let target = uncompacted_scope("s", "c", 2048, 2048);
     let other = uncompacted_scope("other", "other", 0, 0);
     let mut existing = 0;
     let expression = "\"common\"";
-    println!(
-        "postings\tvisible\tfilter\thits\tordinal_count_us\tfts_count_us\tordinal_page_us\tfts_page_us\tprobe_us\tcount_plan\tpage_plan"
-    );
     for postings in [2048, 3048, 12_048, 102_048] {
         db.execute(
             "WITH RECURSIVE n(x) AS (VALUES (?1) UNION ALL SELECT x+1 FROM n WHERE x<?2)
@@ -735,39 +784,61 @@ fn measure_ranked_query_plans() {
                 } else {
                     visible
                 };
-                let scope = build_conversation_scope_sql(&filter).unwrap().unwrap();
-                let costs = |documents| {
-                    let query = PlannedMatch {
-                        expression,
-                        documents,
-                    };
-                    let (total, count) =
-                        measure(|| count_distinct_messages(&db, query, &scope).unwrap());
-                    assert_eq!(total, hits);
-                    let (rows, page) = measure(|| {
-                        fetch_page_hits(&db, query, &scope, RankingMode::StrictBm25, None, 0, 20)
-                            .unwrap()
-                    });
-                    assert_eq!(rows.len() as u64, hits.min(20));
-                    (rows, count, page)
-                };
-                let (base, ordinal_count, ordinal_page) = costs(DocumentScan::Ordinal);
-                let (ranked, fts_count, fts_page) = costs(DocumentScan::Postings);
-                assert_eq!(base, ranked);
-                let name = |plan: PlannedMatch<'_>| {
-                    if plan.documents == DocumentScan::Ordinal {
-                        "ordinal"
-                    } else {
-                        "fts"
-                    }
-                };
-                let ((count_plan, page_plan), probe) = measure(|| {
-                    let plan = plan_match(&db, &scope, expression).unwrap().unwrap();
-                    (name(plan), name(plan.for_ranked_page(hits)))
-                });
-                println!(
-                    "{postings}\t{visible}\t{role}\t{hits}\t{ordinal_count}\t{fts_count}\t{ordinal_page}\t{fts_page}\t{probe}\t{count_plan}\t{page_plan}"
-                );
+                compare_ranked_plans(&db, &filter, expression, postings, role, hits);
+            }
+        }
+    }
+}
+
+fn measure_small_ranked_pages() {
+    use super::super::tests::uncompacted_scope;
+    let target = uncompacted_scope("s", "c", 4096, 4096);
+    let other = uncompacted_scope("other", "other", 0, 0);
+    for total in [16_384_u64, 65_536] {
+        for parts in [1, 3] {
+            let db = rusqlite::Connection::open_in_memory().unwrap();
+            db.execute_batch(super::SCHEMA_SQL).unwrap();
+            for part in 0..parts {
+                db.execute(
+                    "WITH RECURSIVE n(x) AS (VALUES (1) UNION ALL SELECT x+1 FROM n WHERE x<?1)
+                     INSERT INTO documents(session_id,source_conversation_id,entry_id,message_ordinal,
+                        message_id,anchor_message_id,committed_at_ms,role,part_kind,part_index,indexed_text)
+                     SELECT CASE WHEN x<=4096 THEN ?3 ELSE ?5 END, CASE WHEN x<=4096 THEN ?4 ELSE ?6 END,
+                            x,x,'m'||x,'m'||x,x,CASE WHEN x%3=0 THEN 'assistant' ELSE 'user' END,'text',?2,
+                            'inspect history commit and confirm behavior on revision '||x||' and persist the durable state. '||
+                            CASE WHEN x%5=0 THEN 'atomic commit with retry' ELSE 'write after merge' END
+                     FROM n",
+                    rusqlite::params![
+                        total, part,
+                        target.session_id.as_str(), target.history.conversation_id.as_str(),
+                        other.session_id.as_str(), other.history.conversation_id.as_str(),
+                    ],
+                ).unwrap();
+            }
+            let scenarios: &[(&str, u64, &str)] = if parts == 1 {
+                &[
+                    ("single", 1, r#""confirm""#),
+                    ("sparse", 5, r#""confirm" AND "atomic""#),
+                    ("conjunction", 1, r#""confirm" AND "persist""#),
+                    ("disjunction", 1, r#""atomic" OR "confirm""#),
+                ]
+            } else {
+                &[("fragments", 1, r#""confirm""#)]
+            };
+            for &(label, stride, expression) in scenarios {
+                let postings = db
+                    .query_row(
+                        "SELECT count(*) FROM documents_fts WHERE documents_fts MATCH ?1",
+                        [expression],
+                        |row| row.get::<_, u64>(0),
+                    )
+                    .unwrap();
+                assert_eq!(postings, total / stride * parts);
+                for hits in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 16] {
+                    let visible = hits * stride;
+                    let filter = uncompacted_scope("s", "c", visible, visible);
+                    compare_ranked_plans(&db, &filter, expression, postings, label, hits);
+                }
             }
         }
     }

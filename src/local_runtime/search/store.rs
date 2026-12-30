@@ -265,18 +265,11 @@ impl SearchIndexStore {
     ///
     /// Propagates transient storage or availability errors without modifying `path`.
     pub fn open_or_rebuild(path: &Path) -> Result<Self, SearchError> {
-        Self::open_or_rebuild_with_timeout(path, DEFAULT_BUSY_TIMEOUT)
-    }
-
-    pub(crate) fn open_or_rebuild_with_timeout(
-        path: &Path,
-        busy_timeout: Duration,
-    ) -> Result<Self, SearchError> {
-        match Self::open_or_create_with_timeout(path, busy_timeout) {
+        match Self::open_or_create(path) {
             Ok(store) => Ok(store),
             Err(SearchError::IncompatibleFormat(_) | SearchError::IndexCorrupt(_)) => {
                 rebuild_atomically(path)?;
-                Self::open_or_create_with_timeout(path, busy_timeout)
+                Self::open_or_create(path)
             }
             Err(other) => Err(other),
         }
@@ -1418,7 +1411,7 @@ struct PlannedMatch<'a> {
 
 impl PlannedMatch<'_> {
     fn for_ranked_page(mut self, total: u64) -> Self {
-        const RANK_ONCE_FROM: u64 = 16;
+        const RANK_ONCE_FROM: u64 = 6;
         if total >= RANK_ONCE_FROM {
             self.documents = DocumentScan::Postings;
         }

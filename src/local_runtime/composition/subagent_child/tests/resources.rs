@@ -209,7 +209,7 @@ async fn child_binds_only_its_frozen_exact_namespace() {
         &AgentProfileAuthority {
             tools: &AvailableToolCatalog::default(),
             availability: &[(source.clone(), CapabilitySourceState::Unprepared)].into(),
-            skills: &crate::skills::SkillSnapshot::new(Vec::new()),
+            skills: &crate::skills::SkillSnapshot::default(),
             workflows: &std::collections::BTreeMap::new(),
             scope: AgentScope::OneShotChild,
         },

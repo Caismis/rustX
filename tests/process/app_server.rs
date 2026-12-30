@@ -5319,6 +5319,37 @@ async fn result(
     }
 }
 
+async fn attach_for_model_selection(
+    client: &driver::Driver,
+    session: SessionId,
+    id: i64,
+) -> rustx::app_server::protocol::AttachmentTarget {
+    use app_server_conformance::AppServerConformanceDriver as _;
+    use rustx::app_server::protocol::NotificationMethod;
+    use rustx::local_runtime::configuration::application::UnitApplication;
+
+    let target = attach(client, session, id).await;
+    'updates: loop {
+        let NotificationMethod::ConfigurationChanged { application } =
+            client.next_notification().await.notification
+        else {
+            continue;
+        };
+        if application.scope != target.session_id.as_str() {
+            continue;
+        }
+        let view = application.inline.expect("small fixture configuration");
+        for (unit, state) in view.units {
+            match state {
+                UnitApplication::Applied => {}
+                UnitApplication::Preparing | UnitApplication::Ready => continue 'updates,
+                other => panic!("initial {unit:?} failed to apply: {other:?}"),
+            }
+        }
+        return target;
+    }
+}
+
 async fn checkpoint_state(
     client: &driver::Driver,
     target: &rustx::app_server::protocol::AttachmentTarget,
@@ -5695,7 +5726,7 @@ async fn app_server_current_sources_and_persisted_selection_survive_process_reco
         let (mut child, url, _stderr) = f.ws().await;
         let client = driver::websocket(&url).await;
         initialize_client(&client).await;
-        let a = attach(&client, f.sessions[0].clone(), 2).await;
+        let a = attach_for_model_selection(&client, f.sessions[0].clone(), 2).await;
         let mut selected: rustx::model::session::SessionModelConfig = serde_json::from_value(
             checkpoint_state(&client, &a).await["model"]["configured"].clone(),
         )
@@ -5845,7 +5876,7 @@ async fn app_server_reference_host_two_users_and_external_crash_recovery() {
             let session = user.sessions[0].clone();
             assert_ne!(session, other.id);
             result(&client, Method::SessionName { session_id: session.clone(), name: format!("user-{identity}-private") }).await;
-            let target = attach(&client, session, 2).await;
+            let target = attach_for_model_selection(&client, session, 2).await;
             processes.push(child); clients.push(client); targets.push(target);
         }
         assert_ne!(processes[0].id(), processes[1].id());
@@ -6372,7 +6403,7 @@ async fn app_server_retired_persisted_model_attaches_unavailable_without_rewriti
         let mut child = f.command("stdio").spawn().unwrap();
         let client = driver::jsonl(child.stdout.take().unwrap(), child.stdin.take().unwrap());
         initialize_client(&client).await;
-        let target = attach(&client, f.sessions[0].clone(), 2).await;
+        let target = attach_for_model_selection(&client, f.sessions[0].clone(), 2).await;
         let Response::Success(success) = rpc(
             &client,
             3,

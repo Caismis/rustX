@@ -2546,10 +2546,10 @@ Tool batch, child and Workflow retain their captured immutable configuration.
 Session bindings survive runtime unload/load within the process. See
 [configuration application](configuration.md#save-and-automatic-application).
 
-Skills use the ordered rustX collections described in
-[Skill discovery](skill-discovery.md). The first valid name wins. The prompt
-advertises selected names, descriptions, and instruction paths. Instructions
-are read through an available file-reading tool when a task matches.
+[Skill discovery](skill-discovery.md) visits Workspace before User. A malformed
+or paused Workspace candidate still hides the User Skill of the same name.
+The prompt advertises selected names, descriptions and instruction paths.
+An available file-reading tool loads instructions when a task matches.
 
 Sessions on one machine share parsed Workspace Skill headers while their
 registration and physical directory identity match. Each scan checks the live
@@ -4750,12 +4750,10 @@ unknown outcome rather than pretending otherwise.
 ### Layer 5: Agent resources
 
 `.agents` defines Skills, named Agents, Workflows, Managed Python packages and
-MCP servers at exactly User and Workspace roots. For resources other than
-Skills, each same-name Workspace identity replaces one whole User resource
-before validation. Invalid winners stay invalid; they cannot expose lower
-definitions through fallback. Skills select the first valid definition in
-Workspace-then-User discovery order and deduplicate instruction-file aliases;
-their file and directory symlinks may resolve outside either collection.
+MCP servers at User and Workspace roots. A Workspace definition reserves its
+name even if validation fails. Removing it reveals the User definition.
+Skill discovery deduplicates aliases to the same instruction file. File and
+directory symlinks can resolve outside either collection.
 
 [CFG3 configuration](configuration.md) specifies paths, selection, bounded
 ordered diagnostics, native authoring, semantic overlay and demand. Resource
@@ -7979,11 +7977,12 @@ when the number of original lookups across all segments is smaller than
 the number of retired messages those lookups would skip.
 
 Every count, month bucket and ranked page applies the full scope. When the
-caller needs month buckets, their sum gives the distinct total. With at
-least 16 distinct matches, the ranked page starts from FTS to avoid repeated
+caller needs month buckets, their sum gives the distinct total. With six or
+more distinct matches, the ranked page starts from FTS to avoid repeated
 BM25 work. Queries with fewer matches keep the count plan. The
-[storage measurements](../benchmarks/runtime/storage/README.md) compare the
-two joins and record both decisions.
+[storage measurements](../benchmarks/runtime/storage/README.md) compare both
+joins. The [small-page measurements](../benchmarks/runtime/session-cost/simplification.md)
+include messages with multiple matching parts.
 
 `rustx-session-archive/v11` in `src/session_archive.rs` exports only Session
 canonical records, projections, request snapshots, and ArtifactStore bytes. It

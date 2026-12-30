@@ -2011,6 +2011,85 @@ fn n1_file_history(count: u64) -> (tempfile::TempDir, SqliteConversationStore, u
 }
 
 #[test]
+fn native_history_validates_each_cut_once_across_checkpoint_sources() {
+    let mut counts = Vec::new();
+    for auxiliary in [false, true] {
+        let (_root, store, _) = n1_file_history(1);
+        let messages: Vec<_> = (2..=33).map(message).collect();
+        let mut items = Vec::new();
+        for message in &messages {
+            store.append_canonical(message).unwrap();
+            items.push(CheckpointItem {
+                message: CheckpointMessage::Original(CanonicalMessageRef::of(
+                    store.conversation_id(),
+                    message,
+                )),
+                call_sources: Vec::new(),
+                result_call: None,
+            });
+        }
+        store
+            .commit_projection(commit_input(
+                &store,
+                "O2",
+                candidate(&store, "P2", items),
+                &CancellationSignal::new(),
+            ))
+            .unwrap();
+        let expected = store.compaction_resource_cut().unwrap();
+        for warm in [false, true] {
+            take_header_work();
+            take_completion_work();
+            let history = if auxiliary {
+                let (history, cut) = store.auxiliary_history().unwrap();
+                assert_eq!(cut, expected);
+                history
+            } else {
+                store.projected_history().unwrap()
+            };
+            assert_eq!(history.cut.activation, expected.projection_activation);
+            assert_eq!(history.cut.ledger, expected.ledger);
+            assert_eq!(history.cut.checkpoint_id.unwrap().as_str(), "P2");
+            assert_eq!(history.messages.len(), messages.len());
+            for (actual, expected) in history.messages.iter().zip(&messages) {
+                assert_eq!(actual.as_canonical().unwrap(), expected);
+            }
+            let (headers, activations) = take_header_work();
+            let (completions, _) = take_completion_work();
+            counts.push((auxiliary, warm, headers, completions, activations));
+        }
+    }
+    for &(_, warm, headers, completions, activations) in &counts {
+        let (header_limit, completion_limit, activation_limit) =
+            if warm { (1, 1, 0) } else { (3, 2, 1) };
+        assert!(
+            headers <= header_limit
+                && completions <= completion_limit
+                && activations <= activation_limit,
+            "auxiliary, warm, headers, completions, activations: {counts:?}"
+        );
+    }
+}
+
+#[test]
+fn native_history_rejects_a_rewound_journal_or_ledger_even_with_warm_pages() {
+    for field in ["event_seq", "surface_revision"] {
+        let (_root, store, _) = n1_file_history(2);
+        store.projected_history().unwrap();
+        store
+            .lock()
+            .unwrap()
+            .execute(
+                &format!("UPDATE conversations SET record=json_set(record,'$.{field}',0)"),
+                [],
+            )
+            .unwrap();
+        assert!(store.projected_history().is_err(), "{field}");
+        assert!(store.auxiliary_history().is_err(), "{field}");
+    }
+}
+
+#[test]
 fn n1_header_work_is_bounded_by_the_historical_page_not_future_timeline() {
     let (_root, store, cut) = n1_file_history(4);
     let measured = || {

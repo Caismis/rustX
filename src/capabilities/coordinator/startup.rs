@@ -109,7 +109,7 @@ impl CapabilityCoordinator {
 
     pub(crate) async fn prepare_startup_candidate(
         &self,
-        discovered: crate::skills::SkillDiscoveryOutcome,
+        skills: std::sync::Arc<crate::skills::SkillSnapshot>,
         deadline: McpStartupDeadline,
         cancellation: &CancellationSignal,
     ) -> Result<PreparedCapabilityCandidate, CapabilityPreparationError> {
@@ -137,8 +137,8 @@ impl CapabilityCoordinator {
                         inputs,
                         true,
                         revision,
-                        Some(discovered),
-                        Some(&cancellation),
+                        Some(skills),
+                        &cancellation,
                         Some(InitialMcpPreparation { deadline }),
                     )
                     .await
@@ -279,7 +279,6 @@ mod deadline_tests {
 mod tests {
     use super::*;
     use crate::capabilities::{CapabilityCommitError, CapabilitySourceState, ToolSourceId};
-    use crate::skills::{SkillDiscovery, SkillDiscoveryConfig};
     use crate::tools::mcp::fixture::{FixtureServer, serve_if_fixture_mode};
     use crate::tools::mcp::test_sync::ConnectOwnershipPause;
     use std::sync::Arc;
@@ -290,10 +289,6 @@ mod tests {
     ) -> (CapabilityCoordinator, crate::runtime::identity::McpServerId) {
         super::super::mcp_race_tests::coordinator_with_fixture(dir, "startup", name)
     }
-    fn discovery() -> crate::skills::SkillDiscoveryOutcome {
-        SkillDiscovery::with_config(SkillDiscoveryConfig::default()).discover()
-    }
-
     #[tokio::test(start_paused = true)]
     async fn no_selected_mcp_needs_neither_a_budget_nor_a_preparation_slot() {
         let dir = tempfile::tempdir().unwrap();
@@ -312,7 +307,7 @@ mod tests {
         let deadline = McpStartupDeadline::default();
         let before = tokio::time::Instant::now();
         let candidate = coordinator
-            .prepare_startup_candidate(discovery(), deadline.clone(), &CancellationSignal::new())
+            .prepare_startup_candidate(Arc::default(), deadline.clone(), &CancellationSignal::new())
             .await
             .unwrap();
         assert_eq!(tokio::time::Instant::now(), before);
@@ -357,7 +352,11 @@ mod tests {
         let worker = coordinator.clone();
         let mut preparing = tokio::spawn(async move {
             worker
-                .prepare_startup_candidate(discovery(), worker_deadline, &CancellationSignal::new())
+                .prepare_startup_candidate(
+                    Arc::default(),
+                    worker_deadline,
+                    &CancellationSignal::new(),
+                )
                 .await
         });
         queued.recv().await.unwrap();
@@ -411,7 +410,7 @@ mod tests {
         let mut preparing = tokio::spawn(async move {
             worker
                 .prepare_startup_candidate(
-                    discovery(),
+                    Arc::default(),
                     McpStartupDeadline::default(),
                     &CancellationSignal::new(),
                 )
@@ -447,7 +446,11 @@ mod tests {
         let worker = coordinator.clone();
         let mut preparing = tokio::spawn(async move {
             worker
-                .prepare_startup_candidate(discovery(), worker_deadline, &CancellationSignal::new())
+                .prepare_startup_candidate(
+                    Arc::default(),
+                    worker_deadline,
+                    &CancellationSignal::new(),
+                )
                 .await
         });
         pause.wait_entered().await;
@@ -509,7 +512,7 @@ mod tests {
         let preparing = tokio::spawn(async move {
             worker
                 .prepare_startup_candidate(
-                    discovery(),
+                    Arc::default(),
                     McpStartupDeadline::default(),
                     &CancellationSignal::new(),
                 )
@@ -543,7 +546,7 @@ mod tests {
         );
         let candidate = coordinator
             .prepare_startup_candidate(
-                discovery(),
+                Arc::default(),
                 McpStartupDeadline::default(),
                 &CancellationSignal::new(),
             )
@@ -620,7 +623,7 @@ mod tests {
         }
         let candidate = coordinator
             .prepare_startup_candidate(
-                discovery(),
+                Arc::default(),
                 McpStartupDeadline::default(),
                 &CancellationSignal::new(),
             )
@@ -651,7 +654,7 @@ mod tests {
         candidate.retire_uncommitted().await;
         let retry = coordinator
             .prepare_startup_candidate(
-                discovery(),
+                Arc::default(),
                 McpStartupDeadline::default(),
                 &CancellationSignal::new(),
             )
@@ -680,7 +683,7 @@ mod tests {
         let first = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
         assert!(deadline.arm(first));
         let candidate = coordinator
-            .prepare_startup_candidate(discovery(), deadline.clone(), &CancellationSignal::new())
+            .prepare_startup_candidate(Arc::default(), deadline.clone(), &CancellationSignal::new())
             .await
             .unwrap();
         coordinator.inner.mcp_invalidation.lock().advance(&id);
@@ -696,7 +699,7 @@ mod tests {
         tokio::time::pause();
         tokio::time::advance(std::time::Duration::from_secs(15)).await;
         let retry = coordinator
-            .prepare_startup_candidate(discovery(), deadline.clone(), &CancellationSignal::new())
+            .prepare_startup_candidate(Arc::default(), deadline.clone(), &CancellationSignal::new())
             .await;
         assert_eq!(deadline.deadline(), Some(first));
         assert!(!deadline.arm(tokio::time::Instant::now() + std::time::Duration::from_secs(15)));

@@ -1,5 +1,6 @@
 use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rustx_execution_protocol::{FileStamp, MAX_DIRECTORY_PAGE_ENTRIES};
@@ -15,7 +16,7 @@ pub(crate) type ObservedSkillDirectories =
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct SkillWatchObservation {
-    pub(crate) paths: ObservedSkillDirectories,
+    pub(crate) paths: Arc<ObservedSkillDirectories>,
     pub(crate) complete: bool,
 }
 
@@ -59,12 +60,12 @@ impl<'a> Client<'a> {
         self.deadline.min(Instant::now() + Duration::from_secs(5))
     }
 
-    pub(super) fn finish(self, complete: bool) -> io::Result<ObservedSkillDirectories> {
+    pub(super) fn finish(self, complete: bool) -> io::Result<Arc<ObservedSkillDirectories>> {
         if complete && let Some(capture) = self.capture {
             crate::package_io::check_cancelled(self.signal)?;
             capture.publish(self.endpoint)?;
         }
-        Ok(self.observations.into_inner())
+        Ok(Arc::new(self.observations.into_inner()))
     }
 }
 

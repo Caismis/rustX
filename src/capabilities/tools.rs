@@ -447,7 +447,7 @@ mod tests {
             extensions,
             &std::collections::BTreeMap::new(),
             policy,
-            &crate::skills::SkillSnapshot::new(Vec::new()),
+            &crate::skills::SkillSnapshot::default(),
             &availability,
         )
         .map(|(catalog, registry, _)| (catalog, registry))

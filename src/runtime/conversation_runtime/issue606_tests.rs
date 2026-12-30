@@ -801,7 +801,7 @@ async fn joining_manual_tail_fences_every_admission_until_the_join_publishes() {
         .prepare_context_configuration(|configuration| crate::runtime::resources::ContextBinding {
             configuration: configuration.clone(),
             project_context_files: Vec::new(),
-            skills: Arc::new(crate::skills::SkillSnapshot::new(Vec::new())),
+            skills: Arc::new(crate::skills::SkillSnapshot::default()),
         })
         .expect("context candidate");
     runtime.stage_configuration(StagedConfiguration {
@@ -1189,7 +1189,7 @@ async fn scheduled_fixture_with(
     workflows.admit(
         &available_tools,
         &crate::capabilities::CapabilityAvailability::new(),
-        &crate::skills::SkillSnapshot::new(Vec::new()),
+        &crate::skills::SkillSnapshot::default(),
         &crate::runtime::subagent::AgentCatalog::empty(),
         &BTreeMap::new(),
     );
@@ -1385,7 +1385,7 @@ async fn a_scheduled_owner_defers_catalog_and_staged_config_but_not_policy() {
         .prepare_context_configuration(|configuration| crate::runtime::resources::ContextBinding {
             configuration: configuration.clone(),
             project_context_files: Vec::new(),
-            skills: Arc::new(crate::skills::SkillSnapshot::new(Vec::new())),
+            skills: Arc::new(crate::skills::SkillSnapshot::default()),
         })
         .expect("context candidate");
     runtime.stage_configuration(StagedConfiguration {

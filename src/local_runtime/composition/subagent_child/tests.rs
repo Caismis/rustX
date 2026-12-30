@@ -250,7 +250,7 @@ fn freeze_selection(child: &mut SubagentChildSpec, mode: CodeMode, background: b
         &AgentProfileAuthority {
             tools: &catalog,
             availability: &availability,
-            skills: &crate::skills::SkillSnapshot::new(Vec::new()),
+            skills: &crate::skills::SkillSnapshot::default(),
             workflows: &std::collections::BTreeMap::new(),
             scope: AgentScope::OneShotChild,
         },

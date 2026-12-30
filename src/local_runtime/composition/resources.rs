@@ -112,11 +112,7 @@ impl LocalRuntimeResourceLoader {
                 base_environment,
             };
             let prepared = capability
-                .prepare_captured_inputs(
-                    inputs,
-                    capture.skill_discovery.clone(),
-                    preparation_cancellation,
-                )
+                .prepare_captured_inputs(inputs, capture.skills.clone(), preparation_cancellation)
                 .await;
             let mut candidate = prepared.map_err(|error| {
                 RuntimeResourceLoadError::new(format!(

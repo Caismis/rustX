@@ -388,9 +388,8 @@ async fn bash_reaches_skill_assets_through_the_published_location() {
     std::fs::create_dir_all(&assets).expect("assets dir");
     std::fs::write(assets.join("template.html"), "<!-- deck template -->\n").expect("template");
 
-    let packages = discover(workspace);
     let snapshot =
-        rustx::skills::SkillSnapshot::new(packages.into_iter().map(std::sync::Arc::new).collect());
+        rustx::skills::SkillSnapshot::from_discovery(project_discovery(workspace).discover());
     let location = snapshot.catalog_entries()[0].location.clone();
     let skill_dir = std::path::Path::new(&location)
         .parent()
@@ -629,9 +628,8 @@ fn catalog_rendering_is_exact_and_publishes_host_skill_locations() {
         &[],
         "body\n",
     );
-    let packages = discover(&workspace);
     let snapshot =
-        rustx::skills::SkillSnapshot::new(packages.into_iter().map(std::sync::Arc::new).collect());
+        rustx::skills::SkillSnapshot::from_discovery(project_discovery(&workspace).discover());
     let rendered = render_skill_catalog(
         snapshot.catalog_entries(),
         rustx::skills::SkillReadTool::Read,
@@ -654,6 +652,6 @@ fn catalog_rendering_is_exact_and_publishes_host_skill_locations() {
     assert_eq!(snapshot.catalog_entries()[0].location, pdf);
     assert_eq!(snapshot.catalog_entries()[1].location, slides);
 
-    let empty = rustx::skills::SkillSnapshot::new(Vec::new());
+    let empty = rustx::skills::SkillSnapshot::default();
     assert_eq!(empty.catalog_entries(), []);
 }

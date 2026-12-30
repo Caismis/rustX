@@ -270,7 +270,7 @@ chat_reasoning_replay = "omit"
     } else {
         AvailableToolCatalog::new(registry.validated_registrations())
     };
-    let skills = SkillSnapshot::new(Vec::new());
+    let skills = SkillSnapshot::default();
     let availability = CapabilityAvailability::default();
     let mut catalog = WorkflowCatalog::new([program(input)]).unwrap();
     if input.metadata {

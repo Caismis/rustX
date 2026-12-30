@@ -133,6 +133,8 @@ had 12 matches. The largest difference was 13.29 ms at 102,048 postings.
 The largest count difference was 5.45 ms at 2,048 visible messages
 and 102,048 postings. Probing itself took up to 4.61 ms at the median.
 These thresholds depend on document density and query shape.
+The [follow-up comparison](../session-cost/simplification.md) adds 120 cases
+with smaller result sets and describes the revised page threshold.
 
 ## What a turn commits
 
@@ -148,17 +150,19 @@ These thresholds depend on document density and query shape.
 ## Reproduce
 
 Use Linux, the locked toolchain, the repository's fake provider setup, a C
-compiler and `strace`. Build in two clean source trees and preserve the
-binaries before timing. Run the following from the checkout containing these
-scripts. The native executables keep their original paths to the provider
-project. Keep both extracted source trees until the comparison finishes.
+compiler and `strace`. Run from the repository root. Use the report revision
+that matches the 80 search cases in this run. Build in two clean source trees
+and preserve the binaries before timing. The native executables keep their
+original paths to the provider project. Keep both extracted source trees
+until the comparison finishes.
 
 ```bash
 set -euo pipefail
 before=c5c9237f6ce35fefff2f451f248acd438696b58e
 after=e6f205941dffd86f699240fe88fc98fdf7dbe89c
-scripts=$PWD/benchmarks/runtime/storage
 out=$(mktemp -d)
+git archive 50d92b4dc benchmarks/runtime/storage | tar -x -C "$out"
+scripts=$out/benchmarks/runtime/storage
 export CARGO_BUILD_JOBS=1 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 export CARGO_INCREMENTAL=1 RUST_TEST_THREADS=1 RUSTX_REQUIRE_PROVIDER_EMULATOR=1
 for side in before after; do

@@ -2854,16 +2854,18 @@ async fn skill_visibility_change(hide: bool) {
         let runtime = fixture.manager.configuration_runtime(id).unwrap();
         let captured_skills = || {
             let applications = fixture.manager.applications.lock();
-            let discovery = &applications
+            let source = applications
                 .test_desired_source(&fixture.workspaces[0])
                 .unwrap()
                 .as_ref()
                 .unwrap()
                 .context
                 .as_ref()
-                .unwrap()
-                .skill_discovery;
-            (discovery.revision(), discovery.packages.len())
+                .unwrap();
+            (
+                source.source_revisions[&collection].clone(),
+                source.skills.packages().len(),
+            )
         };
         let catalog_size = || {
             runtime

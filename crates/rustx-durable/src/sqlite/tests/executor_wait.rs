@@ -1,9 +1,4 @@
-use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, Condvar, Mutex};
-
 use rusqlite::Connection;
-
-use std::sync::atomic::AtomicBool;
 
 use crate::sqlite::schema::configure_connection;
 use crate::sqlite::*;
@@ -74,21 +69,9 @@ fn a_busy_store_writer_does_not_park_its_tokio_worker() {
 
 #[test]
 fn a_connection_wait_does_not_park_its_tokio_worker() {
-    let owner = Arc::new(ConnectionOwner {
-        held_publication: Mutex::default(),
-        hook_clock: crate::sqlite::hooks::HookClock::default(),
-        history_cache: history_cache::Owner::uninstalled(),
-        append_validation: append_validation::Owner::uninstalled(),
-        response: observation_response::Owner::uninstalled(),
-        request_read: Mutex::default(),
-        event_guard: event_insert::Guard::uninstalled(),
-        transaction_writes: Arc::new(AtomicBool::new(false)),
-        available: Mutex::new(ConnectionSlot::new(Connection::open_in_memory().unwrap())),
-        wake: Condvar::new(),
-        poisoned: AtomicBool::new(false),
-        lease_generation: AtomicU64::new(0),
-        active_interrupt: Mutex::new(None),
-    });
+    let owner = SqliteConversationStore::in_memory(ConversationId::generate())
+        .unwrap()
+        .conn;
     let runtime = one_worker();
     let held = owner.lock().unwrap();
     let waiter = owner.clone();

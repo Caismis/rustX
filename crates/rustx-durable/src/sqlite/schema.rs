@@ -105,13 +105,43 @@ impl ConversationScope {
     }
 }
 
-pub(super) fn record_field<'a, T: serde::Deserialize<'a>>(
-    value: rusqlite::Result<rusqlite::types::ValueRef<'a>>,
-) -> Option<T> {
-    let rusqlite::types::ValueRef::Text(json) = value.ok()? else {
-        return None;
-    };
-    serde_json::from_slice(json).ok()
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct SchemaVersions {
+    pub main: u64,
+    pub temp: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Versions {
+    pub data: u64,
+    pub schema: SchemaVersions,
+}
+
+pub(super) fn version(
+    connection: &Connection,
+    sql: &'static str,
+) -> Result<u64, ConversationStoreError> {
+    connection
+        .query_row_cached(sql, [], |row| row.get(0))
+        .map_err(|error| super::sqlite_error(&error, error.to_string()))
+}
+
+impl SchemaVersions {
+    pub(super) fn read(connection: &Connection) -> Result<Self, ConversationStoreError> {
+        Ok(Self {
+            main: version(connection, "PRAGMA main.schema_version")?,
+            temp: version(connection, "PRAGMA temp.schema_version")?,
+        })
+    }
+}
+
+impl Versions {
+    pub(super) fn read(connection: &Connection) -> Result<Self, ConversationStoreError> {
+        Ok(Self {
+            data: version(connection, "PRAGMA main.data_version")?,
+            schema: SchemaVersions::read(connection)?,
+        })
+    }
 }
 
 pub fn configure_connection(
@@ -1064,8 +1094,19 @@ impl SqliteConversationStore {
             )
             .map_err(|error| storage(format!("configure stable SQLite plans: {error}")))?;
         let history_cache = history_cache::Owner::new(forked.then_some(row));
+        let transaction = connection
+            .unchecked_transaction()
+            .map_err(|error| super::sqlite_error(&error, "read mutation dependencies"))?;
+        let columns = super::mutations::Columns::read(&transaction)?;
+        let schema = SchemaVersions::read(&transaction)?;
+        let event_guard =
+            event_insert::Guard::new(&transaction, schema, Arc::clone(&history_cache));
+        transaction
+            .commit()
+            .map_err(|error| super::sqlite_error(&error, "finish reading mutation dependencies"))?;
         let append_validation =
-            append_validation::Owner::new(&connection, Arc::clone(&history_cache))?;
+            append_validation::Owner::new(schema.main, Arc::clone(&history_cache));
+        let response = observation_response::Owner::new(schema);
         let transaction_writes = Arc::new(AtomicBool::new(false));
         let rollback_writes = Arc::clone(&transaction_writes);
         let rollback = Arc::clone(&append_validation);
@@ -1076,14 +1117,13 @@ impl SqliteConversationStore {
                 }
             }))
             .map_err(|error| storage(format!("install canonical rollback observer: {error}")))?;
-        let response = observation_response::Owner::new(&connection)?;
-        history_cache.install(
+        columns.install(
             &connection,
+            Arc::clone(&history_cache),
             Arc::clone(&append_validation),
             Arc::clone(&response),
             Arc::clone(&transaction_writes),
         )?;
-        let event_guard = event_insert::Guard::new(&connection, Arc::clone(&history_cache));
         let mut store = Self::from_connection_owner(
             conversation_id,
             Arc::new(ConnectionOwner {

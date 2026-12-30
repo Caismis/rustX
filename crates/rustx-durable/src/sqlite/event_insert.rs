@@ -1,5 +1,6 @@
 //! One native row, with independently prepared optional domains. A rejected
 //! compound INSERT rolls back all preparation before native-first isolation.
+use super::schema::SchemaVersions;
 use super::{
     Arc, Connection, ConversationStoreError, MessageBlock, RuntimeEvent, RuntimeEventEnvelope,
     Transaction, TranscriptCursor, append_facts, observation, observation_event,
@@ -14,34 +15,23 @@ use rustx_types::events::types::EphemeralObservation;
 /// can reuse that later version number. Main and TEMP are checked inside the
 /// caller's pinned transaction, so external DDL cannot race the proof.
 pub struct Guard {
-    installed: Option<(i64, i64)>,
+    installed: Option<SchemaVersions>,
     history: Arc<super::history_cache::Owner>,
 }
 impl Guard {
-    #[must_use]
-    #[cfg(test)]
-    pub fn uninstalled() -> Self {
-        Self {
-            installed: None,
-            history: super::history_cache::Owner::uninstalled(),
-        }
-    }
-    pub(super) fn new(connection: &Connection, history: Arc<super::history_cache::Owner>) -> Self {
-        let installed = connection
-            .unchecked_transaction()
-            .ok()
-            .and_then(|transaction| {
-                let installed = no_custom_triggers(&transaction)
-                    .ok()
-                    .filter(|clean| *clean)
-                    .and_then(|_| schema_versions(&transaction).ok());
-                transaction.commit().ok().and(installed)
-            });
+    pub(super) fn new(
+        transaction: &Transaction<'_>,
+        schema: SchemaVersions,
+        history: Arc<super::history_cache::Owner>,
+    ) -> Self {
+        let installed = no_custom_triggers(transaction)
+            .unwrap_or(false)
+            .then_some(schema);
         Self { installed, history }
     }
     pub fn can_prepare(&self, connection: &Connection) -> Result<bool, ConversationStoreError> {
         if let Some(installed) = self.installed {
-            match schema_versions(connection) {
+            match SchemaVersions::read(connection) {
                 Ok(current) if current == installed => return Ok(true),
                 Err(
                     error @ (ConversationStoreError::OperationCancelled
@@ -60,18 +50,6 @@ impl Guard {
         }
     }
 }
-fn schema_versions(connection: &Connection) -> Result<(i64, i64), ConversationStoreError> {
-    let read = |sql| {
-        connection
-            .query_row_cached(sql, [], |row| row.get(0))
-            .map_err(|error| super::sqlite_error(&error, error.to_string()))
-    };
-    Ok((
-        read("PRAGMA main.schema_version")?,
-        read("PRAGMA temp.schema_version")?,
-    ))
-}
-
 fn no_custom_triggers(connection: &Connection) -> Result<bool, ConversationStoreError> {
     #[cfg(any(test, feature = "test-hooks"))]
     GUARD_SCANS.with(|count| count.set(count.get() + 1));

@@ -264,7 +264,7 @@ async fn distinct_python_packages_overlap_and_return_in_source_order() {
             .prepare_python_packages(
                 &demand,
                 &mut CapabilityAvailability::new(),
-                None,
+                &coordinator.inner.preparation_cancellation,
                 |server, binding| {
                     ready.send(server).unwrap();
                     std::future::ready(binding)
@@ -326,13 +326,13 @@ async fn overlapping_python_preparations_coalesce_identical_fingerprints() {
     let mut first = Box::pin(coordinator.prepare_python_packages(
         &demand,
         &mut first_availability,
-        None,
+        &coordinator.inner.preparation_cancellation,
         |_, binding| std::future::ready(binding),
     ));
     let mut second = Box::pin(coordinator.prepare_python_packages(
         &demand,
         &mut second_availability,
-        None,
+        &coordinator.inner.preparation_cancellation,
         |_, binding| std::future::ready(binding),
     ));
     // Source verification runs on blocking owners; drive both preparations

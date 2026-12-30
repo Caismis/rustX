@@ -34,11 +34,7 @@ impl CapabilityReadSource {
         Some(match field {
             "tools" => self.snapshot.tool_registry().definition_refs().len(),
             "available_tools" => self.snapshot.available_tools().definition_refs().len(),
-            "skills" => self
-                .snapshot
-                .model_skill_entries()
-                .len()
-                .min(self.snapshot.skills().visible_bindings().len()),
+            "skills" => self.snapshot.model_skill_entries().len(),
             "sources" => self.availability.len(),
             _ => return None,
         })
@@ -52,17 +48,7 @@ impl CapabilityReadSource {
             "available_tools" => {
                 CapabilityRowReadView::Tool(self.snapshot.available_tools().definition_at(ordinal)?)
             }
-            "skills" => {
-                let entry = self.snapshot.model_skill_entries().get(ordinal)?;
-                let binding = self.snapshot.skills().visible_bindings().get(ordinal)?;
-                CapabilityRowReadView::Skill(SkillReadView {
-                    id: &binding.skill_id,
-                    version_id: &binding.version_id,
-                    name: &entry.name,
-                    description: &entry.description,
-                    location: &entry.location,
-                })
-            }
+            "skills" => CapabilityRowReadView::Skill(self.skill_view(ordinal)?),
             "sources" => {
                 let (source, state) = self.availability.at(ordinal)?;
                 CapabilityRowReadView::Source(source_view(source, state))
@@ -203,18 +189,18 @@ impl CapabilityReadSource {
     pub(crate) fn prepared_head(&self) -> PreparedCapabilityHead {
         self.prepared.get().expect("source prepared").clone()
     }
+    fn skill_view(&self, ordinal: usize) -> Option<SkillReadView<'_>> {
+        let (entry, binding) = self.snapshot.model_skill(ordinal)?;
+        Some(SkillReadView {
+            id: &binding.skill_id,
+            version_id: &binding.version_id,
+            name: &entry.name,
+            description: &entry.description,
+            location: &entry.location,
+        })
+    }
     fn skill_views(&self) -> impl Iterator<Item = SkillReadView<'_>> {
-        self.snapshot
-            .model_skill_entries()
-            .iter()
-            .zip(self.snapshot.skills().visible_bindings())
-            .map(|(entry, binding)| SkillReadView {
-                id: &binding.skill_id,
-                version_id: &binding.version_id,
-                name: &entry.name,
-                description: &entry.description,
-                location: &entry.location,
-            })
+        (0..self.snapshot.model_skill_entries().len()).filter_map(|index| self.skill_view(index))
     }
     fn source_views(&self) -> impl Iterator<Item = SourceReadView<'_>> {
         self.availability

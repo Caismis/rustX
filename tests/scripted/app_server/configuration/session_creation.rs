@@ -2819,16 +2819,21 @@ async fn bound_skill_watch_keeps_the_failed_target_observable() {
         {
             let state = fixture.manager.applications.lock();
             let (source, _) = state.latest_bound_source(id.as_str()).unwrap();
-            let catalog = &source.skill_discovery;
-            assert_eq!(catalog.packages, [] as [crate::skills::SkillPackage; 0]);
-            assert!(matches!(catalog.invalid.as_slice(), [skill] if skill.name == "foo"));
-            assert!(catalog.diagnostics.iter().any(|diagnostic| matches!(
-                diagnostic,
-                crate::skills::SkillDiagnostic::PackageInvalid {
-                    source: crate::skills::SkillSource::Workspace,
-                    ..
-                }
-            )));
+            assert_eq!(source.skills.packages(), []);
+            assert!(matches!(source.invalid_skills.as_ref(), [skill] if skill.name == "foo"));
+            assert!(
+                source
+                    .skills
+                    .diagnostics()
+                    .iter()
+                    .any(|diagnostic| matches!(
+                        diagnostic,
+                        crate::skills::SkillDiagnostic::PackageInvalid {
+                            source: crate::skills::SkillSource::Workspace,
+                            ..
+                        }
+                    ))
+            );
             let observed = state
                 .bound_source_reads(id.as_str(), &lane)
                 .unwrap()

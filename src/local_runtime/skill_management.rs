@@ -230,7 +230,7 @@ pub(super) fn delete_bound_skill(
 fn discover(
     configuration: &super::configuration::UserConfigManager,
     target: &SourceTarget,
-    endpoint: Option<&std::sync::Arc<LocalExecutionEndpoint>>,
+    endpoint: Option<&Arc<LocalExecutionEndpoint>>,
 ) -> Result<crate::skills::SkillDiscoveryOutcome, SettingsError> {
     let mut skills = if let Some(endpoint) = endpoint {
         bound_discovery(configuration, endpoint)
@@ -242,23 +242,21 @@ fn discover(
             .discover_skills(target.workspace())
             .ok_or(SettingsError::Invalid)?
     };
-    add_plugin_skills(configuration, target, endpoint, &mut skills);
+    skills.admit_plugin_packages(plugin_skills(configuration, target, endpoint));
     Ok(skills)
 }
 
-fn add_plugin_skills(
+fn plugin_skills(
     configuration: &super::configuration::UserConfigManager,
     target: &SourceTarget,
     endpoint: Option<&Arc<LocalExecutionEndpoint>>,
-    skills: &mut crate::skills::SkillDiscoveryOutcome,
-) {
-    if let Ok((catalogs, bindings)) =
+) -> Vec<crate::skills::SkillPackage> {
+    let Ok((catalogs, bindings)) =
         configuration.configured_plugin_components(target, endpoint.map(Arc::as_ref))
-    {
-        skills.admit_plugin_packages(super::configuration::capture::plugin_skill_packages(
-            &catalogs, &bindings,
-        ));
-    }
+    else {
+        return Vec::new();
+    };
+    super::configuration::capture::plugin_skill_packages(&catalogs, &bindings)
 }
 
 fn verify_selected_skill(
@@ -272,7 +270,7 @@ fn verify_selected_skill(
         let mut current = bound_discovery(configuration, endpoint)
             .verify_bound(endpoint)
             .map_err(|_| SettingsError::ExecutionUnavailable)?;
-        add_plugin_skills(configuration, target, Some(endpoint), &mut current);
+        current.admit_plugin_packages(plugin_skills(configuration, target, Some(endpoint)));
         current
     } else {
         discover(configuration, target, None)?
@@ -505,10 +503,11 @@ impl SessionRuntimeManager {
             native_gate(&configuration.sources.config_path);
             let (discovered, captured) = if let Some(endpoint) = endpoint.as_ref() {
                 let (mut projected, mut captured) = bound_discovery(&configuration, endpoint)
-                    .discover_bound_observed(endpoint, &mut None)
+                    .discover_bound_observed(endpoint, &mut None, Clone::clone)
                     .map_err(|_| SettingsError::ExecutionUnavailable)?;
-                add_plugin_skills(&configuration, &target, Some(endpoint), &mut projected);
-                add_plugin_skills(&configuration, &target, Some(endpoint), &mut captured);
+                let plugins = plugin_skills(&configuration, &target, Some(endpoint));
+                projected.admit_plugin_packages(plugins.clone());
+                captured.admit_plugin_packages(plugins);
                 (projected, Some(captured))
             } else {
                 (discover(&configuration, &target, None)?, None)

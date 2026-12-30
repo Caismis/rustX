@@ -519,7 +519,7 @@ fn selection_registry(fixture: &common::NativeFixture) -> rustx::tools::executor
     workflows.admit(
         &rustx::capabilities::AvailableToolCatalog::default(),
         &rustx::capabilities::CapabilityAvailability::new(),
-        &rustx::skills::SkillSnapshot::new(Vec::new()),
+        &rustx::skills::SkillSnapshot::default(),
         &rustx::runtime::subagent::AgentCatalog::empty(),
         &std::collections::BTreeMap::new(),
     );

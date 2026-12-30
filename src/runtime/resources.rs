@@ -135,7 +135,6 @@ pub struct RuntimeResourceSnapshot {
     project_context_files: Arc<[ProjectContextFile]>,
     project_instructions: Option<Arc<str>>,
     skill_catalog: Option<Arc<str>>,
-    skill_sources: Arc<[PathBuf]>,
     agent_profile: Option<Arc<str>>,
     context_assembly: ContextAssembly,
     capability: Arc<CapabilitySnapshot>,
@@ -155,7 +154,6 @@ impl core::fmt::Debug for RuntimeResourceSnapshot {
             .debug_struct("RuntimeResourceSnapshot")
             .field("revision", &self.revision)
             .field("project_context_files", &self.project_context_files)
-            .field("skill_sources", &self.skill_sources)
             .field("agent_profile", &self.agent_profile)
             .field("context_assembly", &self.context_assembly)
             .field("capability_revision", &self.capability.revision())
@@ -211,14 +209,6 @@ impl RuntimeResourceSnapshot {
                 .with_skills(binding.skills.clone()),
         );
         snapshot.skill_catalog = snapshot.capability.skill_catalog().map(Arc::from);
-        snapshot.skill_sources = snapshot
-            .capability
-            .skills()
-            .locations()
-            .into_iter()
-            .map(PathBuf::from)
-            .collect::<Vec<_>>()
-            .into();
         snapshot.project_context_files = binding.project_context_files.clone().into();
         snapshot.project_instructions =
             concatenate_project_instructions(&binding.project_context_files).map(Arc::from);
@@ -459,12 +449,6 @@ impl RuntimeResourceSnapshot {
             None
         };
         let skill_catalog = capability.skill_catalog().map(Arc::<str>::from);
-        let skill_sources = capability
-            .skills()
-            .locations()
-            .into_iter()
-            .map(PathBuf::from)
-            .collect::<Vec<_>>();
         let mut inspection = crate::runtime::capability_inspection::CapabilityInspection::collect(
             capability.resolved_profile(),
             std::iter::empty(),
@@ -483,7 +467,6 @@ impl RuntimeResourceSnapshot {
             project_context_files: project_context_files.into(),
             project_instructions,
             skill_catalog,
-            skill_sources: skill_sources.into(),
             agent_profile: agent_profile.map(Arc::<str>::from),
             context_assembly,
             capability,
@@ -593,12 +576,6 @@ impl RuntimeResourceSnapshot {
     #[must_use]
     pub fn skill_catalog(&self) -> Option<&str> {
         self.skill_catalog.as_deref()
-    }
-
-    /// Canonical source identities of the discovered `SKILL.md` files.
-    #[must_use]
-    pub fn skill_sources(&self) -> &[PathBuf] {
-        &self.skill_sources
     }
 
     /// The immutable agent profile/persona of this runtime generation.

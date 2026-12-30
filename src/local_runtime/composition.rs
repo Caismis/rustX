@@ -937,7 +937,7 @@ impl LocalConversationCore {
                     workflows = paths.workflows.as_ref().clone();
                     let mut candidate = capability
                         .prepare_startup_candidate(
-                            paths.skill_discovery.clone(),
+                            paths.skills.clone(),
                             startup.deadline(),
                             cancellation,
                         )

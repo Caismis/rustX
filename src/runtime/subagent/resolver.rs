@@ -1399,7 +1399,7 @@ mod tests {
         use crate::runtime::agent_profile::{
             AgentProfileAuthority, AgentScope, resolve_agent_profile,
         };
-        let skills = crate::skills::SkillSnapshot::new(Vec::new());
+        let skills = crate::skills::SkillSnapshot::default();
         let profile = resolve_agent_profile(
             definition.profile(),
             &AgentProfileAuthority {
@@ -1568,7 +1568,7 @@ mod tests {
                 (unrelated, CapabilitySourceState::Ready),
             ]
             .into();
-            let skills = crate::skills::SkillSnapshot::new(Vec::new());
+            let skills = crate::skills::SkillSnapshot::default();
             let definition = role_with(
                 ToolSelectionDocument {
                     sources: [(source.clone(), SourcePolicyDocument::DIRECT_ALL)].into(),
@@ -1640,7 +1640,7 @@ mod tests {
         };
         let source = ToolSourceId::Mcp(McpServerId::new("github"));
         let available = available().with_resource_sources([source.clone()].into());
-        let skills = crate::skills::SkillSnapshot::new(Vec::new());
+        let skills = crate::skills::SkillSnapshot::default();
         let definition = role_with(
             selection("sources.github = {exposure = 'direct', selection = ['get_issue']}"),
             crate::extensions::NativeAgentExtensions::none(),
@@ -1746,7 +1746,7 @@ mod tests {
                 &AgentProfileAuthority {
                     tools: &catalog,
                     availability,
-                    skills: &crate::skills::SkillSnapshot::new(Vec::new()),
+                    skills: &crate::skills::SkillSnapshot::default(),
                     workflows: &std::collections::BTreeMap::new(),
                     scope: AgentScope::OneShotChild,
                 },
@@ -1971,7 +1971,7 @@ mod tests {
                 &AgentProfileAuthority {
                     tools: &catalog,
                     availability: &CapabilityAvailability::new(),
-                    skills: &crate::skills::SkillSnapshot::new(Vec::new()),
+                    skills: &crate::skills::SkillSnapshot::default(),
                     workflows: &std::collections::BTreeMap::new(),
                     scope: AgentScope::OneShotChild,
                 },

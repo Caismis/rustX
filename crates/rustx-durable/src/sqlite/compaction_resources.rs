@@ -7,8 +7,10 @@ use crate::TranscriptCursor;
 use crate::context_resources::{
     JournalFrontier, LedgerFrontier, ResourceLimits, ResourcePage, ResourceReadCut, bound,
 };
+use rustx_types::context::checkpoint::CanonicalDependency;
 use rustx_types::events::types::RuntimeEventEnvelope;
 use rustx_types::message::types::MessageBlock;
+use rustx_types::model::projected::CanonicalMessageRef;
 use rustx_types::runtime::identity::{ConversationId, MessageId};
 
 pub(super) fn cut(
@@ -27,13 +29,18 @@ pub(super) fn cut(
     })
 }
 
-pub(super) fn validate(
-    connection: &Connection,
+pub(super) struct ValidatedCut<'a> {
+    connection: &'a Connection,
+    cut: &'a ResourceReadCut,
+}
+
+pub(super) fn validate<'a>(
+    connection: &'a Connection,
     conversation: &ConversationId,
-    expected: &ResourceReadCut,
+    expected: &'a ResourceReadCut,
     limits: ResourceLimits,
     cache: Option<&super::history_cache::Owner>,
-) -> Result<(), ConversationStoreError> {
+) -> Result<ValidatedCut<'a>, ConversationStoreError> {
     limits.validate()?;
     let actual = cut(connection, conversation, cache)?;
     if expected.conversation_id != actual.conversation_id
@@ -54,7 +61,10 @@ pub(super) fn validate(
             expected.journal,
         )?;
     }
-    Ok(())
+    Ok(ValidatedCut {
+        connection,
+        cut: expected,
+    })
 }
 
 /// Charge SQLite's raw byte size before moving the body into an owned Rust string.
@@ -368,68 +378,88 @@ pub fn trajectory(
     })
 }
 
-/// A keyed scalar integrity read hashes SQLite's borrowed bytes before returning
-/// a small detached header. It never decodes or allocates the retired body.
-pub fn dependency(
-    connection: &Connection,
-    scope: &ConversationId,
-    cut: &ResourceReadCut,
-    source: &rustx_types::model::projected::CanonicalMessageRef,
-    body_required: bool,
-    limits: ResourceLimits,
-) -> Result<rustx_types::context::checkpoint::CanonicalDependency, ConversationStoreError> {
-    validate(connection, scope, cut, limits, None)?;
-    if source.conversation_id != *scope {
-        return Err(ConversationStoreError::InvalidReference(
-            "foreign provenance source".into(),
-        ));
+pub(super) fn dependencies<'a>(
+    connection: &'a Connection,
+    scope: &'a ConversationId,
+    cut: &'a ResourceReadCut,
+) -> impl FnMut(&CanonicalMessageRef, bool) -> Result<CanonicalDependency, ConversationStoreError> + 'a
+{
+    let mut checked = None;
+    move |source, required| {
+        let bound = match &checked {
+            Some(bound) => bound,
+            None => checked.insert(validate(
+                connection,
+                scope,
+                cut,
+                ResourceLimits::default(),
+                None,
+            )?),
+        };
+        bound.dependency(source, required)
     }
-    if body_required {
-        let mut query = connection
-            .prepare_cached(
-                "SELECT message_ordinal, message_id, resolved_message_json
-                 FROM canonical_messages WHERE message_id=?1 AND message_ordinal<=?2",
-            )
-            .map_err(|e| storage(e.to_string()))?;
-        let mut rows = query
-            .query(params![source.message_id.as_str(), cut.ledger.0])
-            .map_err(|e| storage(e.to_string()))?;
-        let row = rows
-            .next()
-            .map_err(|e| storage(e.to_string()))?
-            .ok_or_else(|| {
-                ConversationStoreError::InvalidReference("missing immutable body".into())
-            })?;
-        let (position, body) = history_message(row)?;
-        if body.is_aborted_assistant() {
+}
+
+impl ValidatedCut<'_> {
+    pub(super) fn dependency(
+        &self,
+        source: &CanonicalMessageRef,
+        body_required: bool,
+    ) -> Result<CanonicalDependency, ConversationStoreError> {
+        let Self { connection, cut } = *self;
+        let scope = &cut.conversation_id;
+        if source.conversation_id != *scope {
             return Err(ConversationStoreError::InvalidReference(
-                "aborted Assistant cannot be selected as model input".into(),
+                "foreign provenance source".into(),
             ));
         }
-        return Ok(rustx_types::context::checkpoint::CanonicalDependency {
-            frontier: LedgerFrontier(position),
-            reference: rustx_types::model::projected::CanonicalMessageRef::of(scope, &body),
-            body: Some(body),
-        });
-    }
-    let row: Option<(u64, String)> = connection
-        .query_row(
-            "SELECT message_ordinal, rustx_content_digest(resolved_message_json)
+        if body_required {
+            let mut query = connection
+                .prepare_cached(
+                    "SELECT message_ordinal, message_id, resolved_message_json
+                 FROM canonical_messages WHERE message_id=?1 AND message_ordinal<=?2",
+                )
+                .map_err(|e| storage(e.to_string()))?;
+            let mut rows = query
+                .query(params![source.message_id.as_str(), cut.ledger.0])
+                .map_err(|e| storage(e.to_string()))?;
+            let row = rows
+                .next()
+                .map_err(|e| storage(e.to_string()))?
+                .ok_or_else(|| {
+                    ConversationStoreError::InvalidReference("missing immutable body".into())
+                })?;
+            let (position, body) = history_message(row)?;
+            if body.is_aborted_assistant() {
+                return Err(ConversationStoreError::InvalidReference(
+                    "aborted Assistant cannot be selected as model input".into(),
+                ));
+            }
+            return Ok(CanonicalDependency {
+                frontier: LedgerFrontier(position),
+                reference: CanonicalMessageRef::of(scope, &body),
+                body: Some(body),
+            });
+        }
+        let row: Option<(u64, String)> = connection
+            .query_row(
+                "SELECT message_ordinal, rustx_content_digest(resolved_message_json)
              FROM canonical_messages WHERE message_id=?1 AND message_ordinal<=?2",
-            params![source.message_id.as_str(), cut.ledger.0],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .map_err(|e| storage(e.to_string()))?;
-    let (position, digest) = row.ok_or_else(|| {
-        ConversationStoreError::InvalidReference("missing immutable provenance fact".into())
-    })?;
-    Ok(rustx_types::context::checkpoint::CanonicalDependency {
-        frontier: LedgerFrontier(position),
-        reference: rustx_types::model::projected::CanonicalMessageRef {
-            content_digest: digest,
-            ..source.clone()
-        },
-        body: None,
-    })
+                params![source.message_id.as_str(), cut.ledger.0],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| storage(e.to_string()))?;
+        let (position, digest) = row.ok_or_else(|| {
+            ConversationStoreError::InvalidReference("missing immutable provenance fact".into())
+        })?;
+        Ok(CanonicalDependency {
+            frontier: LedgerFrontier(position),
+            reference: CanonicalMessageRef {
+                content_digest: digest,
+                ..source.clone()
+            },
+            body: None,
+        })
+    }
 }

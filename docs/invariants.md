@@ -3195,10 +3195,11 @@ the launch-boundary policy inheritance.
   roots supply Skills, named Agents, Workflows, MCP definitions and Python packages.
   For named Agents, Workflows, MCP and Python packages, Workspace reserves a
   same-name identity before parsing, replacing the complete User resource. A
-  malformed Workspace winner never falls back to User. Skills instead select
-  the first valid definition in Workspace-then-User discovery order and
-  deduplicate aliases to the same instruction file. Skill file and directory
-  symlinks may resolve outside collections; broken links and cycles are skipped.
+  malformed Workspace winner never falls back to User. A malformed or paused
+  Workspace Skill also reserves its name. An incomplete Workspace scan
+  withholds potentially shadowed User Skills. [Skill discovery](skill-discovery.md)
+  deduplicates aliases to one instruction file. Links can resolve outside
+  collections. Discovery skips broken links and cycles.
   Unused malformed resources yield bounded ordered diagnostics; selected invalid resources
   fail typed resolution/admission. MCP/Python discovery has no materialization effects.
 - **Skill selection is prompt visibility; loading stays lazy.** Children receive eligible Root Skills

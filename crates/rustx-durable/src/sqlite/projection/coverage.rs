@@ -93,7 +93,7 @@ fn captured_history(
     if let Some(previous) = &previous {
         validate_native_shape(previous)?;
     }
-    let history = compile_history(connection, scope, cut, previous.as_ref())?;
+    let history = compile_history(connection, scope, cut.ledger, previous.as_ref())?;
     let count = record.captured_prefix_items as usize;
     complete_boundary(&history, count)?;
     let digest = crate::compaction_coverage::capture_digest(cut, &history.messages, count)
@@ -162,7 +162,14 @@ fn validate_current_suffix(
         .ok_or_else(|| {
             invalid("native coverage is not a strict compatible advance of current Head")
         })?;
-    let current_history = compile_history(connection, scope, &candidate.read_cut, current)?;
+    super::super::compaction_resources::validate(
+        connection,
+        scope,
+        &candidate.read_cut,
+        ResourceLimits::default(),
+        None,
+    )?;
+    let current_history = compile_history(connection, scope, candidate.read_cut.ledger, current)?;
     complete_boundary(&current_history, offset)?;
     let current_items = current_history.checkpoint_occurrences(current, offset)?;
     if candidate.items.len() != 1 + (current_history.messages.len() - offset) {

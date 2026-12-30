@@ -266,17 +266,31 @@ def plans(log):
             (line for line in text[header:].splitlines() if "\t" in line), delimiter="\t"
         )
     )
-    cases = itertools.product(
-        (2048, 3048, 12048, 102048),
-        (5, 12, 16, 32, 64, 128, 256, 512, 1024, 2048),
-        ("all", "assistant"),
-    )
-    assert Counter((int(r["postings"]), int(r["visible"]), r["filter"]) for r in rows) == Counter(
-        cases
-    )
+    cases = [
+        (postings, visible, role, 1 if role == "assistant" else visible)
+        for postings, visible, role in itertools.product(
+            (2048, 3048, 12048, 102048),
+            (5, 12, 16, 32, 64, 128, 256, 512, 1024, 2048),
+            ("all", "assistant"),
+        )
+    ]
+    for total, label, hits in itertools.product(
+        (16384, 65536),
+        ("single", "sparse", "conjunction", "disjunction", "fragments"),
+        (*range(1, 11), 12, 16),
+    ):
+        stride = 5 if label == "sparse" else 1
+        parts = 3 if label == "fragments" else 1
+        cases.append((total // stride * parts, hits * stride, label, hits))
+    assert Counter(
+        (int(r["postings"]), int(r["visible"]), r["filter"], int(r["hits"])) for r in rows
+    ) == Counter(cases)
     for row in rows:
-        assert int(row["hits"]) == (1 if row["filter"] == "assistant" else int(row["visible"]))
-        assert {row["count_plan"], row["page_plan"]} <= {"ordinal", "fts"}
+        eligible = 1 if row["filter"] == "assistant" else int(row["visible"])
+        by_posting = eligible > 1 and int(row["postings"]) <= 64 * eligible
+        count = "fts" if by_posting else "ordinal"
+        page = "fts" if int(row["hits"]) >= 6 else count
+        assert (row["count_plan"], row["page_plan"]) == (count, page), row
         for key, value in row.items():
             if key.endswith("_us"):
                 median, p95, low, high = map(int, value.split("/"))

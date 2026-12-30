@@ -293,7 +293,7 @@ pub(crate) async fn prepare_workflow_plugin(
     let peer = PeerServer::start(RAW_TOOL).await;
     let (coordinator, inputs, _) = build_coordinator(dir, &[plugin_binding("cad", &peer.endpoint)]);
     let candidate = coordinator
-        .prepare_captured_inputs(inputs, empty_discovery(), &CancellationSignal::new())
+        .prepare_captured_inputs(inputs, Arc::default(), &CancellationSignal::new())
         .await
         .unwrap();
     (peer, candidate)
@@ -318,7 +318,7 @@ async fn plug641_p3_http_literal_preparation_and_direct_policy_refusal() {
     );
     let signal = CancellationSignal::new();
     let initial = coordinator
-        .prepare_captured_inputs(input.clone(), empty_discovery(), &signal)
+        .prepare_captured_inputs(input.clone(), Arc::default(), &signal)
         .await
         .unwrap();
     assert!(matches!(
@@ -340,7 +340,7 @@ async fn plug641_p3_http_literal_preparation_and_direct_policy_refusal() {
         .source
         .scope = PluginSourceScope::Workspace;
     let outcome = coordinator
-        .prepare_captured_inputs(input, empty_discovery(), &signal)
+        .prepare_captured_inputs(input, Arc::default(), &signal)
         .await;
     assert!(
         matches!(outcome, Err(super::CapabilityPreparationError::ToolActivation(reason))
@@ -358,13 +358,6 @@ async fn plug641_p3_http_literal_preparation_and_direct_policy_refusal() {
             .all(|value| value == "${PLUGIN_ROOT}:${env.TEST_KEY}")
     );
     assert_eq!(coordinator.pending_mcp_retirements(), 0);
-}
-
-fn empty_discovery() -> crate::skills::SkillDiscoveryOutcome {
-    crate::skills::SkillDiscovery::with_config(crate::skills::SkillDiscoveryConfig {
-        automatic: Vec::new(),
-    })
-    .discover()
 }
 
 fn plugin_registrations(
@@ -447,11 +440,7 @@ async fn plug641_p2_same_raw_tools_have_distinct_ids_and_remote_calls() {
     ];
     let (coordinator, resource_inputs, _) = build_coordinator(&dir, &servers);
     let candidate = coordinator
-        .prepare_captured_inputs(
-            resource_inputs,
-            empty_discovery(),
-            &CancellationSignal::new(),
-        )
+        .prepare_captured_inputs(resource_inputs, Arc::default(), &CancellationSignal::new())
         .await
         .expect("both plugin registrations prepare");
     let registrations = plugin_registrations(&candidate);
@@ -577,11 +566,7 @@ async fn plug641_p2_reserved_raw_name_routes_through_safe_alias() {
     let (coordinator, resource_inputs, _) =
         build_coordinator(&dir, &[(plugin_id.clone(), binding.clone())]);
     let candidate = coordinator
-        .prepare_captured_inputs(
-            resource_inputs,
-            empty_discovery(),
-            &CancellationSignal::new(),
-        )
+        .prepare_captured_inputs(resource_inputs, Arc::default(), &CancellationSignal::new())
         .await
         .expect("a plugin raw name may use the reserved model-facing spelling");
     let registrations = plugin_registrations(&candidate);
@@ -600,7 +585,7 @@ async fn plug641_p2_reserved_raw_name_routes_through_safe_alias() {
     let (native_coordinator, native_inputs, _) =
         build_coordinator(&dir, &[(native, native_binding(&peer.endpoint))]);
     let outcome = native_coordinator
-        .prepare_captured_inputs(native_inputs, empty_discovery(), &CancellationSignal::new())
+        .prepare_captured_inputs(native_inputs, Arc::default(), &CancellationSignal::new())
         .await;
     assert!(
         matches!(outcome, Err(super::CapabilityPreparationError::ToolActivation(reason))

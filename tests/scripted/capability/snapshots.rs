@@ -218,7 +218,7 @@ async fn hidden_skills_keep_attempt_provenance_but_not_model_visibility() {
     assert!(rendered_catalog.contains(&visible_location));
     assert!(!rendered_catalog.contains("runtime-only"));
     assert_eq!(
-        snapshot.skills().locations(),
+        snapshot.skills().locations().collect::<Vec<_>>(),
         vec![
             skill_location(conversation.workspace.root(), "runtime-only"),
             visible_location.clone()
@@ -575,7 +575,7 @@ async fn cfg280_generation_scoped_skill_facts_are_published_not_collapsed() {
             second.skills().catalog_entries(),
             first.skills().catalog_entries()
         );
-        assert_eq!(second.skills().locations(), first.skills().locations());
+        assert!(second.skills().locations().eq(first.skills().locations()));
         assert!(
             !second.skills().publication_equivalent(first.skills()),
             "{change}"

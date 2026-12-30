@@ -34,6 +34,11 @@ impl<'de> Visitor<'de> for Items<'_, '_> {
     fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<usize, A::Error> {
         let mut count = 0;
         let cut = &self.candidate.read_cut;
+        let mut resolve = crate::sqlite::compaction_resources::dependencies(
+            self.connection,
+            &cut.conversation_id,
+            cut,
+        );
         while let Some(item) = seq.next_element::<CheckpointItem>()? {
             super::super::validate_item_dependencies(
                 self.connection,
@@ -43,16 +48,7 @@ impl<'de> Visitor<'de> for Items<'_, '_> {
             )
             .map_err(A::Error::custom)?;
             self.compiler
-                .push(&item, |source, required| {
-                    crate::sqlite::compaction_resources::dependency(
-                        self.connection,
-                        &cut.conversation_id,
-                        cut,
-                        source,
-                        required,
-                        crate::context_resources::ResourceLimits::default(),
-                    )
-                })
+                .push(&item, &mut resolve)
                 .map_err(A::Error::custom)?;
             if !item.call_sources.is_empty() || item.result_call.is_some() {
                 self.evidence

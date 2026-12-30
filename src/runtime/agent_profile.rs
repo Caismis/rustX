@@ -729,7 +729,7 @@ mod tests {
             &AgentProfileAuthority {
                 tools,
                 availability,
-                skills: &SkillSnapshot::new(Vec::new()),
+                skills: &SkillSnapshot::default(),
                 workflows: &BTreeMap::new(),
                 scope,
             },
@@ -1222,7 +1222,7 @@ mod composition_tests {
             admitted_agents: [reviewer].into(),
             ..Default::default()
         };
-        let skills = SkillSnapshot::new(Vec::new());
+        let skills = SkillSnapshot::default();
         let state = CapabilityAvailability::new();
         let available = definitions.iter().collect::<Vec<_>>();
         let selected =
@@ -1447,7 +1447,7 @@ mod composition_tests {
             .into_iter()
             .map(|(definition, _)| definition),
         );
-        let skills = SkillSnapshot::new(Vec::new());
+        let skills = SkillSnapshot::default();
         let authority = AgentProfileAuthority {
             tools: &tools,
             availability: &CapabilityAvailability::new(),
@@ -1483,7 +1483,7 @@ mod composition_tests {
             &AgentProfileAuthority {
                 tools: &AvailableToolCatalog::default(),
                 availability: &CapabilityAvailability::new(),
-                skills: &SkillSnapshot::new(Vec::new()),
+                skills: &SkillSnapshot::default(),
                 workflows: &BTreeMap::new(),
                 scope: AgentScope::Root,
             },
