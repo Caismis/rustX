@@ -92,6 +92,30 @@ In a ten-member fixture, Ekko's owner check denied an Agent `@all`, while its me
 
 Wake accounting remains open. Should one list of nine names and nine separate direct requests consume the same allowance when they activate the same nine peers?
 
+### Discussion · A specialist joins mid-conversation
+
+**Open · 2026-12-30 · Communication only**
+
+Today an [invited Session](../fleets.md) joins without connections. A [recruited Session](../../src/local_runtime/fleet/spawn.rs) starts with connections to its creator and any additional approved peers. Both can read public Board history. If all members can contact one another, the invitation and recruitment decisions both need to make that reach clear.
+
+One option is to derive communication reachability from current membership during an active Run. This avoids creating and maintaining a directed edge for every pair. A member can use peers' stated duties to select recipients. The [Board](../../src/local_runtime/fleet/board.rs) still records the exact recipients at publication and checks each binding before delivery.
+
+```mermaid
+sequenceDiagram
+    participant A as A
+    participant F as Fleet
+    participant B as B
+    participant C as New specialist
+    A->>F: Post a question for B
+    C->>F: Join before delivery
+    F->>B: Deliver the original question
+    B->>F: Ask C for a specific measurement
+    F->>C: Deliver only the new question
+    C->>F: Request earlier public posts if needed
+```
+
+C can receive the new question without manual configuration. Joining alone causes no replay, wake or automatic addition to C's model context. A deliberately addressed recruitment brief remains a separate delivery. The question for review is whether membership alone should establish two-way contact for both invited and recruited Sessions. This proposal leaves task assignment rules open.
+
 ## Deferred · Nested Fleets
 
 **On hold · 2026-12-30 · Organization / Hierarchy**
