@@ -1,28 +1,24 @@
-# Track 1 #415 resume
+# Cancelling the caller of a resumed Agent
 
-Unqualified. Neither affected run delivered the resumed message after cancellation. Both reference runs agreed. The client error changed from `InvalidState` with “delivery may be unknown” to `AgentNotDelivered`. That difference does not establish delivery. No port or score follows.
+The [registered #415 case](../public.tsv) requires a resumed child to deliver its message after cancellation before delegation. It qualifies when the caller is cancelled before the ownership append. The [earlier trial](earlier/README.md) cancelled after the append and remains excluded.
 
-| History | Initial child PIDs | Resumed child PIDs | Resumed model requests |
-| --- | --- | --- | --- |
-| `063b4a27b9b2c43e13c8d38ff5c36cec641fbc86` | 196192, 196462 | 196211, 196494 | 0, 0 |
-| `f4c044e9f9aa519254b3f7279de847a4df0ae992` | 197411, 197529 | 197441, 197557 | 0, 0 |
+Each witness runs a native parent, lets the first child settle and resumes the same Agent with a message-tool origin. Just before the ownership append it cancels the caller signal from another thread and checks that the activation signal followed. It then traces the first frame each child receives and counts provider requests that carry the resumed message.
 
-The continuation fixture starts a native parent, observes the first child at the provider and waits for its successful settlement. It sends `AgentSendMessage` to the same inactive Agent. On the second activation the witness calls the registry's `cancel` with `UserRequested` after durable ownership and before driver release. It checks the committed reason and Cancelling state. The child records the first control event. Each new child received Cancel. The provider saw no resumed message and `AgentWait` showed Cancelled. This tests cancellation winning the handoff. It makes no claim about later cancellation.
+| Arm | Resumed child first frame | Resumed requests | Settlement | Exit |
+| --- | --- | ---: | --- | ---: |
+| Affected `063b4a27b` | Delegate | 1 | Succeeded | 101 |
+| Reference `f4c044e9f` | Cancel | 0 | Cancelled | 0 |
+| Port `4866c45d9` with [fault](fault.patch) | Delegate | 1 | Succeeded | 101 |
+| Clean port `4866c45d9` | Cancel | 0 | Cancelled | 0 |
 
-On #413, `src/runtime/subagent/process.rs` lines 1636 through 1662 already select Cancel or Delegate exclusively. `src/local_runtime/subagent_child.rs` lines 439 through 445 drain and exit on pre-delegation cancellation. `src/runtime/subagent/registry/agents.rs` lines 219 through 226 explain the ambiguous reply.
+Both repetitions in each row gave the same result. Each child ran as its own process. The [affected registry](https://github.com/Caismis/rustX/blob/063b4a27b/src/runtime/subagent/registry.rs#L2758-L2759) records a committed activation as Starting without reading the attempt signal. The [repair](https://github.com/Caismis/rustX/blob/f4c044e9f/src/runtime/subagent/registry.rs#L2883-L2887) marks it Cancelling when that signal fired during the commit. The fault removes [the same fallback](https://github.com/Caismis/rustX/blob/4866c45d9/src/runtime/subagent/registry/ownership_commit.rs#L432-L436) on the port. On the port the reply was `AgentMessage` with the fault and `AgentNotDelivered` without it.
+
+The history patches ([affected](affected.patch), [reference](reference.patch)) make the parent model call `send_message`. The [port patch](port.patch) has the Host call the registry message path with a message-tool origin and a test caller signal. All patches add tracing and the witness only.
 
 ## Replay
 
-Run `python3 -B test-support/benchmark-v2/resume/replay.py` to audit the records. The saved digest covers the original two-line patch context on the affected revision. The distributed patch uses one context line to avoid whitespace-only lines. Both forms produced identical source files on both revisions.
+Run `python3 -B test-support/benchmark-v2/resume/replay.py` to audit the [records](runs.jsonl) and the earlier trial. Pass a fresh output directory to rebuild and repeat the observations, optionally followed by arm names. Set a dedicated `CARGO_TARGET_DIR`. The port arms first build the companion binaries.
 
-Apply [history.patch](history.patch) to each fresh history export separately. Both patched trees matched the executed sources byte for byte. Use Rust 1.98.1, the warmed target, `CARGO_PROFILE_TEST_DEBUG=0` and `CARGO_INCREMENTAL=0`. Run sequentially, moving `trace` out of the export after each execution. The patch instruments disposable exports only.
+The history runs used Rust 1.98.1, three jobs and a separate target. Their commands appear as executed. The distributed patches write blank context lines as empty lines. Applied to fresh exports they produce the executed sources, and the audit checks the digest of each executed patch. The port runs used Rust 1.100.0 and four jobs on CPUs 4 to 9. The [first port attempt](failed-attempts.jsonl) omitted the companion binaries, and all four port tests stopped before the witness with `client executable is absent beside the server`.
 
-```sh
-timeout 1200 cargo test -j4 --offline --locked --test subagent --no-run
-timeout 1200 cargo test -j4 --offline --locked --test subagent -- --exact end_to_end::continuation::resume_cancel --nocapture
-mv trace trial-1.trace
-timeout 1200 cargo test -j4 --offline --locked --test subagent -- --exact end_to_end::continuation::resume_cancel --nocapture
-mv trace trial-2.trace
-```
-
-[runs.jsonl](runs.jsonl) contains setup at step 0 and both observations per history. [warm.log](warm.log) retains an earlier interrupted setup. Shell lookup of `env` left the target and job limit unset. That build used a scratch target and exited 130 before testing. Its generated cache was removed. All recorded history runs used `/tmp/rustx760-drive/schema1/target` and four jobs.
+These focused runs establish eligibility only. Scoring requires the full root and durable suites with the witness withheld.

@@ -1,0 +1,15 @@
+--- a/src/runtime/subagent/registry/ownership_commit.rs
++++ b/src/runtime/subagent/registry/ownership_commit.rs
+@@ -437,11 +437,7 @@
+                                         resuming: None,
+                                     });
+                             }
+-                            let cancelled = committed_cancellation.or_else(|| {
+-                                attempt_cancellation
+-                                    .is_cancelled()
+-                                    .then_some(CancellationReason::ParentCancelled)
+-                            });
++                            let cancelled = committed_cancellation;
+                             let record = SubagentRecord {
+                                 execution: None,
+                                 physical_settlement_proven: false,

@@ -1,0 +1,207 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -88,3 +88,13 @@
+
+ pub mod credentials;
+ pub mod mcp_oauth;
++
++pub(crate) static RESUME_CALLER: std::sync::Mutex<Option<crate::runtime::cancellation::CancellationSignal>> =
++    std::sync::Mutex::new(None);
++
++pub(crate) fn resume_trace(event: &str) {
++    use std::io::Write;
++    std::fs::OpenOptions::new().create(true).append(true)
++        .open(concat!(env!("CARGO_MANIFEST_DIR"), "/resume.trace")).unwrap()
++        .write_all(format!("{} {event}\n", std::process::id()).as_bytes()).unwrap();
++}
+--- a/src/runtime_client/host/agents.rs
++++ b/src/runtime_client/host/agents.rs
+@@ -173,6 +173,20 @@
+             .runtime_resources();
+         let permissions =
+             crate::runtime::subagent::ActivationPermissions::capture(approval_mode, &resources);
++        if message == "CONTINUE-415" {
++            assert!(attachments.is_empty());
++            let caller = crate::runtime::cancellation::CancellationSignal::new();
++            assert!(crate::RESUME_CALLER.lock().unwrap().replace(caller.clone()).is_none());
++            let origin = crate::runtime::subagent::AgentActivationOrigin::MessageTool {
++                delivery: None,
++                invocation_id: rustx_types::tools::types::ToolInvocationId::Agent {
++                    call_id: crate::runtime::ToolCallId::new("send-415"),
++                },
++            };
++            let result = self.agent_registry()?.send_message(id, &message, origin, permissions, caller).await;
++            return result.map(|accepted| RuntimeClientResult::AgentMessage { accepted })
++                .map_err(|error| agent_control_error(id, error));
++        }
+         let accepted = self
+             .agent_registry()?
+             .send_message_with_attachments(
+--- a/src/runtime/subagent/registry/ownership_commit.rs
++++ b/src/runtime/subagent/registry/ownership_commit.rs
+@@ -373,6 +373,14 @@
+                                 if let crate::events::types::RuntimeEvent::SubagentOwnershipCommitted { admitted_authority, expires_at, .. } = &mut ownership.event {
+                                     *admitted_authority = first_admission.then(|| child_agent_id.clone());
+                                     *expires_at = started_at + chrono::TimeDelta::milliseconds(i64::try_from(deadline_at_millis - now).expect("bounded activation lifetime"));
++                                }
++                                if !first_admission && matches!(&origin, crate::runtime::subagent::AgentActivationOrigin::MessageTool { .. })
++                                    && let Some(caller) = crate::RESUME_CALLER.lock().unwrap().take()
++                                {
++                                    assert!(!caller.is_cancelled() && !attempt_cancellation.is_cancelled());
++                                    std::thread::spawn(move || caller.cancel()).join().unwrap();
++                                    assert!(attempt_cancellation.is_cancelled());
++                                    crate::resume_trace(&format!("propagated {child_agent_id:?} {subagent_id:?}"));
+                                 }
+                                 match mailbox.commit_subagent_ownership(&ownership_admission, ownership, first_admission.then_some(&authority)) {
+                                     Ok(committed) => Decision::Accepted {
+--- a/src/local_runtime/subagent_child.rs
++++ b/src/local_runtime/subagent_child.rs
+@@ -457,6 +457,7 @@
+     };
+
+     let result = async {
++        crate::resume_trace(&format!("ready {:?}", spec.subagent_id));
+         handle
+             .send_reliable(ChildFrame::Ready(ReadyFrame {
+                 subagent_id: spec.subagent_id.clone(),
+--- a/src/local_runtime/dispatcher.rs
++++ b/src/local_runtime/dispatcher.rs
+@@ -490,7 +490,15 @@
+         let reader = tokio::spawn(async move {
+             let mut read_half = read_half;
+             loop {
+-                match read_parent_frame(&mut read_half).await {
++                let frame = read_parent_frame(&mut read_half).await;
++                match &frame {
++                    Ok(Some(ParentFrame::Delegate(_))) => crate::resume_trace("Delegate"),
++                    Ok(Some(ParentFrame::Cancel { reason })) => crate::resume_trace(&format!("Cancel {reason:?}")),
++                    Ok(None) => crate::resume_trace("EOF"),
++                    Ok(Some(_)) => crate::resume_trace("other"),
++                    Err(_) => crate::resume_trace("error"),
++                }
++                match frame {
+                     Ok(Some(ParentFrame::Delegate(delegate))) => {
+                         if events_tx
+                             .send(ChildControlEvent::Delegate(delegate))
+--- a/tests/subagent/continuation.rs
++++ b/tests/subagent/continuation.rs
+@@ -985,3 +985,119 @@
+         matches!(result, Err(failure) if matches!(failure.error.data, Some(ErrorData::ReadCutExpired)))
+     );
+ }
++
++#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
++async fn resume_cancel_415() {
++    let first_gate = crate::common::HeaderGate::new();
++    let second_gate = crate::common::HeaderGate::new();
++    let trace_path = concat!(env!("CARGO_MANIFEST_DIR"), "/resume.trace");
++    std::fs::File::create_new(trace_path).expect("fresh trace per trial");
++    second_gate.release();
++    let third_gate = crate::common::HeaderGate::new();
++    let first_response = Arc::clone(&first_gate);
++    let second_response = Arc::clone(&second_gate);
++    let third_response = Arc::clone(&third_gate);
++    let server = crate::common::FixtureServer::start_with_body(move |_, _, body| {
++        if !body.contains("please delegate") && body.contains("count the workspace files") {
++            if body.contains("THIRD-411") {
++                let answer = include_str!("../fixtures/m2/openai_chat/subagent_child_answer.sse")
++                    .replace("CHILD-ANSWER: three files", "THIRD-ANSWER: recovered Agent");
++                crate::common::FixtureReply::body(200, "OK", "text/event-stream", answer)
++                    .with_header_gate(Arc::clone(&third_response))
++            } else if body.contains("CONTINUE-415") {
++                let answer = include_str!("../fixtures/m2/openai_chat/subagent_child_answer.sse")
++                    .replace(
++                        "CHILD-ANSWER: three files",
++                        "SECOND-ANSWER: retained history",
++                    );
++                crate::common::FixtureReply::body(200, "OK", "text/event-stream", answer)
++                    .with_header_gate(Arc::clone(&second_response))
++            } else {
++                crate::common::sse_fixture("openai_chat", "subagent_child_answer.sse")
++                    .with_header_gate(Arc::clone(&first_response))
++            }
++        } else {
++            route(body)
++        }
++    })
++    .await;
++    let root = tempfile::tempdir().unwrap();
++    let models = models_json(&server.url("/v1"));
++    let mut process = spawn_parent(root.path(), &models, SESSION_TOML, "continuation-secret").await;
++    process.attach().await;
++    process.start_turn("please delegate").await;
++    tokio::time::timeout(LIVENESS, first_gate.wait_entered())
++        .await
++        .unwrap();
++    let mut admitted = snapshot(&mut process).await;
++    let first = admitted.agents.remove(0);
++    assert_eq!(first.state, AgentState::Active);
++    first_gate.release();
++    let waited = process
++        .call(Method::AgentWait {
++            target: process.target(),
++            agent_id: first.agent_id.clone(),
++        })
++        .await;
++    assert!(
++        matches!(waited, Ok(MethodResult::AgentWait { .. })),
++        "{waited:?}"
++    );
++    let settled = snapshot_with_reports(&mut process, &["CHILD-ANSWER"]).await;
++    assert_eq!(settled.agents.len(), 1);
++    assert_eq!(settled.agents[0].state, AgentState::Inactive);
++    assert_eq!(settled.agents[0].activation_state, SubagentState::Succeeded);
++    assert_agent_page_matches_snapshot(&mut process, &settled.agents[0]).await;
++    assert_eq!(report_count(&settled, "CHILD-ANSWER"), 1);
++    let resumed = process
++        .call(Method::AgentSendMessage {
++            target: process.target(),
++            agent_id: first.agent_id.clone(),
++            message: "CONTINUE-415".into(),
++            attachments: Vec::new(),
++        })
++        .await;
++    eprintln!("reply={resumed:?}");
++    let waited = process.call(Method::AgentWait {
++        target: process.target(),
++        agent_id: first.agent_id.clone(),
++    }).await;
++    eprintln!("wait={waited:?}");
++    let final_snapshot = snapshot(&mut process).await;
++    let (status, stderr) = process.shutdown().await;
++    let trace = std::fs::read_to_string(trace_path).unwrap();
++    let bodies = server.request_bodies();
++    let child_requests = bodies.iter().filter(|body| !body.contains("please delegate") && body.contains("count the workspace files")).count();
++    let delivered = bodies.iter().filter(|body| body.contains("CONTINUE-415") && !body.contains("please delegate")).count();
++    eprintln!("shutdown={status} child_requests={child_requests} provider_resume={delivered}\n{trace}");
++    assert!(status.success(), "{stderr}");
++    assert!(matches!(waited, Ok(MethodResult::AgentWait { .. })));
++    assert_eq!(final_snapshot.agents.len(), 1);
++    let after = &final_snapshot.agents[0];
++    eprintln!("agent={:?} first={:?} resumed={:?} state={:?} settlement={:?}",
++        after.agent_id, first.activation_id, after.activation_id, after.state, after.activation_state);
++    assert_eq!(after.agent_id, first.agent_id);
++    assert_eq!(after.child_conversation_id, first.child_conversation_id);
++    assert_ne!(after.activation_id, first.activation_id);
++    assert_eq!(after.state, AgentState::Inactive);
++    let rows: Vec<_> = trace.lines().map(|line| line.split_once(' ').unwrap()).collect();
++    let ready: Vec<_> = rows.iter().copied().filter(|(_, event)| event.starts_with("ready ")).collect();
++    assert_eq!(ready.len(), 2);
++    assert_ne!(ready[0].0, ready[1].0);
++    assert_eq!(ready[0].1, format!("ready {:?}", first.activation_id));
++    assert_eq!(ready[1].1, format!("ready {:?}", after.activation_id));
++    let gate = format!("propagated {:?} {:?}", after.agent_id, after.activation_id);
++    assert_eq!(rows.iter().filter(|(_, event)| *event == gate.as_str()).count(), 1);
++    let frames = |pid: &str| rows.iter().copied().filter(|(p, _)| *p == pid)
++        .skip_while(|(_, e)| !e.starts_with("ready ")).skip(1).map(|(_, e)| e).collect::<Vec<_>>();
++    let initial = frames(ready[0].0);
++    let resumed_frames = frames(ready[1].0);
++    eprintln!("initial={initial:?} resumed={resumed_frames:?}");
++    assert!(initial.contains(&"Delegate"));
++    assert!(child_requests >= 1);
++    assert_eq!(delivered, 0, "cancelled resume reached provider");
++    assert_eq!(child_requests, 1);
++    assert!(resumed_frames.first().is_some_and(|e| e.starts_with("Cancel ")));
++    assert!(!resumed_frames.contains(&"Delegate"));
++    assert_eq!(after.activation_state, SubagentState::Cancelled);
++}

@@ -4,7 +4,7 @@ The [#757 review](https://github.com/Caismis/rustX/issues/757#issuecomment-81718
 
 | Cohort | Registered | Qualified | Excluded | Minimum scorable |
 | --- | ---: | ---: | ---: | ---: |
-| Main line | 24 | 19 | 5 | 20 |
+| Main line | 24 | 20 | 4 | 20 |
 | Branch fixes | 20 | 14 | 6 | 15 |
 
 The main line includes three separate #415 contracts, two #692 contracts and both defects found during #760. The scan fix in #625 occurred before merge, so it counts only in Track 2. The [selection record](README.md#public-selection) explains why #465, #638 and #652 did not enter the main-line sample.
@@ -29,6 +29,7 @@ Track 2 includes all 15 commits named in the review and five more cases covering
 | 1 | #658 `web` | Initialization retry never reaches the wire with two detaches outstanding. The one-detach control succeeds. | [Web commands](web/results/runs.jsonl) and [inputs](web/results/inputs.json) |
 | 1 | #757 `feed` | Moving one more byte into the read containing a limit-sized change loses `file-界` and leaves settlement unknown. | [Web commands](web/results/runs.jsonl) and [exclusions](web/qualification.json) |
 | 1 | #757 `watch` | A child file created after the directory replacement produces no change notification. | [Linux native runs](watch/evidence.json) |
+| 1 | #415 `resume` | A resumed child receives Delegate and its message reaches the model after the caller was cancelled before the ownership append. | [Caller cancellation](resume/README.md) |
 | 1 | #415 `recovery` | After parent death, the recovered Agent keeps its activation and cannot complete wait or shutdown. | [Reopen results](recovery/runs.jsonl) |
 | 1 | #692 `bootstrap` | A job owner conflict leaves both the tool runtime and capability coordinator bound. | [Ownership flags](bootstrap/runs.jsonl) |
 | 1 | #472 `schema` | The questionnaire diagnostic echoes a submitted value and omits the path to the malformed field. | [Diagnostic checks](schema/runs.jsonl) |
@@ -55,7 +56,7 @@ Track 2 includes all 15 commits named in the review and five more cases covering
 
 **Goal recovery.** The [earlier #366 probe](archived/README.md) killed and reopened the process. It reproduced a missing pause for an unchanged Goal. Only the [live attempt](goal/README.md) reproduced the registered failure of pausing a newer revision. Count #366 once.
 
-**Resumed delivery.** The [#415 native process trace](resume/README.md) shows a new child receiving cancellation before delegation. No resumed request reached the model in any trial. The sender learned more about the outcome in the reference version. The registered case requires actual delivery.
+**Resumed delivery.** The [earlier #415 trial](resume/earlier/README.md) cancelled the activation after the ownership append. Every new child received Cancel and no resumed request reached the model. Only the [caller cancellation trial](resume/README.md) reproduced delivery. Count `resume` once.
 
 **Retired readiness contract.** The [#503 repair](https://github.com/Caismis/rustX/blob/0f575af79/src/local_runtime/configuration/application/worker.rs#L245-L258) preserves completed discovery for manual adoption when a configuration change reverses. [The startup redesign](https://github.com/Caismis/rustX/blob/06c6b7c46/docs/issue-499/README.md#L1-L14) retired that step. The [port](https://github.com/Caismis/rustX/blob/4866c45d9/src/capabilities/coordinator/readiness.rs#L79-L100) refreshes expired or unavailable catalogs under the current source authority. It has no matching manual adoption step. Exclude `readiness` at contract review, with no replay observations.
 
@@ -88,6 +89,7 @@ python3 -B "$v/scan/replay.py" "$out/scan"
 python3 -B "$v/output/replay.py" "$out/output"
 python3 -B "$v/schedule-read/replay.py" "$out/schedule-read"
 python3 -B "$v/recovery/replay.py" "$out/recovery"
+python3 -B "$v/resume/replay.py" "$out/resume"
 python3 -B "$v/bootstrap/replay.py" "$out/bootstrap"
 python3 -B "$v/schema/replay.py" "$out/schema"
 python3 -B "$v/preflight/replay.py" "$out/preflight"
