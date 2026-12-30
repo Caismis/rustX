@@ -2,6 +2,7 @@ import contextlib
 import dataclasses
 import hashlib
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -187,6 +188,23 @@ class Plan(unittest.TestCase):
             self.assertEqual(cells.refresh_inventory(work, {"web-console/a.ts"}), {"web-console/a.ts": cells.sha256(b"x")})
             self.assertEqual(json.loads((work / cells.INVENTORY).read_text())["files"][0]["local_sha256"], cells.sha256(b"x"))
 
+    def test_withheld_tests_leave_no_registry_entry_that_requires_them(self):
+        # The trace packaging step and the lifecycle witness check fail when a named test is absent.
+        for case in cells.PATCHES.keys() | {p.name.split(".")[0] for p in (cells.HERE / "drafts").glob("*.discovery*.patch")}:
+            for arm in cells.ARMS:
+                cell = cells.Cell(case, ("root",), arm, "discovery", "clean", 1)
+                try:
+                    tree, inputs = cells.build(cell)
+                except cells.Unavailable:
+                    continue
+                withheld = removed_functions((cells.REGISTRATION / inputs["discovery"]["path"]).read_text())
+                for registry in REGISTRIES:
+                    text = aggregate.sp.run(
+                        ["git", "cat-file", "blob", f"{tree}:{registry}"], cwd=cells.REPO, capture_output=True, text=True
+                    ).stdout
+                    with self.subTest(case=case, arm=arm, registry=registry):
+                        self.assertEqual([n for n in withheld if re.search(rf"\b{n}\b", text)], [])
+
     def test_repetitions_are_distinct_commits_of_one_tree(self):
         tree = cells.git("rev-parse", f"{cells.PORT}^{{tree}}", cwd=cells.REPO)
         first = cells.rep_commit(tree, "score/x", 1)
@@ -195,6 +213,18 @@ class Plan(unittest.TestCase):
         self.assertNotEqual(first, second)
         for sha in (first, second):
             self.assertEqual(cells.git("rev-parse", f"{sha}^{{tree}}", cwd=cells.REPO), tree)
+
+
+REGISTRIES = ("test-support/trace_cases.py", "test-support/verify_lifecycles.py")
+
+
+def removed_functions(patch):
+    """Rust functions a patch removes and does not add back."""
+    found = {"-": set(), "+": set()}
+    for line in patch.splitlines():
+        if line[:1] in found and not line.startswith(("---", "+++")):
+            found[line[0]] |= set(re.findall(r"\bfn\s+(\w+)", line))
+    return sorted(found["-"] - found["+"])
 
 
 def write(path, data):
