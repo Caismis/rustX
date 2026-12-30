@@ -32,6 +32,26 @@ stateDiagram-v2
     InB --> Unbound: Leave, remove or disband
 ```
 
+## Open · Topology and direct contact
+
+**Under review · 2026-12-30 · Organization / Topology**
+
+Suppose A and B belong to the same team. Can A ask B a question without first configuring a connection? Can B answer? Can C read the exchange? Compare who can read the message, who receives a direct delivery and whose Session wakes.
+
+In rustX, all members can read the [public Board](../fleets.md). A member needs an [outgoing edge](../../src/local_runtime/fleet/board.rs) for direct delivery. A reply by separate post needs the reverse edge. [Assigning pending work](../../src/local_runtime/fleet/task.rs) to another member also checks the outgoing edge, but assignment alone leaves an idle Session idle.
+
+The following observations concern peer communication between existing Agents. They come from a static review of the linked revisions. Worker creation and reporting relationships are outside this comparison.
+
+| Project | How A can reach B | What limits delivery |
+| --- | --- | --- |
+| Eta | During a reply, A can [mention other participants](https://github.com/0xfe-project/eta/blob/c1f65bd5b5d28155a70597ea7213da13c66ecfe4/apps/eta/src/conversations/engine.ts#L1260-L1360) in the shared conversation. | A mention can remain visible after the thread exhausts its wake budget. [Cross-group coordination](https://github.com/0xfe-project/eta/blob/c1f65bd5b5d28155a70597ea7213da13c66ecfe4/apps/eta/src/conversations/tools.ts#L167-L195) uses a separate request. |
+| Ekko Studio | The host publishes a [group reply](https://github.com/EKKOLearnAI/ekko-studio/blob/cd89f31b8d74bdfeead496f9ef4c4b4676c2d15c/packages/server/src/modules/studio/sockets/group-chat.ts#L5034-L5061) and routes eligible mentions to [connected room Agents](https://github.com/EKKOLearnAI/ekko-studio/blob/cd89f31b8d74bdfeead496f9ef4c4b4676c2d15c/packages/server/src/modules/studio/services/group-chat/agent-clients.ts#L2760-L2767). | Agent handoffs require a structured target and must pass the room's chain policy. |
+| JCode | A can [address a Session directly](https://github.com/1jehuang/jcode/blob/c1cca8dd8fe821901c4c29b4e310f74ca962a1b1/crates/jcode-app-core/src/server/client_comm_message.rs#L158-L239), including across Swarms. | [Channels and broadcasts](https://github.com/1jehuang/jcode/blob/c1cca8dd8fe821901c4c29b4e310f74ca962a1b1/crates/jcode-app-core/src/server/client_comm_message.rs#L316-L373) stay local. Channels use subscribers when present. Broadcast reach depends on the sender. |
+| Kun | For an Agent-initiated [handoff](https://github.com/KunAgent/Kun/blob/0e7a5b7251b006d08be3af1cebf57c4afb35442c/kun/src/agents/agent-handoff-service.ts#L59-L72), the host intersects the original and current enabled rosters and includes designated Agents and the configured reviewer. | A follow-up handoff inherits the allowed recipients and [cannot expand the sources](https://github.com/KunAgent/Kun/blob/0e7a5b7251b006d08be3af1cebf57c4afb35442c/kun/src/agents/agent-handoff-service.ts#L107-L141) it passes on. |
+| Apache Maka | A Room post addresses Sessions by mention. The sender and eligible accepted local targets can [join the roster through participation](https://github.com/apache/maka/blob/88205c6c9f17524b402021fa685b81943bf36535/plugins/agent/state/src/room.rs#L581-L606). | The host [checks each local target](https://github.com/apache/maka/blob/88205c6c9f17524b402021fa685b81943bf36535/plugins/agent/native/src/owner/rooms.rs#L1107-L1159) for restrictions including chat-only access, self-mentions, hop limits and the ability to reply. |
+
+No topology change has been accepted. The open question is whether an outgoing edge should govern direct contact, activation and task assignment together. A useful test case is a peer who may answer a question from A but may not receive a task assignment from A.
+
 ## Deferred · Nested Fleets
 
 **On hold · 2026-12-30 · Organization / Hierarchy**
