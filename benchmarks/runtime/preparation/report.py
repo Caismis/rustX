@@ -141,7 +141,7 @@ def stress(root, style):
             list_pages=row["list_pages"],
             request_bytes=row["request_bytes"],
             elapsed_us=row["elapsed_us"],
-            refresh_us=row["refresh_us"],
+            refresh_us=row["refresh_us"] if row["refresh_us"] is not None else "NA",
         )
 
 
@@ -171,7 +171,11 @@ def report(raw, out):
         [row for root in roots for style in ("fixed", "changing") for row in stress(root, style)],
     )
     before, after = [read(root / "wire.jsonl") for root in roots]
-    assert len(before) == 9 and before == after
+    protocols = ("openai_chat_completions", "openai_responses", "anthropic_messages")
+    expected = set(itertools.product(protocols, (40_000, 200_000, 400_000)))
+    assert before == after and len(before) == len(expected)
+    assert {(row["protocol"], row["prompt_bytes"]) for row in before} == expected
+    assert all(len(row["requests"]) == 3 for row in before)
     write(
         out,
         "wire",

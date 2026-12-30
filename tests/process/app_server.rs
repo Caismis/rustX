@@ -914,7 +914,7 @@ exec '{}' --offline "$@"
                 assert_eq!(std::fs::read_to_string(&builds).unwrap(), "lock\nsync\n");
                 let installed = std::fs::read_dir(&packages).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
                 let [package] = installed.as_slice() else { panic!("one published Environment: {installed:?}") };
-                let generation = current_python_generation(&package.path());
+                let (generation, _) = current_python_installation(&package.path());
                 let metadata = generation.metadata().unwrap();
                 let identity = (generation, metadata.dev(), metadata.ino());
                 if let Some(original) = &first_install {
@@ -936,10 +936,16 @@ exec '{}' --offline "$@"
 }
 
 #[cfg(feature = "mcp-fixture")]
-fn current_python_generation(package: &std::path::Path) -> std::path::PathBuf {
+fn current_python_installation(
+    package: &std::path::Path,
+) -> (std::path::PathBuf, std::path::PathBuf) {
     let current: serde_json::Value =
         serde_json::from_slice(&std::fs::read(package.join("current")).unwrap()).unwrap();
-    package.join(current["generation"].as_str().unwrap())
+    let generation = package.join(current["generation"].as_str().unwrap());
+    let source = generation
+        .join("source")
+        .join(current["snapshot"].as_str().unwrap());
+    (generation, source)
 }
 
 #[cfg(all(target_os = "linux", feature = "mcp-fixture"))]
@@ -1068,7 +1074,14 @@ export XDG_DATA_HOME="$HOME/.local/share"
             .partition(|entry| entry.file_name().to_string_lossy().starts_with(".rustx-domain-stage-"));
         assert_eq!(staging.len(), usize::from(!isolated_mount));
         let [installed]: [std::fs::DirEntry; 1] = installed.try_into().unwrap();
-        let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(current_python_generation(&installed.path()).join("manifest.json")).unwrap()).unwrap();
+        let (generation, source) = current_python_installation(&installed.path());
+        let assert_published = || {
+            let (published, snapshot) = current_python_installation(&installed.path());
+            assert_eq!(published, generation);
+            assert_eq!(snapshot, source);
+            assert_eq!(std::fs::read(source.join("common.py")).unwrap(), b"answer = 'isolated-managed-python-result'\n");
+        };
+        let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(generation.join("manifest.json")).unwrap()).unwrap();
         assert_eq!(manifest["fastmcp"], "4.0.3");
         assert_eq!(manifest["package"], "echo");
         assert!(!fixture.root.path().join("home/.local/share/rustx/environments/python-tools").exists());
@@ -1086,7 +1099,7 @@ export XDG_DATA_HOME="$HOME/.local/share"
         for stage in &staging {
             assert!(stage.path().exists(), "Session deletion leaves the machine's staging root live");
         }
-        assert!(installed.path().join("source/common.py").is_file());
+        assert_published();
         assert_eq!(std::fs::read(physical.join("managed-calls")).unwrap(), b"echo\necho\n");
         peer.close().await;
         detach_then_shutdown(&mut server).await;
@@ -1095,7 +1108,7 @@ export XDG_DATA_HOME="$HOME/.local/share"
         for stage in staging {
             assert!(!stage.path().exists(), "machine revocation confirmed staging removal");
         }
-        assert!(installed.path().join("source/common.py").is_file());
+        assert_published();
     })).await;
 }
 

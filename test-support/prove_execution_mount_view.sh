@@ -123,7 +123,7 @@ cargo test -p rustx --all-features --locked --lib \
     skill_root_identity:: \
     -- --include-ignored --nocapture
 cargo test -p rustx --all-features --locked --lib \
-    bound_reconcile_keeps_the_admitted_agent_when_its_workspace_source_is_lost \
+    bound_reconcile_withdraws_unreadable_agents_without_falling_back_to_user_roles \
     -- --ignored --nocapture
 cargo test -p rustx --all-features --locked --lib \
     client_source_watch_reloads_guidance_and_skill_metadata_after_registration \

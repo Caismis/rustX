@@ -762,12 +762,11 @@ the product default. Omitting the table preserves the inherited policy. Provenan
 Native source round trips preserve this object even when an editor has no control
 for it.
 
-The startup wait covers required preparation, including MCP Direct sources that
-need discovery and sources used by admitted Workflow Tool nodes or MCP hooks.
-Direct can use a qualified catalog snapshot for declarations without opening a
-Session connection. Script-only MCP discovery runs in the background after activation.
-A named query or call can wait for the selected server. A direct override requires direct preparation even
-in `code_only`. An All Resources helper can negotiate its selected source on demand.
+The startup wait covers Direct sources that need discovery and authorized
+MCP hooks. Direct can use a qualified catalog snapshot for declarations without
+opening a Session connection. A direct override requires preparation even in
+`code_only`. Listing a Workflow does not trigger discovery. Workflow invocation,
+Code Mode lookups and All Resources helpers can prepare selected servers on demand.
 
 Without already accepted executable intent, preparation before submission consumes
 none of this budget. Native captures the first submission intent before any
@@ -1056,16 +1055,17 @@ environment references and never splice across resource shadowing:
 Discovery captures definitions and inert Python package bytes. Root selection
 produces finite Root demand. Merely listing a Named Agent creates no demand for
 that Agent's MCP or Managed Python sources. Child demand begins at admission.
-Workflow Tool nodes and authorized MCP hooks prepare their exact targets through
-native admission. The source owner resolves credentials and prepares only the
-bindings and declarations that admission requires. Unreferenced definitions
+A Workflow records the bindings of its Tool nodes. Invoking it prepares all
+selected targets before the first node runs. An unavailable target blocks the
+whole run. An authorized MCP hook requires a live source during preparation.
+The source owner resolves credentials for each binding. Unreferenced definitions
 remain inert. See [Workflow authoring](workflow-authoring.md).
 
 Required MCP discovery runs concurrently under the native four-source bound.
 The first executable Attempt waits for the initial preparation batch to settle.
 Direct MCP can admit Tool declarations from a qualified snapshot, with the
-Session connection and live contract checked at use. A catalog miss and live
-Workflow or hook demand require negotiation and complete discovery during
+Session connection and live contract checked at use. A Direct catalog miss
+or live hook demand requires negotiation and complete discovery during
 preparation. Code Mode alone never gates the first request on discovery. Direct All requires a
 complete catalog, which may be empty. Direct Exact also requires every selected
 name from its configured source. Missing credentials, failed discovery, timeout,

@@ -1973,14 +1973,27 @@ async fn bound_configuration_load_and_reconcile_without_any_server_workspace_dir
         assert_definitions("Reconciled Agent", "Reconciled Workflow");
         std::fs::write(&workflow, stable_workflow).unwrap();
 
+        let admitted = runtime.runtime_resources();
         std::fs::write(&role, "invalid = [").unwrap();
         fixture.manager.reconcile_configuration(&source).await.unwrap();
-        let application = settled(&fixture, 0).await;
-        assert!(matches!(
-            &application.units[&ApplyUnit::Capabilities],
-            UnitApplication::Failed { diagnostic } if diagnostic == "canonical Agent TOML violates its strict typed authoring contract"
-        ), "{application:?}");
-        assert_definitions("Reconciled Agent", "Reconciled Workflow");
+        let application = applied(&fixture, 0).await;
+        assert_eq!(application.units[&ApplyUnit::Capabilities], UnitApplication::Applied);
+        {
+            let state = fixture.manager.applications.lock();
+            let (source, _) = state.latest_bound_source(fixture.sessions[0].id.as_str()).unwrap();
+            assert!(source.subagents.get(&reviewer).is_none());
+            let error = &source.subagents.invalid()[&reviewer];
+            assert_eq!(error.source_file.as_ref(), Some(&workspace.join(".agents/agents/reviewer.md")));
+            assert_eq!(error.field_path.as_deref(), Some("agents.reviewer"));
+        }
+        assert_eq!(admitted.subagents().get(&reviewer).unwrap().instructions(), "Reconciled Agent");
+        let current = runtime.runtime_resources();
+        assert!(current.subagents().get(&reviewer).is_none());
+        assert_eq!(current.workflows().get(&workflow_id).unwrap().description(), "Reconciled Workflow");
+        write_agent("Repaired Agent");
+        fixture.manager.reconcile_configuration(&source).await.unwrap();
+        assert_eq!(applied(&fixture, 0).await.units[&ApplyUnit::Capabilities], UnitApplication::Applied);
+        assert_definitions("Repaired Agent", "Reconciled Workflow");
         assert!(!workspace.exists());
         assert_eq!(fixture.host.drain().await, [] as [String; 0]);
         assert!(client.wait().await.unwrap().success());
@@ -1991,7 +2004,7 @@ async fn bound_configuration_load_and_reconcile_without_any_server_workspace_dir
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "opt-in bwrap proof; run test-support/prove_execution_mount_view.sh"]
-async fn bound_reconcile_keeps_the_admitted_agent_when_its_workspace_source_is_lost() {
+async fn bound_reconcile_withdraws_unreadable_agents_without_falling_back_to_user_roles() {
     use crate::local_runtime::configuration::settings::{EffectiveConfiguration, SourceTarget};
     use crate::runtime::subagent::SubagentName;
     assert!(std::env::var_os("RUSTX_MOUNT_VIEW_PROOF").is_some());
@@ -2004,17 +2017,28 @@ async fn bound_reconcile_keeps_the_admitted_agent_when_its_workspace_source_is_l
         let document = physical.join("rustx.toml");
         let write_policy = |millis| {
             let deadline = rustx_execution_protocol::Seconds::from_millis(millis);
-            std::fs::write(&document, format!(
-                "[agent]\n[tool_deadline_policy]\nhard_deadline_seconds={deadline}\n"
-            )).unwrap();
+            std::fs::write(
+                &document,
+                format!("[agent]\n[tool_deadline_policy]\nhard_deadline_seconds={deadline}\n"),
+            )
+            .unwrap();
         };
         write_policy(23_456);
-        let user_agents = fixture.manager.configuration.source_bindings().home_directory.join("rustx/.agents/agents");
+        let user_agents = fixture
+            .manager
+            .configuration
+            .source_bindings()
+            .home_directory
+            .join("rustx/.agents/agents");
         let workspace_agents = physical.join(".agents/agents");
         let server_decoy = workspace.join(".agents/agents");
         let write_role = |root: &std::path::Path, label| {
             std::fs::create_dir_all(root).unwrap();
-            std::fs::write(root.join("reviewer.md"), format!("---\ndescription: Review\ncapabilities: []\n---\n{label}")).unwrap();
+            std::fs::write(
+                root.join("reviewer.md"),
+                format!("---\ndescription: Review\ncapabilities: []\n---\n{label}"),
+            )
+            .unwrap();
         };
         write_role(&user_agents, "User reviewer");
         write_role(&workspace_agents, "Workspace reviewer");
@@ -2022,28 +2046,63 @@ async fn bound_reconcile_keeps_the_admitted_agent_when_its_workspace_source_is_l
         let launcher = workspace_overlay_launcher(mount.path(), workspace);
         let mut client = fixture.start_execution_via(0, Some(&launcher)).await;
         fixture.load(0).await.unwrap().unwrap();
-        let runtime = fixture.manager.configuration_runtime(&fixture.sessions[0].id).unwrap();
+        let runtime = fixture
+            .manager
+            .configuration_runtime(&fixture.sessions[0].id)
+            .unwrap();
         let reviewer = SubagentName::parse("reviewer").unwrap();
-        let instructions = || runtime.runtime_resources().subagents().get(&reviewer).unwrap().instructions().to_owned();
+        let instructions = || {
+            runtime
+                .runtime_resources()
+                .subagents()
+                .get(&reviewer)
+                .unwrap()
+                .instructions()
+                .to_owned()
+        };
         assert_eq!(instructions(), "Workspace reviewer");
 
         let original_root = workspace.with_extension("retained");
         std::fs::rename(workspace, &original_root).unwrap();
-        let target = SourceTarget::Workspace { directory: workspace.clone() };
+        let target = SourceTarget::Workspace {
+            directory: workspace.clone(),
+        };
         for (deadline, replacement, label) in [
             (34_567, false, "Client reviewer with no Server Workspace"),
-            (45_678, true, "Client reviewer with a replacement Server Workspace"),
+            (
+                45_678,
+                true,
+                "Client reviewer with a replacement Server Workspace",
+            ),
         ] {
             if replacement {
                 std::fs::create_dir(workspace).unwrap();
             }
             write_role(&workspace_agents, label);
             write_policy(deadline);
-            fixture.manager.reconcile_configuration(&target).await.unwrap();
+            fixture
+                .manager
+                .reconcile_configuration(&target)
+                .await
+                .unwrap();
             let application = applied(&fixture, 0).await;
-            assert_eq!(application.units[&ApplyUnit::ExecutionPolicy], UnitApplication::Applied);
-            assert_eq!(application.units[&ApplyUnit::Capabilities], UnitApplication::Applied);
-            assert_eq!(EffectiveConfiguration::adopted(&runtime).unwrap().tool_deadline.hard_deadline_seconds.unwrap().as_millis(), deadline);
+            assert_eq!(
+                application.units[&ApplyUnit::ExecutionPolicy],
+                UnitApplication::Applied
+            );
+            assert_eq!(
+                application.units[&ApplyUnit::Capabilities],
+                UnitApplication::Applied
+            );
+            assert_eq!(
+                EffectiveConfiguration::adopted(&runtime)
+                    .unwrap()
+                    .tool_deadline
+                    .hard_deadline_seconds
+                    .unwrap()
+                    .as_millis(),
+                deadline
+            );
             assert_eq!(instructions(), label);
         }
 
@@ -2053,30 +2112,79 @@ async fn bound_reconcile_keeps_the_admitted_agent_when_its_workspace_source_is_l
         std::fs::write(&invalid_collection, b"not a collection").unwrap();
         let exchange_collection = || {
             rustix::fs::renameat_with(
-                rustix::fs::CWD, &workspace_agents, rustix::fs::CWD,
-                &invalid_collection, rustix::fs::RenameFlags::EXCHANGE,
-            ).unwrap();
+                rustix::fs::CWD,
+                &workspace_agents,
+                rustix::fs::CWD,
+                &invalid_collection,
+                rustix::fs::RenameFlags::EXCHANGE,
+            )
+            .unwrap();
         };
+        let admitted = runtime.runtime_resources();
         exchange_collection();
         write_policy(56_789);
-        fixture.manager.reconcile_configuration(&target).await.unwrap();
+        fixture
+            .manager
+            .reconcile_configuration(&target)
+            .await
+            .unwrap();
         let application = applied(&fixture, 0).await;
-        assert_eq!(application.units[&ApplyUnit::ExecutionPolicy], UnitApplication::Applied);
-        assert!(matches!(&application.units[&ApplyUnit::Capabilities],
-            UnitApplication::Failed { diagnostic } if diagnostic.contains("AgentUnavailable") && diagnostic.contains("reviewer")
-        ), "{application:?}");
-        assert_eq!(EffectiveConfiguration::adopted(&runtime).unwrap().tool_deadline.hard_deadline_seconds.unwrap().as_millis(), 56_789);
-        assert_eq!(instructions(), "Client reviewer with a replacement Server Workspace");
+        assert_eq!(
+            application.units[&ApplyUnit::ExecutionPolicy],
+            UnitApplication::Applied
+        );
+        assert_eq!(
+            application.units[&ApplyUnit::Capabilities],
+            UnitApplication::Applied
+        );
+        let unavailable = runtime.runtime_resources();
+        assert!(unavailable.subagents().get(&reviewer).is_none());
+        {
+            let state = fixture.manager.applications.lock();
+            let (source, _) = state
+                .latest_bound_source(fixture.sessions[0].id.as_str())
+                .unwrap();
+            assert!(
+                source
+                    .subagents
+                    .discovery_diagnostics
+                    .iter()
+                    .any(|error| error.source_file.as_ref()
+                        == Some(&workspace.join(".agents/agents"))
+                        && error.inspection.category == Some("workspace_resources"))
+            );
+        }
+        assert_eq!(
+            EffectiveConfiguration::adopted(&runtime)
+                .unwrap()
+                .tool_deadline
+                .hard_deadline_seconds
+                .unwrap()
+                .as_millis(),
+            56_789
+        );
+        assert_eq!(
+            admitted.subagents().get(&reviewer).unwrap().instructions(),
+            "Client reviewer with a replacement Server Workspace"
+        );
 
         exchange_collection();
         write_role(&workspace_agents, "Restored Workspace reviewer");
-        fixture.manager.reconcile_configuration(&target).await.unwrap();
+        fixture
+            .manager
+            .reconcile_configuration(&target)
+            .await
+            .unwrap();
         let application = applied(&fixture, 0).await;
-        assert_eq!(application.units[&ApplyUnit::Capabilities], UnitApplication::Applied);
+        assert_eq!(
+            application.units[&ApplyUnit::Capabilities],
+            UnitApplication::Applied
+        );
         assert_eq!(instructions(), "Restored Workspace reviewer");
         assert_eq!(fixture.host.drain().await, [] as [String; 0]);
         assert!(client.wait().await.unwrap().success());
-    })).await;
+    }))
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2643,7 +2751,8 @@ async fn bound_skill_watch_keeps_the_failed_target_observable() {
             std::fs::write(
                 directory.join("SKILL.md"),
                 format!("---\nname: foo\ndescription: {description}\n---\nBody\n"),
-            ).unwrap();
+            )
+            .unwrap();
         };
         write_marker(&original, "Original");
         std::fs::write(replacement.join("SKILL.md"), "broken frontmatter").unwrap();
@@ -2656,14 +2765,19 @@ async fn bound_skill_watch_keeps_the_failed_target_observable() {
         let endpoint = fixture.manager.execution_endpoint(id).unwrap();
         let lane = endpoint.control().unwrap();
         let description = |snapshot: &crate::runtime::resources::RuntimeResourceSnapshot| {
-            snapshot.capability().skills().packages()[0].description().to_owned()
+            snapshot.capability().skills().packages()[0]
+                .description()
+                .to_owned()
         };
 
         let wait_for_resync = || {
             let (send, receive) = tokio::sync::oneshot::channel();
-            fixture.manager.configuration.test_hooks.insert("bound_configuration_watch_resynced", move || {
-                send.send(()).unwrap();
-            });
+            fixture.manager.configuration.test_hooks.insert(
+                "bound_configuration_watch_resynced",
+                move || {
+                    send.send(()).unwrap();
+                },
+            );
             receive
         };
         let registered = wait_for_resync();
@@ -2676,27 +2790,51 @@ async fn bound_skill_watch_keeps_the_failed_target_observable() {
         registered.await.unwrap();
 
         let mut settlement = super::SettlementReceiptWait::capture(&runtime);
-        runtime.submit_inbound(input("keep-original")).await.unwrap();
+        runtime
+            .submit_inbound(input("keep-original"))
+            .await
+            .unwrap();
         fixture.gates[0].wait_entered().await;
         let frozen = runtime.runtime_resources();
         assert_eq!(description(&frozen), "Original");
 
         let (captured, retargeted) = tokio::sync::oneshot::channel();
         let (resume, parked) = std::sync::mpsc::channel();
-        fixture.manager.configuration.test_hooks.insert("bound_configuration_watch_resynced", move || {
-            captured.send(()).unwrap();
-            let _ = parked.recv();
-        });
+        fixture.manager.configuration.test_hooks.insert(
+            "bound_configuration_watch_resynced",
+            move || {
+                captured.send(()).unwrap();
+                let _ = parked.recv();
+            },
+        );
         let next = physical.join(".next");
         std::os::unix::fs::symlink("../../targets/b", &next).unwrap();
         std::fs::rename(next, collection.join("foo")).unwrap();
         retargeted.await.unwrap();
-        let failed = settled(&fixture, 0).await;
-        assert!(matches!(&failed.units[&ApplyUnit::Capabilities], UnitApplication::Failed { diagnostic, .. }
-            if diagnostic.contains("selected Skill is unavailable")));
+        let invalid = settled(&fixture, 0).await;
+        assert_eq!(
+            invalid.units[&ApplyUnit::Capabilities],
+            UnitApplication::Ready
+        );
         {
             let state = fixture.manager.applications.lock();
-            let observed = state.bound_source_reads(id.as_str(), &lane).unwrap().skills.as_ref().unwrap();
+            let (source, _) = state.latest_bound_source(id.as_str()).unwrap();
+            let catalog = &source.skill_discovery;
+            assert_eq!(catalog.packages, [] as [crate::skills::SkillPackage; 0]);
+            assert!(matches!(catalog.invalid.as_slice(), [skill] if skill.name == "foo"));
+            assert!(catalog.diagnostics.iter().any(|diagnostic| matches!(
+                diagnostic,
+                crate::skills::SkillDiagnostic::PackageInvalid {
+                    source: crate::skills::SkillSource::Workspace,
+                    ..
+                }
+            )));
+            let observed = state
+                .bound_source_reads(id.as_str(), &lane)
+                .unwrap()
+                .skills
+                .as_ref()
+                .unwrap();
             assert!(observed.complete);
             assert!(observed.paths.contains_key(&workspace.join("targets/b")));
             assert!(!observed.paths.contains_key(&workspace.join("targets/a")));
@@ -2707,21 +2845,30 @@ async fn bound_skill_watch_keeps_the_failed_target_observable() {
         resume.send(()).unwrap();
         registered.await.unwrap();
         let resynced = settled(&fixture, 0).await;
-        assert_eq!(resynced.desired.input_revision, failed.desired.input_revision);
-        assert_eq!(resynced.units, failed.units);
+        assert_eq!(
+            resynced.desired.input_revision,
+            invalid.desired.input_revision
+        );
+        assert_eq!(resynced.units, invalid.units);
         let recovered = wait_for_resync();
         write_marker(&replacement, "Recovered");
         recovered.await.unwrap();
         let prepared = settled(&fixture, 0).await;
         assert_ne!(prepared.desired, resynced.desired);
-        assert_eq!(prepared.units[&ApplyUnit::Capabilities], UnitApplication::Ready);
+        assert_eq!(
+            prepared.units[&ApplyUnit::Capabilities],
+            UnitApplication::Ready
+        );
         assert_eq!(description(&runtime.runtime_resources()), "Original");
         assert_eq!(description(&frozen), "Original");
         assert!(endpoint.control().unwrap().same_pair(&lane));
 
         fixture.gates[0].release();
         settlement.wait().await;
-        assert_eq!(applied(&fixture, 0).await.units[&ApplyUnit::Capabilities], UnitApplication::Applied);
+        assert_eq!(
+            applied(&fixture, 0).await.units[&ApplyUnit::Capabilities],
+            UnitApplication::Applied
+        );
         assert_eq!(description(&runtime.runtime_resources()), "Recovered");
         assert_eq!(description(&frozen), "Original");
         assert_eq!(fixture.provider.request_bodies().len(), 1);
@@ -2730,7 +2877,8 @@ async fn bound_skill_watch_keeps_the_failed_target_observable() {
         watcher.await.unwrap().unwrap();
         assert_eq!(fixture.host.drain().await, [] as [String; 0]);
         assert!(client.wait().await.unwrap().success());
-    })).await;
+    }))
+    .await;
 }
 
 #[cfg(target_os = "linux")]
@@ -3582,6 +3730,7 @@ async fn bound_workspace_http_uses_scoped_client_environment() {
         let sentinel = format!("client{}", uuid::Uuid::new_v4().simple());
         let expected = Arc::new(format!("Bearer {sentinel}"));
         let accepted = Arc::new(AtomicUsize::new(0));
+        let changed = Arc::new(AtomicUsize::new(0));
         let denied = Arc::new(AtomicUsize::new(0));
         let control = HttpFixtureControl::default();
         let handler = HttpFixtureServer::new(control.clone());
@@ -3594,14 +3743,19 @@ async fn bound_workspace_http_uses_scoped_client_environment() {
         let app = axum::Router::new().nest_service("/mcp", service).layer(axum::middleware::from_fn({
             let expected = expected.clone();
             let accepted = accepted.clone();
+            let changed = changed.clone();
             let denied = denied.clone();
             move |request: axum::extract::Request, next: axum::middleware::Next| {
                 let expected = expected.clone();
                 let accepted = accepted.clone();
+                let changed = changed.clone();
                 let denied = denied.clone();
                 async move {
                     if request.headers().get(http::header::AUTHORIZATION).and_then(|value| value.to_str().ok()) == Some(expected.as_str()) {
                         accepted.fetch_add(1, Ordering::SeqCst);
+                        if request.headers().get("x-fixture").is_some_and(|value| value == "changed") {
+                            changed.fetch_add(1, Ordering::SeqCst);
+                        }
                         next.run(request).await
                     } else {
                         denied.fetch_add(1, Ordering::SeqCst);
@@ -3625,7 +3779,7 @@ async fn bound_workspace_http_uses_scoped_client_environment() {
             "[mcp_servers.inventory]\nurl = '{origin}/mcp'\nheaders = {{ Authorization = 'Bearer $RUSTX_612_CLIENT_TOKEN' }}\n"
         );
         std::fs::write(overlay.join(".agents/mcp.toml"), &source_document).unwrap();
-        crate::launch_fixture::require_mcp_leaf(&overlay,"inspect_inventory","inventory", &control.echo());
+        crate::launch_fixture::require_mcp_leaf(&overlay, "inspect_inventory", "inventory", &control.echo());
         let host_mcp = fixture.manager.configuration.source_bindings().home_directory.join("rustx/.agents/mcp.toml");
         std::fs::create_dir_all(host_mcp.parent().unwrap()).unwrap();
         std::fs::write(host_mcp, "[mcp_servers.inventory]\nurl = 'http://127.0.0.1:9/mcp'\nsensitive_headers = { Authorization = '$RUSTX_612_HOST_TOKEN' }\n").unwrap();
@@ -3682,9 +3836,17 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${{works
         fixture.load(0).await.unwrap().unwrap();
         let runtime = fixture.manager.configuration_runtime(&fixture.sessions[0].id).unwrap();
         let resources = runtime.runtime_resources();
-        let tool = resources.capability().script_definitions().find(|tool| matches!(&tool.origin,
+        let directory = runtime.capability().build_code_directory(resources.capability());
+        let cancellation = crate::runtime::cancellation::ExecutionCancellation::detached(
+            crate::runtime::CancellationSignal::new(),
+            crate::runtime::types::CancellationReason::UserRequested,
+        );
+        let method = ["mcp__inventory".to_owned(), control.echo()];
+        let (registration, _) = directory.resolve(&method, &cancellation).await.unwrap();
+        let tool = &registration.definition;
+        assert!(matches!(&tool.origin,
             crate::tools::types::ToolOrigin::Mcp { server_id, source: Some(source), .. }
-                if server_id.as_str() == "inventory" && source == "workspace")).unwrap();
+                if server_id.as_str() == "inventory" && source == "workspace"));
         let encoded = serde_json::to_string(tool).unwrap();
         assert!(!encoded.contains(&sentinel));
         assert_eq!(serde_json::from_str::<crate::tools::types::ToolDefinition>(&encoded).unwrap(), *tool);
@@ -3693,9 +3855,15 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${{works
             Arc::clone(runtime.runtime_resources().capability()), runtime.capability().availability(),
         );
         exported.prepare();
-        assert!(exported.header().available_tools.iter().any(|tool| matches!(&tool.origin,
-            crate::tools::types::ToolOrigin::Mcp { server_id, source: Some(source), .. }
-                if server_id.as_str() == "inventory" && source == "workspace")));
+        let view = exported.header();
+        assert!(!serde_json::to_string(&exported).unwrap().contains(&sentinel));
+        assert!(!view.tools.iter().any(|candidate| candidate.name == tool.name));
+        assert!(view.sources.iter().any(|source| matches!(
+            &source.source,
+            crate::observation::capability_source::CapabilitySourceDescriptor::Mcp { server_id }
+                if server_id.as_str() == "inventory"
+        )));
+        assert_eq!(changed.load(Ordering::SeqCst), 0);
 
         std::fs::write(overlay.join(".agents/mcp.toml"), format!(
             "[mcp_servers.inventory]\nurl = '{origin}/mcp'\nheaders = {{ Authorization = 'Bearer $RUSTX_612_CLIENT_TOKEN', X-Fixture = 'changed' }}\n"
@@ -3703,11 +3871,21 @@ exec /usr/bin/bwrap --die-with-parent --ro-bind / / --dev /dev --tmpfs "${{works
         fixture.manager.reconcile_configuration(&crate::local_runtime::configuration::settings::SourceTarget::Workspace {
             directory: workspace.clone(),
         }).await.unwrap();
-        applied(&fixture, 0).await;
-        let catalog = configuration_catalogs(&runtime.tool_runtime().durable_store()).pop().unwrap();
-        assert!(catalog["tools"].as_array().unwrap().iter().any(|entry|
-            entry["after"]["definition"]["origin"]["mcp"]["source"] == "workspace"));
-        assert!(!catalog.to_string().contains(&sentinel));
+        let change = applied(&fixture, 0).await;
+        assert_eq!(change.units[&ApplyUnit::Capabilities], UnitApplication::Applied);
+        let refreshed = runtime.runtime_resources();
+        assert_ne!(resources.revision(), refreshed.revision());
+        let replacement = runtime.capability().build_code_directory(refreshed.capability());
+        let (current, _) = replacement.resolve(&method, &cancellation).await.unwrap();
+        assert_eq!(current.definition.origin, tool.origin);
+        let catalogs = configuration_catalogs(&runtime.tool_runtime().durable_store());
+        assert!(catalogs.iter().all(|catalog| !catalog.to_string().contains(&sentinel)));
+        let workflow = catalogs.last().unwrap()["tools"].as_array().unwrap().iter()
+            .find(|entry| entry["name"] == "inspect_inventory").unwrap();
+        let before = workflow["before"]["runs"]["sources"]["inventory"].as_str().unwrap();
+        let after = workflow["after"]["runs"]["sources"]["inventory"].as_str().unwrap();
+        assert_ne!(before, after);
+        assert!(changed.load(Ordering::SeqCst) > 0);
         assert!(accepted.load(Ordering::SeqCst) > 0);
         assert_eq!(denied.load(Ordering::SeqCst), 0);
         assert!(!workspace.exists());
