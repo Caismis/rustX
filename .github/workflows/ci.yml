@@ -1027,24 +1027,15 @@ jobs:
 
   tui:
     name: TUI typecheck and tests
-    needs: plan
+    needs: [plan, browser-prepare]
     if: fromJSON(needs.plan.outputs.run)['tui']
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     env:
       RUSTX_FC_SCALE: ${{ fromJSON(needs.plan.outputs.plan).profile == 'full' && '2' || '1' }}
-      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.100.0"
-
-      - name: Install SQLite binding build dependency
-        uses: ./.github/actions/libclang
 
       - uses: ./.github/actions/execution-domain-runtime
       - name: Install Python 3.12
@@ -1096,14 +1087,12 @@ jobs:
         working-directory: tui
         run: pnpm typecheck
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+      # The real integration binaries come from browser-prepare's build of
+      # this commit, verified before install; nothing is rebuilt here.
+      - name: Install the real integration binaries
+        uses: ./.github/actions/browser-inputs
         with:
-          shared-key: tui
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-
-      - name: Build the real integration binaries
-        run: cargo build --workspace --bins --locked
+          executables-only: 'true'
 
       - name: Test
         working-directory: tui

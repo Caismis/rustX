@@ -1,10 +1,10 @@
 // @vitest-environment node
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { JSONReport, JSONReportSuite, JSONReportTest } from '@playwright/test/reporter';
 import { afterEach, describe, expect, it } from 'vitest';
-import { EXECUTABLES, INSTALLED_MANIFEST, buildOverrides, check, fileErrors, identityErrors, install, record, type Identity, type Manifest } from '../scripts/browser-artifact.ts';
+import { EXECUTABLES, INSTALLED_MANIFEST, buildOverrides, check, fileErrors, identityErrors, install, installExecutables, record, type Identity, type Manifest } from '../scripts/browser-artifact.ts';
 import { assign, cases, inventoryOf, playwrightList, verify, weightsOf, type Inventory, type ShardIdentity, type ShardRun } from '../scripts/browser-shards.ts';
 
 const identity: Identity = {
@@ -237,6 +237,21 @@ describe('prepared browser inputs', () => {
     const incomplete = staged();
     delete incomplete.manifest.files['target/debug/interactive-supervisor'];
     expect(fileErrors(incomplete.manifest, incomplete.stage)).toEqual(['target/debug/interactive-supervisor: not a prepared executable']);
+  });
+  it('installs only the verified executables for a consumer without the Web toolchain', () => {
+    const { stage } = staged();
+    const root = directory();
+    const { node: _node, pnpm: _pnpm, playwright: _playwright, ...native } = identity;
+    installExecutables(stage, root, native);
+    for (const file of EXECUTABLES) expect(record(join(root, file)).executable).toBe(true);
+    expect(existsSync(join(root, 'web-console/dist/index.html'))).toBe(false);
+    expect(existsSync(join(root, INSTALLED_MANIFEST))).toBe(false);
+    expect(() => installExecutables(stage, root, native)).toThrow('target/debug/rustx: a build output already exists');
+    expect(() => installExecutables(stage, directory(), { ...native, commit: 'b'.repeat(40) })).toThrow(`identity.commit: prepared "${identity.commit}", required "${'b'.repeat(40)}"`);
+    const altered = staged();
+    writeFileSync(join(altered.stage, 'web-console/dist/index.html'), '<html>stale');
+    rmSync(join(altered.stage, 'target/debug/interactive-supervisor'));
+    expect(() => installExecutables(altered.stage, directory(), native)).toThrow(/target\/debug\/interactive-supervisor: missing\nweb-console\/dist\/index.html: content differs/);
   });
   it('never overwrites an existing build output, and checks nothing without an installed manifest', () => {
     const { stage } = staged();

@@ -547,6 +547,24 @@ class Workflow(unittest.TestCase):
                 self.assertIn(f"fromJSON(needs.plan.outputs.run)['{job}']", condition.group(1))
                 self.assertIsNotNone(re.search(r"^    needs: \[?plan\b", jobs[job], re.M), f"{job} must need plan")
 
+    def test_every_selected_job_selects_the_jobs_it_needs(self):
+        jobs = self.jobs()
+        for changes in ([], modified("tui/test/foo.test.ts"), modified("web-console/src/presentation/a.tsx"),
+                        modified("web-console/host/workbench.ts"), modified("README.md"), modified("src/lib.rs")):
+            run = v.plan("pull_request", changes)["run"]
+            for job, selected in run.items():
+                needs = re.search(r"^    needs: \[?([^\]\n]+)\]?$", jobs[job], re.M).group(1)
+                for need in {n.strip() for n in needs.split(",")} - {"plan"}:
+                    with self.subTest(job=job, need=need, changes=changes):
+                        self.assertTrue(not selected or run[need])
+
+    def test_tui_installs_the_prepared_executables_instead_of_building(self):
+        job = self.jobs()["tui"]
+        self.assertIn("needs: [plan, browser-prepare]", job)
+        self.assertIn("uses: ./.github/actions/browser-inputs", job)
+        self.assertIn("executables-only: 'true'", job)
+        self.assertNotIn("cargo build", job)
+
     def test_jobs_outside_the_plan_have_explicit_verification_ownership(self):
         jobs = self.jobs()
         planned = v.plan("push", [])

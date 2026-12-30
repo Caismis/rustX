@@ -3,6 +3,13 @@ description: >-
   Download the inputs the browser-prepare job built once for this run, verify
   them against this checkout and runner, and install them into the clean
   checkout. A mismatch fails the job; nothing is rebuilt in its place.
+inputs:
+  executables-only:
+    description: >-
+      Verify the identity fields that determine the Rust executables and every
+      staged checksum, then install only the executables. For consumers
+      without the Web toolchain.
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -12,9 +19,11 @@ runs:
         path: ${{ runner.temp }}/browser-archive
     - name: Verify and install the prepared inputs
       shell: bash
+      env:
+        COMMAND: ${{ inputs.executables-only == 'true' && 'install-executables' || 'install' }}
       run: |
         set -euo pipefail
         stage="$RUNNER_TEMP/browser-prepared"
         mkdir "$stage"
         zstd -dc "$RUNNER_TEMP/browser-archive/browser-prepared.tar.zst" | tar -xf - -C "$stage"
-        node web-console/scripts/browser-artifact.ts install "$stage"
+        node web-console/scripts/browser-artifact.ts "$COMMAND" "$stage"

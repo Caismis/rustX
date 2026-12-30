@@ -496,9 +496,11 @@ summarizes them and the lane check below verifies them against Cargo:
   are suspended. Their declarations retain platform-specific selection.
   Historical macOS timings describe the former policy.
 - **tui** — independent Node/pnpm lane. `pnpm test` includes the real-child
-  integration suite, which drives the actual `rustx` binary (built by
-  `cargo build --bins` in that lane, including the `interactive-supervisor`
-  sibling required for real stdio MCP) over the real stdio and WebSocket
+  integration suite, which drives the actual `rustx` binary (built once by
+  `browser-prepare`, including the `interactive-supervisor` sibling required
+  for real stdio MCP; `browser-artifact.ts install-executables` verifies the
+  commit, runner, Rust pin, Cargo command and manifest checksums and every
+  staged file before it installs only the executables) over the real stdio and WebSocket
   transports against the provider emulator, with
   `RUSTX_REQUIRE_PROVIDER_EMULATOR=1`. The lane is not an owner of Rust
   semantic validation.
