@@ -121,12 +121,14 @@ def main():
     if args.arm == 'A':
         baseline(root, shared)
     elif args.arm == 'B':
-        git('restore', '--source', EXPANDED, '--staged', '--worktree', '--', '.github',
-            'test-support', 'examples/check_test_lanes.rs', ':!test-support/verify_traces.py',
-            ':!test-support/trace_cases.py', ':!test-support/verify_loom.py',
-            ':!test-support/fake-provider', ':!test-support/measure_config_watch.py',
-            ':!test-support/rust-shard-weights.json', ':!test-support/verify_lifecycles.py',
-            ':!test-support/test_formal_skills.py', ':!.github/workflows/verus.yml', cwd=root)
+        git('restore', '--source', EXPANDED, '--staged', '--worktree', '--',
+            WORKFLOW, '.github/scripts/verification.py', TEST, 'examples/check_test_lanes.rs',
+            'test-support/prepare_native_tests.py', 'test-support/test_prepare_native_tests.py',
+            'test-support/record_cargo_tests.py', 'test-support/rust_test_shards.py',
+            'test-support/test_rust_test_shards.py',
+            'test-support/member_tests.py', 'test-support/test_member_tests.py',
+            'test-support/native_companions.py', 'test-support/trace_artifacts.py',
+            'test-support/test_trace_artifacts.py', cwd=root)
         remove_full_verus(root)
     changed = git('diff', '--name-only', ref, '--', *FIXTURES, cwd=root)
     if changed:
