@@ -6,7 +6,7 @@
 
 Keep one independent Root Session per member. Give that Session a short, task-specific brief when someone explicitly asks it to act. Let it fetch more evidence by reference. Give the human a task page where they can see the request, the revision used, the result and the next decision.
 
-Start with **one handoff that can be verified**. A coordinator asks an implementer to change something, a reviewer checks the exact revision, and the coordinator receives a decision. A team can do this without a permanent leader. The coordinator is a member doing a job, with the same membership and approval rules as its peers.
+Start with **one handoff that can be verified**. The Fleet's single dedicated Coordinator asks an implementer to change something, a reviewer checks the exact revision, and the Coordinator receives the outcome. [ADR 007](decisions.md#adr-007--each-fleet-has-exactly-one-dedicated-coordinator) limits the Coordinator's context, tools and hooks to coordination for the lifetime of the Fleet.
 
 Three questions have different answers throughout the design.
 
@@ -31,12 +31,12 @@ The team is preparing a design report. Task `T42` asks for a table with every in
 
 | Member and event | Include automatically | Fetch on demand | Leave out of automatic input |
 | --- | --- | --- | --- |
-| Coordinator receives a blocker | Goal, affected tasks, blocked dependency, owner, one unresolved choice and evidence references | An individual task, a failed check, relevant decisions | Every worker's transcript, progress pings and full artifacts |
+| Coordinator receives a blocker | Goal, affected tasks, blocked dependency, owner, one unresolved choice and evidence references | Relevant decisions, task status and a concise finding from the specialist | Member transcripts, progress pings, raw check logs and full artifacts |
 | Author receives `T42` | Exact ask, current assignment, acceptance criteria, `D7`, input versions, permitted work scope and return target | Input file, interface spec, named peer's capability | Reviewer's scratch work, other tasks, full skill catalog of peers |
 | Reviewer receives `T43` | Independent check, original public criteria, `D7`, exact candidate version, comparison base and required evidence | Actual file or diff, checks and cited source requirements | Author's rationale and self-evaluation before the independent check |
 | Observer with no request | Nothing. No new Attempt. | Public task and Board when explicitly requested | All automatic briefing and progress traffic |
 
-Roles describe the work on this handoff. The same Root can coordinate one task and implement another. Use a separate clean Root for a blind review. A shared Board, a shared directory or a previously exposed Conversation cannot guarantee blindness. Filtering future additions cannot erase old messages.
+Keep implementation and technical review in specialist Sessions. Use a separate clean Root for a blind review. A shared Board, a shared directory or a previously exposed Conversation cannot guarantee blindness. Filtering future additions cannot erase old messages.
 
 ### Example of the author's first request
 
@@ -68,7 +68,13 @@ Input replaced   I9 v5 supersedes I9 v4. Review of table.csv v3 is now historica
 New submission   T43 · Review table.csv v4 against I9 v5. D7 r2 still applies.
 ```
 
-The correction is background for an active reviewer. An idle reviewer needs a new addressed request. While the author works, the coordinator sees only the affected task and missing check. A coordinator asking for a summary gets the disposition, version, residual risk and next owner, with references for deeper inspection.
+The correction is background for an active reviewer. An idle reviewer needs a new addressed request. While the author works, the Coordinator sees only the affected task and missing check. A summary for the Coordinator includes the disposition, version, residual risk, next owner and references.
+
+### Protect the Coordinator across Runs
+
+A coordination question might ask which interface revision the team should use. Give the Coordinator the two conflicting values, the affected work, the specialists' conclusions and references. Ask a specialist for the missing check. Keep raw calculations in the specialist's Session. A direct address selects a recipient, but does not establish that the entire payload belongs in the Coordinator's context.
+
+Test the boundary by capturing the Coordinator's first request and its requests after a long specialist exchange, compaction and a Run restart. Check that the unresolved choice and current decision survive, unrelated specialist text stays out, and the available tools and hooks remain limited to coordination. A successful summary cannot undo an earlier disclosure.
 
 ## How a member's context is assembled
 
@@ -76,20 +82,20 @@ The correction is background for an active reviewer. An idle reviewer needs a ne
 
 | Layer | Owner and lifetime | Admission rule |
 | --- | --- | --- |
-| System identity, tools, workspace instructions, skill guidance | Existing native configuration and admitted Attempt | Preserve the current system prefix and tool selection. Never concatenate team text into it. |
+| System identity, tools, workspace instructions, skill guidance | Existing native configuration and admitted Attempt | For the Coordinator, admit only coordination instructions, tools and hooks. Preserve the admitted prefix. Never concatenate team text into it. |
 | Private working history and summary | Receiving Conversation across Runs | Normal native projection only. No cross-Session history import. Joining does not trigger a summary or replay. |
-| Request to act | Addressed, verified inbound from the existing delivery path | Preserve the original text and sender exactly once. Even a user posting on the Board is a Fleet source. |
+| Request to act | Addressed, verified inbound from the existing delivery path | Preserve the original text and sender exactly once for specialists. Retain the source record for the Coordinator and admit only coordination-relevant input. Even a user posting on the Board is a Fleet source. |
 | Current focus | Membership, active Run, linked inbound and task revision | One primary task with the relevant duty, criteria, dependency and return route. Other requests keep their own identities. |
 | Changes since this member's last admitted facts | Versioned task data and explicit public decisions | Include only changes affecting this task. A replacement names the superseded version. |
 | Reference material | Public task and Board records, file owners | Return compact references first. Fetch content under the recipient's own permissions, bounded and paginated. |
 
-Do not create a shared vector index, another summarizer or a global team prompt for the first release. A normal invitation reuses the invited Session's history. A recruit starts fresh and receives its brief once. For a different privacy boundary, create a fresh Root with an appropriate Workspace. A fork carries history.
+Do not create a shared vector index, another summarizer or a global team prompt for the first release. A normal specialist invitation reuses the invited Session's history. A recruit starts fresh and receives its brief once. For a different privacy boundary, create a fresh Root with an appropriate Workspace. A fork carries history.
 
 ### 2. Bind a request to a task explicitly
 
 Extend **Ask on Board** with an optional structured task link. Capture `task_id`, `expected_revision`, purpose (`work`, `review` or `question`) and existing recipient bindings in the publication transaction. Reject a stale revision with the current row and preserve the draft. Use the existing command ID and frozen delivery key. Never infer a link from `#42`, an agent name or a file path.
 
-The composer shows two separate actions. **Assign** changes responsibility. **Ask on Board** previews a public ask and the selected recipients. Posting requires a live Run. An agent can address only its outgoing peers. `@name` resolves to a selected membership before publication, with disambiguation for duplicate names. Text pasted into a post cannot wake extra members. Board-only means no delivery.
+The composer shows two separate actions. **Assign** changes responsibility. **Ask on Board** previews a public ask and the selected recipients. Posting requires a live Run. An Agent can address any other current member under ADR 004. `@name` resolves to a selected membership before publication, with disambiguation for duplicate names. Text pasted into a post cannot wake extra members. Board-only means no delivery.
 
 Carry the typed link through native inbound storage beside the correlation key. Verify it against the stored delivery and receiving Conversation. Resolve focus from the native selected input message, including after restart. If the current task is Human, scheduled, unrelated or cannot be verified, add no task brief for another assignment. Preserve other claimed inbound messages in native order. Show pending requests in the task view. Switching focus requires a fresh eligible request or explicit selection through the native conversation, never an inferred reassignment.
 
@@ -132,7 +138,7 @@ For the first release, use `fleet_task.inspect` for the exact task and existing 
 
 | Event | Required behavior |
 | --- | --- |
-| Fresh linked ask | Include the verified inbound once and the missing current facts. Unlinked messages preserve existing behavior. |
+| Fresh linked ask | Include the verified request once and the missing current facts. Apply the Coordinator's context boundary to both linked and unlinked messages. Unlinked specialist messages preserve existing behavior. |
 | Another tool step | Evaluate once, even when fresh input and tool settlement coincide. Include only new facts. No polling turn. |
 | Member is busy with another task | Keep native steering semantics. Never claim that observing the ask means the new task started. |
 | Context compressed | If a necessary anchor has left the active projection, rebuild the minimal current facts on the next eligible fresh step. Treat a summary as historical context. Never replay a delegation as new input. |

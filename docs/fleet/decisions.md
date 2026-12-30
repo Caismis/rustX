@@ -83,6 +83,32 @@ flowchart LR
 
 In this example, Materials remains reachable despite having no visible exchanges. A viewer must never receive private message contents through a graph, activity feed or drill-down. Whether anyone outside a DM may see even the existence, participants, timing or count of those messages remains open. The example uses public events only.
 
+## ADR 007 · Each Fleet has exactly one dedicated Coordinator
+
+**Accepted · 2026-12-30 · Organization / Role · Pending implementation**
+
+Exactly one Root Session serves as Coordinator throughout the Fleet's lifetime, including between Runs. The Coordinator works exclusively on coordination. Specialists perform the technical work and independent reviews. For example, the Coordinator can identify conflicting interface values and ask the specialists to reconcile them. A specialist performs the recalculation.
+
+The Coordinator needs to retain the objective, decisions and unresolved dependencies across iterations. Each implementation transcript or tool result admitted to its history competes with that information in later requests. Protect the context from the start and maintain the boundary through compaction, interruption and recovery until the Fleet disbands.
+
+| Surface | Coordination scope | Keep outside |
+| --- | --- | --- |
+| Context | Objective, constraints, responsibilities, decisions, blockers, concise outcomes and supporting references | Unrelated prior history, routine chatter, full execution logs and specialist working context |
+| Tools | Inspect coordination state, contact members and report outcomes | Specialist execution tools such as a shell, editor or solver |
+| Hooks | Surface events that require coordination, such as an unresolved dependency | Automatic replay of member activity, tool output or the entire Board |
+
+Apply these limits to the context, tools and hooks available to the Session itself. A duty description alone cannot enforce them. Members still communicate directly under ADR 004. ADR 005 protects other members' private exchanges. The role confers no additional authority by implication.
+
+```mermaid
+flowchart LR
+    A[Specialist A] <-->|Technical discussion| B[Specialist B]
+    A -->|Unresolved dependency| C[Coordinator]
+    C -->|Request a joint conclusion| B
+    B -->|Outcome and reference| C
+```
+
+The selection and replacement procedure, behavior during unavailability, default routing of user requests, management permissions and the `@all` exception remain open. Any replacement must preserve uniqueness and context isolation. The exact tool and hook lists and the handling of oversized or unrelated messages remain design work.
+
 ## Research · Topology and direct contact
 
 **Background for ADRs 003–006 · 2026-12-30**
@@ -147,9 +173,9 @@ sequenceDiagram
 
 C can receive the new question without manual configuration. Joining alone causes no replay, wake or automatic addition to C's model context. A deliberately addressed recruitment brief remains a separate delivery.
 
-## Open · What does a coordination role change?
+## Research · What does a coordination role change?
 
-**Under review · 2026-12-30 · Organization / Role**
+**Background for ADR 007 · 2026-12-30 · Organization / Role**
 
 A specialist's duties, the default recipient of a question and the authority to approve a plan can belong to different members. The current [AgentCard](../../src/local_runtime/fleet/card.rs) has one role (`Member`) and separate duty text. This comparison covers existing peers. It excludes ownership of spawned workers.
 
@@ -163,7 +189,7 @@ A specialist's duties, the default recipient of a question and the authority to 
 
 Isolated checks exercised five Eta routing cases (Steward, explicit recipient, empty seat, departed Steward and sole member) and five Kun coordination cases (discussion, execution and automatic intent with no project inputs, a repository or a task). The other observations come from source review. No full service was run.
 
-For Fleet, consider a user asking for a synthesis without naming anyone, then the designated member leaving. Should another member automatically take over, should the user select a successor, or should requests require explicit recipients? An intentionally silent Board note must remain silent. No role, succession rule or broadcast exception has been adopted. ADR 005 still protects DMs.
+ADR 007 settles the number and purpose of Coordinators. A separate routing question remains. When a user asks for a synthesis without naming anyone, should the Coordinator receive the request automatically? An intentionally silent Board note must remain silent.
 
 ## Deferred · Nested Fleets
 
