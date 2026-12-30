@@ -127,6 +127,17 @@ fn counters(statement: &rusqlite::trace::StmtRef<'_>) -> [i32; 4] {
     .map(|status| statement.get_status(status))
 }
 
+fn execution_counts(before: [i32; 4], after: [i32; 4]) -> [i32; 4] {
+    std::array::from_fn(|i| after[i].wrapping_sub(before[i]))
+}
+
+#[test]
+fn cached_statement_counts_can_cross_the_signed_limit_within_a_page() {
+    let before = [i32::MAX - 4, -2, 11, 9];
+    let after = [i32::MIN + 3, 1, 11, 10];
+    assert_eq!(execution_counts(before, after), [8, 3, 0, 1]);
+}
+
 fn record(event: TraceEvent<'_>) {
     with_trace(|trace| match event {
         _ if !trace.active => {}
@@ -144,17 +155,18 @@ fn record(event: TraceEvent<'_>) {
         TraceEvent::Profile(statement, _) => {
             let sql = statement.sql().into_owned();
             if let Some(before) = trace.before.remove(&sql) {
-                let after = counters(&statement);
+                let [steps, scans, sorts, automatic] =
+                    execution_counts(before, counters(&statement));
                 let phase = trace.phases.entry((trace.phase, sql.clone())).or_default();
                 phase.calls += 1;
-                phase.steps += i64::from(after[0] - before[0]);
+                phase.steps += i64::from(steps);
                 let execution = trace.completed.entry(sql).or_default();
                 execution.calls += 1;
-                execution.steps = execution.steps.max(after[0] - before[0]);
-                execution.total_steps += i64::from(after[0] - before[0]);
-                execution.scans = execution.scans.max(after[1] - before[1]);
-                execution.sorts = execution.sorts.max(after[2] - before[2]);
-                execution.automatic = execution.automatic.max(after[3] - before[3]);
+                execution.steps = execution.steps.max(steps);
+                execution.total_steps += i64::from(steps);
+                execution.scans = execution.scans.max(scans);
+                execution.sorts = execution.sorts.max(sorts);
+                execution.automatic = execution.automatic.max(automatic);
             }
         }
         TraceEvent::Row(statement) => {
@@ -279,7 +291,11 @@ fn record_shared(event: TraceEvent<'_>) {
         TraceEvent::Profile(statement, _) => {
             let sql = statement.sql();
             if let Some(before) = trace.before.remove(sql.as_ref()) {
-                let steps = i64::from(statement.get_status(StatementStatus::VmStep) - before);
+                let steps = i64::from(
+                    statement
+                        .get_status(StatementStatus::VmStep)
+                        .wrapping_sub(before),
+                );
                 let work = trace.scopes.entry(scope).or_default();
                 work.steps += steps;
                 work.by_sql.entry(sql.into_owned()).or_default().1 += steps;
