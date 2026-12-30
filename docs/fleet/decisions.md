@@ -246,6 +246,14 @@ Three adjacent mechanisms clarify the alternatives. [Kun](https://github.com/Kun
 
 For discussion, should Fleet route ordinary replies to their requesters and activate the Coordinator only for explicit requests, unresolved conflicts, missing required results or a complete set of related outcomes? What should identify that set, and what should happen if the last wake credit was already spent? No new routing, acceptance or budget rule is adopted here.
 
+## Proposal · Coordinator collaboration model
+
+**Under review · 2026-12-30 · Organization / Role, Context Engineering and Budget**
+
+The [Coordinator proposal](coordinator.md) covers five responsibilities. The Coordinator clarifies the objective, organizes work, maintains public information, handles exceptions and delivers findings to the user. Members communicate directly. A requester can register a wait for specific replies or a set of required reports. Runtime checks the explicit references. Specialists judge technical validity and the Coordinator explains the outcome against the objective.
+
+The [interface example](coordinator.md#one-interface-change) distinguishes a missing check from a failed check. Review who must reply, when an invitation becomes a commitment, which exceptions wake the Coordinator, who can replace a pinned summary and how to fund a final report. The proposed tools, permissions, triggers and reserve remain open. ADRs 007 and 008 continue to define the accepted role.
+
 ## Deferred · Nested Fleets
 
 **On hold · 2026-12-30 · Organization / Hierarchy**
