@@ -59,7 +59,7 @@ The entries follow the [approved matrix](https://github.com/Caismis/rustX/blob/8
 
 ## Reproduce the checks
 
-Run from the repository root on Linux. Use the tool versions and release checksums in [CI](../../.github/workflows/ci.yml). Set `LEAN_BIN` to Lean 4.19.0, `TLC_JAR` to the verified TLA+ 1.8.0 jar and put the Verus distribution on `PATH`. Verus uses Rust 1.100.1 alongside the workspace toolchain.
+Run from the repository root on Linux. Use the tool versions and checksums in [CI](../../.github/workflows/ci.yml). Set `LEAN_BIN` to Lean 4.19.0 and `TLC_JAR` to the verified TLA+ 1.8.0 jar. For the optional last command, put the [pinned Verus distribution](../../.github/workflows/verus.yml) on `PATH` and install Rust 1.100.1 alongside the workspace toolchain.
 
 ```sh
 export PROPTEST_RNG_SEED=757 RUSTX_FC_SEED=757
@@ -98,7 +98,11 @@ These tests do not establish arbitrary trace alignment, durability under power l
 
 ## Merge and cost evidence
 
-`Merge verification` requires the selected jobs on the reviewed head. FULL adds production proofs, schedules and traces, and includes the Fleet runner in formal verification. FAST retains its scoped client checks.
+`Merge verification` requires the selected jobs on the reviewed head. FULL runs Loom schedules, native traces, lifecycle checks and Fleet models. FAST retains its scoped client checks.
+
+The [manual Verus workflow](../../.github/workflows/verus.yml) retains the production proofs and their toolchain outside the merge gate. The public comparison found no unique historical detection from Verus. Cargo still includes the optional `vstd` dependency under `--all-features`. Default builds exclude it. Earlier [cost measurements](costs.md) include Verus and do not estimate this revised FULL profile.
+
+Lifecycle models declare Lean proofs through `lean:` controls in `mutations.json`. All existing proofs still run. A new finite-state model can use TLC alone. The runner rejects missing or undeclared proofs and checks each public theorem's axioms and negative controls.
 
 The [scheduled fuzz targets](../../.github/workflows/fuzz.yml) have a separate [search and replay comparison](../../test-support/study/results/fuzz.json). It includes the initial corpus hashes, build times, native regression IDs, toolchain, binary hashes, search counts and injected control. Replaying byte `df` distinguishes the deliberately damaged EOF handler. No scheduled job contributes to the per-PR gate.
 

@@ -1,0 +1,38 @@
+name: Verus
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  production-proofs:
+    name: Verus production decisions
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/libclang
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.100.1'
+      - name: Cache the verified Verus archive and proof dependencies
+        uses: actions/cache@v5
+        with:
+          path: |
+            ${{ runner.temp }}/verus.zip
+            target/verus/debug/build
+            !target/verus/debug/build/rustx*
+          key: verus-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('.github/workflows/verus.yml', 'test-support/verify_verus.sh', 'Cargo.lock', '**/Cargo.toml', '**/.cargo/config.toml', 'rust-toolchain.toml') }}
+      - name: Install Verus for Rust 1.100.1
+        working-directory: ${{ runner.temp }}
+        run: |
+          version=0.2026.12.20.7c69201
+          if [[ ! -f verus.zip ]]; then
+            curl --fail --location --retry 3 -o verus.zip "https://github.com/verus-lang/verus/releases/download/release/$version/verus-$version-x86-linux.zip"
+          fi
+          echo 'eadaef1792343e7bb8c220d63411d228d898085f5a66bca79e15754cf443b365  verus.zip' | sha256sum -c -
+          unzip -q verus.zip
+          echo "$RUNNER_TEMP/verus-x86-linux" >> "$GITHUB_PATH"
+      - run: bash test-support/verify_verus.sh

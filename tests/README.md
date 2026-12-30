@@ -354,6 +354,10 @@ have no effect.
 
 FULL runs `python3 test-support/verify_lifecycles.py --formal-only` with TLC
 1.8.0 and Lean 4.19.0. Set `TLC_JAR` and `LEAN_BIN` to the local tool paths.
+Every lifecycle model needs a TLC check and a negative control for each property.
+A `lean:<theorem>` entry in `mutations.json` requires the model's Lean file.
+Each public theorem needs a negative control and an axiom audit. A lifecycle
+model with no Lean claims can run on its own with just TLC.
 Omit `--formal-only` to run the Rust lifecycle and Web settings tests too.
 CI checks each named Rust witness against the combined contracts and boundary
 inventories. Both shard reports must account for every runnable test exactly
@@ -483,9 +487,10 @@ summarizes them and the lane check below verifies them against Cargo:
 - **rust-contracts-post** runs the extracted tests, supervisor and client tests
   including bootstrap and WebSocket, and the emulator suite. **rust-docs**
   runs workspace doctests and checks rustdoc coverage independently.
-- **native-conformance** replays eight histories and their negative controls
-  from both producers alongside the shards. **native-schedules** runs Loom
-  and **production-proofs** runs Verus. See [Rust test shards](../test-support/rust-lanes/README.md)
+- **native-conformance** replays ten histories and their negative controls
+  from both producers alongside the shards. **native-schedules** runs Loom.
+  The separate [Verus workflow](../.github/workflows/verus.yml) runs on
+  manual dispatch. See [Rust test shards](../test-support/rust-lanes/README.md)
   for evidence and report ownership.
 - **rust-platform-core**, **rust-platform-boundaries** and **desktop-macos**
   are suspended. Their declarations retain platform-specific selection.

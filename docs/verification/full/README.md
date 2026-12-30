@@ -44,6 +44,8 @@ The first B warm run also exposed a cache mismatch before C was dispatched. The 
 
 For the original three-arm setup use the generator at `1227182ba`. The current generator requires the [shared baseline](https://github.com/Caismis/rustX/commit/6f193671deea43714baa1dfd18e7db1ef6e2543a) and [search integration](https://github.com/Caismis/rustX/commit/7d35c999eb1da94c9ab6012c8823935a769867e4) as ancestors. It computes their shared tree with `git merge-tree --write-tree` before restoring the original checks. This keeps the search schema, protocol v107 and provider fixtures aligned. All arms also use the same workspace scan after runtime shutdown. Use the same optimized revision for all arms. It starts each worktree there, restores the original suite for A or the previous execution workflow for B, and rejects any changes to the shared regression fixtures. The [Gate 0 addendum](https://github.com/Caismis/rustX/issues/757#issuecomment-8172154394) calls for randomized A/C pairs. B is available separately for an additional isolation check. Each new block isolates the Rust and OCCT caches.
 
+All three arms use the same cached Python catalog, MCP cancellation and search index fixtures. B and C run the same lifecycle checks. The [manual Verus workflow](../../../.github/workflows/verus.yml) runs outside the timed comparison. Earlier runs included Verus in B and C. Keep those results separate.
+
 Generate a disposable checkout with a full Git history. Wait for the [review prerequisites](https://github.com/Caismis/rustX/issues/757#issuecomment-8171864975) before dispatching a comparison.
 
 ```sh
@@ -86,7 +88,7 @@ python3 -B test-support/ci_timing.py "$out/run.json" "$out/jobs.json" \
   "$work/.github/workflows/ci.yml" --logs "$out" > "$out/timing.json"
 ```
 
-For successful B and C first attempts in the same block and cache condition, run `python3 -B test-support/ci_inventory.py "$b_run" "$c_run"`. This needs the original logs and artifacts before GitHub expires them. It compares Rust harness owners and exact names, browser IDs and skip status, lifecycle witnesses, models, Fleet scenarios, Loom schedules, trace matches and negative controls. It checks Verus totals and the provider test count. The remaining jobs are compared by successful job name. Counts and job names cannot establish individual assertion identity. Use the source diff to check unchanged commands.
+For successful B and C first attempts in the same block and cache condition, run `python3 -B test-support/ci_inventory.py "$b_run" "$c_run"`. This needs the original logs and artifacts before GitHub expires them. It compares Rust harness owners and exact names, browser IDs and skip status, lifecycle witnesses, models, Fleet scenarios, Loom schedules, trace matches, negative controls and the provider test count. The remaining jobs are compared by successful job name. Counts and job names cannot establish individual assertion identity. Use the source diff to check unchanged commands.
 
 ## Interpreting the clocks
 

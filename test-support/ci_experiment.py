@@ -68,11 +68,26 @@ def baseline(root, shared):
         path.write_text(production.rstrip() + ('\n\n' + tests if tests else '') + '\n')
 
 
+def remove_full_verus(root):
+    workflow = root / WORKFLOW
+    text = workflow.read_text()
+    start = text.index('  production-proofs:\n')
+    end = text.index('  native-conformance:\n', start)
+    workflow.write_text((text[:start] + text[end:]).replace('      - production-proofs\n', ''))
+    planner = root / '.github/scripts/verification.py'
+    planner.write_text(planner.read_text().replace('        "production-proofs": full,\n', ''))
+    test = root / TEST
+    test.write_text(test.read_text().replace('"production-proofs", ', '').replace(
+        'self.assertIn("test-support/verify_verus.sh", jobs["production-proofs"])',
+        'self.assertNotIn("production-proofs", jobs)'))
+
+
 def adapt(root, key):
     path = root / WORKFLOW
     text = path.read_text()
     text = 'name: FULL comparison ' + key + '\n\non:\n' + text[text.index('  workflow_dispatch:'):]
     text = text.replace('name: Merge verification', 'name: Experimental verdict')
+    text = text.replace('      - &boundary-cache\n        name:', '      - name:')
     text = text.replace('          shared-key:', f'          prefix-key: {key}\n          shared-key:')
     text = text.replace('          key: linux-x64-native-step-occt-',
                         f'          key: {key}-linux-x64-native-step-occt-')
@@ -110,7 +125,9 @@ def main():
             'test-support', 'examples/check_test_lanes.rs', ':!test-support/verify_traces.py',
             ':!test-support/trace_cases.py', ':!test-support/verify_loom.py',
             ':!test-support/fake-provider', ':!test-support/measure_config_watch.py',
-            ':!test-support/rust-shard-weights.json', cwd=root)
+            ':!test-support/rust-shard-weights.json', ':!test-support/verify_lifecycles.py',
+            ':!test-support/test_formal_skills.py', ':!.github/workflows/verus.yml', cwd=root)
+        remove_full_verus(root)
     changed = git('diff', '--name-only', ref, '--', *FIXTURES, cwd=root)
     if changed:
         parser.error(f'unmatched optimized fixtures: {changed}')

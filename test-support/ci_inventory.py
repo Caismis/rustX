@@ -121,8 +121,6 @@ def logs(read, arm, sha):
         'members': libtest(members), 'loom': loom_tests, 'models': observed, 'fleet': scenarios,
         'provider_passed': re.findall(r'^(\d+) passed in ', members, re.M),
         'traces': [f'{model} {test}: {result}' for model, test, result in traces],
-        'verus_verified': re.findall(r'^verification results:: (\d+) verified, 0 errors$',
-                                     read('Verus production decisions'), re.M),
     }
     for suite, values in checks.items():
         if not values:

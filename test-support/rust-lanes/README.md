@@ -82,11 +82,11 @@ source files directly. It substitutes Loom mutexes and atomics, a small value
 and validation closure, and an empty registry payload. The native suites check
 the schema validator and real registry activity during resume preflight.
 
-Verus uses its own compiler
-and `target/verus`. Their independent cache keys cover runner OS and architecture,
-compiler version, workflow, verification command, Cargo settings, manifests
-and lockfile. Both exclude workspace crate outputs. The Verus download is
-verified against the pinned digest even on a hit. Both jobs always execute.
+FULL runs Loom. The manual [Verus workflow](../../.github/workflows/verus.yml)
+uses its own compiler and `target/verus`. Both cache keys cover runner OS and
+architecture, compiler version, workflow, verification command, Cargo settings,
+manifests and lockfile. Both exclude workspace crate outputs. A cache hit
+still requires a fresh check and verification of the Verus download digest.
 
 ## Lane spec (`test-support/rust-lanes/*.json`)
 

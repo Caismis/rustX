@@ -41,7 +41,6 @@ class Attempt:
             ci.MEMBERS: libtest(members) + f'\nVerified {len(members)} Rust witnesses',
             'TLA+ and Lean': '\n'.join([*ci.REQUEST_MODELS, *ci.DURABLE_MODELS, *ci.CASES,
                                        *(f'{name}: {result}' for name, result in ci.FLEET.items())]),
-            'Verus production decisions': 'verification results:: 11 verified, 0 errors',
         }
         traces = []
         for model, tests in ci.TESTS.items():
@@ -90,6 +89,12 @@ class InventoryTests(unittest.TestCase):
         self.assertIn('client::bootstrap', c['checks']['members'])
         self.assertIn('ExecutionTransport::tests::late_predecessor_close_preserves_successor_dispatch_and_confirmation',
                       c['checks']['witnesses'])
+
+    def test_verus_in_only_one_arm_breaks_job_parity(self):
+        b = Attempt('b')
+        b.logs['Verus production decisions'] = ''
+        diff = ci.compare(b.collect(), Attempt('c').collect())
+        self.assertEqual(diff['common_jobs']['lost'], {'Verus production decisions': 1})
 
     def test_requires_both_approval_orders(self):
         c = Attempt('c')

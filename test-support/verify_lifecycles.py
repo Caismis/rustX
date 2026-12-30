@@ -206,13 +206,19 @@ def load_model(name):
     directory = SKILLS / f"verify-{MODELS[name]}" / "model"
     tla = (directory / f"{name}.tla").read_text()
     cfg = (directory / f"{name}.cfg").read_text()
-    lean = (directory / f"{name}.lean").read_text()
     mutations = json.loads((directory / "mutations.json").read_text())
     properties = set(re.findall(r"^(?:INVARIANT|PROPERTY) (\w+)$", cfg, re.MULTILINE))
     targets = {row[0] for row in mutations}
-    theorems = {f"lean:{claim}" for claim in theorem_lines(lean)}
+    proof = directory / f"{name}.lean"
+    declared = any(target.startswith("lean:") for target in targets)
+    if declared != proof.is_file():
+        sys.exit(f"{'Missing' if declared else 'Undeclared'} Lean proof for {name}")
+    lean = proof.read_text() if declared else None
+    theorems = {f"lean:{claim}" for claim in theorem_lines(lean)} if declared else set()
+    if declared and not theorems:
+        sys.exit(f"Expected a public theorem in {proof}")
     missing = (properties | theorems) - targets
-    if not properties or not theorems or missing:
+    if not properties or missing:
         sys.exit(f"Missing negative controls for {name}: {sorted(missing)}")
     for target, before, after in mutations:
         source = lean if target.startswith("lean:") else tla
@@ -221,13 +227,13 @@ def load_model(name):
     return tla, cfg, lean, mutations
 
 
-def verify(name):
-    tla, cfg, lean, mutations = load_model(name)
+def verify(name, tla, cfg, lean, mutations):
     with TemporaryDirectory(prefix=f"{name}-") as path:
         tmp = Path(path)
         print(name, flush=True)
         check_tlc(tmp, name, tla, cfg)
-        check_lean(tmp, name, lean)
+        if lean is not None:
+            check_lean(tmp, name, lean)
         for target, before, after in mutations:
             is_lean = target.startswith("lean:")
             source = lean if is_lean else tla
@@ -274,14 +280,14 @@ def rust_tests(names):
         require_witnesses(tests, re.findall(r"^test (\S+) \.\.\. ok$", output, re.MULTILINE))
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("models", nargs="*", help=f"{', '.join(MODELS)}. Omit to include request input and durable models.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--inventories", nargs=2, type=Path, help="audit both Rust shard inventories")
     mode.add_argument("--member-results", type=Path, help="audit libtest results from extracted crates")
     mode.add_argument("--formal-only", action="store_true", help="omit native integration tests")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     names = args.models or list(MODELS)
     if set(names) - MODELS.keys():
         parser.error(f"Unknown model, choose from {list(MODELS)}")
@@ -296,13 +302,15 @@ if __name__ == "__main__":
             path for inventory in args.inventories for path in json.loads(inventory.read_text())["runnable"]
         ])
         sys.exit(0)
-    check_versions()
+    models = {name: load_model(name) for name in names}
+    if not args.models or any(lean is not None for _, _, lean, _ in models.values()):
+        check_versions()
     if not args.models:
         env = dict(os.environ, TLC_JAR=str(JAR), LEAN_BIN=shutil.which(LEAN) or LEAN)
         for script in ("verify-request-input/verify.py", "verify-rustx-durable/model/check_models.py"):
             subprocess.run([sys.executable, SKILLS / script], cwd=ROOT, env=env, check=True)
-    for name in names:
-        verify(name)
+    for name, model in models.items():
+        verify(name, *model)
     if not args.formal_only:
         if native:
             rust_tests(native)
@@ -311,3 +319,7 @@ if __name__ == "__main__":
         if selected:
             subprocess.run(["pnpm", "exec", "vitest", "run", *selected],
                            cwd=ROOT / "web-console", check=True)
+
+
+if __name__ == "__main__":
+    main()

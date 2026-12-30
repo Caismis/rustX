@@ -154,7 +154,6 @@ def selected_jobs(profile, surfaces, native_step=True):
     return {
         "quality": full,
         "formal-verification": full,
-        "production-proofs": full,
         "native-conformance": full,
         "native-schedules": full,
         "documentation-contracts": not full and "documentation" in s,
