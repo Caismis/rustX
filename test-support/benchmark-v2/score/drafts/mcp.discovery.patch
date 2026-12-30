@@ -117,3 +117,14 @@
  #[tokio::test]
  async fn replacement_transport_revalidates_schema_and_coalesces_concurrent_fetches() {
      let fixture = Fixture::new().await;
+--- a/test-support/verify_lifecycles.py
++++ b/test-support/verify_lifecycles.py
+@@ -49,8 +49,6 @@ CASES = {
+         "drain_closes_every_connection_generation_and_refuses_reconnection",
+         "a_failed_capability_refresh_keeps_the_last_known_good_generation",
+         "tool_admission_never_observes_a_candidate_under_construction",
+-        "failed_retirement_blocks_replacement_and_survives_drain",
+-        "cancelled_reconnect_keeps_the_retiring_generation_for_drain",
+     ]),
+     "McpRequest": ("mcp-request", [
+         "cancellation_before_dispatch_settles_only_when_the_seam_refuses",

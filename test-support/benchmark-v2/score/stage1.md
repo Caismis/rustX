@@ -26,9 +26,9 @@ The registered Web patches apply at `4866c45d9` as zero-context diffs. The v1 fa
 | --- | --- | --- |
 | `feed` | `test/file-observation-feed.test.ts > preserves the last permitted change with a trailing frame and rejects a longer change` | The reference added this test. The generated feed properties stay. |
 | `watch` | Removed `watch::config::tests::replacement_before_fallback_registration_restores_recursive_coverage` and `watch::config::tests::target_created_while_arming_its_parent_wakes_the_subscriber`. `watch::config::tests::real_native_watcher_handles_in_place_directory_replacement_and_atomic_file_saves` returns to the assertions it had before `7f88f36f9`. | Both fixes in the fault range are withheld. The `histories` generator stays. See [the notes](drafts/watch.md). |
-| `mcp` | `tools::mcp::connection::catalog_tests::failed_retirement_blocks_replacement_and_survives_drain`, `tools::mcp::connection::catalog_tests::cancelled_reconnect_keeps_the_retiring_generation_for_drain`. On the combined arm, the `FailRetirement` step of `connection_lifecycle_preserves_freshness_and_settlement`. | The rest of that v2 property stays. `verify_lifecycles.py` still names both removed tests, so its coverage job fails on both sides. See [the notes](drafts/mcp.md). |
+| `mcp` | `tools::mcp::connection::catalog_tests::failed_retirement_blocks_replacement_and_survives_drain`, `tools::mcp::connection::catalog_tests::cancelled_reconnect_keeps_the_retiring_generation_for_drain`. On the combined arm, the `FailRetirement` step of `connection_lifecycle_preserves_freshness_and_settlement`. | The rest of that v2 property stays. Both patches also drop the two tests from the `McpLifecycle` witnesses in `verify_lifecycles.py`. See [the notes](drafts/mcp.md). |
 | `execution` | Removed `metadata_page_uses_only_the_time_remaining_after_resume`, `context_resume_shares_the_read_deadline`, `context_resume_rechecks_cancellation_after_acknowledgement` and `expired_page_retires_the_pair_and_next_read_resumes_the_same_context`, all under `local_runtime::session_runtime_manager::execution::tests`. Restored the parent's `an_expired_page_deadline_times_out_and_retires_the_connection`. On the combined arm, the `Expire` and `Reconnect` requests of `session_reads_preserve_identity_after_expiry_and_reconnect`. | Follows the [client plan](../../study/client/plan.md). Four workspace-settlement tests from the fix stay because none reaches the faulted branch. See [the notes](drafts/execution.md). |
-| `goal` | Four `boundary_suites::durable::process_death::conformance::goal350_*` tests, `boundary_suites::subagent::conformance::goal350_subagent_terminal_publication_wakes_next_continuation`, four `scripted_suites::extensions::goal350_*` tests and the durable `recovery::tests::goal350_recovery_correlates_only_the_unanswered_adopted_message`. One later assertion was removed from `goal::tests::disarm_preserves_admitted_work_and_resume_keeps_spent_rounds`. | The base arm needs its own variant because the port added trace lines to the process-death tests. `trace_cases.py` uses a removed test, but the trace job is outside the owner jobs. See [the notes](drafts/goal.md). |
+| `goal` | Four `boundary_suites::durable::process_death::conformance::goal350_*` tests, `boundary_suites::subagent::conformance::goal350_subagent_terminal_publication_wakes_next_continuation`, four `scripted_suites::extensions::goal350_*` tests and the durable `recovery::tests::goal350_recovery_correlates_only_the_unanswered_adopted_message`. One later assertion was removed from `goal::tests::disarm_preserves_admitted_work_and_resume_keeps_spent_rounds`. | The base arm needs its own variant because the port added trace lines to the process-death tests. The combined-arm patch also drops the `GoalLifecycle` entry from `trace_cases.py`, whose only test is withheld. The root build packages the trace harness and fails on a missing trace test. See [the notes](drafts/goal.md). |
 
 ## Cells
 
@@ -36,13 +36,13 @@ Each branch carries repetition 1 and then repetition 2 as an empty child commit.
 
 | Order (rep 1, rep 2) | Branch | Owners | Tree | Fault patch | Discovery patch |
 | --- | --- | --- | --- | --- | --- |
-| 1, 6 | `score/mcp-combined-discovery-clean` | root | `19263e37f7b3` | - | score/drafts/mcp.discovery.patch |
-| 2, 5 | `score/mcp-base-discovery-clean` | root | `3654e8fcd6ad` | - | score/drafts/mcp.discovery.base.patch |
-| 3, 7 | `score/mcp-combined-discovery-fault` | root | `e478fdf9fb39` | ../study/runtime/690.patch | score/drafts/mcp.discovery.patch |
-| 4, 8 | `score/mcp-base-discovery-fault` | root | `e5b43145eb33` | ../study/runtime/690.patch | score/drafts/mcp.discovery.base.patch |
-| 9, 14 | `score/goal-combined-discovery-clean` | root,durable | `84f8a544adae` | - | score/drafts/goal.discovery.patch |
+| 1, 6 | `score/mcp-combined-discovery-clean` | root | `7abc45cf6261` | - | score/drafts/mcp.discovery.patch |
+| 2, 5 | `score/mcp-base-discovery-clean` | root | `ec5280c18c12` | - | score/drafts/mcp.discovery.base.patch |
+| 3, 7 | `score/mcp-combined-discovery-fault` | root | `c092476363a8` | ../study/runtime/690.patch | score/drafts/mcp.discovery.patch |
+| 4, 8 | `score/mcp-base-discovery-fault` | root | `3117f7d5e8d1` | ../study/runtime/690.patch | score/drafts/mcp.discovery.base.patch |
+| 9, 14 | `score/goal-combined-discovery-clean` | root,durable | `92e0b857e9ff` | - | score/drafts/goal.discovery.patch |
 | 10, 13 | `score/goal-base-discovery-clean` | root,durable | `46ddaedb2a29` | - | score/drafts/goal.discovery.base.patch |
-| 11, 16 | `score/goal-combined-discovery-fault` | root,durable | `3b21f8c660f8` | goal/fault.patch | score/drafts/goal.discovery.patch |
+| 11, 16 | `score/goal-combined-discovery-fault` | root,durable | `45eea145965b` | goal/fault.patch | score/drafts/goal.discovery.patch |
 | 12, 15 | `score/goal-base-discovery-fault` | root,durable | `00bbee8354a3` | goal/fault.patch | score/drafts/goal.discovery.base.patch |
 | 17, 21 | `score/execution-base-discovery-clean` | root,execution | `c0633efc86df` | - | score/drafts/execution.discovery.base.patch |
 | 18, 22 | `score/execution-combined-discovery-clean` | root,execution | `a8db94185c92` | - | score/drafts/execution.discovery.patch |

@@ -15,13 +15,13 @@
       "branch": "score/mcp-combined-discovery-clean",
       "key": "mcp-combined-discovery-clean-1",
       "status": "planned",
-      "tree": "19263e37f7b344a46caa7ebf63b661bbb30f8a52",
+      "tree": "7abc45cf62613cf46cf0a95814cd9abc58af1429",
       "inputs": {
         "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
         "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
         "discovery": {
           "path": "score/drafts/mcp.discovery.patch",
-          "sha256": "27c62e8228294e0168f3c109a6be3a65bf98b2005bd1f5e9a6269d7b6c53b470",
+          "sha256": "ff13f2762920c71ebf7f04fe8ffeb771caed51d0d4b0976b10993e2b18831e6c",
           "absent": []
         },
         "jobs": [
@@ -47,14 +47,14 @@
       "branch": "score/mcp-base-discovery-clean",
       "key": "mcp-base-discovery-clean-1",
       "status": "planned",
-      "tree": "3654e8fcd6ad90b29998c8118783fe6be13a8ac5",
+      "tree": "ec5280c18c12b7b64a660d8d9d2c326f940ae071",
       "inputs": {
         "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
         "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
         "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
         "discovery": {
           "path": "score/drafts/mcp.discovery.base.patch",
-          "sha256": "392f57060dce7d40ff1a1b7cbaa99fa6e32cf10756d3b677eb9f12e7c31d781e",
+          "sha256": "33f8b66ca6c20830cb8a653908159df36344314cbfbd37faa4b641895e36487d",
           "absent": []
         },
         "jobs": [
@@ -80,7 +80,7 @@
       "branch": "score/mcp-combined-discovery-fault",
       "key": "mcp-combined-discovery-fault-1",
       "status": "planned",
-      "tree": "e478fdf9fb3945c6a89636da5ba184f87d07748a",
+      "tree": "c092476363a80a26f45bb33ff59156b2c74beded",
       "inputs": {
         "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
         "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
@@ -90,7 +90,7 @@
         },
         "discovery": {
           "path": "score/drafts/mcp.discovery.patch",
-          "sha256": "27c62e8228294e0168f3c109a6be3a65bf98b2005bd1f5e9a6269d7b6c53b470",
+          "sha256": "ff13f2762920c71ebf7f04fe8ffeb771caed51d0d4b0976b10993e2b18831e6c",
           "absent": []
         },
         "jobs": [
@@ -116,7 +116,7 @@
       "branch": "score/mcp-base-discovery-fault",
       "key": "mcp-base-discovery-fault-1",
       "status": "planned",
-      "tree": "e5b43145eb33695f3d049a8ca44784e308fc5ee4",
+      "tree": "3117f7d5e8d1b2aafeea26365536655d929498ad",
       "inputs": {
         "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
         "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
@@ -127,7 +127,7 @@
         },
         "discovery": {
           "path": "score/drafts/mcp.discovery.base.patch",
-          "sha256": "392f57060dce7d40ff1a1b7cbaa99fa6e32cf10756d3b677eb9f12e7c31d781e",
+          "sha256": "33f8b66ca6c20830cb8a653908159df36344314cbfbd37faa4b641895e36487d",
           "absent": []
         },
         "jobs": [
@@ -153,14 +153,14 @@
       "branch": "score/mcp-base-discovery-clean",
       "key": "mcp-base-discovery-clean-2",
       "status": "planned",
-      "tree": "3654e8fcd6ad90b29998c8118783fe6be13a8ac5",
+      "tree": "ec5280c18c12b7b64a660d8d9d2c326f940ae071",
       "inputs": {
         "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
         "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
         "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
         "discovery": {
           "path": "score/drafts/mcp.discovery.base.patch",
-          "sha256": "392f57060dce7d40ff1a1b7cbaa99fa6e32cf10756d3b677eb9f12e7c31d781e",
+          "sha256": "33f8b66ca6c20830cb8a653908159df36344314cbfbd37faa4b641895e36487d",
           "absent": []
         },
         "jobs": [
@@ -186,13 +186,13 @@
       "branch": "score/mcp-combined-discovery-clean",
       "key": "mcp-combined-discovery-clean-2",
       "status": "planned",
-      "tree": "19263e37f7b344a46caa7ebf63b661bbb30f8a52",
+      "tree": "7abc45cf62613cf46cf0a95814cd9abc58af1429",
       "inputs": {
         "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
         "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
         "discovery": {
           "path": "score/drafts/mcp.discovery.patch",
-          "sha256": "27c62e8228294e0168f3c109a6be3a65bf98b2005bd1f5e9a6269d7b6c53b470",
+          "sha256": "ff13f2762920c71ebf7f04fe8ffeb771caed51d0d4b0976b10993e2b18831e6c",
           "absent": []
         },
         "jobs": [
@@ -218,7 +218,7 @@
       "branch": "score/mcp-combined-discovery-fault",
       "key": "mcp-combined-discovery-fault-2",
       "status": "planned",
-      "tree": "e478fdf9fb3945c6a89636da5ba184f87d07748a",
+      "tree": "c092476363a80a26f45bb33ff59156b2c74beded",
       "inputs": {
         "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
         "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
@@ -228,7 +228,7 @@
         },
         "discovery": {
           "path": "score/drafts/mcp.discovery.patch",
-          "sha256": "27c62e8228294e0168f3c109a6be3a65bf98b2005bd1f5e9a6269d7b6c53b470",
+          "sha256": "ff13f2762920c71ebf7f04fe8ffeb771caed51d0d4b0976b10993e2b18831e6c",
           "absent": []
         },
         "jobs": [
@@ -254,7 +254,7 @@
       "branch": "score/mcp-base-discovery-fault",
       "key": "mcp-base-discovery-fault-2",
       "status": "planned",
-      "tree": "e5b43145eb33695f3d049a8ca44784e308fc5ee4",
+      "tree": "3117f7d5e8d1b2aafeea26365536655d929498ad",
       "inputs": {
         "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
         "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
@@ -265,7 +265,7 @@
         },
         "discovery": {
           "path": "score/drafts/mcp.discovery.base.patch",
-          "sha256": "392f57060dce7d40ff1a1b7cbaa99fa6e32cf10756d3b677eb9f12e7c31d781e",
+          "sha256": "33f8b66ca6c20830cb8a653908159df36344314cbfbd37faa4b641895e36487d",
           "absent": []
         },
         "jobs": [
@@ -292,13 +292,13 @@
       "branch": "score/goal-combined-discovery-clean",
       "key": "goal-combined-discovery-clean-1",
       "status": "planned",
-      "tree": "84f8a544adaeb89390593d171423ce0f4002a24e",
+      "tree": "92e0b857e9ff8857f230f398cdbb9c4c219a5021",
       "inputs": {
         "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
         "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
         "discovery": {
           "path": "score/drafts/goal.discovery.patch",
-          "sha256": "a42c80dc7a285c068631a274dc5bed720a79267721391e93406fa6ae98ab1380",
+          "sha256": "7d8747f2be525dd3bcb3b0585bd85cd9ae63205ae6fb59fbfc48706cbdec0f4c",
           "absent": []
         },
         "jobs": [
@@ -361,7 +361,7 @@
       "branch": "score/goal-combined-discovery-fault",
       "key": "goal-combined-discovery-fault-1",
       "status": "planned",
-      "tree": "3b21f8c660f87650a6baa3fcb4858d30c49792d6",
+      "tree": "45eea145965bcc6b38c3593e4286dd87f38f6e7e",
       "inputs": {
         "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
         "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
@@ -371,7 +371,7 @@
         },
         "discovery": {
           "path": "score/drafts/goal.discovery.patch",
-          "sha256": "a42c80dc7a285c068631a274dc5bed720a79267721391e93406fa6ae98ab1380",
+          "sha256": "7d8747f2be525dd3bcb3b0585bd85cd9ae63205ae6fb59fbfc48706cbdec0f4c",
           "absent": []
         },
         "jobs": [
@@ -473,13 +473,13 @@
       "branch": "score/goal-combined-discovery-clean",
       "key": "goal-combined-discovery-clean-2",
       "status": "planned",
-      "tree": "84f8a544adaeb89390593d171423ce0f4002a24e",
+      "tree": "92e0b857e9ff8857f230f398cdbb9c4c219a5021",
       "inputs": {
         "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
         "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
         "discovery": {
           "path": "score/drafts/goal.discovery.patch",
-          "sha256": "a42c80dc7a285c068631a274dc5bed720a79267721391e93406fa6ae98ab1380",
+          "sha256": "7d8747f2be525dd3bcb3b0585bd85cd9ae63205ae6fb59fbfc48706cbdec0f4c",
           "absent": []
         },
         "jobs": [
@@ -546,7 +546,7 @@
       "branch": "score/goal-combined-discovery-fault",
       "key": "goal-combined-discovery-fault-2",
       "status": "planned",
-      "tree": "3b21f8c660f87650a6baa3fcb4858d30c49792d6",
+      "tree": "45eea145965bcc6b38c3593e4286dd87f38f6e7e",
       "inputs": {
         "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
         "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
@@ -556,7 +556,7 @@
         },
         "discovery": {
           "path": "score/drafts/goal.discovery.patch",
-          "sha256": "a42c80dc7a285c068631a274dc5bed720a79267721391e93406fa6ae98ab1380",
+          "sha256": "7d8747f2be525dd3bcb3b0585bd85cd9ae63205ae6fb59fbfc48706cbdec0f4c",
           "absent": []
         },
         "jobs": [

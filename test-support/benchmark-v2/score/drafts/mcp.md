@@ -3,12 +3,12 @@
 Case: public.tsv row `690 mcp high root`, affected `9b57644a5`, reference `010491e12`.
 Fault: `test-support/study/runtime/690.patch` (acquire discards the result of a failed retiring close instead of `close_retired(&mut state).await?`).
 
-Both patches touch only `src/tools/mcp/connection/catalog_tests.rs` and restore no assertions.
+Both patches change `src/tools/mcp/connection/catalog_tests.rs` and `test-support/verify_lifecycles.py` and restore no assertions.
 
 | File | Applies to | sha256 |
 | --- | --- | --- |
-| `mcp.discovery.patch` | combined arm | `27c62e8228294e0168f3c109a6be3a65bf98b2005bd1f5e9a6269d7b6c53b470` |
-| `mcp.discovery.base.patch` | base arm, which lacks the v2 property | `392f57060dce7d40ff1a1b7cbaa99fa6e32cf10756d3b677eb9f12e7c31d781e` |
+| `mcp.discovery.patch` | combined arm | `ff13f2762920c71ebf7f04fe8ffeb771caed51d0d4b0976b10993e2b18831e6c` |
+| `mcp.discovery.base.patch` | base arm, which lacks the v2 property | `33f8b66ca6c20830cb8a653908159df36344314cbfbd37faa4b641895e36487d` |
 
 The base-arm patch removes the two tests below. The combined-arm patch removes the same two tests and
 also withholds the `FailRetirement` step of the v2 property, as described under the later equivalents.
@@ -25,6 +25,10 @@ also withholds the `FailRetirement` step of the v2 property, as described under 
   dropped acquire and is reported by `close()`. PORT line 552, BASE line 450.
 
 The fix modified no existing test, so nothing is restored.
+
+## Withheld registry entries
+
+Both patches drop the two removed tests from the `McpLifecycle` witnesses in `test-support/verify_lifecycles.py`. The `Boundary suites coverage` job runs `verify_lifecycles.py --inventories`, which requires each witness exactly once in the shard inventories, so it failed on both sides while the tests were withheld. The ten other `McpLifecycle` witnesses stay. No `mutations.json` or trace case names the tests.
 
 ## Later equivalents
 
@@ -53,15 +57,13 @@ No other later equivalent needed removal. Searched PORT `src/` and `tests/` for 
 
 ## Unresolved leakage
 
-- Non-scored references to the removed IDs remain: `test-support/verify_lifecycles.py:52-53`,
-  `.agents/skills/verify-mcp-lifecycle/SKILL.md:34`, `docs/verification/comparison.md:45`,
-  `test-support/study/runtime/score.py:80`. The FULL lifecycle-witness check would flag the missing
-  IDs. Discovery runs exact test IDs, so these are left unchanged.
+- Non-scored references to the removed IDs remain in `.agents/skills/verify-mcp-lifecycle/SKILL.md:34`,
+  `docs/verification/comparison.md:45` and `test-support/study/runtime/score.py:80`. No check reads them.
 
 ## Compile check
 
 `cargo test --all-features --locked --no-run --lib -p rustx` on the combined-arm fault tree
-`e478fdf9fb39` builds without warnings. On that tree the reduced property passes.
+`e478fdf9fb39` builds without warnings. That tree predates the witness change, which touches no Rust source. On that tree the reduced property passes.
 
 CI clippy uses `-D warnings` (`.github/workflows/ci.yml:235,238`). No helper becomes unused:
 `McpError` arrives through `use super::*`. `Arc` and `Ordering` remain in use. `CloseProbe::failing`

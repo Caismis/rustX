@@ -92,6 +92,18 @@
          let blocked = reopened
              .write(GoalWrite::Mutate {
                  expected: resumed.reference,
+--- a/test-support/trace_cases.py
++++ b/test-support/trace_cases.py
+@@ -15,9 +15,6 @@ TESTS = {
+         'tools::background::tests::first_publication_failure_is_retried_by_the_production_runner',
+         'tools::background::tests::exhausted_publication_budget_retains_candidate_and_reports_failure',
+     ],
+-    'GoalLifecycle': [
+-        'boundary_suites::durable::process_death::conformance::goal350_process_death_after_adoption_interrupt_pauses_without_refund',
+-    ],
+     'ExecutionTransport': ['tests::' + test for test in CASES['ExecutionTransport'][1]],
+ }
+ PACKAGES_BY_ROLE = {'root': 'rustx', 'member': PACKAGES['ExecutionTransport']}
 --- a/tests/boundary/durable/process_death/child.rs
 +++ b/tests/boundary/durable/process_death/child.rs
 @@ -57,10 +57,6 @@

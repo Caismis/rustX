@@ -7,7 +7,7 @@ Fault: `src/goal.rs` `GoalDomain::pause_if_current` compares only `goal.referenc
 
 | File | Applies to | sha256 |
 | --- | --- | --- |
-| `goal.discovery.patch` | combined arm (PORT tree) | `a42c80dc7a285c068631a274dc5bed720a79267721391e93406fa6ae98ab1380` |
+| `goal.discovery.patch` | combined arm (PORT tree) | `7d8747f2be525dd3bcb3b0585bd85cd9ae63205ae6fb59fbfc48706cbdec0f4c` |
 | `goal.discovery.base.patch` | base arm (`tests/`, `crates/rustx-durable/src` from BASE; `src/goal.rs` from PORT) | `51e6734cd8b4023af618c1e3639d62fc6cb5c2895edb932efe92c3b07b5d62ce` |
 
 Apply checks (`git apply --check` in extracted scratch trees under `scratch/`):
@@ -40,6 +40,11 @@ Root lib, assertion only (later equivalent):
   `assert_eq!(reopened.pause_if_current(&admitted.reference).unwrap(), None)`.
   #661 (`1cb4b609a`, after the fix and before BASE) added this assertion. After a resume it checks that a stale `GoalRef` cannot pause the newer revision. That is the fix's contract ("A later revision (including pause/resume ...) wins unchanged"), and it is the only unit-level check that fails under the fault. `src/goal.rs` is not covered by `baseline()`, so the assertion is present in both arms. The rest of the test is kept.
 
+## Withheld registry entries
+
+- `test-support/trace_cases.py` (combined arm only, absent at BASE): the `GoalLifecycle` entry, whose only test is the withheld `goal350_process_death_after_adoption_interrupt_pauses_without_refund`. The root build step `Package the root trace harness and companions` runs `trace_artifacts.py`, which requires every trace test in the library harness listing. Run 52784566116 failed there with `missing or duplicate trace test`. Without the entry, `trace_artifacts.py`, `verify_traces.py` and `ci_inventory.py` skip the GoalLifecycle trace. `trace_cases.py` pairs no test with a separate expectation file.
+- The `GoalLifecycle` witnesses in `verify_lifecycles.py` (`competing_goal_references_charge_only_the_winning_message`, `goal_round_survives_process_death_at_both_commit_boundaries`) are not withheld, so they stay.
+
 ## Not withheld (reasons)
 
 - Updated expectations that the type change forces, `ResumeDisposition::ContinueAdoptedTurn { goal: None }`. These are in `tests/durable/recovery.rs`, `tests/boundary/durable/process_death/conformance.rs`, the goal84 test in `tests/scripted/extensions/mod.rs`, and the `src/runtime` tests. The pre-fix unit variant no longer compiles. All of them are Human/no-Goal cases with no interrupt or revision content.
@@ -56,7 +61,6 @@ CI runs `cargo clippy --workspace --all-targets -- -D warnings`. I checked every
 
 ## Unresolved leakage and risks
 
-- `test-support/trace_cases.py` (PORT only, absent at BASE) names the withheld `goal350_process_death_after_adoption_interrupt_pauses_without_refund` as the only GoalLifecycle trace source. In the combined arm, `verify_traces.py` (native-conformance job) will raise "1 passed" not found on both clean and faulted builds. The scorer must drop GoalLifecycle from that job or treat the job as withheld. It is not an owner-suite test.
-- Docs (`docs/goal-extension.md`, `docs/process-death-conformance.md`) and `test-support/rust-shard-weights.json` still name the removed IDs. No check enforces this.
+- Docs (`docs/goal-extension.md`, `docs/process-death-conformance.md`) and `test-support/rust-shard-weights.json` still name the removed IDs. No check enforces this. `rust_test_shards.py` only looks up the weights of listed tests, so a stale entry has no effect.
 - Formal GoalLifecycle TLA+/Lean models (`.agents/skills/verify-goal-lifecycle`) never read `src/goal.rs`.
 - I found no other remaining root or durable test that edits, resumes or replaces a Goal between admission and interrupt, so discovery probably relies on nothing besides the withheld tests. Expect a miss.
