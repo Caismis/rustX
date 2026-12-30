@@ -809,6 +809,9 @@ impl AgentExecution<'_> {
         crate::durable::projection::HistoricalModelInput,
         crate::durable::ConversationStoreError,
     > {
+        #[cfg(feature = "test-support")]
+        crate::context::recall::measurement::HISTORIES
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut history = self.store.projected_history()?;
         if self.staged_inbound.is_some() {
             for block in self.staged_inbound_blocks() {
@@ -1043,6 +1046,9 @@ impl AgentExecution<'_> {
         &self,
         input_key: &[MessageId],
     ) -> Option<rustx_durable::history::ConversationHistoryScope> {
+        #[cfg(feature = "test-support")]
+        crate::context::recall::measurement::SCOPES
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut scope = match self.store.capture_history_scope() {
             Ok(scope) => scope,
             Err(error) => {

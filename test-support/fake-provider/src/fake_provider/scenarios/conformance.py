@@ -17,10 +17,10 @@ import json
 from dataclasses import replace
 
 from fake_provider.scenario import (
-    AdaptiveScenario,
     ANTHROPIC_MESSAGES,
     OPENAI_CHAT_COMPLETIONS,
     OPENAI_RESPONSES,
+    AdaptiveScenario,
     Expect,
     Finish,
     Gate,
@@ -32,8 +32,8 @@ from fake_provider.scenario import (
     Stream,
     Text,
     ToolCall,
-    script_call,
     Usage,
+    script_call,
 )
 
 CHAT_MODEL = "chat-model"
@@ -876,7 +876,7 @@ def _extract_chunk_ref(body_text: str, marker: str) -> str:
 
 def _extract_pointer_id(text: str) -> str:
     import re
-    block = re.search(r"<conversation-recall-pointers>.*?</conversation-recall-pointers>", text, re.S)
+    block = re.search(r"<conversation-recall-pointers>.*?</conversation-recall-pointers>", text, re.DOTALL)
     if not block:
         raise ValueError("missing <conversation-recall-pointers> block")
     match = re.search(r"- \[(msg_[0-9a-f-]+) \| ord \d+", block.group(0))
@@ -887,7 +887,7 @@ def _extract_pointer_id(text: str) -> str:
 
 def _extract_cue_ref_id(text: str) -> str:
     import re
-    match = re.search(r"## Retrieval Cues.*?\| refs: (msg_[0-9a-f-]+)", text, re.S)
+    match = re.search(r"## Retrieval Cues.*?\| refs: (msg_[0-9a-f-]+)", text, re.DOTALL)
     if not match:
         raise ValueError("missing validated message ref inside ## Retrieval Cues")
     return match.group(1)
@@ -931,7 +931,9 @@ def _conversation_recall_summary_step(current) -> Step:
     )
 
 
-def _make_conversation_recall_scenario(name: str, with_pointers: bool) -> AdaptiveScenario:
+def _make_conversation_recall_scenario(
+    name: str, with_pointers: bool, prompt: str
+) -> AdaptiveScenario:
     def select(requests):
         current = requests[-1]
         if len(requests) == 1:
@@ -945,7 +947,6 @@ def _make_conversation_recall_scenario(name: str, with_pointers: bool) -> Adapti
                 if pointer_id != cue_ref:
                     raise ValueError(f"pointer {pointer_id!r} != cue ref {cue_ref!r}")
                 target_id = pointer_id
-                prompt = RECALL_IMPLICIT_PROMPT
                 contains = (
                     "<conversation-recall-pointers>",
                     "tools.conversation_read",
@@ -957,7 +958,6 @@ def _make_conversation_recall_scenario(name: str, with_pointers: bool) -> Adapti
                 excludes = ('"name":"conversation_read"', '"name":"conversation_search"')
             else:
                 target_id = cue_ref
-                prompt = RECALL_FALLBACK_PROMPT
                 contains = ("## Retrieval Cues", "refs: ", prompt)
                 excludes = (
                     "<conversation-recall-pointers>",
@@ -965,12 +965,14 @@ def _make_conversation_recall_scenario(name: str, with_pointers: bool) -> Adapti
                     '"name":"conversation_search"',
                 )
             js_code = (
-                f'const found = await tools.conversation_search({{query: "{RECALL_ERROR_CODE}"}});'
+                'let result;'
+                f'try {{ const found = await tools.conversation_search({{query: "{RECALL_ERROR_CODE}"}});'
+                'result = { foundTotal: found.total, foundId: found.hits[0].message_id,'
+                'foundSource: found.hits[0].source_conversation_id }; }'
+                'catch (e) { result = {searchError: String(e)}; }'
                 f'const readHit = await tools.conversation_read({{mode: "items", message_ids: ["{target_id}"]}});'
-                'return {'
-                'foundTotal: found.total,'
-                'foundId: found.hits[0].message_id,'
-                'foundSource: found.hits[0].source_conversation_id,'
+                'return { ...result,'
+                'readId: readHit.messages[0].message_id,'
                 'readContent: readHit.messages[0].content,'
                 'readSource: readHit.messages[0].source_conversation_id,'
                 '};'
@@ -992,12 +994,21 @@ def _make_conversation_recall_scenario(name: str, with_pointers: bool) -> Adapti
             output = _tool_output_by_call_id(current.json, "call-recall-codemode")
             parsed = _parse_codemode_json(output)
             if (
+                parsed.get("readId") != _extract_cue_ref_id(requests[1].body_text.replace("\\n", "\n"))
+                or f"Confirmed {RECALL_ERROR_CODE} inside recover_existing in wal_sync.rs during checkpoint flush."
+                not in parsed.get("readContent", "")
+                or not str(parsed.get("readSource", "")).startswith("conv_")
+            ):
+                raise ValueError(f"unexpected canonical recall output: {parsed!r}")
+            if name == "conversation_recall_missing_index":
+                if not parsed.get("searchError") or "foundTotal" in parsed:
+                    raise ValueError(f"offline search must report a failure: {parsed!r}")
+            elif (
                 parsed.get("foundTotal") != 1
-                or RECALL_ERROR_CODE not in parsed.get("readContent", "")
-                or not str(parsed.get("foundSource", "")).startswith("conv_")
+                or parsed.get("foundId") != parsed.get("readId")
                 or parsed.get("readSource") != parsed.get("foundSource")
             ):
-                raise ValueError(f"unexpected codemode recall output: {parsed!r}")
+                raise ValueError(f"unexpected search result: {parsed!r}")
             text = (
                 f"Recovered {RECALL_ERROR_CODE} from wal_sync.rs."
                 if with_pointers
@@ -1017,11 +1028,21 @@ def _make_conversation_recall_scenario(name: str, with_pointers: bool) -> Adapti
 
 
 def conversation_recall_with_pointers() -> AdaptiveScenario:
-    return _make_conversation_recall_scenario("conversation_recall_with_pointers", True)
+    return _make_conversation_recall_scenario(
+        "conversation_recall_with_pointers", True, RECALL_IMPLICIT_PROMPT
+    )
 
 
 def conversation_recall_cue_fallback() -> AdaptiveScenario:
-    return _make_conversation_recall_scenario("conversation_recall_cue_fallback", False)
+    return _make_conversation_recall_scenario(
+        "conversation_recall_cue_fallback", False, RECALL_FALLBACK_PROMPT
+    )
+
+
+def conversation_recall_missing_index() -> AdaptiveScenario:
+    return _make_conversation_recall_scenario(
+        "conversation_recall_missing_index", False, RECALL_IMPLICIT_PROMPT
+    )
 
 
 def conversation_recall_code_mode() -> AdaptiveScenario:
@@ -1310,6 +1331,7 @@ SCENARIOS = {
     "compaction_twice_explicit_summary": compaction_twice_explicit_summary,
     "conversation_recall_with_pointers": conversation_recall_with_pointers,
     "conversation_recall_cue_fallback": conversation_recall_cue_fallback,
+    "conversation_recall_missing_index": conversation_recall_missing_index,
     "conversation_recall_code_mode": conversation_recall_code_mode,
     "frozen_attempt_model": frozen_attempt_model,
 }

@@ -450,6 +450,8 @@ pub fn evaluate_precheck(
         deadline: Instant::now().checked_add(budget),
     };
 
+    #[cfg(feature = "test-support")]
+    crate::context::recall::measurement::LOOKUPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let Ok(lookup) = backend.precheck_terms(request, cancel) else {
         return PrecheckOutcome::skipped(PrecheckSkipReason::LookupFailed, true);
     };
@@ -1236,3 +1238,44 @@ fn emit_clean_han_subrun(subrun: &[char], out: &mut Vec<String>) {
 #[cfg(test)]
 #[path = "recall_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+pub(crate) fn measure_precheck_stages(
+    input: &str,
+    lookup: &crate::runtime::recall::PrecheckTermLookup,
+    scope: &ConversationHistoryScope,
+    excluded: &[MessageId],
+    active: &BTreeSet<MessageId>,
+) -> (MessageId, [u128; 3]) {
+    let start = Instant::now();
+    let terms = extract_precheck_query(input);
+    let extracted = Instant::now();
+    let qualified = score_and_rank_candidates(&terms, lookup, scope, excluded, active);
+    let ranked = Instant::now();
+    let (mut pointers, rendered) =
+        render_budgeted_pointers(&qualified, SourceExposure::Direct).unwrap();
+    let end = Instant::now();
+    assert_eq!(pointers.len(), 1);
+    assert!(rendered.contains("axiomledger718"));
+    (
+        pointers.pop().unwrap().message_id,
+        [
+            (extracted - start).as_nanos(),
+            (ranked - extracted).as_nanos(),
+            (end - ranked).as_nanos(),
+        ],
+    )
+}
+
+#[cfg(feature = "test-support")]
+pub mod measurement {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    pub(crate) static HISTORIES: AtomicUsize = AtomicUsize::new(0);
+    pub(crate) static SCOPES: AtomicUsize = AtomicUsize::new(0);
+    pub(crate) static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+
+    pub fn take() -> [usize; 3] {
+        [&HISTORIES, &SCOPES, &LOOKUPS].map(|n| n.swap(0, Ordering::Relaxed))
+    }
+}

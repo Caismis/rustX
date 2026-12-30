@@ -1063,6 +1063,70 @@ pub fn simple_request(
     }
 }
 
+pub fn commit_non_contiguous_checkpoint(
+    store: &SqliteConversationStore,
+    id: &str,
+    keep_first: usize,
+    retire_range: std::ops::Range<usize>,
+    summary_text: &str,
+) {
+    use rustx_types::context::checkpoint::{
+        CheckpointCandidate, CheckpointItem, CheckpointMessage,
+    };
+    use rustx_types::model::projected::{
+        CanonicalMessageRef, DerivedModelMessage, ProjectedMessage, ProjectedUserKind,
+        SemanticTransformation,
+    };
+    use rustx_types::runtime::identity::CheckpointId;
+
+    let history = store.projected_history().unwrap();
+    let parent = store.projection_head().unwrap();
+    let all_items = history.checkpoint_items(parent.as_ref()).unwrap();
+    let retired_originals: Vec<MessageBlock> = history
+        .messages
+        .iter()
+        .skip(retire_range.start)
+        .take(retire_range.len())
+        .filter_map(|message| message.as_canonical().cloned())
+        .collect();
+    let mut items = Vec::new();
+    items.extend(all_items[..keep_first].iter().cloned());
+    items.push(CheckpointItem {
+        message: CheckpointMessage::Derived(Box::new(DerivedModelMessage {
+            message: ProjectedMessage::User {
+                content: vec![UserContentBlock::Text(TextBlock {
+                    text: summary_text.to_owned(),
+                })],
+                source: UserSource::Runtime,
+                kind: ProjectedUserKind::Message,
+                timestamp: None,
+            },
+            sources: retired_originals
+                .iter()
+                .map(|message| CanonicalMessageRef::of(store.conversation_id(), message))
+                .collect(),
+            checkpoint_sources: [].into(),
+            transformations: vec![SemanticTransformation::Summary],
+        })),
+        call_sources: Vec::new(),
+        result_call: None,
+    });
+    items.extend(all_items[retire_range.end..].iter().cloned());
+    let candidate = CheckpointCandidate {
+        checkpoint_id: CheckpointId::new(id),
+        expected_head: history.cut.checkpoint_id,
+        read_cut: store.compaction_resource_cut().unwrap(),
+        base_frontier: history.cut.ledger,
+        items: items.try_into().unwrap(),
+        prefix_coverage: None,
+        summary_metadata: None,
+        summary_generation: None,
+    };
+    store
+        .commit_projection(checkpoint_commit_fixture(store, candidate, None))
+        .unwrap();
+}
+
 pub fn checkpoint_fixture(
     store: &dyn crate::ConversationStore,
     id: &str,

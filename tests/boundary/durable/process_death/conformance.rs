@@ -1567,6 +1567,43 @@ fn auxiliary_dispatch_crashes_preserve_uncertainty_without_cold_replay() {
     }
 }
 
+fn assert_reopened_history(lab: &Lab, first: Durable, compacted: bool) {
+    let canonical = first.canonical();
+    let scope = first.store().capture_history_scope().unwrap();
+    assert_eq!(scope.is_compacted(), compacted);
+    let checkpoint = first
+        .store()
+        .projection_head()
+        .unwrap()
+        .map(|head| head.candidate.checkpoint_id);
+    assert_eq!(scope.checkpoint_id, checkpoint);
+    drop(first);
+    for _ in 0..2 {
+        let reopened = lab.durable();
+        let store = reopened.store();
+        let current = store.capture_history_scope().unwrap();
+        assert_eq!(current, scope);
+        let page = store
+            .read_history_range(&current, None, None, None, 2)
+            .unwrap();
+        assert!(page.has_more && page.next_after_ordinal == Some(2));
+        let last = store
+            .read_history_range(&current, None, None, page.next_after_ordinal, 2)
+            .unwrap();
+        assert!(!last.has_more && last.next_after_ordinal.is_none());
+        let records: Vec<_> = page.records.into_iter().chain(last.records).collect();
+        assert_eq!(records.len(), canonical.len());
+        for (i, (row, message)) in records.iter().zip(&canonical).enumerate() {
+            assert_eq!(&row.message_id, message.id());
+            assert_eq!(&row.message, message);
+            assert_eq!(row.message_ordinal, u64::try_from(i + 1).unwrap());
+            assert_eq!(row.active, !compacted || i > 0);
+        }
+        let tail = store.read_history_tail(&current, 4).unwrap();
+        assert_eq!(tail.records, records[..usize::from(compacted)]);
+    }
+}
+
 #[test]
 fn compaction_checkpoint_receipt_and_activation_are_atomic() {
     let before = Lab::new();
@@ -1584,6 +1621,7 @@ fn compaction_checkpoint_receipt_and_activation_are_atomic() {
         vec!["user", "context", "context", "assistant"]
     );
     let ledger_before = shapes(&durable.canonical());
+    assert_reopened_history(&before, durable, false);
 
     let after = Lab::new();
     let mut process = after.spawn(child::COMPACTION, Some("after:commit_projection"));
@@ -1623,6 +1661,7 @@ fn compaction_checkpoint_receipt_and_activation_are_atomic() {
             .len(),
         1
     );
+    assert_reopened_history(&after, durable, true);
 }
 
 #[test]
