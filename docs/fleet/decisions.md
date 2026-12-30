@@ -32,6 +32,20 @@ stateDiagram-v2
     InB --> Unbound: Leave, remove or disband
 ```
 
+## ADR 003 · Ordinary Agents explicitly select whom to wake
+
+**Accepted · 2026-12-30 · Communication / Recipient selection · Pending implementation**
+
+Keep the Human user's **All members** wake action. Remove the `@all` wake shortcut for ordinary Agents. An Agent can still publish a Board note without waking anyone or explicitly name one or more eligible recipients in a single request.
+
+A team-wide shortcut can turn a routine update into a model turn for every peer. Explicit selection makes the sender consider who needs to participate while preserving one-step requests for several specialists. The Agent prompt should guide that choice.
+
+> Name only the members whose participation you need. If the update is for reference and nobody needs to act, post it to the Board without waking anyone.
+
+An explicit list may include every eligible peer. This decision places no new numerical cap on recipients. Whether a member responsible for coordination should have a team-wide shortcut remains open.
+
+The [current Agent tool](../../src/tools/native/fleet.rs) still offers the structured `all` target for outgoing peers. Here `@all` refers to that shortcut. [Board visibility](../fleets.md) remains unchanged.
+
 ## Open · Topology and direct contact
 
 **Under review · 2026-12-30 · Organization / Topology**
@@ -58,13 +72,13 @@ The current preference is to let every pair of Fleet members contact each other 
 
 Consider A asking B a question while C works independently. Under this option, A can address B and B can reply without configuring either direction. C can look up a public exchange, but the exchange alone should neither wake C nor add text to C's model input. This preserves the distinction between public visibility and automatic inclusion. It does not provide confidentiality.
 
-One consequence of the current [Board targeting rules](../fleets.md) needs review. A member's `all` targets every outgoing peer. With full reachability, that operation could deliver to every other member. Should publishing for everyone to read require a separate choice from asking everyone to act?
+The [current Board targeting rules](../fleets.md) send a member's `all` post to every outgoing peer. With full reachability, that would cover every other member. ADR 003 settles recipient selection independently of how Fleet determines reachability.
 
 ### Discussion · Waking a whole team
 
-**Open · 2026-12-30 · Communication only**
+**Research supporting ADR 003 · 2026-12-30 · Communication only**
 
-The current preference is to let peers contact one another freely and use instructions to guide recipient selection. Whether an Agent should be able to activate every other Session remains open. A team-wide announcement, a request for responses and an actual model turn have different costs.
+The current preference is to let peers contact one another freely and use instructions to guide recipient selection. A team-wide announcement, a request for responses and an actual model turn have different costs.
 
 | Project | Can one Agent request responses from many peers? | What the host controls |
 | --- | --- | --- |
@@ -76,7 +90,7 @@ The current preference is to let peers contact one another freely and use instru
 
 In a ten-member fixture, Ekko's owner check denied an Agent `@all`, while its mention validator and resolver accepted all nine named peers. Eta resolved nine peers and its SQLite query counted one mention for nine linked reply rows. These isolated checks did not run nine model turns.
 
-For Fleet, compare one `all` request, one list of nine names and nine separate direct requests. Should they consume the same allowance when they activate the same nine peers? A public Board note could still reach readers on demand without activating any of them.
+Wake accounting remains open. Should one list of nine names and nine separate direct requests consume the same allowance when they activate the same nine peers?
 
 ## Deferred · Nested Fleets
 
