@@ -70,6 +70,21 @@ New submission   T43 · Review table.csv v4 against I9 v5. D7 r2 still applies.
 
 The correction is background for an active reviewer. An idle reviewer needs a new addressed request. While the author works, the Coordinator sees only the affected task and missing check. A summary for the Coordinator includes the disposition, version, residual risk, next owner and references.
 
+## Context and budget questions by role
+
+Under [ADR 007](decisions.md#adr-007--each-fleet-has-exactly-one-dedicated-coordinator), evaluate the same collaboration event from both roles. For example, two specialists disagree on an interface value just as the last available automatic wake is spent.
+
+| Design question | Coordinator | Member |
+| --- | --- | --- |
+| Context selection | Which conflicts require attention, and which conclusions and references suffice? | Which request, inputs and evidence does this specialist need to resolve the discrepancy? |
+| Tools and hooks | How can reports be grouped without hiding a blocker or importing execution logs? | Which tools expose the relevant evidence, and which changes warrant an interruption? |
+| Continuity | Which goals, decisions and open issues must survive across Runs? | Which working state remains relevant after a correction or handoff? |
+| Context capacity | What space is needed to reconcile multiple reports and retain outstanding decisions? | What space is needed for the current task, tool results and corrections? |
+| Automatic wakes | What triggers a coordination turn when several reports arrive together? | Which explicit requests warrant another execution turn? |
+| Model cost and exhaustion | Should the Fleet reserve capacity for escalation and final synthesis? What happens if that capacity runs out? | When should work pause, and how can a Member report the remaining blocker? |
+
+The trial figures below are comparison points. Evaluate them separately for each role and measure total Fleet cost. The Coordinator's budget policy remains open.
+
 ### Protect the Coordinator across Runs
 
 A coordination question might ask which interface revision the team should use. Give the Coordinator the two conflicting values, the affected work, the specialists' conclusions and references. Ask a specialist for the missing check. Keep raw calculations in the specialist's Session. A direct address selects a recipient, but does not establish that the entire payload belongs in the Coordinator's context.
@@ -150,7 +165,7 @@ For the first release, use `fleet_task.inspect` for the exact task and existing 
 ## Prevent coordination traffic from taking over
 
 * **Progress** stays on the task. It can update a human view without sending mail or launching a model. An explicit question, review request or handoff is an addressed ask.
-* **Automatic follow-up**, after the manual loop works, is opt-in per task. Preview the recipient, condition and message. An automatic ask consumes one credit per delivered-to membership, reserved atomically at publication with a unique event key. Start the trial with three credits shared across a root task and its descendants per Run and human checkpoint. Retries reuse the reservation. Reassignment, agent replies and child creation do not reset it. A new human checkpoint is explicit. Ordinary user posts and manual assignments are independent.
+* **Automatic follow-up**, after the manual loop works, is opt-in per task. Preview the recipient, condition and message. An automatic ask consumes one credit per delivered-to membership, reserved atomically at publication with a unique event key. One trial to compare uses three credits shared across a root task and its descendants per Run and human checkpoint. Whether Coordinator wakes draw from this pool is open. Retries reuse the reservation. Reassignment, agent replies and child creation do not reset it. A new human checkpoint is explicit. Ordinary user posts and manual assignments are independent.
 * **Exhaustion** keeps the update on the public task, records why nobody was woken, and creates one human decision. Show the exact pending actions before continuing. Stopping a Run invalidates pending automatic actions. Recheck the Run and recipient memberships before each new publication.
 * **File changes** are hints scoped to an authorized shared Workspace and paths the recipient already used. Include the author, relative path, affected range when known and edit count. Coalesce before the next active step. Avoid sending raw diffs, absolute paths from another Workspace or claims of guaranteed conflict detection.
 * **Stalls** warrant one visible warning per episode. Exclude known approval waits, pending input and active long-running tools. Missing observation is unknown. A warning never proves failure or triggers an automatic retry.

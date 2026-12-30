@@ -109,6 +109,16 @@ flowchart LR
 
 The selection and replacement procedure, behavior during unavailability, default routing of user requests, management permissions and the `@all` exception remain open. Any replacement must preserve uniqueness and context isolation. The exact tool and hook lists and the handling of oversized or unrelated messages remain design work.
 
+### Follow-up · Coordinator and Member design reviews
+
+**Discussion scope · 2026-12-30 · Context Engineering and Budget**
+
+Use two [role references](#research--what-does-a-coordination-role-change) for ADR 007. Study Eta's Steward for synthesis, follow-up and handling unaddressed requests. Study JCode's Coordinator for a single seat, handover and explicit permission checks. Fleet retains its dedicated Coordinator requirement. Default routing, succession and privileges remain open.
+
+[Context Engineering](context-engineering.md#context-and-budget-questions-by-role) must address the Coordinator and Members separately. Review what each receives automatically, what it can retrieve, which tools and hooks can contribute information and what survives compaction or restart.
+
+Give the Coordinator its own budget discussion. If Members exhaust their allowance while resolving a conflict, can the Coordinator still receive the result, escalate an unresolved issue and summarize the outcome? Compare context capacity, automatic wakes and model cost separately. No reserve, exemption or numerical limit has been adopted.
+
 ## Research · Topology and direct contact
 
 **Background for ADRs 003–006 · 2026-12-30**
