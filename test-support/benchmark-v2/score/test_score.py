@@ -499,6 +499,16 @@ class Fetch(unittest.TestCase):
         self.assertIn("artifact download failed: connection reset", failed["flags"][0])
         self.assertEqual((passed["status"], again["status"], len(github.downloads)), ("pass", "pass", 2))
 
+    def test_equal_vitest_names_in_one_file_are_numbered(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            test = {"fullName": "t", "status": "passed"}
+            vitest_report(root, [{"name": "/w/web-console/test/a.test.ts", "status": "passed",
+                                  "assertionResults": [test, test]}], 2)
+            _, results, problems = aggregate.vitest(root)
+            self.assertEqual(sorted(results), ["vitest/test/a.test.ts > t", "vitest/test/a.test.ts > t #2"])
+            self.assertEqual(problems, [])
+
     def test_rerun_is_flagged(self):
         github = FakeGitHub({7: {"status": "completed", "attempt": 2}})
         with tempfile.TemporaryDirectory() as tmp, github.active():

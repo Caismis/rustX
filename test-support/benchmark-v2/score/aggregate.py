@@ -185,9 +185,13 @@ def vitest(root):
         name = suite["name"].split("/web-console/", 1)[-1]
         if suite["status"] == "failed" and not suite["assertionResults"]:
             results.setdefault(f"vitest/{name}", []).append("FAILED")
+        # Vitest allows equal names in one file; number repeats in report order.
+        seen = {}
         for test in suite["assertionResults"]:
             status = {"passed": "ok", "failed": "FAILED"}.get(test["status"], "ignored")
-            results.setdefault(f"vitest/{name} > {test['fullName']}", []).append(status)
+            count = seen[test["fullName"]] = seen.get(test["fullName"], 0) + 1
+            key = f"vitest/{name} > {test['fullName']}" + (f" #{count}" if count > 1 else "")
+            results.setdefault(key, []).append(status)
     return "vitest", results, problems
 
 
