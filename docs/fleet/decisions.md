@@ -201,6 +201,39 @@ Isolated checks exercised five Eta routing cases (Steward, explicit recipient, e
 
 ADR 007 settles the number and purpose of Coordinators. A separate routing question remains. When a user asks for a synthesis without naming anyone, should the Coordinator receive the request automatically? An intentionally silent Board note must remain silent.
 
+## Research · How a Coordinator follows a request to an outcome
+
+**Open · 2026-12-30 · Collaboration model for ADR 007**
+
+Suppose two specialists must reconcile an interface change. Who needs to hear the question, who waits for each result, and what evidence allows the Coordinator to report an outcome? The same Session can play several parts in these references. A Fleet Coordinator remains dedicated to coordination.
+
+### Eta · Group contact, requester and reviewer
+
+* **Intake.** The Steward handles unaddressed user requests and synthesizes group work. Named peers can answer directly. [Conversation tools](https://github.com/0xfe-project/eta/blob/c1f65bd5b5d28155a70597ea7213da13c66ecfe4/apps/eta/src/tasks/tools.ts#L238-L269) depend on the Session's scope. A group member can [create a task for a peer](https://github.com/0xfe-project/eta/blob/c1f65bd5b5d28155a70597ea7213da13c66ecfe4/apps/eta/src/tasks/tools.ts#L878-L921) without holding the Steward role.
+* **Return.** The executor [posts a summary and artifact references](https://github.com/0xfe-project/eta/blob/c1f65bd5b5d28155a70597ea7213da13c66ecfe4/apps/eta/src/tasks/runner.ts#L2206-L2231). Explicit recipients and an [eligible maker with `reactToResults` enabled](https://github.com/0xfe-project/eta/blob/c1f65bd5b5d28155a70597ea7213da13c66ecfe4/apps/eta/src/tasks/runner.ts#L2631-L2668) can wake, subject to the [group wake budget](https://github.com/0xfe-project/eta/blob/c1f65bd5b5d28155a70597ea7213da13c66ecfe4/apps/eta/src/tasks/group-wake.ts#L1-L24). Holding the Steward role alone does not subscribe a member to results.
+* **Follow-up.** A [conversation watch](https://github.com/0xfe-project/eta/blob/c1f65bd5b5d28155a70597ea7213da13c66ecfe4/apps/eta/src/watches/conversation.ts#L1-L16) returns immediately and wakes its owner. A [task question](https://github.com/0xfe-project/eta/blob/c1f65bd5b5d28155a70597ea7213da13c66ecfe4/apps/eta/src/tasks/asks.ts#L1-L46) normally reaches the user. Optional maker-first handling allows an answer or escalation and falls back to the user after ten minutes. [Briefing instructions](https://github.com/0xfe-project/eta/blob/c1f65bd5b5d28155a70597ea7213da13c66ecfe4/apps/eta/src/conversations/briefing.ts#L32-L63) ask a result recipient to inspect deliverables and request fixes. In Fleet, a specialist would perform that technical review.
+* **A stronger correlation example.** Eta's [cross-group reply](https://github.com/0xfe-project/eta/blob/c1f65bd5b5d28155a70597ea7213da13c66ecfe4/apps/eta/src/captain/service.ts#L1512-L1606) checks the open request ID and destination group, records resolution or refusal, and can wake the original requester or the source Steward if the requester has left. This is a separate protocol from ordinary group replies.
+
+### JCode · Shared decisions and asynchronous waits
+
+* **Decisions.** The server routes a [peer's plan proposal](https://github.com/1jehuang/jcode/blob/c1cca8dd8fe821901c4c29b4e310f74ca962a1b1/crates/jcode-app-core/src/server/comm_plan.rs#L262-L328) to the Coordinator and checks that seat on approval. The advertised tool list omits plan approval. The [root's instruction to integrate worker reports and keep implementing](https://github.com/1jehuang/jcode/blob/c1cca8dd8fe821901c4c29b4e310f74ca962a1b1/crates/jcode-base/src/prompt/swarm_prompt.md#L8-L10) belongs to the worker model and falls outside this peer comparison.
+* **Waiting.** The [requesting Session](https://github.com/1jehuang/jcode/blob/c1cca8dd8fe821901c4c29b4e310f74ca962a1b1/crates/jcode-app-core/src/tool/communicate.rs#L1732-L1763) selects members, statuses and an `any` or `all` condition. A satisfied wait [returns immediately](https://github.com/1jehuang/jcode/blob/c1cca8dd8fe821901c4c29b4e310f74ca962a1b1/crates/jcode-app-core/src/server/comm_await.rs#L484-L510). Otherwise the server [records the outcome before delivery](https://github.com/1jehuang/jcode/blob/c1cca8dd8fe821901c4c29b4e310f74ca962a1b1/crates/jcode-app-core/src/server/comm_await.rs#L236-L266). [Client notification and model activation](https://github.com/1jehuang/jcode/blob/c1cca8dd8fe821901c4c29b4e310f74ca962a1b1/crates/jcode-app-core/src/server/background_tasks.rs#L283-L370) are separate. A local wake can start an idle turn or queue a soft interrupt for a busy requester.
+* **Intervention.** The [watchdog](https://github.com/1jehuang/jcode/blob/c1cca8dd8fe821901c4c29b4e310f74ca962a1b1/crates/jcode-app-core/src/server/swarm_watchdog.rs#L85-L164) ignores Coordinators and running tools. It routes a fresh stall to the designated report recipient, falling back to the Coordinator. The server permits [same-Swarm history inspection](https://github.com/1jehuang/jcode/blob/c1cca8dd8fe821901c4c29b4e310f74ca962a1b1/crates/jcode-app-core/src/server/comm_sync.rs#L335-L373) by a Coordinator. Fleet's private exchanges and specialist histories remain outside that role under ADRs 005 and 007.
+
+### When is it safe to synthesize?
+
+Isolated checks exercised the pinned TypeScript and Rust functions with local fixtures. No full service or model ran.
+
+| Wait | Observed result | Remaining question |
+| --- | --- | --- |
+| Eta waits for A in a group | A's completed message about a different question matched the [author and time or sequence filter](https://github.com/0xfe-project/eta/blob/c1f65bd5b5d28155a70597ea7213da13c66ecfe4/apps/eta/src/watches/event.ts#L637-L666). | Did A answer this request? |
+| Eta waits for a task to be done | [Cancellation ended the wait](https://github.com/0xfe-project/eta/blob/c1f65bd5b5d28155a70597ea7213da13c66ecfe4/apps/eta/src/watches/event.ts#L571-L595) with an explicit cancellation label. | Is the missing result still required? |
+| JCode waits for all peers | `ready`, `failed` and `crashed` all matched the [default statuses](https://github.com/1jehuang/jcode/blob/c1cca8dd8fe821901c4c29b4e310f74ca962a1b1/crates/jcode-protocol/src/comm_format.rs#L43-L51). The [predicate](https://github.com/1jehuang/jcode/blob/c1cca8dd8fe821901c4c29b4e310f74ca962a1b1/crates/jcode-app-core/src/server/comm_await.rs#L135-L147) returned true without checking a result. | Which peers supplied usable evidence? |
+
+Three adjacent mechanisms clarify the alternatives. [Kun](https://github.com/KunAgent/Kun/blob/0e7a5b7251b006d08be3af1cebf57c4afb35442c/kun/src/rooms/room-request-runner.ts#L136-L157) can complete a coordination request while its tasks are still queued. [Ekko Person Flow](https://github.com/EKKOLearnAI/ekko-studio/blob/cd89f31b8d74bdfeead496f9ef4c4b4676c2d15c/packages/server/src/modules/studio/services/person/stage-flows.ts#L236-L256) waits for persisted branch results in the same group before advancing. [Maka](https://github.com/apache/maka/blob/88205c6c9f17524b402021fa685b81943bf36535/plugins/agent/native/src/owner/rooms.rs#L1706-L1720) tells recipients who else was addressed so peers can divide the work directly.
+
+For discussion, should Fleet route ordinary replies to their requesters and activate the Coordinator only for explicit requests, unresolved conflicts, missing required results or a complete set of related outcomes? What should identify that set, and what should happen if the last wake credit was already spent? No new routing, acceptance or budget rule is adopted here.
+
 ## Deferred · Nested Fleets
 
 **On hold · 2026-12-30 · Organization / Hierarchy**
