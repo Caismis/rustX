@@ -253,7 +253,8 @@ class Evidence(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             members(root, {"members": [("lib", "rustx_types", "test tests::same ... ok\n"),
-                                       ("lib", "rustx_durable", "test tests::same ... FAILED\n")]})
+                                       ("lib", "rustx_durable", "test tests::same ... FAILED\n")],
+                           "supervisor": [("lib", "supervisor", None)], "client": [("lib", "client", None)]})
             found = aggregate.evidence(root)
         self.assertEqual(found["problems"], [])
         self.assertEqual(found["executed"], ["members/lib:rustx_durable::tests::same", "members/lib:rustx_types::tests::same"])
@@ -264,8 +265,8 @@ class Evidence(unittest.TestCase):
         ok = "test a ... ok\n"
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            # member_tests.py stops at the first failing binary.
-            members(root, {"members": [("lib", "x", "test a ... FAILED\n"), ("lib", "y", None)]})
+            # The log ends without a failing binary, so the stop was not member_tests.py's fail-fast.
+            members(root, {"members": [("lib", "x", ok), ("lib", "y", None)]})
             found = aggregate.evidence(root)
             self.assertIn("members: 1 of 2 binaries reported, first missing lib:y", found["problems"])
             self.assertEqual(aggregate.classify([], found, ("execution",), {})[0], "incomplete")
@@ -287,6 +288,45 @@ class Evidence(unittest.TestCase):
             status, flags = aggregate.classify([job("Workspace member tests", "failure")], found, (owner,), {})
             self.assertEqual(status, "infrastructure", owner)
             self.assertIn("no evidence for members", flags[0])
+
+    def test_member_fail_fast_stop_is_a_failure(self):
+        ok = "test a ... ok\n"
+        unrun = {"supervisor": [("lib", "supervisor", None)], "client": [("lib", "client", None)]}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # member_tests.py stops at the first failing binary, and the later suite steps never run.
+            members(root, {"members": [("lib", "x", "test a ... ok\ntest b ... FAILED\n"), ("lib", "y", None)], **unrun})
+            found = aggregate.evidence(root)
+            self.assertEqual(found["problems"], [])
+            self.assertEqual(found["failed"], ["members/lib:x::b"])
+            stopped = ["members/lib:y", "supervisor/lib:supervisor", "client/lib:client"]
+            self.assertEqual(found["stopped_after_failure"], stopped)
+            for owner in ("goal", "execution", "watch"):
+                owners = {"goal": ("root", "durable"), "execution": ("root", "execution"), "watch": ("execution", "root")}[owner]
+                status, flags = aggregate.classify([job("Workspace member tests", "failure")],
+                                                   found | {"lanes": found["lanes"] + ["contracts", "boundaries"]}, owners, {})
+                self.assertEqual((status, flags), ("fail", ["stopped_after_failure: " + ", ".join(stopped)]), owner)
+            # A clean run in that state voids the clean control.
+            run = {"rep": 1, "status": "fail", "failed": found["failed"]}
+            self.assertEqual(aggregate.score_cell("clean", [run], 1)["verdict"], "clean failed")
+            # The failing binary is the last of its suite: only the later suites are unrun.
+            members(root, {"members": [("lib", "x", ok), ("lib", "y", "test c ... FAILED\n")], **unrun})
+            found = aggregate.evidence(root)
+            self.assertEqual((found["problems"], found["failed"]), ([], ["members/lib:y::c"]))
+            self.assertEqual(found["stopped_after_failure"], ["supervisor/lib:supervisor", "client/lib:client"])
+            # A later suite that ran after the stop contradicts the fail-fast stop.
+            members(root, {"members": [("lib", "x", "test b ... FAILED\n"), ("lib", "y", None)],
+                           "supervisor": [("lib", "supervisor", ok)], "client": [("lib", "client", None)]})
+            found = aggregate.evidence(root)
+            self.assertEqual(found["problems"], ["supervisor: ran after the member tests stopped at a failing binary"])
+            self.assertEqual(aggregate.classify([], found, ("execution",), {})[0], "incomplete")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # A failure in the final client binary stops nothing.
+            members(root, {"members": [("lib", "x", ok)], "client": [("lib", "c", "test d ... FAILED\n")]})
+            found = aggregate.evidence(root)
+            self.assertEqual((found["problems"], found["stopped_after_failure"]), ([], []))
+            self.assertEqual(aggregate.classify([], found, ("execution",), {}), ("fail", []))
 
     def test_web_needs_vitest_and_every_browser_shard(self):
         test = {"fullName": "t", "status": "passed"}

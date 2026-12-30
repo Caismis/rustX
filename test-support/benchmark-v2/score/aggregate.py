@@ -132,11 +132,16 @@ def member_logs(root):
     member_tests.py runs each suite's binaries directly, in receipt order, and
     stops at the first failing one, so the log carries no binary names. The
     receipts it ran from, checked against the pack manifest, supply them.
+
+    The stop is fail-fast: the rest of that suite and the later suite steps do
+    not run. Evidence complete up to a binary that reports a FAILED test, with
+    nothing run after it, is a failure, and the binaries that never ran are
+    returned as `stopped`. Anything else short of every binary is a problem.
     """
-    results, problems = {}, []
+    results, problems, stopped = {}, [], None
     manifest = first(root, "score-members/**/members-pack/manifest.json")
     if manifest is None:
-        return None, results, problems
+        return None, results, problems, stopped
     suites = json.loads(manifest.read_text())["suites"]
     for suite in cells.MEMBER_SUITES:
         receipt = first(root, f"score-members/**/{suite}.json")
@@ -146,7 +151,15 @@ def member_logs(root):
         binaries = member_binaries(receipt)
         log = first(root, f"score-members/**/{suite}.log")
         sections = member_sections(log.read_text(errors="replace")) if log else []
-        if len(sections) != len(binaries):
+        if stopped is not None:
+            if sections:
+                problems.append(f"{suite}: ran after the member tests stopped at a failing binary")
+            stopped += [f"{suite}/{binary}" for binary in binaries]
+            continue
+        failing = next((i for i, (_, result) in enumerate(sections) if result[1] == "FAILED"), None)
+        if failing is not None and failing == len(sections) - 1 and len(sections) <= len(binaries):
+            stopped = [f"{suite}/{binary}" for binary in binaries[len(sections):]]
+        elif len(sections) != len(binaries):
             missing = binaries[len(sections):]
             problems.append(f"{suite}: {len(sections)} of {len(binaries)} binaries reported"
                             + (f", first missing {missing[0]}" if missing else ""))
@@ -156,7 +169,7 @@ def member_logs(root):
                 problems.append(f"{suite}/{binary}: test lines {counts} differ from its summary")
             for name, status in tests:
                 results.setdefault(f"{suite}/{binary}::{name}", []).append(status)
-    return "members", results, problems
+    return "members", results, problems, stopped
 
 
 def vitest(root):
@@ -231,8 +244,8 @@ def evidence(root):
         if extra:
             problems.append(f"{lane}: {len(extra)} unlisted tests executed, first {extra[0]}")
     present = list(lanes)
-    for source in (member_logs, vitest, browser):
-        name, extra, issues = source(root)
+    *members, stopped = member_logs(root)
+    for name, extra, issues in (members, vitest(root), browser(root)):
         if name:
             present.append(name)
         results.update(extra)
@@ -249,6 +262,7 @@ def evidence(root):
         "executed": executed,
         "failed": failed,
         "problems": problems,
+        "stopped_after_failure": stopped or [],
     }
 
 
@@ -287,6 +301,11 @@ def classify(jobs, found, owners, limits):
     # outside the tests, for example a required witness that discovery withheld.
     bad = [j["name"] for j in jobs if j["conclusion"] not in ("success", "skipped")]
     notes = [f"non-test job failed: {name}" for name in bad if not found["failed"]]
+    # A fail-fast stop after a failing test leaves later binaries unrun. The
+    # run is a failure with the IDs that did run, never a pass.
+    stopped = found.get("stopped_after_failure") or []
+    if stopped:
+        notes.append(f"stopped_after_failure: {', '.join(stopped)}")
     return ("fail" if found["failed"] else "pass"), notes
 
 
@@ -366,6 +385,7 @@ def fetch(run_id, tree, owners, work, others=()):
         "jobs": {j["name"]: j["conclusion"] for j in jobs},
         "counts": {k: len(found[k]) for k in ("discovered", "ignored", "executed", "failed")},
         "failed": found["failed"],
+        "stopped_after_failure": found.get("stopped_after_failure", []),
         "evidence": out and str(out),
     }
 
