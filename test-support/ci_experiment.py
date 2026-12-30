@@ -10,6 +10,10 @@ BASE = '6f193671deea43714baa1dfd18e7db1ef6e2543a'
 UPSTREAM = '7d35c999eb1da94c9ab6012c8823935a769867e4'
 EXPANDED = '0802e2324eb0f6ac6b5df706073d13fb392e617c'
 WATCHER = 'crates/execution-client/src/watch/config.rs'
+FIXTURES = (
+    'tests/scripted/app_server/source_repair.rs', 'tests/scripted/app_server/transports.rs',
+    'src/tools/mcp/fixture.rs', 'src/tools/native/conversation_search_tests.rs',
+)
 SHARED = (
     'web-console/test/e2e/chat.spec.ts', 'web-console/test/e2e/integrations.spec.ts',
     'web-console/test/e2e/workspace-picker.spec.ts', 'web-console/test/fleet.test.tsx',
@@ -36,7 +40,7 @@ def baseline(root, shared):
     # All arms start from the same production code and lockfiles.
     suites = [
         '.github', '.agents', 'docs/verification', 'test-support', 'tests', 'tui/test',
-        ':!tests/scripted/app_server/source_repair.rs',
+        *(f':!{path}' for path in FIXTURES),
         'examples/check_test_lanes.rs',
         'web-console/test/e2e/client-properties.spec.ts', 'web-console/test/file-observation-feed.test.ts',
         'web-console/test/projection-delta.test.ts', 'web-console/test/settings.test.tsx',
@@ -107,6 +111,9 @@ def main():
             ':!test-support/trace_cases.py', ':!test-support/verify_loom.py',
             ':!test-support/fake-provider', ':!test-support/measure_config_watch.py',
             ':!test-support/rust-shard-weights.json', cwd=root)
+    changed = git('diff', '--name-only', ref, '--', *FIXTURES, cwd=root)
+    if changed:
+        parser.error(f'unmatched optimized fixtures: {changed}')
     changed = git('diff', '--name-only', shared, '--', *SHARED, cwd=root)
     watcher = (root / WATCHER).read_text().strip()
     if args.arm != 'A':

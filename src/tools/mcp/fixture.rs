@@ -1112,16 +1112,19 @@ impl ServerHandler for FixtureServer {
                 Ok(CallToolResult::success(vec![ContentBlock::text("fixture changed")]).into())
             } else if request.name == slow_name {
                 if let Some(token) = context.meta.get_progress_token() {
-                    context
+                    match context
                         .peer
                         .notify_progress(ProgressNotificationParam::new(token, 0.25))
                         .await
-                        .map_err(|error| {
-                            rmcp::ErrorData::internal_error(
+                    {
+                        Ok(()) | Err(rmcp::ServiceError::Cancelled { .. }) => {}
+                        Err(error) => {
+                            return Err(rmcp::ErrorData::internal_error(
                                 format!("cannot notify slow-call progress: {error}"),
                                 None,
-                            )
-                        })?;
+                            ));
+                        }
+                    }
                 }
                 slow_started.notify_one();
                 context.ct.cancelled().await;

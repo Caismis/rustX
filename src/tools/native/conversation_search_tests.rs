@@ -175,7 +175,14 @@ impl RealHarness {
         let outcome = self
             .controller
             .search_index()
-            .catch_up_lineage(&self.session.id, &scope, CatchUpBudget::default())
+            .catch_up_lineage(
+                &self.session.id,
+                &scope,
+                CatchUpBudget {
+                    max_duration: std::time::Duration::from_secs(5),
+                    ..CatchUpBudget::default()
+                },
+            )
             .unwrap();
         assert_eq!(outcome.status, CatchUpStatus::Complete, "{outcome:?}");
     }

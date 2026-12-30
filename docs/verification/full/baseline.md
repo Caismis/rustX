@@ -28,6 +28,18 @@ The hosted failures identify the affected tests. The controlled reproductions be
 
 Two additional failures appeared while running the original member suites from restored artifacts. With an 8 KiB pipe, replying before the worker reached `Idle` blocked both writers. `29516a2a2` drains queued requests and replies in reverse order at the protocol's idle boundaries. Twenty runs each passed with 8 KiB and 64 KiB pipes. A separate mount forced a test executable copy and exposed `ETXTBSY`. `6f193671d` hard-links each relocated guard runner into its own sibling directory, eliminating the writable copy. The guard test and three watcher cases passed 100 consecutive local repetitions each.
 
+## Failures after the search integration
+
+[The first run on `3f6410a53`](https://github.com/Caismis/rustX/actions/runs/52543997399/attempts/1) failed during search setup and MCP cancellation. [The retry](https://github.com/Caismis/rustX/actions/runs/52543997399/attempts/2) failed during catalog drain. Each test passed alone without injected delays. The following Linux reproductions change the order of real operations. They do not establish the exact scheduling on the hosted runners.
+
+| Boundary | Controlled reproduction | Shared fixture repair |
+| --- | --- | --- |
+| [Search setup](https://github.com/Caismis/rustX/actions/runs/52543997399/job/162584362339) | Delaying the first search journal sync by 350 ms exhausted the interactive 250 ms budget before scanning a row. | Prime the test index with the same five-second setup budget as the recall tests. Keep the completion assertion and the production query budget. |
+| [MCP cancellation](https://github.com/Caismis/rustX/actions/runs/52543997399/job/162584362303) | Delay the return from the fixture's stdout write by 25 ms. The caller reads progress and cancels before the sender finishes. The server reads the cancellation but omits its marker. | A cancelled progress send still waits for the request's cancellation token before writing the marker. Other send errors still fail the call. |
+| [Cached Python catalog](https://github.com/Caismis/rustX/actions/runs/52543997399/job/162609544237) | During a 180 ms delay before release, drain terminates the Python probe. The old release write reports a broken pipe. | Close the gate socket to release a surviving probe. The test still checks request ownership, listing admission, pending drain, process exit and installed state. |
+
+The repaired tests passed with the same delays. For the catalog case the trace showed the probe exiting on SIGTERM before the delayed socket close completed. The comparison generator checks all three fixtures against the same optimized revision. These local reproductions do not count as matched CI runs.
+
 ## Reproduce the regression checks
 
 Run these commands from the shared baseline with its pinned Rust toolchain. The watcher tests use the execution client binary target. The Python guard test uses the library target.
