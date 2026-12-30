@@ -1,0 +1,251 @@
+diff --git a/crates/execution-client/src/watch/config.rs b/crates/execution-client/src/watch/config.rs
+--- a/crates/execution-client/src/watch/config.rs
++++ b/crates/execution-client/src/watch/config.rs
+@@ -1353,7 +1353,7 @@
+         Unwatch(PathBuf),
+     }
+
+-    type WatchHook = Arc<Mutex<Option<Box<dyn FnMut(&Path) + Send>>>>;
++    type UnwatchHook = Arc<Mutex<Option<Box<dyn FnMut(&Path) + Send>>>>;
+
+     struct RecordingBackend {
+         calls: Arc<Mutex<Vec<BackendCall>>>,
+@@ -1361,8 +1361,7 @@
+         fail_watches: Arc<Mutex<HashSet<PathBuf>>>,
+         partial_fail_roots: Arc<Mutex<HashMap<PathBuf, Vec<PathBuf>>>>,
+         failed_watch_attempts: Arc<Mutex<Vec<(PathBuf, RecursiveMode)>>>,
+-        before_watch: WatchHook,
+-        on_unwatch: WatchHook,
++        on_unwatch: UnwatchHook,
+     }
+
+     struct RecordingRig {
+@@ -1372,8 +1371,7 @@
+         fail_watches: Arc<Mutex<HashSet<PathBuf>>>,
+         partial_fail_roots: Arc<Mutex<HashMap<PathBuf, Vec<PathBuf>>>>,
+         failed_watch_attempts: Arc<Mutex<Vec<(PathBuf, RecursiveMode)>>>,
+-        before_watch: WatchHook,
+-        on_unwatch: WatchHook,
++        on_unwatch: UnwatchHook,
+     }
+
+     impl RecordingRig {
+@@ -1383,7 +1381,6 @@
+             let fail_watches = Arc::new(Mutex::new(HashSet::new()));
+             let partial_fail_roots = Arc::new(Mutex::new(HashMap::new()));
+             let failed_watch_attempts = Arc::new(Mutex::new(Vec::new()));
+-            let before_watch = Arc::new(Mutex::new(None));
+             let on_unwatch = Arc::new(Mutex::new(None));
+             let backend = Box::new(RecordingBackend {
+                 calls: Arc::clone(&calls),
+@@ -1391,7 +1388,6 @@
+                 fail_watches: Arc::clone(&fail_watches),
+                 partial_fail_roots: Arc::clone(&partial_fail_roots),
+                 failed_watch_attempts: Arc::clone(&failed_watch_attempts),
+-                before_watch: Arc::clone(&before_watch),
+                 on_unwatch: Arc::clone(&on_unwatch),
+             });
+             Self {
+@@ -1401,7 +1397,6 @@
+                 fail_watches,
+                 partial_fail_roots,
+                 failed_watch_attempts,
+-                before_watch,
+                 on_unwatch,
+             }
+         }
+@@ -1409,9 +1404,6 @@
+
+     impl WatchBackend for RecordingBackend {
+         fn watch(&mut self, path: &Path, mode: RecursiveMode) -> notify::Result<()> {
+-            if let Some(hook) = self.before_watch.lock().unwrap().as_mut() {
+-                hook(path);
+-            }
+             if let Some(partial_children) =
+                 self.partial_fail_roots.lock().unwrap().get(path).cloned()
+             {
+@@ -1480,31 +1472,21 @@
+         }
+     }
+
+-    fn wait_for_change(
++    fn wait_until_ready(
+         watcher: &ConfigWatcher,
+         arbitration: &mutation::Arbitration,
+-        context: &ContextId,
+-        expected: &str,
++        expected: &ContextId,
+     ) {
+         let deadline = Instant::now() + Duration::from_secs(5);
+         loop {
+-            if watcher.take_ready_contexts().contains(context) {
+-                let ConfigWatchReply::Drained(batch) = watcher.drain(context) else {
+-                    panic!("expected drained batch");
+-                };
+-                assert!(!batch.coverage_lost && !batch.resync_required, "{batch:?}");
+-                if batch
+-                    .changed_paths
+-                    .iter()
+-                    .any(|path| path.starts_with(expected))
+-                {
+-                    return;
+-                }
++            let ready = watcher.take_ready_contexts();
++            if ready.contains(expected) {
++                return;
+             }
+             let remaining = deadline.saturating_duration_since(Instant::now());
+             assert!(
+                 !remaining.is_zero(),
+-                "timed out waiting for configuration change at {expected}"
++                "timed out waiting for ready configuration watch {expected:?}"
+             );
+             let _ = arbitration.wait_worker(remaining.min(Duration::from_millis(50)));
+         }
+@@ -1744,47 +1726,6 @@
+     }
+
+     #[test]
+-    fn target_created_while_arming_its_parent_wakes_the_subscriber() {
+-        let temp = tempfile::tempdir().unwrap();
+-        let workspace = temp.path().canonicalize().unwrap();
+-        let root = PackageDirectory::open(&workspace).unwrap();
+-        let rig = RecordingRig::create();
+-        let ctx = context("s1", 1);
+-        assert_eq!(
+-            rig.watcher.sync(
+-                ctx.clone(),
+-                &root,
+-                &workspace,
+-                &[spec(".agents/skills", true)]
+-            ),
+-            ConfigWatchReply::Synced { complete: true }
+-        );
+-        let parent = workspace.join(".agents");
+-        fs::create_dir(&parent).unwrap();
+-        *rig.before_watch.lock().unwrap() = Some(Box::new(|path| {
+-            if path.ends_with(".agents") {
+-                fs::create_dir(path.join("skills")).unwrap();
+-            }
+-        }));
+-        rig.watcher.handle_event_for_test(Ok(
+-            Event::new(EventKind::Create(CreateKind::Folder)).add_path(parent.clone())
+-        ));
+-        assert_eq!(
+-            *rig.active_watches.lock().unwrap(),
+-            HashMap::from([(parent.join("skills"), RecursiveMode::Recursive)])
+-        );
+-        assert_eq!(rig.watcher.take_ready_contexts(), vec![ctx.clone()]);
+-        assert_eq!(
+-            rig.watcher.drain(&ctx),
+-            ConfigWatchReply::Drained(ConfigWatchBatch {
+-                changed_paths: vec![PathBuf::from(".agents/skills")],
+-                resync_required: false,
+-                coverage_lost: false,
+-            })
+-        );
+-    }
+-
+-    #[test]
+     fn atomic_drain_and_rearm_never_loses_concurrent_wakeups() {
+         let temp = tempfile::tempdir().unwrap();
+         let workspace = temp.path().canonicalize().unwrap();
+@@ -1955,74 +1896,44 @@
+             ConfigWatchReply::Synced { complete: true }
+         );
+
+-        let save = |version: &[u8]| {
++        for version in [b"v2", b"v3"] {
+             let staging = workspace.join(".AGENTS.md.tmp");
+             fs::write(&staging, version).unwrap();
+             fs::rename(&staging, workspace.join("AGENTS.md")).unwrap();
+-            wait_for_change(&watcher, &arbitration, &ctx, "AGENTS.md");
+-        };
+-        save(b"v2");
++            wait_until_ready(&watcher, &arbitration, &ctx);
++            let ConfigWatchReply::Drained(batch) = watcher.drain(&ctx) else {
++                panic!("expected drained batch");
++            };
++            assert!(
++                batch.resync_required || batch.changed_paths.contains(&PathBuf::from("AGENTS.md")),
++                "expected AGENTS.md change, got {batch:?}"
++            );
++        }
+
+         let replacement = workspace.join(".agents/skills.new");
+         let backup = workspace.join(".agents/skills.old");
+         fs::create_dir(&replacement).unwrap();
+         fs::rename(&skills, &backup).unwrap();
+         fs::rename(&replacement, &skills).unwrap();
+-        wait_for_change(&watcher, &arbitration, &ctx, ".agents/skills");
++        wait_until_ready(&watcher, &arbitration, &ctx);
++        let _ = watcher.drain(&ctx);
+
+-        // Separate the saves so duplicate rename callbacks cannot satisfy both waits.
+-        save(b"v3");
+         fs::create_dir(skills.join("new-skill")).unwrap();
+         fs::write(skills.join("new-skill/SKILL.md"), b"# Skill").unwrap();
+-        wait_for_change(&watcher, &arbitration, &ctx, ".agents/skills/new-skill");
+-
+-        watcher.shutdown();
+-    }
+-
+-    #[test]
+-    fn replacement_before_fallback_registration_restores_recursive_coverage() {
+-        let temp = tempfile::tempdir().unwrap();
+-        let workspace = temp.path().canonicalize().unwrap();
+-        let parent = workspace.join(".agents");
+-        let skills = parent.join("skills");
+-        let replacement = parent.join("skills.new");
+-        fs::create_dir_all(&skills).unwrap();
+-        fs::create_dir(&replacement).unwrap();
+-        let root = PackageDirectory::open(&workspace).unwrap();
+-        let rig = RecordingRig::create();
+-        let ctx = context("s1", 1);
+-        assert_eq!(
+-            rig.watcher.sync(
+-                ctx.clone(),
+-                &root,
+-                &workspace,
+-                &[spec(".agents/skills", true)]
+-            ),
+-            ConfigWatchReply::Synced { complete: true }
+-        );
+-
+-        fs::rename(&skills, parent.join("skills.old")).unwrap();
+-        *rig.before_watch.lock().unwrap() = Some(Box::new(move |path| {
+-            if path == parent {
+-                fs::rename(&replacement, path.join("skills")).unwrap();
+-            }
+-        }));
+-        rig.watcher
+-            .handle_event_for_test(Ok(Event::new(EventKind::Modify(ModifyKind::Name(
+-                RenameMode::From,
+-            )))
+-            .add_path(skills.clone())));
+-
+-        assert!(skills.is_dir());
+-        assert_eq!(
+-            *rig.active_watches.lock().unwrap(),
+-            HashMap::from([(skills, RecursiveMode::Recursive)])
+-        );
+-        let ConfigWatchReply::Drained(batch) = rig.watcher.drain(&ctx) else {
++        wait_until_ready(&watcher, &arbitration, &ctx);
++        let ConfigWatchReply::Drained(batch) = watcher.drain(&ctx) else {
+             panic!("expected drained batch");
+         };
+-        assert!(!batch.coverage_lost && !batch.resync_required);
+-        assert_eq!(batch.changed_paths, [PathBuf::from(".agents/skills")]);
++        assert!(
++            batch.resync_required
++                || batch
++                    .changed_paths
++                    .iter()
++                    .any(|path| path.starts_with(".agents/skills")),
++            "expected change under replacement .agents/skills, got {batch:?}"
++        );
++
++        watcher.shutdown();
+     }
+
+     #[test]

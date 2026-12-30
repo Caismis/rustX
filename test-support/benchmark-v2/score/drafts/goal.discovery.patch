@@ -1,0 +1,756 @@
+--- a/crates/rustx-durable/src/recovery.rs
++++ b/crates/rustx-durable/src/recovery.rs
+@@ -1998,78 +1998,6 @@
+         )
+     }
+
+-    #[test]
+-    fn goal350_recovery_correlates_only_the_unanswered_adopted_message() {
+-        use rustx_types::goal::{GoalFact, GoalRef};
+-        let round = |id: &str, revision| {
+-            envelope(
+-                RuntimeEvent::Goal {
+-                    fact: GoalFact::RoundAdmitted {
+-                        previous: GoalRef {
+-                            id: "goal-history".into(),
+-                            revision: revision - 1,
+-                        },
+-                        current: GoalRef {
+-                            id: "goal-history".into(),
+-                            revision,
+-                        },
+-                        round: 1,
+-                        message_id: MessageId::new(id),
+-                    },
+-                },
+-                None,
+-            )
+-        };
+-        let mut evidence = base_evidence();
+-        for revision in 2..1026 {
+-            let id = format!("goal-{revision}");
+-            fold_all(
+-                &mut evidence,
+-                &[
+-                    round(&id, revision),
+-                    adopted(&[&id]),
+-                    request_started(attempt(0)),
+-                ],
+-            );
+-            assert!(evidence.unadopted_goal_round.is_none());
+-            assert!(evidence.unanswered_adopted_turn.is_none());
+-        }
+-        fold_all(
+-            &mut evidence,
+-            &[
+-                round("goal-outstanding", 1026),
+-                adopted(&["goal-outstanding"]),
+-            ],
+-        );
+-        let expected = ResumeDisposition::ContinueAdoptedTurn {
+-            goal: Some(GoalRef {
+-                id: "goal-history".into(),
+-                revision: 1026,
+-            }),
+-        };
+-        assert_eq!(RecoveryPlan::classify(&evidence).resume(), expected);
+-        fold_all(&mut evidence, &[round("goal-next-pending", 1027)]);
+-        assert_eq!(RecoveryPlan::classify(&evidence).resume(), expected);
+-        fold_all(&mut evidence, &[adopted(&["human"])]);
+-        assert_eq!(
+-            RecoveryPlan::classify(&evidence).resume(),
+-            ResumeDisposition::ContinueAdoptedTurn { goal: None }
+-        );
+-        fold_all(
+-            &mut evidence,
+-            &[adopted(&["goal-next-pending", "native-result"])],
+-        );
+-        assert_eq!(
+-            RecoveryPlan::classify(&evidence).resume(),
+-            ResumeDisposition::ContinueAdoptedTurn {
+-                goal: Some(GoalRef {
+-                    id: "goal-history".into(),
+-                    revision: 1027
+-                }),
+-            }
+-        );
+-    }
+-
+     fn adopted_by(attempt_id: AttemptId, ids: &[&str]) -> RuntimeEventEnvelope {
+         envelope(
+             RuntimeEvent::InboundTurnAdopted {
+--- a/src/goal.rs
++++ b/src/goal.rs
+@@ -592,10 +592,6 @@
+             resumed.last_round_message_id,
+             admitted.last_round_message_id
+         );
+-        assert_eq!(
+-            reopened.pause_if_current(&admitted.reference).unwrap(),
+-            None
+-        );
+         let blocked = reopened
+             .write(GoalWrite::Mutate {
+                 expected: resumed.reference,
+--- a/tests/boundary/durable/process_death/child.rs
++++ b/tests/boundary/durable/process_death/child.rs
+@@ -57,10 +57,6 @@
+ pub(crate) const HELD_TEXT: &str = "held_text";
+ pub(crate) const REJECTED_TOOL_TURN: &str = "rejected_tool_turn";
+ pub(crate) const GOAL_ROUND: &str = "goal_round";
+-pub(crate) const GOAL_REOPEN_PAUSED: &str = "goal_reopen_paused";
+-pub(crate) const GOAL_RECOVER_INTERRUPT: &str = "goal_recover_interrupt";
+-pub(crate) const GOAL_RECOVER_STALE_INTERRUPT: &str = "goal_recover_stale_interrupt";
+-pub(crate) const HUMAN_RECOVER_INTERRUPT: &str = "human_recover_interrupt";
+ pub(crate) const TEXT_TURN_NO_CLIENT: &str = "text_turn_no_client";
+ pub(crate) const TERMINAL_ONLY_TURN: &str = "terminal_only_turn";
+ pub(crate) const STRUCTURAL_FAILURE: &str = "structural_failure";
+@@ -934,33 +930,6 @@
+ #[allow(clippy::too_many_lines)]
+ async fn scenario_body(root: &Path, scenario: &str) {
+     match scenario {
+-        GOAL_REOPEN_PAUSED => {
+-            let child = Child::require(root, vec![], false, true).await;
+-            let runtime = child.runtime();
+-            assert_eq!(
+-                runtime.recovery().resume(),
+-                crate::runtime::recovery::ResumeDisposition::PendingInboundOnly
+-            );
+-            let before = runtime.goal_view().unwrap().unwrap().current.unwrap();
+-            assert_eq!(before.phase, crate::goal::GoalPhase::Paused);
+-            assert_eq!(before.autonomous_rounds_consumed, 1);
+-            for _ in 0..8 {
+-                runtime.admit_now_for_test();
+-            }
+-            assert!(!runtime.has_current_attempt());
+-            assert_eq!(
+-                child.model.requests(),
+-                [] as [crate::model::types::ModelRequest; 0]
+-            );
+-            runtime.shutdown().await.unwrap();
+-            assert_eq!(runtime.goal_view().unwrap().unwrap().current, Some(before));
+-            assert_eq!(
+-                child.model.requests(),
+-                [] as [crate::model::types::ModelRequest; 0]
+-            );
+-            note("reopened-paused-proved");
+-            park_owning(child).await;
+-        }
+         GOAL_ROUND => {
+             let child =
+                 Child::require(root, vec![vec![FakeStep::ParkUntilCancelled]], false, true).await;
+@@ -981,9 +950,6 @@
+             drop(release);
+             park_owning(child).await;
+         }
+-        GOAL_RECOVER_INTERRUPT | GOAL_RECOVER_STALE_INTERRUPT | HUMAN_RECOVER_INTERRUPT => {
+-            recovered_interrupt(root, scenario).await;
+-        }
+         TEXT_TURN | HELD_TEXT | TEXT_TURN_NO_CLIENT | TERMINAL_ONLY_TURN | STRUCTURAL_FAILURE
+         | REJECTED_TOOL_TURN => {
+             let script = match scenario {
+@@ -1883,91 +1849,6 @@
+     park_owning(child).await;
+ }
+
+-async fn recovered_interrupt(root: &Path, scenario: &str) {
+-    use crate::goal::{GoalControl, GoalMutation, GoalPhase};
+-    use crate::runtime::conversation_runtime::Gate;
+-    use crate::runtime::identity::AttemptId;
+-    use crate::runtime::recovery::ResumeDisposition;
+-
+-    let child = Child::require(root, vec![vec![FakeStep::ParkUntilCancelled]], false, true).await;
+-    let runtime = child.runtime();
+-    let goal = runtime.goal_view().unwrap().unwrap().current;
+-    let expected = if scenario == HUMAN_RECOVER_INTERRUPT {
+-        None
+-    } else {
+-        Some(goal.as_ref().unwrap().reference.clone())
+-    };
+-    assert_eq!(
+-        runtime.recovery().resume(),
+-        ResumeDisposition::ContinueAdoptedTurn { goal: expected }
+-    );
+-    child.wait_model_parked().await;
+-    let attempt = AttemptId::for_conversation(
+-        runtime.conversation_id(),
+-        runtime.recovery().next_attempt_ordinal(),
+-    );
+-
+-    let admission = Arc::new(Gate::default());
+-    let admission_release = (scenario != GOAL_RECOVER_INTERRUPT).then(|| admission.arm_scoped());
+-    runtime.install_admission_gate(admission);
+-    let before = match scenario {
+-        GOAL_RECOVER_STALE_INTERRUPT => runtime
+-            .control_goal(GoalControl::Mutate {
+-                expected: goal.unwrap().reference,
+-                mutation: GoalMutation::Edit {
+-                    objective: "New authority must survive old recovered work".into(),
+-                },
+-            })
+-            .unwrap()
+-            .current
+-            .unwrap(),
+-        HUMAN_RECOVER_INTERRUPT => runtime
+-            .control_goal(GoalControl::Create {
+-                objective: "Unrelated Active Goal".into(),
+-                budget: 3,
+-            })
+-            .unwrap()
+-            .current
+-            .unwrap(),
+-        _ => goal.unwrap(),
+-    };
+-    let exit = Arc::new(Gate::default());
+-    let exit_release = exit.arm_scoped();
+-    runtime.install_residency_probe(None, Some(exit.clone()));
+-    assert_eq!(runtime.cancel_current_attempt(&attempt).unwrap(), attempt);
+-    tokio::task::spawn_blocking(move || exit.wait_entered())
+-        .await
+-        .unwrap();
+-    assert!(!runtime.has_current_attempt());
+-    let after = runtime.goal_view().unwrap().unwrap().current.unwrap();
+-    if scenario == GOAL_RECOVER_INTERRUPT {
+-        assert_eq!(after.phase, GoalPhase::Paused);
+-        assert_eq!(
+-            after.autonomous_rounds_consumed,
+-            before.autonomous_rounds_consumed
+-        );
+-        assert_eq!(after.reference.revision, before.reference.revision + 1);
+-        for _ in 0..8 {
+-            runtime.admit_now_for_test();
+-        }
+-        assert_eq!(runtime.goal_view().unwrap().unwrap().current, Some(after));
+-        assert!(!runtime.has_current_attempt());
+-    } else {
+-        assert_eq!(
+-            after, before,
+-            "stale or non-Goal cancellation cannot mutate current authority"
+-        );
+-    }
+-    assert_eq!(child.model.requests().len(), 1);
+-    let mut shutdown = Box::pin(runtime.shutdown());
+-    assert!(futures_util::poll!(&mut shutdown).is_pending());
+-    drop(exit_release);
+-    drop(admission_release);
+-    shutdown.await.unwrap();
+-    note("recovered-interrupt-proved");
+-    park_owning(child).await;
+-}
+-
+ #[derive(Debug)]
+ struct PhysicalFixtureIdentities;
+ impl crate::runtime::identity::UuidV7Generator for PhysicalFixtureIdentities {
+--- a/tests/boundary/durable/process_death/conformance.rs
++++ b/tests/boundary/durable/process_death/conformance.rs
+@@ -2747,141 +2747,6 @@
+ }
+
+ #[test]
+-fn goal350_process_death_after_adoption_interrupt_pauses_without_refund() {
+-    recovered_adopted_interrupt(child::GOAL_ROUND, child::GOAL_RECOVER_INTERRUPT, false);
+-}
+-
+-#[test]
+-fn goal350_recovered_stale_goal_ref_cannot_pause_newer_authority() {
+-    recovered_adopted_interrupt(
+-        child::GOAL_ROUND,
+-        child::GOAL_RECOVER_STALE_INTERRUPT,
+-        false,
+-    );
+-}
+-
+-#[test]
+-fn goal350_recovered_human_interrupt_does_not_pause_unrelated_goal() {
+-    recovered_adopted_interrupt(child::TEXT_TURN, child::HUMAN_RECOVER_INTERRUPT, false);
+-}
+-
+-#[test]
+-fn goal350_recovered_interrupt_stays_paused_across_a_second_reopen() {
+-    recovered_adopted_interrupt(child::GOAL_ROUND, child::GOAL_RECOVER_INTERRUPT, true);
+-}
+-
+-fn recovered_adopted_interrupt(initial: &str, resumed: &str, reopen_again: bool) {
+-    use crate::goal::GoalPhase;
+-    let lab = Lab::new();
+-    let mut process = lab.spawn(initial, Some("after:adopt_pending_batch"));
+-    if initial == child::GOAL_ROUND {
+-        let created = process.wait_note_prefixed("created:");
+-        let snapshot: crate::goal::GoalSnapshot =
+-            serde_json::from_str(&created["created:".len()..]).unwrap();
+-        crate::trace_observation("created", snapshot);
+-    }
+-    process.wait_reached("after:adopt_pending_batch");
+-    process.sigkill();
+-    let before = {
+-        let durable = lab.durable();
+-        assert_eq!(
+-            durable.store().load_pending().unwrap(),
+-            [] as [crate::durable::inbox::PendingInboundItem; 0]
+-        );
+-        let events = durable.store().read_events(None, 256).unwrap().events;
+-        assert!(
+-            events
+-                .iter()
+-                .any(|e| matches!(e.event, RuntimeEvent::InboundTurnAdopted { .. }))
+-        );
+-        assert!(
+-            !events
+-                .iter()
+-                .any(|e| matches!(e.event, RuntimeEvent::ModelRequestStarted { .. }))
+-        );
+-        let goal = durable.store().load_goal().unwrap();
+-        assert_eq!(
+-            durable.recover().resume(),
+-            ResumeDisposition::ContinueAdoptedTurn {
+-                goal: goal.as_ref().map(|g| g.reference.clone()),
+-            }
+-        );
+-        crate::trace_observation("goal_reload", (&events, &goal));
+-        goal
+-    };
+-    let mut process = lab.spawn(resumed, None);
+-    process.wait_note("recovered-interrupt-proved");
+-    process.sigkill();
+-    let durable = lab.durable();
+-    let after = durable.store().load_goal().unwrap().unwrap();
+-    assert_eq!(
+-        durable.store().load_pending().unwrap(),
+-        [] as [crate::durable::inbox::PendingInboundItem; 0]
+-    );
+-    let events = durable.store().read_events(None, 256).unwrap().events;
+-    assert_eq!(
+-        events
+-            .iter()
+-            .filter(|e| matches!(e.event, RuntimeEvent::AttemptCancelled { .. }))
+-            .count(),
+-        1
+-    );
+-    let rounds = events
+-        .iter()
+-        .filter(|e| {
+-            matches!(
+-                e.event,
+-                RuntimeEvent::Goal {
+-                    fact: crate::goal::GoalFact::RoundAdmitted { .. }
+-                }
+-            )
+-        })
+-        .count();
+-    if let Some(before) = before {
+-        assert_eq!(rounds, 1);
+-        crate::trace_observation("goal_reload", (&events, &after));
+-        assert_eq!(
+-            after.autonomous_rounds_consumed,
+-            before.autonomous_rounds_consumed
+-        );
+-        assert_eq!(after.reference.revision, before.reference.revision + 1);
+-        assert_eq!(
+-            after.phase,
+-            if resumed == child::GOAL_RECOVER_INTERRUPT {
+-                GoalPhase::Paused
+-            } else {
+-                GoalPhase::Active
+-            }
+-        );
+-    } else {
+-        assert_eq!(rounds, 0);
+-        assert_eq!(after.phase, GoalPhase::Active);
+-        assert_eq!(after.reference.revision, 1);
+-    }
+-    if reopen_again {
+-        drop(durable);
+-        let mut process = lab.spawn(child::GOAL_REOPEN_PAUSED, None);
+-        process.wait_note("reopened-paused-proved");
+-        process.sigkill();
+-        let durable = lab.durable();
+-        assert_eq!(durable.store().load_goal().unwrap(), Some(after));
+-        assert_eq!(
+-            durable.store().load_pending().unwrap(),
+-            [] as [crate::durable::inbox::PendingInboundItem; 0]
+-        );
+-        assert_eq!(
+-            durable.count_events(|event| matches!(
+-                event,
+-                RuntimeEvent::Goal {
+-                    fact: crate::goal::GoalFact::RoundAdmitted { .. }
+-                }
+-            )),
+-            1
+-        );
+-    }
+-}
+-
+-#[test]
+ fn hook_gate_crash_preserves_known_evidence_without_replaying_dispatch() {
+     use rustx_types::hooks::{HookDecision, HookDisposition, HookOutcome};
+     for (point, started, known) in [
+--- a/tests/boundary/subagent/conformance.rs
++++ b/tests/boundary/subagent/conformance.rs
+@@ -5859,85 +5859,3 @@
+         );
+     }
+ }
+-
+-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+-async fn goal350_subagent_terminal_publication_wakes_next_continuation() {
+-    let dir = inspection_tempdir().unwrap();
+-    let (parent, _) = compose_parent_runtime_plane(
+-        &dir,
+-        "conv_45000000-0000-7000-8000-000000000005",
+-        vec![
+-            answer_script("Owned result received"),
+-            vec![FakeStep::ParkUntilCancelled],
+-        ],
+-        false,
+-        true,
+-        None,
+-        crate::runtime::conversation_runtime::ConversationRole::Root,
+-    )
+-    .await;
+-    let (finish, wait) = support::fake::model_release();
+-    let mut script = vec![FakeStep::ParkUntilReleased(wait)];
+-    script.extend(answer_script("Owned child finished"));
+-    let child = child_fixture(
+-        &dir,
+-        &ConversationId::new("conv_45000000-0000-7000-8000-000000000006"),
+-        vec![script],
+-        ToolRegistry::new(),
+-        Vec::new(),
+-    )
+-    .await;
+-    let mut child_parked = child.model.parked();
+-    let wired = launch_wired_child(&parent.plane, &child, "owned progress").await;
+-    tokio::time::timeout(LIVENESS, child_parked.wait_for(|v| *v))
+-        .await
+-        .unwrap()
+-        .unwrap();
+-    parent
+-        .runtime
+-        .control_goal(rustx::goal::GoalControl::Create {
+-            objective: "Use the child result".into(),
+-            budget: 2,
+-        })
+-        .unwrap();
+-    parent.runtime.admit_now_for_test();
+-    assert_eq!(
+-        parent.model.requests(),
+-        [] as [crate::model::types::ModelRequest; 0]
+-    );
+-    assert_eq!(
+-        parent
+-            .plane
+-            .store
+-            .load_goal()
+-            .unwrap()
+-            .unwrap()
+-            .autonomous_rounds_consumed,
+-        0
+-    );
+-    let mut parked = parent.model.parked();
+-    finish.send(true).unwrap();
+-    tokio::time::timeout(LIVENESS, parked.wait_for(|v| *v))
+-        .await
+-        .unwrap()
+-        .unwrap();
+-    assert_eq!(parent.model.requests().len(), 2);
+-    assert_eq!(
+-        parent
+-            .plane
+-            .store
+-            .load_goal()
+-            .unwrap()
+-            .unwrap()
+-            .autonomous_rounds_consumed,
+-        1
+-    );
+-    assert!(parent.model.requests()[1].messages.iter().any(|m| matches!(m.as_canonical(), Some(MessageBlock::User(u)) if matches!(u.kind, InboundKind::GoalContinuation(_)))));
+-    assert_eq!(
+-        terminal_publications(&journal(&parent.plane.store)),
+-        vec![SubagentTerminalState::Succeeded]
+-    );
+-    await_serve(wired.serve).await;
+-    child.runtime.shutdown().await.unwrap();
+-    parent.runtime.shutdown().await.unwrap();
+-}
+--- a/tests/scripted/extensions/mod.rs
++++ b/tests/scripted/extensions/mod.rs
+@@ -3839,278 +3839,6 @@
+     }
+ }
+
+-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+-async fn goal350_old_attempt_cannot_pause_newer_goal_authority() {
+-    use rustx::goal::{GoalControl, GoalMutation};
+-    for change in ["edit", "resume", "replace"] {
+-        let label = "conv_45000000-0000-7000-8000-000000000001";
+-        let (_dir, tools, _) = goal_runtime(label, 3, None);
+-        let capability =
+-            extension_capability(&tools, tools.extension_tool_plane(), Publication::Published)
+-                .published()
+-                .await;
+-        let model = fake_model(vec![vec![FakeStep::ParkUntilCancelled]]);
+-        let mut parked = model.parked();
+-        let composed = conversation_runtime_over_model(&tools, capability, model.clone()).unwrap();
+-        composed.runtime.activate();
+-        tokio::time::timeout(Duration::from_secs(10), parked.wait_for(|v| *v))
+-            .await
+-            .unwrap()
+-            .unwrap();
+-        let admitted = tools.goal().unwrap().view().unwrap().current.unwrap();
+-        let mutate = |expected, mutation| {
+-            composed
+-                .runtime
+-                .control_goal(GoalControl::Mutate { expected, mutation })
+-                .unwrap()
+-                .current
+-                .unwrap()
+-        };
+-        let newer = match change {
+-            "edit" => mutate(
+-                admitted.reference.clone(),
+-                GoalMutation::Edit {
+-                    objective: "New objective authority".into(),
+-                },
+-            ),
+-            "resume" => {
+-                let paused = mutate(admitted.reference.clone(), GoalMutation::Pause);
+-                mutate(paused.reference, GoalMutation::Resume)
+-            }
+-            _ => {
+-                mutate(admitted.reference.clone(), GoalMutation::Complete);
+-                composed
+-                    .runtime
+-                    .control_goal(GoalControl::Create {
+-                        objective: "Replacement Goal".into(),
+-                        budget: 3,
+-                    })
+-                    .unwrap()
+-                    .current
+-                    .unwrap()
+-            }
+-        };
+-        let boundary = Arc::new(rustx::runtime::conversation_runtime::Gate::default());
+-        let release = boundary.arm_scoped();
+-        composed.runtime.install_admission_gate(boundary.clone());
+-        let settled = Arc::new(rustx::runtime::conversation_runtime::Gate::default());
+-        let settled_release = settled.arm_scoped();
+-        composed
+-            .runtime
+-            .install_residency_probe(None, Some(settled.clone()));
+-        let attempt =
+-            AttemptId::for_conversation(&rustx::runtime::identity::ConversationId::new(label), 0);
+-        assert_eq!(
+-            composed.runtime.cancel_current_attempt(&attempt).unwrap(),
+-            attempt
+-        );
+-        assert_eq!(
+-            tools.durable_store().load_goal().unwrap(),
+-            Some(newer.clone())
+-        );
+-        let entered = settled.clone();
+-        tokio::time::timeout(
+-            Duration::from_secs(10),
+-            tokio::task::spawn_blocking(move || entered.wait_entered()),
+-        )
+-        .await
+-        .unwrap()
+-        .unwrap();
+-        assert!(!composed.runtime.has_current_attempt());
+-        assert_eq!(model.requests().len(), 1);
+-        assert_eq!(tools.durable_store().load_goal().unwrap(), Some(newer));
+-        let mut shutdown = Box::pin(composed.runtime.shutdown());
+-        assert!(futures_util::poll!(&mut shutdown).is_pending());
+-        drop(settled_release);
+-        drop(release);
+-        shutdown.await.unwrap();
+-    }
+-}
+-
+-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+-async fn goal350_settlement_before_interrupt_leaves_active_unchanged() {
+-    let label = "conv_45000000-0000-7000-8000-000000000002";
+-    let (_dir, tools, _) = goal_runtime(label, 2, None);
+-    let capability =
+-        extension_capability(&tools, tools.extension_tool_plane(), Publication::Published)
+-            .published()
+-            .await;
+-    let (finish, wait) = support::fake::model_release();
+-    let mut script = vec![FakeStep::ParkUntilReleased(wait)];
+-    script.extend(stop_turn());
+-    let model = fake_model(vec![script]);
+-    let mut parked = model.parked();
+-    let composed = conversation_runtime_over_model(&tools, capability, model.clone()).unwrap();
+-    composed.runtime.activate();
+-    tokio::time::timeout(Duration::from_secs(10), parked.wait_for(|v| *v))
+-        .await
+-        .unwrap()
+-        .unwrap();
+-    let admitted = tools.durable_store().load_goal().unwrap();
+-    let boundary = Arc::new(rustx::runtime::conversation_runtime::Gate::default());
+-    let release = boundary.arm_scoped();
+-    composed.runtime.install_admission_gate(boundary.clone());
+-    finish.send(true).unwrap();
+-    let entered = boundary.clone();
+-    tokio::time::timeout(
+-        Duration::from_secs(10),
+-        tokio::task::spawn_blocking(move || entered.wait_entered()),
+-    )
+-    .await
+-    .unwrap()
+-    .unwrap();
+-    assert!(!composed.runtime.has_current_attempt());
+-    let attempt =
+-        AttemptId::for_conversation(&rustx::runtime::identity::ConversationId::new(label), 0);
+-    assert!(matches!(
+-        composed.runtime.cancel_current_attempt(&attempt),
+-        Err(rustx::runtime::CancelAttemptError::NoCurrentAttempt)
+-    ));
+-    assert_eq!(tools.durable_store().load_goal().unwrap(), admitted);
+-    let mut shutdown = Box::pin(composed.runtime.shutdown());
+-    assert!(futures_util::poll!(&mut shutdown).is_pending());
+-    drop(release);
+-    shutdown.await.unwrap();
+-}
+-
+-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+-async fn goal350_background_cancellation_unblocks_goal_without_owning_a_turn() {
+-    let extensions = direct_goal();
+-    let (_dir, tools) = todo_tool_runtime("conv_45000000-0000-7000-8000-000000000003", &extensions);
+-    let capability =
+-        extension_capability(&tools, tools.extension_tool_plane(), Publication::Published)
+-            .published()
+-            .await;
+-    let model = fake_model(vec![stop_turn(), vec![FakeStep::ParkUntilCancelled]]);
+-    let mut parked = model.parked();
+-    let composed = conversation_runtime_over_model(&tools, capability, model.clone()).unwrap();
+-    composed.runtime.activate();
+-    let execution = seed_detached_execution(&tools).await;
+-    composed
+-        .runtime
+-        .control_goal(rustx::goal::GoalControl::Create {
+-            objective: "Use the owned result".into(),
+-            budget: 2,
+-        })
+-        .unwrap();
+-    composed.runtime.admit_now_for_test();
+-    assert_eq!(
+-        model.requests(),
+-        [] as [crate::model::types::ModelRequest; 0]
+-    );
+-    assert_eq!(
+-        tools
+-            .durable_store()
+-            .load_goal()
+-            .unwrap()
+-            .unwrap()
+-            .autonomous_rounds_consumed,
+-        0
+-    );
+-    tools.background().cancel(&execution).unwrap();
+-    tokio::time::timeout(Duration::from_secs(10), parked.wait_for(|v| *v))
+-        .await
+-        .unwrap()
+-        .unwrap();
+-    let requests = model.requests();
+-    assert_eq!(requests.len(), 2);
+-    let terminal = MessageId::new(format!("background-{execution}-terminal"));
+-    assert!(
+-        requests[0]
+-            .messages
+-            .iter()
+-            .any(|m| m.canonical_id() == Some(&terminal))
+-    );
+-    for (index, request) in requests.iter().enumerate() {
+-        let rounds = request.messages.iter().filter(|m| matches!(m.as_canonical(),
+-            Some(MessageBlock::User(u)) if matches!(u.kind, InboundKind::GoalContinuation(_))
+-        )).count();
+-        assert_eq!(
+-            rounds,
+-            index + 1,
+-            "a passive cancellation cannot own a turn"
+-        );
+-    }
+-    assert_eq!(
+-        tools
+-            .durable_store()
+-            .load_goal()
+-            .unwrap()
+-            .unwrap()
+-            .autonomous_rounds_consumed,
+-        2
+-    );
+-    composed.runtime.shutdown().await.unwrap();
+-}
+-
+-/// Process-death tests prove both `SQLite` commit cuts. This test closes the
+-/// remaining liveness seam: a fresh runtime adopts the accepted message itself,
+-/// with budget still available, rather than charging a second Goal round.
+-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+-async fn goal350_reopen_adopts_already_accepted_round_without_recharging() {
+-    let label = "conv_45000000-0000-7000-8000-000000000004";
+-    let (dir, initial, _) = goal_runtime(label, 200, None);
+-    let accepted = initial
+-        .goal()
+-        .unwrap()
+-        .reserve_and_accept(|reference| rustx::durable::InboundDraft {
+-            message_id: None,
+-            source: UserSource::Runtime,
+-            kind: InboundKind::GoalContinuation(reference),
+-            content: inbound("unused", "Continue accepted Goal round").content,
+-            timestamp: chrono::Utc::now(),
+-            correlation: None,
+-        })
+-        .unwrap()
+-        .unwrap();
+-    let committed = initial.durable_store().load_goal().unwrap().unwrap();
+-    assert_eq!(committed.autonomous_round_budget, 200);
+-    assert_eq!(committed.autonomous_rounds_consumed, 1);
+-    drop(initial);
+-    let tools = extension_tool_runtime_at(dir.path(), label, &direct_goal());
+-    let capability =
+-        extension_capability(&tools, tools.extension_tool_plane(), Publication::Published)
+-            .published()
+-            .await;
+-    let model = fake_model(vec![vec![FakeStep::ParkUntilCancelled]]);
+-    let mut parked = model.parked();
+-    let composed = conversation_runtime_over_model(&tools, capability, model.clone()).unwrap();
+-    assert_eq!(
+-        model.requests(),
+-        [] as [crate::model::types::ModelRequest; 0]
+-    );
+-    composed.runtime.activate();
+-    tokio::time::timeout(Duration::from_secs(10), parked.wait_for(|v| *v))
+-        .await
+-        .unwrap()
+-        .unwrap();
+-    assert_eq!(tools.durable_store().load_goal().unwrap(), Some(committed));
+-    assert_eq!(
+-        tools.durable_store().load_pending().unwrap(),
+-        [] as [crate::durable::inbox::PendingInboundItem; 0]
+-    );
+-    assert_eq!(model.requests().len(), 1);
+-    let messages: Vec<_> = model.requests()[0]
+-        .messages
+-        .iter()
+-        .filter_map(|m| match m.as_canonical() {
+-            Some(MessageBlock::User(u)) if matches!(u.kind, InboundKind::GoalContinuation(_)) => {
+-                Some(u.id.clone())
+-            }
+-            _ => None,
+-        })
+-        .collect();
+-    assert_eq!(messages, vec![accepted.message_id]);
+-    let attempt =
+-        AttemptId::for_conversation(&rustx::runtime::identity::ConversationId::new(label), 0);
+-    composed.runtime.cancel_current_attempt(&attempt).unwrap();
+-    assert_eq!(
+-        tools.durable_store().load_goal().unwrap().unwrap().phase,
+-        rustx::goal::GoalPhase::Paused
+-    );
+-    composed.runtime.shutdown().await.unwrap();
+-}
+-
+ #[tokio::test]
+ async fn script_receipts_survive_ignored_values_and_an_exception() {
+     for ending in ["return 42", "throw new Error('after commit')"] {

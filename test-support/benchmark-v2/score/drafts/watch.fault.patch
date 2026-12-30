@@ -1,0 +1,80 @@
+diff --git a/crates/execution-client/src/watch/config.rs b/crates/execution-client/src/watch/config.rs
+--- a/crates/execution-client/src/watch/config.rs
++++ b/crates/execution-client/src/watch/config.rs
+@@ -1073,6 +1073,16 @@
+
+         for key in reevaluate_keys {
+             let next = actual_watch_path(&subscriber.scope, &key.matched);
++            let existed_before = subscriber
++                .watched
++                .get(&key)
++                .is_some_and(|existing| existing.last_exists);
++            let exists_now = next.as_ref().is_some_and(|next| next.last_exists);
++            if existed_before != exists_now
++                && let Ok(relative) = key.requested.path.strip_prefix(&subscriber.workspace)
++            {
++                should_wake |= subscriber.pending.record_path(relative.to_path_buf());
++            }
+             transitions.push(WatchTransition {
+                 context: context.clone(),
+                 key,
+@@ -1086,27 +1096,27 @@
+
+ fn apply_watch_transitions(
+     state: &mut ConfigWatcherState,
+-    mut transitions: Vec<WatchTransition>,
++    transitions: Vec<WatchTransition>,
+ ) -> (bool, BTreeSet<PathBuf>) {
+     let mut should_wake = false;
+     let mut replaced_paths = BTreeSet::new();
+
+-    while let Some(WatchTransition { context, key, next }) = transitions.pop() {
+-        let Some(sub) = state.subscribers.get_mut(&context) else {
+-            continue;
+-        };
+-        let Some(previous) = sub.watched.get(&key).cloned() else {
++    for WatchTransition { context, key, next } in transitions {
++        let Some((scope, previous)) = state.subscribers.get(&context).and_then(|sub| {
++            sub.watched
++                .get(&key)
++                .map(|s| (sub.scope.clone(), s.clone()))
++        }) else {
+             continue;
+         };
+-        if previous.last_exists != next.as_ref().is_some_and(|current| current.last_exists)
+-            && let Ok(relative) = key.requested.path.strip_prefix(&sub.workspace)
+-        {
+-            should_wake |= sub.pending.record_path(relative.to_path_buf());
+-        }
+-        let scope = sub.scope.clone();
+         match next {
+             Some(next_state) if next_state.actual == previous.actual => {
+-                sub.watched.insert(key, next_state);
++                if let Some(sub) = state.subscribers.get_mut(&context)
++                    && let Some(entry) = sub.watched.get_mut(&key)
++                {
++                    entry.last_exists = next_state.last_exists;
++                    entry.fallback = next_state.fallback;
++                }
+             }
+             Some(next_state) => {
+                 let was_installed = state.installed.contains_key(&next_state.actual.path);
+@@ -1117,18 +1127,6 @@
+                     if !was_installed {
+                         replaced_paths.insert(next_state.actual.path.clone());
+                     }
+-                    // A move into place before the fallback was armed emits no event there.
+-                    if next_state.fallback
+-                        && let Some(current) = actual_watch_path(&scope, &key.matched)
+-                        && (!current.fallback || current.actual.path != next_state.actual.path)
+-                        && current.actual.path.starts_with(&next_state.actual.path)
+-                    {
+-                        transitions.push(WatchTransition {
+-                            context: context.clone(),
+-                            key: key.clone(),
+-                            next: Some(current),
+-                        });
+-                    }
+                     if let Some(sub) = state.subscribers.get_mut(&context) {
+                         sub.watched.insert(key, next_state);
+                     }
