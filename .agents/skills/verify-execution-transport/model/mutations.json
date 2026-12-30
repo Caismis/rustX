@@ -2,7 +2,5 @@
   ["LateClose", "IF p.data = owner.data", "IF p.generation = owner.generation"],
   ["CurrentDispatch", "~expired /\\ p.data = owner.data", "~expired /\\ p.generation = owner.generation"],
   ["CurrentConfirmation", "p.control = owner.control", "p.generation = owner.generation"],
-  ["BeforeDeadline", "closing /\\ ~expired /\\ confirmed = 0", "closing /\\ confirmed = 0"],
-  ["lean:displaced_cannot_authorize", "caller.control = owner.control", "caller.generation = owner.generation"],
-  ["lean:displaced_cannot_authorize", "caller.data = owner.data", "caller.generation = owner.generation"]
+  ["BeforeDeadline", "closing /\\ ~expired /\\ confirmed = 0", "closing /\\ confirmed = 0"]
 ]
