@@ -6,7 +6,7 @@
 
 Keep one independent Root Session per member. Give that Session a short, task-specific brief when someone explicitly asks it to act. Let it fetch more evidence by reference. Give the human a task page where they can see the request, the revision used, the result and the next decision.
 
-Start with **one handoff that can be verified**. A coordinator asks an implementer to change something, a reviewer checks the exact revision, and the coordinator receives a decision. A team can do this without a permanent leader. The coordinator is a member doing a job, with the same connection and approval rules as its peers.
+Start with **one handoff that can be verified**. A coordinator asks an implementer to change something, a reviewer checks the exact revision, and the coordinator receives a decision. A team can do this without a permanent leader. The coordinator is a member doing a job, with the same membership and approval rules as its peers.
 
 Three questions have different answers throughout the design.
 
@@ -145,18 +145,18 @@ For the first release, use `fleet_task.inspect` for the exact task and existing 
 
 * **Progress** stays on the task. It can update a human view without sending mail or launching a model. An explicit question, review request or handoff is an addressed ask.
 * **Automatic follow-up**, after the manual loop works, is opt-in per task. Preview the recipient, condition and message. An automatic ask consumes one credit per delivered-to membership, reserved atomically at publication with a unique event key. Start the trial with three credits shared across a root task and its descendants per Run and human checkpoint. Retries reuse the reservation. Reassignment, agent replies and child creation do not reset it. A new human checkpoint is explicit. Ordinary user posts and manual assignments are independent.
-* **Exhaustion** keeps the update on the public task, records why nobody was woken, and creates one human decision. Show the exact pending actions before continuing. Stopping a Run invalidates pending automatic actions. Recheck directed connections before each new publication.
+* **Exhaustion** keeps the update on the public task, records why nobody was woken, and creates one human decision. Show the exact pending actions before continuing. Stopping a Run invalidates pending automatic actions. Recheck the Run and recipient memberships before each new publication.
 * **File changes** are hints scoped to an authorized shared Workspace and paths the recipient already used. Include the author, relative path, affected range when known and edit count. Coalesce before the next active step. Avoid sending raw diffs, absolute paths from another Workspace or claims of guaranteed conflict detection.
 * **Stalls** warrant one visible warning per episode. Exclude known approval waits, pending input and active long-running tools. Missing observation is unknown. A warning never proves failure or triggers an automatic retry.
 * **Completion** belongs to the task. Show “Ready for review” only for a submitted version. Show “All requested work reviewed” only when required reviews match current versions, all required tasks are resolved and no relevant delivery, wake or decision is outstanding. Missing evidence keeps this status unknown. A quiet team can still have open work. Only the existing Run controls stop collaboration.
 
 ## Product experience
 
-Use Multica's task-centred navigation and subscription behavior within [rustX design conventions](../../DESIGN.md). Keep Connections for editing who may contact whom. Use Tasks for everyday work. Use Board for shared discussion. Turn the existing [Needs you list](../../web-console/src/app/FleetPage.tsx) into a route to individual decisions.
+Use Multica's task-centred navigation and subscription behavior within [rustX design conventions](../../DESIGN.md). Follow the [Fleet architecture decisions](decisions.md) for peer communication. Show observed exchanges with visibility checks. Use Tasks for everyday work. Use Board for shared discussion and a separate DM channel for private exchanges. Turn the existing [Needs you list](../../web-console/src/app/FleetPage.tsx) into a route to individual decisions.
 
 ```text
 Fleet / Design review                 Needs you  2       Run active
-Tasks   Board   Members   Connections
+Tasks   Board   Members
 
 Task                 Owner     Work                 Evidence
 42  Input table      Kai       Submitted            table.csv v3

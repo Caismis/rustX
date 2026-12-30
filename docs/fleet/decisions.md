@@ -18,9 +18,9 @@ The objective determines the team's useful lifetime. A Fleet can span multiple R
 
 **Accepted · 2026-12-30 · Organization / Membership**
 
-Keep a single current membership per Session within a ProductRoot. This gives the Session one unambiguous team context for its Fleet tools, directed connections and assignments. The [Fleet schema](../../src/local_runtime/fleet/schema.sql) enforces this through the `effective_session` unique index on memberships where `departed = 0`.
+Keep a single current membership per Session within a ProductRoot. This gives the Session one unambiguous team context for its Fleet tools, communication and assignments. The [Fleet schema](../../src/local_runtime/fleet/schema.sql) enforces this through the `effective_session` unique index on memberships where `departed = 0`.
 
-Stopping a Run preserves membership. To move a Session to another Fleet, first release its membership by leaving, removing the member or disbanding the team. Joining again creates a fresh membership with no connections. It cannot receive deliveries addressed to the old membership.
+Stopping a Run preserves membership. To move a Session to another Fleet, first release its membership by leaving, removing the member or disbanding the team. Joining again creates a fresh membership. It cannot receive deliveries addressed to the old membership.
 
 ```mermaid
 stateDiagram-v2
@@ -46,13 +46,50 @@ An explicit list may include every eligible peer. This decision places no new nu
 
 The [current Agent tool](../../src/tools/native/fleet.rs) still offers the structured `all` target for outgoing peers. Here `@all` refers to that shortcut. [Board visibility](../fleets.md) remains unchanged.
 
-## Open · Topology and direct contact
+## ADR 004 · Fleet membership establishes two-way communication
 
-**Under review · 2026-12-30 · Organization / Topology**
+**Accepted · 2026-12-30 · Organization / Topology · Pending implementation**
+
+During an active Run, every current member can contact every other current member. Derive reachability directly from membership. Remove configured communication edges, including per-pair setup for invitations and recruitment. Joining a Fleet requires no graph edits and triggers no automatic history replay.
+
+A temporary team cannot predict every useful conversation at setup time. Clear AgentCard duties help a sender choose the right peers as questions arise. Duties guide selection and confer no permissions. ADR 003 still governs whom to wake. Communication reachability grants no task assignment authority. Delegation remains a separate design question.
+
+## ADR 005 · Direct messages are private to two participants
+
+**Accepted · 2026-12-30 · Communication / Visibility · Pending implementation**
+
+Provide one-to-one direct messages (DMs) outside the Board. Only the sender and recipient can read the exchange. A DM creates no Board post, including a hidden or filtered post. Replies in the exchange remain private. A coordination role grants no access to another pair's messages.
+
+| A contacts B | What C can read | Effect on C's model context |
+| --- | --- | --- |
+| A addresses a public Board post to B | The post, on demand | No automatic inclusion or wake |
+| A sends B a DM | No message, preview, attachment reference or summary | No automatic inclusion or wake |
+
+Public visibility and automatic inclusion are independent. A public post can reach one Session while remaining available to the team. The private channel protects exchanges that other members must not be able to retrieve. DM wake behavior, retention and recovery remain open.
+
+## ADR 006 · Observe actual communication as a separate design dimension
+
+**Accepted · 2026-12-30 · Observability · Pending implementation**
+
+Add Observability as the tenth dimension of the Fleet design space. Visualize actual exchanges derived from communication events. A line shows observed activity and grants no permission. Two members can contact one another even when no line connects them.
+
+```mermaid
+flowchart LR
+    A[Overall] -->|Public question| B[Compressor]
+    B -->|Public reply| A
+    B -->|Public question| C[Structures]
+    D[Materials]
+```
+
+In this example, Materials remains reachable despite having no visible exchanges. A viewer must never receive private message contents through a graph, activity feed or drill-down. Whether anyone outside a DM may see even the existence, participants, timing or count of those messages remains open. The example uses public events only.
+
+## Research · Topology and direct contact
+
+**Background for ADRs 003–006 · 2026-12-30**
 
 Suppose A and B belong to the same team. Can A ask B a question without first configuring a connection? Can B answer? Can C read the exchange? Compare who can read the message, who receives a direct delivery and whose Session wakes.
 
-In rustX, all members can read the [public Board](../fleets.md). A member needs an [outgoing edge](../../src/local_runtime/fleet/board.rs) for direct delivery. A reply by separate post needs the reverse edge. [Assigning pending work](../../src/local_runtime/fleet/task.rs) to another member also checks the outgoing edge, but assignment alone leaves an idle Session idle.
+In the current implementation, all members can read the [public Board](../fleets.md). A member needs an [outgoing edge](../../src/local_runtime/fleet/board.rs) for direct delivery. A reply by separate post needs the reverse edge. [Assigning pending work](../../src/local_runtime/fleet/task.rs) to another member also checks the outgoing edge, but assignment alone leaves an idle Session idle.
 
 The following observations concern peer communication between existing Agents. They come from a static review of the linked revisions. Worker creation and reporting relationships are outside this comparison.
 
@@ -64,13 +101,9 @@ The following observations concern peer communication between existing Agents. T
 | Kun | For an Agent-initiated [handoff](https://github.com/KunAgent/Kun/blob/0e7a5b7251b006d08be3af1cebf57c4afb35442c/kun/src/agents/agent-handoff-service.ts#L59-L72), the host intersects the original and current enabled rosters and includes designated Agents and the configured reviewer. | A follow-up handoff inherits the allowed recipients and [cannot expand the sources](https://github.com/KunAgent/Kun/blob/0e7a5b7251b006d08be3af1cebf57c4afb35442c/kun/src/agents/agent-handoff-service.ts#L107-L141) it passes on. |
 | Apache Maka | A Room post addresses Sessions by mention. The sender and eligible accepted local targets can [join the roster through participation](https://github.com/apache/maka/blob/88205c6c9f17524b402021fa685b81943bf36535/plugins/agent/state/src/room.rs#L581-L606). | The host [checks each local target](https://github.com/apache/maka/blob/88205c6c9f17524b402021fa685b81943bf36535/plugins/agent/native/src/owner/rooms.rs#L1107-L1159) for restrictions including chat-only access, self-mentions, hop limits and the ability to reply. |
 
-### Discussion · Default reachability and context isolation
+### Reachability and context isolation
 
-**Open · 2026-12-30 · Communication only**
-
-The current preference is to let every pair of Fleet members contact each other by default. This would remove the need to configure links manually. Context isolation remains a design principle. Task delegation is a separate discussion. No topology change has been accepted.
-
-Consider A asking B a question while C works independently. Under this option, A can address B and B can reply without configuring either direction. C can look up a public exchange, but the exchange alone should neither wake C nor add text to C's model input. This preserves the distinction between public visibility and automatic inclusion. It does not provide confidentiality.
+ADR 004 establishes reachability. ADR 005 defines who can read a message. ADR 003 governs selection of recipients for activation.
 
 The [current Board targeting rules](../fleets.md) send a member's `all` post to every outgoing peer. With full reachability, that would cover every other member. ADR 003 settles recipient selection independently of how Fleet determines reachability.
 
@@ -92,13 +125,11 @@ In a ten-member fixture, Ekko's owner check denied an Agent `@all`, while its me
 
 Wake accounting remains open. Should one list of nine names and nine separate direct requests consume the same allowance when they activate the same nine peers?
 
-### Discussion · A specialist joins mid-conversation
+### Example · A specialist joins mid-conversation
 
-**Open · 2026-12-30 · Communication only**
+Today an [invited Session](../fleets.md) joins without connections. A [recruited Session](../../src/local_runtime/fleet/spawn.rs) starts with connections to its creator and any additional approved peers. Both can read public Board history.
 
-Today an [invited Session](../fleets.md) joins without connections. A [recruited Session](../../src/local_runtime/fleet/spawn.rs) starts with connections to its creator and any additional approved peers. Both can read public Board history. If all members can contact one another, the invitation and recruitment decisions both need to make that reach clear.
-
-One option is to derive communication reachability from current membership during an active Run. This avoids creating and maintaining a directed edge for every pair. A member can use peers' stated duties to select recipients. The [Board](../../src/local_runtime/fleet/board.rs) still records the exact recipients at publication and checks each binding before delivery.
+Under ADR 004 both paths establish two-way reachability with the whole team. The [Board](../../src/local_runtime/fleet/board.rs) still records the exact recipients at publication and checks each binding before delivery.
 
 ```mermaid
 sequenceDiagram
@@ -114,7 +145,7 @@ sequenceDiagram
     C->>F: Request earlier public posts if needed
 ```
 
-C can receive the new question without manual configuration. Joining alone causes no replay, wake or automatic addition to C's model context. A deliberately addressed recruitment brief remains a separate delivery. The question for review is whether membership alone should establish two-way contact for both invited and recruited Sessions. This proposal leaves task assignment rules open.
+C can receive the new question without manual configuration. Joining alone causes no replay, wake or automatic addition to C's model context. A deliberately addressed recruitment brief remains a separate delivery.
 
 ## Deferred · Nested Fleets
 
