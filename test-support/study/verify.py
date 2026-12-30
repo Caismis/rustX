@@ -6,7 +6,7 @@ import sys
 import tarfile
 import tempfile
 
-from measure import digest
+from measure import CURRENT, digest
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -36,6 +36,7 @@ def verify(tmp):
         assert (scratch/output).read_bytes() == (source/output).read_bytes(), lane
     for script in ['scope.py', 'calibration.py', 'audit_controls.py', 'aggregate.py', 'omissions.py', 'costs.py']:
         run(HERE/script)
+    run(HERE/'costs.py', '--revision', CURRENT)
 
 
 if __name__ == '__main__':

@@ -8,6 +8,8 @@ import time
 
 BASE = 'c23cfb6153eb39eb8e20c12f56977f9170661dad'
 COMBINED = 'da5a43e83d7c779335bc91ecb47fc1db9eca2a0a'
+# PR head after Verus left FULL and Loom moved to rustx-loom.
+CURRENT = '4dbc01445a7e4c358c472461cae0cae4d15e8233'
 
 
 def digest(path):

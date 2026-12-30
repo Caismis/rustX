@@ -8,13 +8,44 @@ The [attempts and critical paths](full/README.md) separate wall time from runner
 
 The [frozen command selection](../../test-support/study/commands.md) compares the same modification to `web-console/src/presentation/agent/toolCss.ts` in the two planners. A pull request selects FAST. A push selects FULL. [Raw commands, policy outputs, test IDs, times and memory](../../test-support/study/results/costs.json) cover the affected Linux commands only. [Reproduction](../../test-support/study/README.md#run-the-full-comparison) uses the same environment for each matched pair. The published measurements shared a Linux x86-64 workstation with other builds.
 
-FAST runs the Web observation selection. FULL adds image and response tests, native signal and cancellation checks, and lifecycle models. The combined FULL selection also runs Fleet, two new model pairs, eight native trace comparisons, three member witnesses, Loom and Verus. Earlier models include the separate request-input and durable runners. Main also changed while the PR was open. For example, #754 expanded SettingsReset. A difference between baseline and combined includes those upstream changes. Only the within-revision omissions isolate the named selections.
+FAST runs the Web observation selection. FULL adds image and response tests, native signal and cancellation checks, and lifecycle models. The combined FULL selection at `da5a43e83` also runs Fleet, two new model pairs, eight native trace comparisons, three member witnesses, Loom and Verus. Earlier models include the separate request-input and durable runners. Main also changed while the PR was open. For example, #754 expanded SettingsReset. A difference between baseline and combined includes those upstream changes. Only the within-revision omissions isolate the named selections.
 
 Each command contributes its measured elapsed seconds to every arm that includes it. Adding these seconds gives the serial time for that selection. Dividing by 60 gives summed process minutes. Shared work runs once per matched block. Concurrent jobs mean those totals cannot predict GitHub wall time. Peak KiB is the largest GNU time maximum RSS for a command, which does not include simultaneous memory in other jobs. Staging is the measured native companion preparation. Other commands include their own compilation and startup. Tool installation, checkout and dependency downloads are outside the block.
 
 Rust cold runs use fresh target directories and warm runs reuse the matching target. The fixed image subset has its own target. Each Web revision, profile, selection and repetition uses a private Vite cache directory, empty for cold and reused for warm. An earlier trial with cache disabled on cold runs was excluded because it could not warm the matching cache. Model runs start fresh Java and Lean processes. Their second pass can reuse filesystem pages. No runs flush the machine's page cache or package stores.
 
 ## Profile measurements
+
+### PR head `4dbc01445`
+
+[Raw records for this rerun](../../test-support/study/results/costs-4dbc01445.json) measure the baseline `c23cfb615` and the PR head `4dbc01445` again on the same workstation on 2026-12-30. The head's planner selects FULL for the same `toolCss.ts` push. Verus is no longer part of that selection and runs only on demand in the [Verus workflow](../../.github/workflows/verus.yml). Loom now builds the separate `rustx-loom` crate through the current `test-support/verify_loom.py`. The rerun therefore has no `proof` lane. It also skipped the `capture` lane, so it has no protocol omission. The head runs ten native trace comparisons. The five lanes ran at the same time, each with three Cargo jobs, using Java 25.0.5. Installing the locked dependencies and building the Web host took 3.97 seconds with a populated package store and is outside the table.
+
+| Profile | Cache | Arm | Seconds (both repetitions) | Median minutes | Median staging s | Max KiB |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| FAST | cold | baseline | 4.532, 4.223 | 0.07 | 0.00 | 495,044 |
+| FAST | cold | head | 6.189, 3.973 | 0.08 | 0.00 | 506,280 |
+| FAST | cold | Without fast-check | 5.739, 4.122 | 0.08 | 0.00 | 507,292 |
+| FAST | warm | baseline | 4.026, 4.273 | 0.07 | 0.00 | 493,712 |
+| FAST | warm | head | 4.626, 3.871 | 0.07 | 0.00 | 548,804 |
+| FAST | warm | Without fast-check | 5.732, 4.022 | 0.08 | 0.00 | 503,996 |
+| FULL | cold | baseline | 280.123, 296.037 | 4.80 | 24.72 | 1,742,384 |
+| FULL | cold | head | 1572.854, 1359.976 | 24.44 | 33.15 | 18,892,156 |
+| FULL | cold | Without Proptest | 1561.671, 1368.151 | 24.42 | 33.15 | 18,892,156 |
+| FULL | cold | Without fast-check | 1572.599, 1359.675 | 24.44 | 33.15 | 18,892,156 |
+| FULL | cold | Without Loom | 1555.777, 1344.06 | 24.17 | 33.15 | 18,892,156 |
+| FULL | warm | baseline | 114.482, 126.864 | 2.01 | 0.34 | 496,440 |
+| FULL | warm | head | 195.757, 182.487 | 3.15 | 0.36 | 625,808 |
+| FULL | warm | Without Proptest | 195.707, 182.487 | 3.15 | 0.36 | 625,808 |
+| FULL | warm | Without fast-check | 195.515, 182.345 | 3.15 | 0.36 | 625,808 |
+| FULL | warm | Without Loom | 195.492, 182.168 | 3.15 | 0.36 | 625,808 |
+
+The head's FULL selection took more summed process time than the baseline in both repetitions at both cache states. On cold runs the native trace build and comparisons took 1,053.062 and 896.925 seconds, most of the difference. Their 18,892,156 KiB is the largest maximum RSS of any command. The three member witnesses took a further 114.086 and 109.688 seconds. Loom took 17.077 and 15.916 seconds cold, including its build, and 0.265 and 0.319 seconds warm. On warm runs most of the difference comes from the larger set of earlier models, 161.868 and 143.834 seconds against 105.256 and 117.692. Fleet added about 8.5 seconds and the two new pairs about 4.4 seconds.
+
+These are summed serial process times on one local workstation. They do not give GitHub wall time or runner minutes. Other work shared the workstation, and the five lanes competed with each other for CPU during cold builds. Each cell has two repetitions. The cold baseline took 280.123 and 296.037 seconds here against 1,050.141 and 832.43 in the earlier measurement below, so compare arms only within the same measurement. The rerun says nothing about the cost of the on-demand Verus workflow.
+
+### Earlier measurement at `da5a43e83`
+
+This measurement predates both changes above. Its combined arm includes Verus and the earlier Loom harness, which built `rustx-process-supervisor` and `rustx` under `--cfg rustx_loom`.
 
 The table gives two observed serial times per cell. The median of two is descriptive. There are too few independent repetitions to estimate a P95 or infer a direction. The clean selections have no expected faulty production or actionable failure. Fault yield for these clean commands is unavailable. Search is inapplicable to both profiles. FAST has no Rust, proof, scheduler or protocol omission. The matched controls and the historical selections have separate denominators.
 

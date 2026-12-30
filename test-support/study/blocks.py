@@ -8,14 +8,15 @@ import re
 import subprocess
 import tempfile
 
-from measure import BASE, COMBINED, digest, measure, save
+from measure import BASE, COMBINED, CURRENT, digest, measure, save
 
 NEW = ['GoalLifecycle', 'ExecutionTransport']
 PROPERTY = 'intersection_takes_each_tighter_limit'
 FEED = 'delivers ordered changes and retirement'
+TRACES = {COMBINED: 8, CURRENT: 10}
 
 
-def checks(group, text, root):
+def checks(group, text, root, revision=COMBINED):
     if group == 'stage':
         return re.findall(r'prepared \d+ package binaries beside \d+ test harness', text)
     if group == 'proof':
@@ -23,10 +24,10 @@ def checks(group, text, root):
         assert '11' in counts and '6' in counts
         return ['rustx-types/11', 'rustx/6']
     if group == 'capture':
-        return re.findall(r'^Captured (\w+ \w+) \d+$', text, re.M)
+        return re.findall(r'^Captured (\w+ [\w:]+) \d+$', text, re.M)
     if group == 'trace':
-        ids = re.findall(r'^(\w+ \w+): matched \d+, negative control rejected at \d+', text, re.M)
-        assert len(ids) == 8
+        ids = re.findall(r'^(\w+ [\w:]+): matched \d+, negative control rejected at \d+', text, re.M)
+        assert len(ids) == TRACES[revision]
         return ids
     if group in ('earlier', 'pairs'):
         names = re.findall(r"^'([\w.]+)' (?:depends on axioms|does not depend on any axioms)", text, re.M)
@@ -42,15 +43,17 @@ def checks(group, text, root):
     return re.findall(r'^test (\S+) \.\.\. ok$', text, re.M)
 
 
-def commands(lane, combined):
+def commands(lane, combined, revision=COMBINED):
     cargo = ['cargo', 'test', '--locked', '--lib', '-p']
     if lane == 'models':
         if combined:
+            # The current runner loads each model before verifying it.
+            run = 'v.verify(n)' if revision == COMBINED else 'v.verify(n,*v.load_model(n))'
             yield 'earlier', ['python3', '-c', 'import sys,runpy;sys.path.insert(0,"test-support");'
                 'import verify_lifecycles as v;v.check_versions();'
                 'import os,subprocess;'
                 '[subprocess.run([sys.executable,v.SKILLS/p],check=True) for p in ("verify-request-input/verify.py","verify-rustx-durable/model/check_models.py")];'
-                '[v.verify(n) for n in v.MODELS if n not in v.PACKAGES]'], 900
+                f'[{run} for n in v.MODELS if n not in v.PACKAGES]'], 900
         else:
             yield 'earlier', ['python3', 'test-support/verify_lifecycles.py', '--formal-only'], 900
         if combined:
@@ -92,25 +95,29 @@ def main():
     parser.add_argument('original', type=Path)
     parser.add_argument('combined', type=Path)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--revision', choices=[COMBINED, CURRENT], default=COMBINED,
+                        help='suite revision checked out in the combined tree')
     args = parser.parse_args()
+    if args.revision == CURRENT and args.lane == 'proof':
+        parser.error('Verus runs outside FULL at the current revision')
     out = args.output.resolve() / args.lane
     out.mkdir(parents=True, exist_ok=True)
     rng = random.Random(757)
     incomplete = []
     for n in (1, 2):
-        suites = [(COMBINED, args.combined.resolve())]
+        suites = [(args.revision, args.combined.resolve())]
         if args.lane in ('web', 'models', 'rust'):
             suites.append((BASE, args.original.resolve()))
         rng.shuffle(suites)
         for revision, root in suites:
             assert subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip() == revision
-            combined = revision == COMBINED
+            combined = revision != BASE
             for profile in (['fast', 'full'] if args.lane == 'web' else ['full']):
                 env = dict(CARGO_TARGET_DIR=str(out / f'build-{revision[:9]}-{n}'),
                            RUSTX_FC_SCALE='1' if profile == 'fast' else '2',
                            PROPTEST_RNG_SEED='757', PROPTEST_CASES='512', RUSTX_FC_SEED='757')
                 for cache in ('cold', 'warm'):
-                    for group, cmd, limit in commands(args.lane, combined):
+                    for group, cmd, limit in commands(args.lane, combined, revision):
                         current = dict(env)
                         if group == 'types-fixed':
                             current['CARGO_TARGET_DIR'] = str(out / f'omit-{revision[:9]}-{n}')
@@ -138,7 +145,7 @@ def main():
                                 row['cacheDirectory'] = cache_path.name
                         else:
                             row, text = measure(work, out, name, cmd, limit=limit, **current)
-                        ids = [] if row['exit'] else checks(group, text, root)
+                        ids = [] if row['exit'] else checks(group, text, root, revision)
                         if row['exit'] or not ids:
                             incomplete.append(name)
                         row.update(group=group, revision=revision, profile=profile, repetition=n,

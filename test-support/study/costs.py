@@ -8,8 +8,8 @@ from statistics import median
 import subprocess
 import tempfile
 
-from blocks import FEED, PROPERTY, checks
-from measure import BASE, COMBINED, digest, save
+from blocks import FEED, PROPERTY, TRACES, checks
+from measure import BASE, COMBINED, CURRENT, digest, save
 
 RESULTS = Path(__file__).parent / 'results'
 CHANGE = {'path': 'web-console/src/presentation/agent/toolCss.ts', 'status': 'modified'}
@@ -17,6 +17,8 @@ EXTRA = {'loom', 'proof', 'pairs', 'trace', 'fleet', 'witness'}
 FULL = {'types', 'stage', 'native', 'earlier'}
 OMIT = {'Proptest': {'types'}, 'fast-check': {'web'}, 'Loom': {'loom'},
         'Verus': {'proof'}, 'protocol': {'pairs', 'trace'}}
+# FULL no longer runs Verus at the current revision, and its rerun omits the capture lane.
+DROPPED = {COMBINED: set(), CURRENT: {'proof', 'capture'}}
 
 
 def planner(revision):
@@ -43,7 +45,7 @@ def collect(folder):
     return rows
 
 
-def inventory(rows):
+def inventory(rows, revision=COMBINED):
     found = {}
     for row in rows:
         group = row['group']
@@ -55,35 +57,36 @@ def inventory(rows):
     for directory in cached:
         assert {row['cache'] for row in rows if row.get('cacheDirectory') == directory} == {'cold', 'warm'}
     for group, token in [('types', PROPERTY), ('web', FEED)]:
-        all_ids = found[COMBINED, group]
-        fixed = found[COMBINED, group + '-fixed']
+        all_ids = found[revision, group]
+        fixed = found[revision, group + '-fixed']
         removed = list((all_ids - fixed).elements())
         assert fixed < all_ids and len(removed) == 1 and token in removed[0]
-    for revision in (BASE, COMBINED):
-        models = subprocess.check_output(['git', 'ls-tree', '-r', '--name-only', revision, '.agents/skills'], text=True)
+    for suite in (BASE, revision):
+        models = subprocess.check_output(['git', 'ls-tree', '-r', '--name-only', suite, '.agents/skills'], text=True)
         retained = {Path(p).stem for p in models.splitlines() if '/model/' in p and p.endswith('.tla')}
         new = {'GoalLifecycle', 'ExecutionTransport'}
-        if revision == COMBINED:
-            assert new <= found[revision, 'pairs'].keys()
+        if suite != BASE:
+            assert new <= found[suite, 'pairs'].keys()
             retained -= new
-        assert len(retained) == 25 and retained <= found[revision, 'earlier'].keys()
-        assert not (new & found[revision, 'earlier'].keys())
-    assert len(found[COMBINED, 'loom']) == 3 and len(found[COMBINED, 'witness']) == 3
-    assert len(found[COMBINED, 'trace']) == 8
-    for group in ('trace', 'witness'):
-        captured = 'capture' if group == 'trace' else 'capture-witness'
-        assert found[COMBINED, group] == found[COMBINED, captured]
+        assert len(retained) == 25 and retained <= found[suite, 'earlier'].keys()
+        assert not (new & found[suite, 'earlier'].keys())
+    assert len(found[revision, 'loom']) == 3 and len(found[revision, 'witness']) == 3
+    assert len(found[revision, 'trace']) == TRACES[revision]
+    if 'capture' not in DROPPED[revision]:
+        for group in ('trace', 'witness'):
+            captured = 'capture' if group == 'trace' else 'capture-witness'
+            assert found[revision, group] == found[revision, captured]
 
 
-def compare(rows):
-    inventory(rows)
+def compare(rows, revision=COMBINED):
+    inventory(rows, revision)
     pairs = []
     for profile in ('fast', 'full'):
         base = {'web'} | (FULL if profile == 'full' else set())
-        combined = base | (EXTRA if profile == 'full' else set())
+        combined = base | (EXTRA - DROPPED[revision] if profile == 'full' else set())
         arms = {'baseline': base, 'combined': combined}
         for tool, omitted in OMIT.items():
-            if omitted <= combined:
+            if omitted <= combined and not (tool == 'protocol' and 'capture' in DROPPED[revision]):
                 if tool == 'protocol':
                     arms[tool] = (combined - omitted - {'witness'}) | {'capture', 'capture-witness'}
                 else:
@@ -91,8 +94,8 @@ def compare(rows):
         for cache in ('cold', 'warm'):
             for rep in (1, 2):
                 for arm, groups in arms.items():
-                    revision = BASE if arm == 'baseline' else COMBINED
-                    selected = [r for r in rows if r['revision'] == revision and r['profile'] == profile
+                    suite = BASE if arm == 'baseline' else revision
+                    selected = [r for r in rows if r['revision'] == suite and r['profile'] == profile
                                 and r['cache'] == cache and r['repetition'] == rep and r['group'] in groups]
                     assert Counter(r['group'] for r in selected) == Counter(groups), (profile, cache, rep, arm)
                     seconds = sum(r['seconds'] for r in selected)
@@ -120,14 +123,19 @@ def render(pairs):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--collect', type=Path)
+    parser.add_argument('--revision', choices=[COMBINED, CURRENT], default=COMBINED,
+                        help='suite revision of the combined arm')
     args = parser.parse_args()
-    path = RESULTS / 'costs.json'
+    path = RESULTS / ('costs.json' if args.revision == COMBINED else f'costs-{args.revision[:9]}.json')
+    if args.revision == CURRENT:
+        run = planner(CURRENT)['plans']['full']['run']
+        assert run['native-schedules'] and 'production-proofs' not in run
     if args.collect:
         rows = collect(args.collect)
-        data = {'change': CHANGE, 'policies': {r: planner(r) for r in (BASE, COMBINED)},
-                'commands': rows, 'arms': compare(rows)}
+        data = {'change': CHANGE, 'policies': {r: planner(r) for r in (BASE, args.revision)},
+                'commands': rows, 'arms': compare(rows, args.revision)}
         save(path, data)
     data = json.loads(path.read_text())
-    assert data['policies'] == {r: planner(r) for r in (BASE, COMBINED)}
-    assert data['arms'] == compare(data['commands'])
+    assert data['policies'] == {r: planner(r) for r in (BASE, args.revision)}
+    assert data['arms'] == compare(data['commands'], args.revision)
     render(data['arms'])

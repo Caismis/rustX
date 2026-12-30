@@ -112,4 +112,16 @@ python3 "$s/scope.py"
 
 The `capture` lane runs the same native trace programs with their comparator replaced by a receipt for each event stream. It repeats the member witnesses in that target directory. The audit compares both inventories with the `trace` lane. The protocol omission excludes only the two model pairs and the comparison of the captured streams.
 
+To rerun the FULL costs at the later PR head `4dbc01445`, check it out in the combined tree and pass it as the revision. That FULL selection has no Verus job, so skip the `proof` lane. The rerun also skips `capture`, so it has no protocol omission. The audit writes [costs-4dbc01445.json](results/costs-4dbc01445.json) and leaves `costs.json` unchanged.
+
+```sh
+current=4dbc01445a7e4c358c472461cae0cae4d15e8233
+git worktree add --detach "$out/current-tree" "$current"
+# Install and build the Web host in this tree as above.
+for lane in web rust models loom trace; do
+  python3 "$s/blocks.py" "$lane" "$base" "$out/current-tree" "$out/current" --revision "$current"
+done
+python3 "$s/costs.py" --collect "$out/current" --revision "$current"
+```
+
 Inspect `$out` for individual logs and GNU time files. Fresh costs, binary hashes, schedules of native events and libFuzzer throughput can vary. Preserve any timeout or unexpected signature alongside the new receipts. A clean build timeout leaves the cell unscored. The offline checksum file applies only to the published results.
