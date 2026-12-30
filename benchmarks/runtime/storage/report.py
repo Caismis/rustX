@@ -171,7 +171,14 @@ def corpus(root, count, tables):
     traced = read(log)["write_sql"]
     assert [(r["count"], r["kind"]) for r in traced] == [(count, "text"), (count, "tool")], log
     text, tool = traced
-    assert min(events)[0] <= text["end_ns"] < tool["begin_ns"] <= max(events)[0], log
+    assert (
+        min(events)[0]
+        <= text["begin_ns"]
+        < text["end_ns"]
+        < tool["begin_ns"]
+        < tool["end_ns"]
+        <= max(events)[0]
+    ), log
     for (kind,), batch in group(data["write"], "kind"):
         (record,) = [r for r in traced if r["kind"] == kind]
         for r in data["write_sql"]:
@@ -179,7 +186,6 @@ def corpus(root, count, tables):
                 assert r["sizes"] == record["sizes"]
                 assert (r["begins"], r["commits"]) == (record["begins"], record["commits"])
         syncs = Counter(op for ts, op, _ in events if record["begin_ns"] <= ts <= record["end_ns"])
-        assert record["begin_ns"] < record["end_ns"]
         tables["writes"].append(
             dict(
                 **base,
