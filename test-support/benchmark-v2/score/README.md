@@ -29,7 +29,7 @@ python3 -B "$s/cells.py" push --cases lock --modes discovery --reps 1 --keys loc
 python3 -B "$s/aggregate.py" "$s/proof.json" --reps 1 --work "$(mktemp -d)"
 ```
 
-`push` stores each commit under `refs/score/<cell>/rep<n>` and pushes it with the SOCKS proxy to `score/<case>-<arm>-<mode>-<side>`. Push repetition 1 of a cell before its repetition 2. The [proof manifest](proof.json) covers the four `lock` discovery cells, whose first results are in [the proof](proof.md), and the [Stage 1 manifest](stage1.json) covers both repetitions of the 11 Stage 1 cases. [The Stage 1 plan](stage1.md) lists each case's patch status and run count.
+`push` stores each commit under `refs/score/<cell>/rep<n>` and pushes it with the SOCKS proxy to `score/<case>-<arm>-<mode>-<side>`. Push repetition 1 of a cell before its repetition 2. The [proof manifest](proof.json) covers the four `lock` discovery cells, whose first results are in [the proof](proof.md), and the [Stage 1 manifest](stage1.json) covers both repetitions of the 11 Stage 1 cases. [The Stage 1 plan](stage1.md) lists each case's patch status and run count, and [the Stage 1 results](stage1-results.md) give the outcome.
 
 Caches are scoped to a branch, so only repetition 2 can reuse a warm Cargo cache. Timing comparisons should use the same repetition in each arm.
 
