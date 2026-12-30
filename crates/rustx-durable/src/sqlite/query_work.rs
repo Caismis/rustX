@@ -169,7 +169,7 @@ fn record(event: TraceEvent<'_>) {
                 execution.automatic = execution.automatic.max(automatic);
             }
         }
-        TraceEvent::Row(statement) => {
+        TraceEvent::Row(statement) if trace.before.contains_key(statement.sql().as_ref()) => {
             let sql = statement.sql().into_owned();
             trace
                 .phases
@@ -182,9 +182,37 @@ fn record(event: TraceEvent<'_>) {
     });
 }
 
-/// Observe *all* statements of an actual store operation, including prepared
-/// direct reads/writes and SQL hidden behind helpers. Counters are per execution,
-/// not cumulative statement-cache totals. Only test builds enable SQLite trace.
+#[test]
+fn fts_rows_match_outer_statements() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE VIRTUAL TABLE docs USING fts5(body);
+        INSERT INTO docs VALUES('needle'), ('other')",
+    )
+    .unwrap();
+    capture(&db);
+    let hit: String = db
+        .query_row(
+            "SELECT body FROM docs WHERE docs MATCH 'needle'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let work = finish(&db);
+    assert_eq!(hit, "needle");
+    assert_eq!(work.len(), 1);
+    let query = work.values().next().unwrap();
+    assert_eq!((query.calls, query.rows), (1, 1));
+    assert_eq!(
+        finish_phases()
+            .values()
+            .map(|phase| phase.rows)
+            .sum::<usize>(),
+        1
+    );
+}
+
+/// Measures outer SQL statements, their result rows and per-execution work.
 pub fn capture(connection: &Connection) {
     with_trace(|trace| {
         *trace = Trace {
@@ -301,7 +329,7 @@ fn record_shared(event: TraceEvent<'_>) {
                 work.by_sql.entry(sql.into_owned()).or_default().1 += steps;
             }
         }
-        TraceEvent::Row(statement) => {
+        TraceEvent::Row(statement) if trace.before.contains_key(statement.sql().as_ref()) => {
             let work = trace.scopes.entry(scope).or_default();
             work.rows += 1;
             work.by_sql
