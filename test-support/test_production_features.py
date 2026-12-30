@@ -19,3 +19,11 @@ class ProductionFeatures(unittest.TestCase):
                 package, features = row.removesuffix(" (*)").rsplit("|", 1)
                 leaked = test_only.intersection(features.split(','))
                 self.assertFalse(leaked, f'{package}: move {sorted(leaked)} to dev-dependencies')
+
+    def test_all_features_build_excludes_verus(self):
+        root = Path(__file__).resolve().parents[1]
+        tree = subprocess.check_output(
+            ['cargo', 'tree', '--locked', '--workspace', '--all-features', '--edges', 'normal,build',
+             '--prefix', 'none', '--format', '{p}'], cwd=root, text=True)
+        verus = [row for row in tree.splitlines() if row.startswith('vstd ')]
+        self.assertFalse(verus, 'vstd must stay behind cfg(verus_only), outside --all-features')

@@ -7,8 +7,10 @@ publish = false
 [package.metadata.verus]
 verify = true
 
+[target.'cfg(verus_only)'.dependencies]
+vstd.workspace = true
+
 [dependencies]
-vstd = { workspace = true, optional = true }
 serde_path_to_error = "0.1"
 toml = "0.8"
 toml_edit = "0.22"

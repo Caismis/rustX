@@ -102,7 +102,7 @@ These tests do not establish arbitrary trace alignment, durability under power l
 
 `Merge verification` requires the selected jobs on the reviewed head. FULL runs Loom schedules, native traces, lifecycle checks and Fleet models. FAST retains its scoped client checks.
 
-The [manual Verus workflow](../../.github/workflows/verus.yml) retains the production proofs and their toolchain outside the merge gate. The public comparison found no unique historical detection from Verus. Cargo still includes the optional `vstd` dependency under `--all-features`. Default builds exclude it. Earlier [cost measurements](costs.md) include Verus and do not estimate this revised FULL profile.
+The [manual Verus workflow](../../.github/workflows/verus.yml) retains the production proofs and their toolchain outside the merge gate. The public comparison found no unique historical detection from Verus. `vstd` is a dependency only under `cfg(verus_only)`, which [the proof script](../../test-support/verify_verus.sh) alone sets, so default and `--all-features` builds exclude it. Earlier [cost measurements](costs.md) include Verus and do not estimate this revised FULL profile.
 
 Lifecycle models declare Lean proofs through `lean:` controls in `mutations.json`. A model keeps a proof only for a claim beyond TLC's finite bounds. GoalLifecycle keeps its induction over histories of any length. ExecutionTransport now uses TLC alone, because its proof only restated the freshness premises. All earlier proofs still run. The runner rejects missing or undeclared proofs and checks each public theorem's axioms and negative controls.
 

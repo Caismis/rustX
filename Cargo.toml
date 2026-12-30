@@ -61,8 +61,10 @@ path = "src/main.rs"
 name = "workflow-renderer"
 path = "src/bin/workflow_renderer.rs"
 
+[target.'cfg(verus_only)'.dependencies]
+vstd.workspace = true
+
 [dependencies]
-vstd = { workspace = true, optional = true }
 clap = { version = "4.6.7", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 uuid = { version = "1.24", features = ["v4", "v7"] }
 serde = { version = "1", features = ["derive", "rc"] }
