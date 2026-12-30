@@ -50,7 +50,15 @@ The following observations concern peer communication between existing Agents. T
 | Kun | For an Agent-initiated [handoff](https://github.com/KunAgent/Kun/blob/0e7a5b7251b006d08be3af1cebf57c4afb35442c/kun/src/agents/agent-handoff-service.ts#L59-L72), the host intersects the original and current enabled rosters and includes designated Agents and the configured reviewer. | A follow-up handoff inherits the allowed recipients and [cannot expand the sources](https://github.com/KunAgent/Kun/blob/0e7a5b7251b006d08be3af1cebf57c4afb35442c/kun/src/agents/agent-handoff-service.ts#L107-L141) it passes on. |
 | Apache Maka | A Room post addresses Sessions by mention. The sender and eligible accepted local targets can [join the roster through participation](https://github.com/apache/maka/blob/88205c6c9f17524b402021fa685b81943bf36535/plugins/agent/state/src/room.rs#L581-L606). | The host [checks each local target](https://github.com/apache/maka/blob/88205c6c9f17524b402021fa685b81943bf36535/plugins/agent/native/src/owner/rooms.rs#L1107-L1159) for restrictions including chat-only access, self-mentions, hop limits and the ability to reply. |
 
-No topology change has been accepted. The open question is whether an outgoing edge should govern direct contact, activation and task assignment together. A useful test case is a peer who may answer a question from A but may not receive a task assignment from A.
+### Discussion · Default reachability and context isolation
+
+**Open · 2026-12-30 · Communication only**
+
+The current preference is to let every pair of Fleet members contact each other by default. This would remove the need to configure links manually. Context isolation remains a design principle. Task delegation is a separate discussion. No topology change has been accepted.
+
+Consider A asking B a question while C works independently. Under this option, A can address B and B can reply without configuring either direction. C can look up a public exchange, but the exchange alone should neither wake C nor add text to C's model input. This preserves the distinction between public visibility and automatic inclusion. It does not provide confidentiality.
+
+One consequence of the current [Board targeting rules](../fleets.md) needs review. A member's `all` targets every outgoing peer. With full reachability, that operation could deliver to every other member. Should publishing for everyone to read require a separate choice from asking everyone to act?
 
 ## Deferred · Nested Fleets
 
