@@ -60,6 +60,24 @@ Consider A asking B a question while C works independently. Under this option, A
 
 One consequence of the current [Board targeting rules](../fleets.md) needs review. A member's `all` targets every outgoing peer. With full reachability, that operation could deliver to every other member. Should publishing for everyone to read require a separate choice from asking everyone to act?
 
+### Discussion · Waking a whole team
+
+**Open · 2026-12-30 · Communication only**
+
+The current preference is to let peers contact one another freely and use instructions to guide recipient selection. Whether an Agent should be able to activate every other Session remains open. A team-wide announcement, a request for responses and an actual model turn have different costs.
+
+| Project | Can one Agent request responses from many peers? | What the host controls |
+| --- | --- | --- |
+| Ekko Studio | [Only the human room owner](https://github.com/EKKOLearnAI/ekko-studio/blob/cd89f31b8d74bdfeead496f9ef4c4b4676c2d15c/packages/server/src/modules/studio/sockets/group-chat.ts#L4450-L4458) can use `@all`. An Agent can [name multiple peers](https://github.com/EKKOLearnAI/ekko-studio/blob/cd89f31b8d74bdfeead496f9ef4c4b4676c2d15c/packages/server/src/modules/studio/sockets/group-chat.ts#L4826-L4868) in one reply. | The [handoff depth](https://github.com/EKKOLearnAI/ekko-studio/blob/cd89f31b8d74bdfeead496f9ef4c4b4676c2d15c/packages/server/src/modules/studio/services/group-chat/handoff-depth.ts#L1-L45) defaults to four. Depth does not bound the number of recipients at one step. |
+| Eta | A single [list of named members](https://github.com/0xfe-project/eta/blob/c1f65bd5b5d28155a70597ea7213da13c66ecfe4/apps/eta/src/conversations/routing.ts#L26-L50) can [queue a reply per recipient](https://github.com/0xfe-project/eta/blob/c1f65bd5b5d28155a70597ea7213da13c66ecfe4/apps/eta/src/conversations/engine.ts#L1437-L1472). | The [thread counter](https://github.com/0xfe-project/eta/blob/c1f65bd5b5d28155a70597ea7213da13c66ecfe4/apps/eta/src/conversations/timeline.ts#L817-L834) counts each mention with at least one reply once, regardless of recipient count. |
+| JCode | The coordinator can broadcast to the whole Swarm. A peer can address channel subscribers and request a wake. | [Delivery defaults](https://github.com/1jehuang/jcode/blob/c1cca8dd8fe821901c4c29b4e310f74ca962a1b1/crates/jcode-app-core/src/server/client_comm_message.rs#L81-L96) select Wake for a DM and Notify for a channel or broadcast. [Notify alone](https://github.com/1jehuang/jcode/blob/c1cca8dd8fe821901c4c29b4e310f74ca962a1b1/crates/jcode-app-core/src/server/client_comm_message.rs#L437-L506) starts no model turn. |
+| Kun | A peer can [invite several members](https://github.com/KunAgent/Kun/blob/0e7a5b7251b006d08be3af1cebf57c4afb35442c/kun/src/rooms/room-peer-publication.ts#L120-L132). [Invitations bypass participation checks](https://github.com/KunAgent/Kun/blob/0e7a5b7251b006d08be3af1cebf57c4afb35442c/kun/src/rooms/room-peer-runner.ts#L125-L179). | [Separate limits](https://github.com/KunAgent/Kun/blob/0e7a5b7251b006d08be3af1cebf57c4afb35442c/kun/src/rooms/room-peer-types.ts#L5-L10) cover active members per room (6), responses per topic (32), and responses per member in that topic (8). Ordinary updates can still trigger a model-based participation check. |
+| Apache Maka | A Room post can [name multiple Session IDs](https://github.com/apache/maka/blob/88205c6c9f17524b402021fa685b81943bf36535/plugins/agent/api/src/contract/session_tools.rs#L573-L599). | The host checks targets individually. The [six-hop limit](https://github.com/apache/maka/blob/88205c6c9f17524b402021fa685b81943bf36535/plugins/agent/api/src/contract/cross_root.rs#L64-L68) limits consecutive Agent relays. |
+
+In a ten-member fixture, Ekko's owner check denied an Agent `@all`, while its mention validator and resolver accepted all nine named peers. Eta resolved nine peers and its SQLite query counted one mention for nine linked reply rows. These isolated checks did not run nine model turns.
+
+For Fleet, compare one `all` request, one list of nine names and nine separate direct requests. Should they consume the same allowance when they activate the same nine peers? A public Board note could still reach readers on demand without activating any of them.
+
 ## Deferred · Nested Fleets
 
 **On hold · 2026-12-30 · Organization / Hierarchy**
