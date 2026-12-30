@@ -2038,27 +2038,6 @@ impl crate::runtime::identity::UuidV7Generator for PhysicalFixtureIdentities {
 }
 
 async fn real_subagent_scenario(root: &Path, scenario: &str) {
-    let publication_failure = scenario == REAL_SUBAGENT_PUBLICATION_FAILURE;
-    let answer_gate = crate::boundary_suites::common::HeaderGate::new();
-    let response_gate = answer_gate.clone();
-    let provider =
-        crate::boundary_suites::common::FixtureServer::start_with_body(move |_, _, _| {
-            let reply = crate::boundary_suites::common::sse_fixture(
-                "openai_chat",
-                "subagent_child_answer.sse",
-            );
-            if publication_failure {
-                reply.with_header_gate(response_gate.clone())
-            } else {
-                reply
-            }
-        })
-        .await;
-    let config = root.join("rustx.toml");
-    let mut document: serde_json::Value =
-        crate::toml_authoring::parse(&std::fs::read(&config).unwrap()).unwrap();
-    document["providers"]["fixture"]["base_url"] = serde_json::json!(provider.url("/v1"));
-    crate::launch_fixture::write_document(&config, &toml::to_string_pretty(&document).unwrap());
     let reopening = matches!(
         scenario,
         REOPEN_SUBAGENT_SETTLEMENT | REOPEN_SUBAGENT_RESUME
@@ -2114,21 +2093,8 @@ async fn real_subagent_scenario(root: &Path, scenario: &str) {
         assert_eq!(activation.origin.invocation_id(), Some(&invocation_id));
         agent_id
     };
-    if publication_failure {
-        answer_gate.wait_entered().await;
-        assert_eq!(
-            provider.attempt_count(),
-            1,
-            "one real child provider request"
-        );
-        // The child is held after its real provider request. A real SQLite
-        // trigger now rejects only this parent's terminal publication event;
-        // no receipt or terminal fact is supplied by this fixture.
-        let database =
-            root.join("private/sessions/ses_0199c989-03a0-7000-8000-000000000001/store.sqlite");
-        let database = rusqlite::Connection::open(database).unwrap();
-        database.execute_batch("CREATE TRIGGER reject_subagent_terminal BEFORE INSERT ON entries WHEN json_extract(NEW.event_json, '$.event.type') = 'subagent_terminal_published' BEGIN SELECT RAISE(FAIL, 'test terminal publication unavailable'); END;").unwrap();
-        answer_gate.release();
+    if scenario == REAL_SUBAGENT_PUBLICATION_FAILURE {
+        note("physical-publication-pending");
         assert!(matches!(
             registry.wait_agent(&agent_id).await,
             Err(crate::runtime::subagent::AgentControlError::Settlement)
@@ -2138,14 +2104,11 @@ async fn real_subagent_scenario(root: &Path, scenario: &str) {
             agent.state,
             crate::runtime::subagent::AgentState::Unavailable
         );
-        database
-            .execute_batch("DROP TRIGGER reject_subagent_terminal;")
-            .unwrap();
         note(&format!(
             "physical-publication-failed:{}:{}:{}",
             agent.agent_id, agent.conversation_id, agent.latest_activation
         ));
-        park_owning((child, provider)).await;
+        park_owning(child).await;
     }
     if reopening {
         registry.wait_recovery_reconciliation().await;
@@ -2154,7 +2117,6 @@ async fn real_subagent_scenario(root: &Path, scenario: &str) {
         .wait_agent(&agent_id)
         .await
         .expect("Agent physical settlement");
-    assert_eq!(provider.attempt_count(), u64::from(!reopening));
     let agent = registry.agent_snapshot(&agent_id).unwrap();
     assert_eq!(agent.state, crate::runtime::subagent::AgentState::Inactive);
     let assert_idle = async || {
@@ -2169,11 +2131,12 @@ async fn real_subagent_scenario(root: &Path, scenario: &str) {
         }
     };
     assert_idle().await;
-    note(&format!(
+    let identity = format!(
         "physical-agent:{}:{}:{}",
         agent.agent_id, agent.conversation_id, agent.latest_activation
-    ));
+    );
     if matches!(scenario, REAL_SUBAGENT_RESUME | REOPEN_SUBAGENT_RESUME) {
+        rendezvous(&identity);
         let accepted = registry
             .send_message(
                 &agent_id,
@@ -2215,17 +2178,27 @@ async fn real_subagent_scenario(root: &Path, scenario: &str) {
                 .await
                 .expect("resumed settlement");
         }
+    } else {
+        note(&identity);
     }
-    if scenario == REOPEN_SUBAGENT_SETTLEMENT
-        && (child
+    if scenario == REOPEN_SUBAGENT_SETTLEMENT {
+        let report = crate::durable::subagent_facts::terminal_message_id(&agent.latest_activation);
+        if !child
             .runtime()
-            .tool_runtime()
-            .mailbox()
-            .has_pending()
+            .durable_ledger()
             .unwrap()
-            || child.runtime().has_current_attempt())
-    {
-        child.log.wait_settled(1).await;
+            .iter()
+            .any(|message| message.id() == &report)
+        {
+            child.log.wait_for(|seen| seen.iter().any(|entry| {
+                matches!(entry, Seen::Event(event) if matches!(
+                    &**event, RuntimeEvent::InboundTurnAdopted { message_ids } if message_ids.contains(&report)
+                ))
+            })).await;
+        }
+        if child.runtime().has_current_attempt() {
+            child.log.wait_settled(1).await;
+        }
     }
     if reopening {
         child
@@ -2237,5 +2210,5 @@ async fn real_subagent_scenario(root: &Path, scenario: &str) {
     } else {
         note("physical-settled");
     }
-    park_owning((child, provider)).await;
+    park_owning(child).await;
 }

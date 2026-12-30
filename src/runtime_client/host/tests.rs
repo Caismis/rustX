@@ -1024,6 +1024,17 @@ fn settled(view: &RuntimeClientCheckpoint) -> bool {
         Some(RuntimeClientAttemptPhase::Settled { .. })
     )
 }
+async fn receive_next_settlement(
+    subscription: &ViewSubscription,
+    previous: &crate::runtime_client::snapshot::RuntimeClientSnapshot,
+) {
+    let prior = &previous.attempt.as_ref().unwrap().attempt_id;
+    receive_until(subscription, |view| {
+        settled(view) && &view.snapshot.attempt.as_ref().unwrap().attempt_id != prior
+    })
+    .await;
+}
+
 fn running(view: &RuntimeClientCheckpoint) -> bool {
     matches!(
         view.snapshot.attempt.as_ref().map(|a| &a.phase),
@@ -3623,7 +3634,9 @@ async fn canonical_history_has_one_owner_at_a_time() {
             id: crate::runtime_client::RequestId::new(1),
             content: submit_content("first"),
         })
-        .await;
+        .await
+        .result
+        .expect("inbound accepted");
 
     receive_until(&subscription, |view| {
         view.snapshot
@@ -3659,7 +3672,9 @@ async fn canonical_history_has_one_owner_at_a_time() {
             id: crate::runtime_client::RequestId::new(2),
             content: submit_content("second"),
         })
-        .await;
+        .await
+        .result
+        .expect("inbound accepted");
     assert!(
         fixture.host.host_ledger().is_none(),
         "a busy-path submission never gives the runtime a competing conversation state"
@@ -3686,8 +3701,10 @@ async fn canonical_history_has_one_owner_at_a_time() {
             id: crate::runtime_client::RequestId::new(3),
             content: submit_content("third"),
         })
-        .await;
-    receive_until(&subscription, settled).await;
+        .await
+        .result
+        .expect("inbound accepted");
+    receive_next_settlement(&subscription, &settlement.snapshot).await;
 
     let requests = adapter.requests();
     assert_eq!(
@@ -6607,7 +6624,9 @@ async fn model_update_freezes_at_admission() {
             id: crate::runtime_client::RequestId::new(1),
             content: submit_content("first"),
         })
-        .await;
+        .await
+        .result
+        .expect("inbound accepted");
     receive_until(&subscription_b, running).await;
 
     let mut updated = fixture_b.runtime.model_config();
@@ -6621,7 +6640,7 @@ async fn model_update_freezes_at_admission() {
         .expect("active selection commits");
 
     release_b_tx.send(true).expect("release");
-    receive_until(&subscription_b, settled).await;
+    let first = receive_until(&subscription_b, settled).await;
     let requests = adapter_b.requests();
     assert!(
         requests[0].request_params().get("frozen_probe").is_none(),
@@ -6633,8 +6652,10 @@ async fn model_update_freezes_at_admission() {
             id: crate::runtime_client::RequestId::new(2),
             content: submit_content("second"),
         })
-        .await;
-    receive_until(&subscription_b, settled).await;
+        .await
+        .result
+        .expect("inbound accepted");
+    receive_next_settlement(&subscription_b, &first.snapshot).await;
     let requests = adapter_b.requests();
     assert_eq!(requests.len(), 2);
     assert_eq!(
@@ -7056,12 +7077,7 @@ async fn attachments_remain_dynamic_after_activation() {
         .await
         .result
         .expect("accepted");
-    receive_until(&subscription, |view| {
-        super::tests::settled(view)
-            && view.snapshot.attempt.as_ref().unwrap().attempt_id
-                != snapshot.attempt.as_ref().unwrap().attempt_id
-    })
-    .await;
+    receive_next_settlement(&subscription, &snapshot).await;
     assert_eq!(adapter.requests().len(), 2, "the reattached turn ran");
 }
 

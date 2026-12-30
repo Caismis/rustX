@@ -872,6 +872,7 @@ async fn held_host_attachment_timeout_releases_client_lock_and_allows_same_insta
         });
         held.await.unwrap();
         let stale_timeout = endpoint.user_skill_pair_timeout_for_test(&home).unwrap();
+        let original = endpoint.machine_pair_owner().control().unwrap();
         let cache = base.join("client-home/rustx/.agents/skills/.rustx-sync");
         let lock_path = std::fs::read_dir(&cache)
             .unwrap()
@@ -922,11 +923,26 @@ async fn held_host_attachment_timeout_releases_client_lock_and_allows_same_insta
         .unwrap();
         Fixture::admit_execution_pair(&endpoint).await;
         assert_eq!(client.id(), pid);
+        let admitted = endpoint.machine_pair_owner().control().unwrap();
+        assert!(!admitted.same_pair(&original));
+        let rebound = endpoint.clone();
+        tokio::task::spawn_blocking(move || {
+            rebound.user_skills_inquiry(
+                &rustx_execution_protocol::skills::Request::RootIdentity,
+                std::time::Instant::now() + std::time::Duration::from_secs(3),
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(endpoint.control().unwrap().same_pair(&admitted));
         stale_timeout();
-        assert!(endpoint.control().is_none());
+        assert!(admitted.is_live());
+        assert!(endpoint.control().unwrap().same_pair(&admitted));
         let current = fixture
             .reopen_session_context(&fixture.sessions[0].id)
             .await;
+        assert!(current.control().unwrap().same_pair(&admitted));
         tokio::task::spawn_blocking(move || {
             current.user_skills_inquiry(
                 &rustx_execution_protocol::skills::Request::RootIdentity,

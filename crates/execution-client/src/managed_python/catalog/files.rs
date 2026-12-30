@@ -2,6 +2,7 @@
 use super::super::{
     PERMISSIONS_FILE, PackageDirectory, REQUIREMENTS_FILE, SERVER_FILE, hex_digest,
 };
+use nix::fcntl::{Flock, FlockArg};
 use rustix::fs::{self, AtFlags, Mode, OFlags, RenameFlags};
 use sha2::{Digest, Sha256};
 use std::{
@@ -123,7 +124,8 @@ pub(super) fn publish(
     let agents = child(&base, ".agents")?;
     let tools = child(&agents, "tools")?;
     let fd = tools.descriptor();
-    fs::flock(fd, fs::FlockOperation::NonBlockingLockExclusive)?;
+    let _collection = Flock::lock(fd.try_clone()?, FlockArg::LockExclusiveNonblock)
+        .map_err(|(_, error)| io::Error::from(error))?;
     let stale = || io::Error::other("Python package changed. Reload before saving.");
     let old = expected
         .map(|rev| {

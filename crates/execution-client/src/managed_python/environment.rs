@@ -1,6 +1,8 @@
 //! Generations are immutable except for new content-addressed source snapshots
 //! and launch markers. Only the atomic current file selects a generation.
 use super::*;
+use nix::fcntl::{Flock, FlockArg};
+use std::os::fd::OwnedFd;
 
 #[derive(Debug)]
 pub(crate) struct EnvironmentStatus {
@@ -22,7 +24,7 @@ struct Current {
 
 pub(super) struct PackageStore {
     root: PathBuf,
-    _lock: File,
+    _lock: Flock<OwnedFd>,
 }
 
 fn generation(name: &str) -> bool {
@@ -226,29 +228,31 @@ impl PackageStore {
 
     async fn lock_existing(root: PathBuf, signal: &ProcessSignal) -> Result<Self, PythonToolError> {
         let directory = PackageDirectory::open(&root).map_err(io_error)?;
-        let file = Self::lock_directory(&directory, File::try_lock, signal).await?;
+        let file =
+            Self::lock_directory(&directory, FlockArg::LockExclusiveNonblock, signal).await?;
         Ok(Self { root, _lock: file })
     }
 
     async fn lock_directory(
         directory: &PackageDirectory,
-        acquire: fn(&File) -> Result<(), std::fs::TryLockError>,
+        mode: FlockArg,
         signal: &ProcessSignal,
-    ) -> Result<File, PythonToolError> {
-        let file = File::from(directory.descriptor().try_clone().map_err(io_error)?);
-        loop {
+    ) -> Result<Flock<OwnedFd>, PythonToolError> {
+        let mut file = directory.descriptor().try_clone().map_err(io_error)?;
+        let guard = loop {
             check_cancelled(signal).map_err(io_error)?;
-            match acquire(&file) {
-                Ok(()) => break,
-                Err(std::fs::TryLockError::WouldBlock) => tokio::select! {
-                    () = signal.cancelled() => return Err(io_error("Python package lock cancelled")),
-                    () = tokio::time::sleep(std::time::Duration::from_millis(40)) => {}
-                },
-                Err(e) => return Err(io_error(e)),
+            match Flock::lock(file, mode) {
+                Ok(guard) => break guard,
+                Err((pending, nix::errno::Errno::EAGAIN)) => file = pending,
+                Err((_, error)) => return Err(io_error(std::io::Error::from(error))),
             }
-        }
+            tokio::select! {
+                () = signal.cancelled() => return Err(io_error("Python package lock cancelled")),
+                () = tokio::time::sleep(std::time::Duration::from_millis(40)) => {}
+            }
+        };
         directory.verify().map_err(io_error)?;
-        Ok(file)
+        Ok(guard)
     }
 
     pub(super) async fn prepare(
@@ -342,7 +346,8 @@ impl PackageStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(io_error(e)),
         };
-        let _collection = Self::lock_directory(&tools, File::try_lock_shared, signal).await?;
+        let _collection =
+            Self::lock_directory(&tools, FlockArg::LockSharedNonblock, signal).await?;
         if !package.is_current_source() {
             return Ok(false);
         }
@@ -650,4 +655,30 @@ impl PreparedPythonPackage {
             .map_err(io_error)?;
         Ok(marker)
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn selection_lock_releases_before_inherited_descriptors_close() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = PackageDirectory::open(root.path()).unwrap();
+    let inherited = directory.descriptor().try_clone().unwrap();
+    let competing = File::open(root.path()).unwrap();
+    let shared = PackageStore::lock_directory(
+        &directory,
+        FlockArg::LockSharedNonblock,
+        &ProcessSignal::new(),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        competing.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    drop(directory);
+    drop(shared);
+    competing
+        .try_lock()
+        .expect("editor can publish while an inherited descriptor is still open");
+    drop(inherited);
 }
