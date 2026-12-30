@@ -15,13 +15,13 @@
       "branch": "score/mcp-combined-discovery-clean",
       "key": "mcp-combined-discovery-clean-1",
       "status": "planned",
-      "tree": "5a2be6eb41154046b0bbfccafacb4772b9779745",
+      "tree": "19263e37f7b344a46caa7ebf63b661bbb30f8a52",
       "inputs": {
         "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
         "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
         "discovery": {
           "path": "score/drafts/mcp.discovery.patch",
-          "sha256": "392f57060dce7d40ff1a1b7cbaa99fa6e32cf10756d3b677eb9f12e7c31d781e",
+          "sha256": "27c62e8228294e0168f3c109a6be3a65bf98b2005bd1f5e9a6269d7b6c53b470",
           "absent": []
         },
         "jobs": [
@@ -53,7 +53,7 @@
         "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
         "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
         "discovery": {
-          "path": "score/drafts/mcp.discovery.patch",
+          "path": "score/drafts/mcp.discovery.base.patch",
           "sha256": "392f57060dce7d40ff1a1b7cbaa99fa6e32cf10756d3b677eb9f12e7c31d781e",
           "absent": []
         },
@@ -80,7 +80,7 @@
       "branch": "score/mcp-combined-discovery-fault",
       "key": "mcp-combined-discovery-fault-1",
       "status": "planned",
-      "tree": "8c2b77fe57b670b199f31ae61a2d910b22ca4bcb",
+      "tree": "e478fdf9fb3945c6a89636da5ba184f87d07748a",
       "inputs": {
         "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
         "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
@@ -90,7 +90,7 @@
         },
         "discovery": {
           "path": "score/drafts/mcp.discovery.patch",
-          "sha256": "392f57060dce7d40ff1a1b7cbaa99fa6e32cf10756d3b677eb9f12e7c31d781e",
+          "sha256": "27c62e8228294e0168f3c109a6be3a65bf98b2005bd1f5e9a6269d7b6c53b470",
           "absent": []
         },
         "jobs": [
@@ -126,7 +126,7 @@
           "sha256": "8e58c0f9d98d5d8360c4a65a7edcc2969800658e6cc606a6751e86f20386badb"
         },
         "discovery": {
-          "path": "score/drafts/mcp.discovery.patch",
+          "path": "score/drafts/mcp.discovery.base.patch",
           "sha256": "392f57060dce7d40ff1a1b7cbaa99fa6e32cf10756d3b677eb9f12e7c31d781e",
           "absent": []
         },
@@ -159,7 +159,7 @@
         "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
         "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
         "discovery": {
-          "path": "score/drafts/mcp.discovery.patch",
+          "path": "score/drafts/mcp.discovery.base.patch",
           "sha256": "392f57060dce7d40ff1a1b7cbaa99fa6e32cf10756d3b677eb9f12e7c31d781e",
           "absent": []
         },
@@ -186,13 +186,13 @@
       "branch": "score/mcp-combined-discovery-clean",
       "key": "mcp-combined-discovery-clean-2",
       "status": "planned",
-      "tree": "5a2be6eb41154046b0bbfccafacb4772b9779745",
+      "tree": "19263e37f7b344a46caa7ebf63b661bbb30f8a52",
       "inputs": {
         "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
         "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
         "discovery": {
           "path": "score/drafts/mcp.discovery.patch",
-          "sha256": "392f57060dce7d40ff1a1b7cbaa99fa6e32cf10756d3b677eb9f12e7c31d781e",
+          "sha256": "27c62e8228294e0168f3c109a6be3a65bf98b2005bd1f5e9a6269d7b6c53b470",
           "absent": []
         },
         "jobs": [
@@ -218,7 +218,7 @@
       "branch": "score/mcp-combined-discovery-fault",
       "key": "mcp-combined-discovery-fault-2",
       "status": "planned",
-      "tree": "8c2b77fe57b670b199f31ae61a2d910b22ca4bcb",
+      "tree": "e478fdf9fb3945c6a89636da5ba184f87d07748a",
       "inputs": {
         "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
         "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
@@ -228,7 +228,7 @@
         },
         "discovery": {
           "path": "score/drafts/mcp.discovery.patch",
-          "sha256": "392f57060dce7d40ff1a1b7cbaa99fa6e32cf10756d3b677eb9f12e7c31d781e",
+          "sha256": "27c62e8228294e0168f3c109a6be3a65bf98b2005bd1f5e9a6269d7b6c53b470",
           "absent": []
         },
         "jobs": [
@@ -264,7 +264,7 @@
           "sha256": "8e58c0f9d98d5d8360c4a65a7edcc2969800658e6cc606a6751e86f20386badb"
         },
         "discovery": {
-          "path": "score/drafts/mcp.discovery.patch",
+          "path": "score/drafts/mcp.discovery.base.patch",
           "sha256": "392f57060dce7d40ff1a1b7cbaa99fa6e32cf10756d3b677eb9f12e7c31d781e",
           "absent": []
         },
@@ -590,7 +590,7 @@
         "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
         "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
         "discovery": {
-          "path": "score/drafts/execution.discovery.patch",
+          "path": "score/drafts/execution.discovery.base.patch",
           "sha256": "e76bf58bf09db590559c9fa8cf56d0a48d0246f5f15e018bb4d3bfb00dbbfa39",
           "absent": []
         },
@@ -619,13 +619,13 @@
       "branch": "score/execution-combined-discovery-clean",
       "key": "execution-combined-discovery-clean-1",
       "status": "planned",
-      "tree": "c87399268e381bb5542a4420ba6a98f61a62aee0",
+      "tree": "036e859a6935cbf5c361e08b8dcb682292091f0c",
       "inputs": {
         "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
         "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
         "discovery": {
           "path": "score/drafts/execution.discovery.patch",
-          "sha256": "e76bf58bf09db590559c9fa8cf56d0a48d0246f5f15e018bb4d3bfb00dbbfa39",
+          "sha256": "23d7f4c99cb296b6be4131052a537bc16da581e2397d05af87f672c3c966ffad",
           "absent": []
         },
         "jobs": [
@@ -663,7 +663,7 @@
           "sha256": "3a3b5aa675c43961e42e19e5e26c9116b0c29bbf508314301b1e5befedd4602d"
         },
         "discovery": {
-          "path": "score/drafts/execution.discovery.patch",
+          "path": "score/drafts/execution.discovery.base.patch",
           "sha256": "e76bf58bf09db590559c9fa8cf56d0a48d0246f5f15e018bb4d3bfb00dbbfa39",
           "absent": []
         },
@@ -692,7 +692,7 @@
       "branch": "score/execution-combined-discovery-fault",
       "key": "execution-combined-discovery-fault-1",
       "status": "planned",
-      "tree": "a621c8f31c87b45b4d9c669949a7427cfe5c694b",
+      "tree": "d51cad98592337a1aab9cc21021ab57204de4472",
       "inputs": {
         "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
         "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
@@ -702,7 +702,7 @@
         },
         "discovery": {
           "path": "score/drafts/execution.discovery.patch",
-          "sha256": "e76bf58bf09db590559c9fa8cf56d0a48d0246f5f15e018bb4d3bfb00dbbfa39",
+          "sha256": "23d7f4c99cb296b6be4131052a537bc16da581e2397d05af87f672c3c966ffad",
           "absent": []
         },
         "jobs": [
@@ -736,7 +736,7 @@
         "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
         "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
         "discovery": {
-          "path": "score/drafts/execution.discovery.patch",
+          "path": "score/drafts/execution.discovery.base.patch",
           "sha256": "e76bf58bf09db590559c9fa8cf56d0a48d0246f5f15e018bb4d3bfb00dbbfa39",
           "absent": []
         },
@@ -765,13 +765,13 @@
       "branch": "score/execution-combined-discovery-clean",
       "key": "execution-combined-discovery-clean-2",
       "status": "planned",
-      "tree": "c87399268e381bb5542a4420ba6a98f61a62aee0",
+      "tree": "036e859a6935cbf5c361e08b8dcb682292091f0c",
       "inputs": {
         "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
         "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
         "discovery": {
           "path": "score/drafts/execution.discovery.patch",
-          "sha256": "e76bf58bf09db590559c9fa8cf56d0a48d0246f5f15e018bb4d3bfb00dbbfa39",
+          "sha256": "23d7f4c99cb296b6be4131052a537bc16da581e2397d05af87f672c3c966ffad",
           "absent": []
         },
         "jobs": [
@@ -799,7 +799,7 @@
       "branch": "score/execution-combined-discovery-fault",
       "key": "execution-combined-discovery-fault-2",
       "status": "planned",
-      "tree": "a621c8f31c87b45b4d9c669949a7427cfe5c694b",
+      "tree": "d51cad98592337a1aab9cc21021ab57204de4472",
       "inputs": {
         "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
         "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
@@ -809,7 +809,7 @@
         },
         "discovery": {
           "path": "score/drafts/execution.discovery.patch",
-          "sha256": "e76bf58bf09db590559c9fa8cf56d0a48d0246f5f15e018bb4d3bfb00dbbfa39",
+          "sha256": "23d7f4c99cb296b6be4131052a537bc16da581e2397d05af87f672c3c966ffad",
           "absent": []
         },
         "jobs": [
@@ -847,7 +847,7 @@
           "sha256": "3a3b5aa675c43961e42e19e5e26c9116b0c29bbf508314301b1e5befedd4602d"
         },
         "discovery": {
-          "path": "score/drafts/execution.discovery.patch",
+          "path": "score/drafts/execution.discovery.base.patch",
           "sha256": "e76bf58bf09db590559c9fa8cf56d0a48d0246f5f15e018bb4d3bfb00dbbfa39",
           "absent": []
         },

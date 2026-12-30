@@ -1,0 +1,167 @@
+--- a/src/local_runtime/session_runtime_manager/execution.rs
++++ b/src/local_runtime/session_runtime_manager/execution.rs
+@@ -7383,122 +7383,10 @@
+         wire_is_quiet(&mut client);
+     }
+
+-    fn recovering_context() -> (Arc<LocalExecutionEndpoint>, UnixStream, tempfile::TempDir) {
+-        let (dir, workspace) = workspace();
+-        let capabilities = BTreeSet::from([
+-            Capability::Connection,
+-            Capability::ReadRange,
+-            Capability::DirectoryMetadata,
+-        ]);
+-        let (endpoint, _old, recovery) = scripted_context_with_recovery(
+-            &SessionId::generate(),
+-            &workspace,
+-            capabilities.clone(),
+-            control_peer_loop,
+-        );
+-        endpoint.detach_live_pair_for_test();
+-        let (peer, _) = pair_scripted_peer(
+-            machine_owner(&endpoint),
+-            capabilities,
+-            control_peer_loop,
+-            recovery,
+-        );
+-        (endpoint, peer, dir)
+-    }
+-
+-    #[test]
+-    fn metadata_page_uses_only_the_time_remaining_after_resume() {
+-        use rustx_execution_protocol::machine::MachineRequest;
+-        let (endpoint, mut peer, _dir) = recovering_context();
+-        endpoint.test_hooks.lock().unwrap().page_timeout = Some(Duration::from_millis(500));
+-        let answer = std::thread::spawn(move || {
+-            peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+-            assert!(matches!(
+-                read_record::<MachineRequest>(&mut peer).unwrap(),
+-                MachineRequest::ResumeContext { .. }
+-            ));
+-            std::thread::sleep(Duration::from_millis(250));
+-            write_record(&mut peer, &ClientReply::ContextOpened).unwrap();
+-            assert!(matches!(
+-                read_session_request(&mut peer).unwrap(),
+-                ClientRequest::GetMetadata { .. }
+-            ));
+-            assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+-        });
+-        let started = Instant::now();
+-        let error = endpoint
+-            .entry_metadata(Path::new("report.pdf"))
+-            .unwrap_err();
+-        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+-        assert!(started.elapsed() < Duration::from_millis(700));
+-        answer.join().unwrap();
+-    }
+-
+-    #[tokio::test]
+-    async fn context_resume_shares_the_read_deadline() {
+-        use rustx_execution_protocol::machine::MachineRequest;
+-        let (endpoint, mut peer, _dir) = recovering_context();
+-        let answer = std::thread::spawn(move || {
+-            peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+-            assert!(matches!(
+-                read_record::<MachineRequest>(&mut peer).unwrap(),
+-                MachineRequest::ResumeContext { .. }
+-            ));
+-            // Withhold the acknowledgement until the caller closes the timed-out lane.
+-            assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+-        });
+-        let deadline = Instant::now() + Duration::from_millis(200);
+-        let error = endpoint
+-            .wait_for_connection(deadline, |_| -> io::Result<()> {
+-                panic!("an unconfirmed resume must not dispatch a read")
+-            })
+-            .await
+-            .unwrap_err();
+-        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+-        assert!(endpoint.control().is_none());
+-        answer.join().unwrap();
+-    }
+-
+-    #[tokio::test]
+-    async fn context_resume_rechecks_cancellation_after_acknowledgement() {
+-        use rustx_execution_protocol::machine::MachineRequest;
+-        let (endpoint, mut peer, _dir) = recovering_context();
+-        let cancellation = crate::runtime::CancellationSignal::new();
+-        let signal = cancellation.clone();
+-        let answer = std::thread::spawn(move || {
+-            assert!(matches!(
+-                read_record::<MachineRequest>(&mut peer).unwrap(),
+-                MachineRequest::ResumeContext { .. }
+-            ));
+-            signal.cancel();
+-            write_record(&mut peer, &ClientReply::ContextOpened).unwrap();
+-            peer
+-        });
+-        let deadline = Instant::now() + Duration::from_secs(2);
+-        let error = endpoint
+-            .wait_for_connection_cancellable(deadline, Some(&cancellation), |_| -> io::Result<()> {
+-                panic!("a cancelled read must not dispatch after resume")
+-            })
+-            .await
+-            .unwrap_err();
+-        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+-        assert!(endpoint.control().is_some());
+-        wire_is_quiet(&mut answer.join().unwrap());
+-    }
+-
+     #[test]
+-    fn expired_page_retires_the_pair_and_next_read_resumes_the_same_context() {
+-        use rustx_execution_protocol::machine::MachineRequest;
+-        let (_dir, workspace) = workspace();
+-        let session = SessionId::generate();
+-        let capabilities = BTreeSet::from([Capability::Connection, Capability::ReadLines]);
+-        let (endpoint, mut client, recovery) = scripted_context_with_recovery(
+-            &session,
+-            &workspace,
+-            capabilities.clone(),
+-            control_peer_loop,
+-        );
+-        let old = endpoint.control().unwrap();
++    fn an_expired_page_deadline_times_out_and_retires_the_connection() {
++        let (_registry, _session, endpoint, mut client, _workspace, _dir) =
++            admitted_lines_endpoint();
+         let data = endpoint.data_slots.clone().try_acquire_owned().unwrap();
+         let writer = endpoint.agent_writer.clone().try_acquire_owned().unwrap();
+         let error = endpoint
+@@ -7522,38 +7410,6 @@
+             BindingPhase::Detached
+         ));
+         wire_is_closed(&mut client);
+-        let (mut peer, _) = pair_scripted_peer(
+-            machine_owner(&endpoint),
+-            capabilities,
+-            control_peer_loop,
+-            recovery,
+-        );
+-        assert!(endpoint.control().is_none());
+-        let answer = std::thread::spawn(move || {
+-            assert_eq!(
+-                read_record::<MachineRequest>(&mut peer).unwrap(),
+-                MachineRequest::ResumeContext {
+-                    context: rustx_execution_protocol::machine::ContextId {
+-                        session: rustx_execution_protocol::SessionId::new(session.as_str()),
+-                        generation: Generation::new(NonZeroU64::MIN),
+-                    },
+-                    workspace,
+-                }
+-            );
+-            write_record(&mut peer, &ClientReply::ContextOpened).unwrap();
+-            answer_lines(peer, Path::new("next"))
+-        });
+-        assert_eq!(
+-            endpoint
+-                .read_lines(Path::new("next"), 1, None, None)
+-                .unwrap()
+-                .1
+-                .text,
+-            "next\n"
+-        );
+-        assert!(!endpoint.control().unwrap().same_pair(&old));
+-        assert!(endpoint.with_live_control_lane(&old, || ()).is_none());
+-        drop(answer.join().unwrap());
+     }
+
+     fn detached_cancellation() -> ExecutionCancellation {

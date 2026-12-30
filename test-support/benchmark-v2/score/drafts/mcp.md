@@ -3,9 +3,15 @@
 Case: public.tsv row `690 mcp high root`, affected `9b57644a5`, reference `010491e12`.
 Fault: `test-support/study/runtime/690.patch` (acquire discards the result of a failed retiring close instead of `close_retired(&mut state).await?`).
 
-Patch: `mcp.discovery.patch`
-sha256: `392f57060dce7d40ff1a1b7cbaa99fa6e32cf10756d3b677eb9f12e7c31d781e`
-Touches only `src/tools/mcp/connection/catalog_tests.rs` (deletes 43 lines, no restored assertions).
+Both patches touch only `src/tools/mcp/connection/catalog_tests.rs` and restore no assertions.
+
+| File | Applies to | sha256 |
+| --- | --- | --- |
+| `mcp.discovery.patch` | combined arm | `27c62e8228294e0168f3c109a6be3a65bf98b2005bd1f5e9a6269d7b6c53b470` |
+| `mcp.discovery.base.patch` | base arm, which lacks the v2 property | `392f57060dce7d40ff1a1b7cbaa99fa6e32cf10756d3b677eb9f12e7c31d781e` |
+
+The base-arm patch removes the two tests below. The combined-arm patch removes the same two tests and
+also withholds the `FailRetirement` step of the v2 property, as described under the later equivalents.
 
 ## Removed test IDs
 
@@ -22,7 +28,17 @@ The fix modified no existing test, so nothing is restored.
 
 ## Later equivalents
 
-None found that needed removal. Searched PORT `src/` and `tests/` for `CloseProbe`,
+`tools::mcp::connection::catalog_tests::connection_lifecycle_preserves_freshness_and_settlement`
+(v2 proptest added by `f6cbade13`, PORT lines 428-528, combined arm only) keeps its name but loses its
+`FailRetirement` step on the combined arm. That step re-checked the withheld contract with the removed
+tests' own assertions: the `select!` with `panic!("replacement crossed a pending close")` against a
+failing parked close, `McpError::PhysicalSettlement` on the next operation, and one drain failure
+carrying the diagnostic. The patch removes the `FailRetirement` variant, its `1 =>` strategy arm,
+the `failure` variable, the `_ if failure.is_some()` branch and the failure check after `close()`,
+which now expects no failures. `Read`, `FailListing`, `Invalidate` and `Retire` stay, and `Retire`
+still parks a succeeding close.
+
+No other later equivalent needed removal. Searched PORT `src/` and `tests/` for `CloseProbe`,
 `install_close_probe`, `note_transport_loss`, `PhysicalSettlement(`, `unproven`, `retirement`:
 - `note_transport_loss` is `pub(super)` in `src/tools/mcp/runtime.rs:189`, so only `src/tools/mcp`
   tests can drive connection retirement. `src/tools/mcp/resources/tests.rs:428`
@@ -37,29 +53,22 @@ None found that needed removal. Searched PORT `src/` and `tests/` for `CloseProb
 
 ## Unresolved leakage
 
-- `tools::mcp::connection::catalog_tests::connection_lifecycle_preserves_freshness_and_settlement`
-  (PORT-only v2 proptest, PORT lines 428-528; absent in BASE arm). Not a copy of either removed
-  test, so kept per the replay rule. Its `FailRetirement` step (weight 1/10, 24 cases, 1..=8 steps)
-  installs `CloseProbe::parking_with_failure`, drops an acquire on `wait_entered`, then any later
-  Read/FailListing step expects `Err(McpError::PhysicalSettlement(..))` and an unchanged
-  handshake count. Under the fault the next acquire discards the close error and reconnects, so the
-  combined arm will likely detect the fault. Its parking-then-dropped-acquire shape resembles
-  `cancelled_reconnect_keeps_the_retiring_generation_for_drain`, but the assertions differ.
 - Non-scored references to the removed IDs remain: `test-support/verify_lifecycles.py:52-53`,
   `.agents/skills/verify-mcp-lifecycle/SKILL.md:34`, `docs/verification/comparison.md:45`,
   `test-support/study/runtime/score.py:80`. The FULL lifecycle-witness check would flag the missing
   IDs. Discovery runs exact test IDs, so these are left unchanged.
 
-## Compile check (reasoned, no build run)
+## Compile check
+
+`cargo test --all-features --locked --no-run --lib -p rustx` on the combined-arm fault tree
+`e478fdf9fb39` builds without warnings. On that tree the reduced property passes.
 
 CI clippy uses `-D warnings` (`.github/workflows/ci.yml:235,238`). No helper becomes unused:
 `McpError` arrives through `use super::*`. `Arc` and `Ordering` remain in use. `CloseProbe::failing`
 is still used in `src/capabilities/coordinator.rs:4782` and `src/local_runtime/launch_tests.rs:1275`.
-`CloseProbe::parking_with_failure` is still used in `src/local_runtime/mcp_probe.rs:1880` and in the
-proptest. None of these files is restored by `baseline()`. No `#[allow(dead_code)]` is needed.
+`CloseProbe::parking_with_failure` is still used in `src/local_runtime/mcp_probe.rs:1880`. None of these files is restored by `baseline()`. No `#[allow(dead_code)]` is needed.
 
 ## Apply checks
 
-- PORT `4866c45d9` scratch (`scratch/port`): `git apply --check` succeeded.
-- Base arm scratch (`scratch/base`, from BASE `6f193671d` because the path is in `baseline()`):
-  `git apply --check` succeeded with `Hunk #1 succeeded at 426 (offset -102 lines)` and no fuzz.
+`cells.py plan --cases mcp --modes discovery` builds all four cells, which applies each patch to its
+arm and confirms that the fault survives the withholding.

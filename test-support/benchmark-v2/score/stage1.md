@@ -13,12 +13,12 @@ This plan covers the 11 cases that the decision on #760 names for Stage 1, score
 | `deletion` | web | [registered](../web-branch/deletion-fault.patch) | [registered](../web-branch/deletion-discovery.patch) | ready, Web evidence untested |
 | `gesture` | web | [registered](../web-branch/gesture-fault.patch) | [registered](../web-branch/gesture-discovery.patch) | ready, Web evidence untested |
 | `goal` | root, durable | [registered](../goal/fault.patch) | [draft](drafts/goal.discovery.patch), [base arm draft](drafts/goal.discovery.base.patch) | draft, needs review |
-| `mcp` | root | [v1 port](../../study/runtime/690.patch) | [draft](drafts/mcp.discovery.patch) | draft, needs review |
-| `execution` | root, execution | [v1 port](../../study/client/718.patch) | [draft](drafts/execution.discovery.patch) | draft, needs review |
+| `mcp` | root | [v1 port](../../study/runtime/690.patch) | [draft](drafts/mcp.discovery.patch), [base arm draft](drafts/mcp.discovery.base.patch) | draft, needs review |
+| `execution` | root, execution | [v1 port](../../study/client/718.patch) | [draft](drafts/execution.discovery.patch), [base arm draft](drafts/execution.discovery.base.patch) | draft, needs review |
 | `watch` | execution, root | [draft](drafts/watch.fault.patch) from the rule in [the watcher run](../watch/run.py) | [draft](drafts/watch.discovery.patch) | draft, needs review |
 | `feed` | web | the [registered reference](../feed-reference.patch), reversed | [draft](drafts/feed.discovery.patch) | draft, needs review |
 
-The registered Web patches apply at `4866c45d9` as zero-context diffs. The v1 fault ports for `mcp` and `execution` were written for `c23cfb615` and apply to the port unchanged. [The feed discovery patch](../web/feed-discovery.patch) targets the earlier expectation on `f6cbade13` and does not apply at the port. The port contains the reference repair, so the fault reverses it. The base arm lacks `file-observation-feed.test.ts`, so its discovery patch has nothing to remove. No draft has been compiled, because the host had about 5 GB of free disk.
+The registered Web patches apply at `4866c45d9` as zero-context diffs. The v1 fault ports for `mcp` and `execution` were written for `c23cfb615` and apply to the port unchanged. [The feed discovery patch](../web/feed-discovery.patch) targets the earlier expectation on `f6cbade13` and does not apply at the port. The port contains the reference repair, so the fault reverses it. The base arm lacks `file-observation-feed.test.ts`, so its discovery patch has nothing to remove. The Rust test targets touched by the `mcp` and `execution` drafts compile on their combined-arm fault trees. No other draft has been compiled.
 
 ## Draft withholdings
 
@@ -26,8 +26,8 @@ The registered Web patches apply at `4866c45d9` as zero-context diffs. The v1 fa
 | --- | --- | --- |
 | `feed` | `test/file-observation-feed.test.ts > preserves the last permitted change with a trailing frame and rejects a longer change` | The reference added this test. The generated feed properties stay. |
 | `watch` | Removed `watch::config::tests::replacement_before_fallback_registration_restores_recursive_coverage` and `watch::config::tests::target_created_while_arming_its_parent_wakes_the_subscriber`. `watch::config::tests::real_native_watcher_handles_in_place_directory_replacement_and_atomic_file_saves` returns to the assertions it had before `7f88f36f9`. | Both fixes in the fault range are withheld. The `histories` generator stays. See [the notes](drafts/watch.md). |
-| `mcp` | `tools::mcp::connection::catalog_tests::failed_retirement_blocks_replacement_and_survives_drain`, `tools::mcp::connection::catalog_tests::cancelled_reconnect_keeps_the_retiring_generation_for_drain` | The v2 property `connection_lifecycle_preserves_freshness_and_settlement` stays. `verify_lifecycles.py` still names both removed tests, so its coverage job fails on both sides. See [the notes](drafts/mcp.md). |
-| `execution` | Removed `metadata_page_uses_only_the_time_remaining_after_resume`, `context_resume_shares_the_read_deadline`, `context_resume_rechecks_cancellation_after_acknowledgement` and `expired_page_retires_the_pair_and_next_read_resumes_the_same_context`, all under `local_runtime::session_runtime_manager::execution::tests`. Restored the parent's `an_expired_page_deadline_times_out_and_retires_the_connection`. | Follows the [client plan](../../study/client/plan.md). Four workspace-settlement tests from the fix stay. See [the notes](drafts/execution.md). |
+| `mcp` | `tools::mcp::connection::catalog_tests::failed_retirement_blocks_replacement_and_survives_drain`, `tools::mcp::connection::catalog_tests::cancelled_reconnect_keeps_the_retiring_generation_for_drain`. On the combined arm, the `FailRetirement` step of `connection_lifecycle_preserves_freshness_and_settlement`. | The rest of that v2 property stays. `verify_lifecycles.py` still names both removed tests, so its coverage job fails on both sides. See [the notes](drafts/mcp.md). |
+| `execution` | Removed `metadata_page_uses_only_the_time_remaining_after_resume`, `context_resume_shares_the_read_deadline`, `context_resume_rechecks_cancellation_after_acknowledgement` and `expired_page_retires_the_pair_and_next_read_resumes_the_same_context`, all under `local_runtime::session_runtime_manager::execution::tests`. Restored the parent's `an_expired_page_deadline_times_out_and_retires_the_connection`. On the combined arm, the `Expire` and `Reconnect` requests of `session_reads_preserve_identity_after_expiry_and_reconnect`. | Follows the [client plan](../../study/client/plan.md). Four workspace-settlement tests from the fix stay because none reaches the faulted branch. See [the notes](drafts/execution.md). |
 | `goal` | Four `boundary_suites::durable::process_death::conformance::goal350_*` tests, `boundary_suites::subagent::conformance::goal350_subagent_terminal_publication_wakes_next_continuation`, four `scripted_suites::extensions::goal350_*` tests and the durable `recovery::tests::goal350_recovery_correlates_only_the_unanswered_adopted_message`. One later assertion was removed from `goal::tests::disarm_preserves_admitted_work_and_resume_keeps_spent_rounds`. | The base arm needs its own variant because the port added trace lines to the process-death tests. `trace_cases.py` uses a removed test, but the trace job is outside the owner jobs. See [the notes](drafts/goal.md). |
 
 ## Cells
@@ -36,18 +36,18 @@ Each branch carries repetition 1 and then repetition 2 as an empty child commit.
 
 | Order (rep 1, rep 2) | Branch | Owners | Tree | Fault patch | Discovery patch |
 | --- | --- | --- | --- | --- | --- |
-| 1, 6 | `score/mcp-combined-discovery-clean` | root | `5a2be6eb4115` | - | score/drafts/mcp.discovery.patch |
-| 2, 5 | `score/mcp-base-discovery-clean` | root | `3654e8fcd6ad` | - | score/drafts/mcp.discovery.patch |
-| 3, 7 | `score/mcp-combined-discovery-fault` | root | `8c2b77fe57b6` | ../study/runtime/690.patch | score/drafts/mcp.discovery.patch |
-| 4, 8 | `score/mcp-base-discovery-fault` | root | `e5b43145eb33` | ../study/runtime/690.patch | score/drafts/mcp.discovery.patch |
+| 1, 6 | `score/mcp-combined-discovery-clean` | root | `19263e37f7b3` | - | score/drafts/mcp.discovery.patch |
+| 2, 5 | `score/mcp-base-discovery-clean` | root | `3654e8fcd6ad` | - | score/drafts/mcp.discovery.base.patch |
+| 3, 7 | `score/mcp-combined-discovery-fault` | root | `e478fdf9fb39` | ../study/runtime/690.patch | score/drafts/mcp.discovery.patch |
+| 4, 8 | `score/mcp-base-discovery-fault` | root | `e5b43145eb33` | ../study/runtime/690.patch | score/drafts/mcp.discovery.base.patch |
 | 9, 14 | `score/goal-combined-discovery-clean` | root,durable | `5dc0bd11f0ae` | - | score/drafts/goal.discovery.patch |
 | 10, 13 | `score/goal-base-discovery-clean` | root,durable | `868fec75bf57` | - | score/drafts/goal.discovery.base.patch |
 | 11, 16 | `score/goal-combined-discovery-fault` | root,durable | `59fcf8f8d4c8` | goal/fault.patch | score/drafts/goal.discovery.patch |
 | 12, 15 | `score/goal-base-discovery-fault` | root,durable | `b62e3304e4a7` | goal/fault.patch | score/drafts/goal.discovery.base.patch |
-| 17, 21 | `score/execution-base-discovery-clean` | root,execution | `2cd70c51c97a` | - | score/drafts/execution.discovery.patch |
-| 18, 22 | `score/execution-combined-discovery-clean` | root,execution | `c87399268e38` | - | score/drafts/execution.discovery.patch |
-| 19, 24 | `score/execution-base-discovery-fault` | root,execution | `a5fbd81e80e9` | ../study/client/718.patch | score/drafts/execution.discovery.patch |
-| 20, 23 | `score/execution-combined-discovery-fault` | root,execution | `a621c8f31c87` | ../study/client/718.patch | score/drafts/execution.discovery.patch |
+| 17, 21 | `score/execution-base-discovery-clean` | root,execution | `2cd70c51c97a` | - | score/drafts/execution.discovery.base.patch |
+| 18, 22 | `score/execution-combined-discovery-clean` | root,execution | `036e859a6935` | - | score/drafts/execution.discovery.patch |
+| 19, 24 | `score/execution-base-discovery-fault` | root,execution | `a5fbd81e80e9` | ../study/client/718.patch | score/drafts/execution.discovery.base.patch |
+| 20, 23 | `score/execution-combined-discovery-fault` | root,execution | `d51cad985923` | ../study/client/718.patch | score/drafts/execution.discovery.patch |
 | 25, 30 | `score/watch-base-discovery-clean` | execution,root | `11ffb335002b` | - | score/drafts/watch.discovery.patch |
 | 26, 29 | `score/watch-combined-discovery-clean` | execution,root | `069ac6819dd3` | - | score/drafts/watch.discovery.patch |
 | 27, 31 | `score/watch-base-discovery-fault` | execution,root | `c96df75368f6` | score/drafts/watch.fault.patch | score/drafts/watch.discovery.patch |
