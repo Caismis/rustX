@@ -207,28 +207,31 @@ def check_watch(case):
 
 def report(cases, qualified):
     history_only = HISTORY_ONLY | {"resume"}
-    excluded = history_only | {"reset", "scope", "goal", "directory", "readiness"}
+    excluded = history_only | {"reset", "scope", "directory", "readiness"}
     require(not qualified & excluded, "excluded candidate credited")
     require((qualified | excluded) <= cases.keys(), "unregistered result")
+    report_lines = (HERE / "qualification.md").read_text().splitlines()
     reported = []
-    for line in (HERE / "qualification.md").read_text().splitlines():
+    for line in report_lines:
         if line.startswith(("| 1 |", "| 2 |")):
             _, track, label, *_ = line.split("|")
-            reported.append((track.strip(), label.split("`")[1]))
-    expected = [(cases[name]["track"], name) for name in qualified]
+            reported.append((track.strip(), label.strip()))
+    expected = [(cases[name]["track"], f"#{cases[name]['source']} `{name}`") for name in qualified]
     require(sorted(reported) == sorted(expected), "qualification table")
-    for track, minimum in [("1", 20), ("2", 15)]:
+    for track, cohort, minimum in [("1", "Main line", 20), ("2", "Branch fixes", 15)]:
         registered = {name for name, row in cases.items() if row["track"] == track}
         remaining = registered - qualified - excluded
         count = len(registered & qualified)
+        totals = f"| {cohort} | {len(registered)} | {count} | {len(registered & excluded)} | {minimum} |"
+        require(report_lines.count(totals) == 1, f"{cohort} qualification counts")
         print(
             f"Track {track} has {count} qualified candidates and {len(remaining)} untested. "
             f"With current exclusions at most {count + len(remaining)} can qualify. "
             f"The minimum is {minimum} scorable families."
         )
-    paired = qualified | {"reset", "scope", "goal"}
+    paired = qualified | {"reset", "scope"}
     print(
-        f"Verified {len(paired) * 8} history and port observations and "
+        f"Verified {len(paired) * 8} history and port observations, 8 separate Goal recovery observations and "
         f"{len(history_only) * 4} history-only observations. No owner-suite score inferred."
     )
 
@@ -254,7 +257,7 @@ if __name__ == "__main__":
     )
     focused = {
         "scan", "bootstrap", "schema", "preflight", "failure", "promotion",
-        "named-target", "recovery", "reminders", "image", "redirects",
+        "named-target", "recovery", "reminders", "image", "redirects", "goal",
     }
     for case in [*sorted(HISTORY_ONLY | focused), "resume", "archived"]:
         subprocess.run([sys.executable, "-B", HERE / case / "replay.py"], cwd=ROOT, check=True)

@@ -167,7 +167,7 @@ def check(folder):
                 assert "stale=true phase=Active charged=1" in log
                 phase = "Active" if failed else "Paused"
                 assert f"stale=false phase={phase} charged=1" in log
-    print("48 witness observations verified. The registered stale Goal violation did not reproduce.")
+    print("48 archived observations verified. The reopen probe left the edited Goal active.")
 
 
 if __name__ == "__main__":

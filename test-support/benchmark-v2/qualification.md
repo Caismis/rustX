@@ -1,13 +1,23 @@
 # Public qualification for Benchmark v2
 
-Track 1 cannot reach the registered minimum. Of the 24 [registered candidates](public.tsv), 18 qualified and six are excluded. No candidate remains untested. The [registration](README.md#public-selection) requires 20 scorable families and prohibits replacing cases based on outcomes. Revisit an exclusion only with evidence of the registered violation.
+The [#757 review](https://github.com/Caismis/rustX/issues/757#issuecomment-8171864975) specified minimum counts of **scorable** defects. The [frozen list](public.tsv) already includes the expansion. A candidate must first reproduce its registered failure on the affected history and on a comparable fault port. Scoring then requires the complete owner suites on both sides. An external witness alone gives neither suite detection credit.
 
-Track 2 also cannot reach its minimum. Of the 20 registered branch fixes, 14 qualified and six are excluded. The minimum is 15 scorable families. Each candidate with a port ran twice in each of four cells. External witnesses give neither suite detection credit.
+| Cohort | Registered | Qualified | Excluded | Minimum scorable |
+| --- | ---: | ---: | ---: | ---: |
+| Main line | 24 | 19 | 5 | 20 |
+| Branch fixes | 20 | 14 | 6 | 15 |
+
+The main line includes three separate #415 contracts, two #692 contracts and both defects found during #760. The scan fix in #625 occurred before merge, so it counts only in Track 2. The [selection record](README.md#public-selection) explains why #465, #638 and #652 did not enter the main-line sample.
+
+Track 2 includes all 15 commits named in the review and five more cases covering catalog gestures, permission reminders, batch failure, preflight and scoped transfers. The [two sealed batches of eight](sealed.tsv) and the [evolution tasks](evolution.tsv) remain separate. The registration prohibits replacing cases based on outcomes.
+
+## Qualified cases
 
 | Track | Case | Observed failure | Evidence |
 | --- | --- | --- | --- |
 | 1 | #690 `mcp` | Failed retirement allows a second handshake and loses the close failure during drain. | [Runtime witnesses](archived/README.md) |
 | 1 | #158 `subagent` | A child records runtime shutdown as a user cancellation. | [Runtime witnesses](archived/README.md) |
+| 1 | #366 `goal` | Interrupting a live attempt after editing its Goal pauses the newer revision. | [Adoption and interrupt](goal/README.md) |
 | 1 | #671 `trajectory` | A pending mutation expires a retained immutable content read. | [Durable witnesses](archived/README.md) |
 | 1 | #672 `plugins` | A session loads a disabled plugin. Historical reproduction varies across runs. | [Durable witnesses](archived/README.md) |
 | 1 | #718 `execution` | After a page expires, a fresh read encounters a closed execution context. | [Session recovery](archived/README.md) |
@@ -39,9 +49,11 @@ Track 2 also cannot reach its minimum. Of the 20 registered branch fixes, 14 qua
 | 2 | #545 `deletion` | The permissions form submits an MCP write with `authored` set to null. | [Branch commands](web-branch/results/runs.jsonl) |
 | 2 | #568 `gesture` | A refresh during pointer input selects the callback from menu opening instead of the one active at press. | [Branch commands](web-branch/results/runs.jsonl) |
 
-**Excluded from scoring.** [#692 reset](web-main/qualification.json) restored the editable override on the affected revision. [#568 scope](web-branch/qualification.json) preserved the workspace list after a late response on the affected revision. Its original regression also passed twice on the parent. Keep both synthetic failures separate from historical escapes.
+## Exclusions and earlier trials
 
-**Different violation.** [#366 Goal](archived/README.md) left the newer revision active on every run. The affected and ported versions failed to pause the *same* revision. This does not establish the registered failure of pausing a newer revision.
+**Web controls.** [#692 reset](web-main/qualification.json) restored the editable override on the affected revision. [#568 scope](web-branch/qualification.json) preserved the workspace list after a late response on the affected revision. Its original regression also passed twice on the parent. Keep both synthetic failures separate from historical escapes.
+
+**Goal recovery.** The [earlier #366 probe](archived/README.md) killed and reopened the process. It reproduced a missing pause for an unchanged Goal. Only the [live attempt](goal/README.md) reproduced the registered failure of pausing a newer revision. Count #366 once.
 
 **Resumed delivery.** The [#415 native process trace](resume/README.md) shows a new child receiving cancellation before delegation. No resumed request reached the model in any trial. The sender learned more about the outcome in the reference version. The registered case requires actual delivery.
 
@@ -70,6 +82,7 @@ v=test-support/benchmark-v2
 python3 -B "$v/verify.py"
 python3 -B "$v/qualification.py"
 out=$(mktemp -d)
+python3 -B "$v/goal/replay.py" "$out/goal"
 python3 -B "$v/truncation/replay.py" "$out/truncation"
 python3 -B "$v/scan/replay.py" "$out/scan"
 python3 -B "$v/output/replay.py" "$out/output"

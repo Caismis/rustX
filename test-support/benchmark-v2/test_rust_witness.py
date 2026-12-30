@@ -36,6 +36,40 @@ class RustWitness(unittest.TestCase):
         with self.assertRaises(AssertionError):
             runner.observe("reminders", "clean", clean["log"], clean["exit"], clean["command"][-2])
 
+    def test_goal_requires_both_observations_and_the_specific_failure(self):
+        rows = (runner.HERE / "goal/runs.jsonl").read_text().splitlines()
+        for row in map(json.loads, rows):
+            if row["step"] != 1:
+                continue
+            side, log, status, test = row["side"], row["log"], row["exit"], row["command"][-2]
+            runner.observe("goal", side, log, status, test)
+            edited = "Paused@4" if status else "Active@3"
+            changes = [
+                ("Paused@3", "Active@2"),
+                ("Paused@4", "Active@3") if status else ("Active@3", "Paused@4"),
+                (f"settled_goal={edited} rounds=1", f"settled_goal={edited} rounds=2"),
+                ("requests=1", "requests=2"),
+                ("attempt-0", "attempt-1"),
+                ("settled=true", "settled=false"),
+                ("id=goal-1", "id=goal-2"),
+                ("adopted=2", "adopted=3"),
+            ]
+            if side in ("affected", "fault"):
+                changes.extend([
+                    ("assertion `left == right` failed", "timeout"),
+                    ("phase: Paused", "phase: Active"),
+                    ("revision: 3", "revision: 4"),
+                ])
+            for old, new in changes:
+                with self.subTest(side=side, field=old):
+                    self.assertIn(old, log)
+                    with self.assertRaises(AssertionError):
+                        runner.observe("goal", side, log.replace(old, new, 1), status, test)
+            for edit in ("false", "true"):
+                missing = "\n".join(line for line in log.splitlines() if not line.startswith(f"goal366 edit={edit}"))
+                with self.assertRaises(AssertionError):
+                    runner.observe("goal", side, missing, status, test)
+
     def test_replay_requires_repetitions_in_manifest_order_and_a_matching_diagnostic(self):
         source = "tests/scripted/agent/tool_scheduling.rs"
         test = "scripted_suites::agent::tool_scheduling::rejected_call_between_siblings"

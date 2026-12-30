@@ -44,6 +44,32 @@ def observe(case, side, log, status, test):
     elif case == "schedule-read":
         temporary = "true" if side == "affected" else "false"
         assert f"SCHEDULE read_only=true summary=true item=true temporary={temporary}" in log
+    elif case == "goal":
+        conversation = "conv_36600000-0000-7000-8000-000000000001"
+        common = f'cancelled=AttemptId("{conversation}-attempt-0") settled=true requests=1 id=goal-1 adopted=2'
+        edited = "Paused@4" if faulty else "Active@3"
+        assert [line for line in log.splitlines() if line.startswith("goal366 ")] == [
+            f"goal366 edit=false {common} before=2 accepted=Paused@3 settled_goal=Paused@3 rounds=1",
+            f"goal366 edit=true {common} before=3 accepted={edited} settled_goal={edited} rounds=1",
+        ]
+        assert log.count("panicked at") == int(faulty)
+        if faulty:
+            def snapshot(revision, phase):
+                return (
+                    rf'GoalSnapshot {{ reference: GoalRef {{ id: "goal-1", revision: {revision} }}, '
+                    rf'objective: "Verify the revised objective", phase: {phase}, '
+                    r'(?:activation: (?:Armed|Disarmed), )?blocked_reason: None, '
+                    r'autonomous_round_budget: 3, autonomous_rounds_consumed: 1, origin: RuntimeControl, '
+                    rf'last_round_message_id: Some\(MessageId\("{conversation}-inbound-1"\)\) }}'
+                )
+
+            assert re.search(
+                rf"^thread '{re.escape(test)}' (?:\(\d+\) )?panicked at .*tests/scripted/extensions/mod\.rs:\d+:\d+:\n"
+                r"assertion `left == right` failed\n"
+                rf"  left: {snapshot(4, 'Paused')}\n right: {snapshot(3, 'Active')}$",
+                log,
+                re.MULTILINE,
+            )
     elif case == "image":
         control = "IMAGE edge=8 checkpoint=current"
         heavy = "IMAGE edge=435 checkpoint=current"

@@ -11,7 +11,7 @@ Five of six registered failures reproduced twice on both the affected revision a
 | #718 | A fresh read after expiry encounters a closed context | The new read completes after session recovery |
 | #672 | Both sessions register the plugin | Only the first session registers the plugin |
 
-**Exclude #366.** The [registration](../public.tsv) names interruption of a newer revision. The newer revision remained active in all eight runs with one round charged. Only the same-revision control failed. The v1 Goal results concern that different failure.
+**Exclude this recovery probe for #366.** The [registration](../public.tsv) requires the older attempt to pause a newer revision. The newer revision remained active in all eight reopen runs with one round charged. Only the same-revision control failed. The v1 Goal results concern that different failure. The [live attempt](../goal/README.md) tests the registered case separately.
 
 **Keep #672 variability visible.** The original [historical probe](../../study/durable/README.md) observed the stale plugin in one of ten additional trials. Both affected v2 trials reproduced it. These results justify keeping the case for full owner comparisons. They give no assurance about the next pair of trials.
 
