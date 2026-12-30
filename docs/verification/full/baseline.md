@@ -40,6 +40,14 @@ Two additional failures appeared while running the original member suites from r
 
 The repaired tests passed with the same delays. For the catalog case the trace showed the probe exiting on SIGTERM before the delayed socket close completed. The comparison generator checks all three fixtures against the same optimized revision. These local reproductions do not count as matched CI runs.
 
+## Unrepaired transient failures
+
+These failures passed on a fresh run without a change to the test or the code it covers. No controlled reproduction has established their mechanism, so the tests stay unchanged.
+
+| Reported failure | Observation | Disposition |
+| --- | --- | --- |
+| [Long reply hand-off](https://github.com/Caismis/rustX/actions/runs/52666282272/job/162989784414) on `a0cd879b3`, attempt 1 | `chat-flow.spec.ts:143` failed its final check at line 160 after settlement: the last line's bottom edge was `534.015625` instead of `534`, a 1/64 px shift. The other 171 tests on browser shard 5/6 passed. | The fresh [run on `ef04e26c1`](https://github.com/Caismis/rustX/actions/runs/52671588115) passed it with every other browser test. `web-console/` is identical at both revisions. |
+
 ## Reproduce the regression checks
 
 Run these commands from the shared baseline with its pinned Rust toolchain. The watcher tests use the execution client binary target. The Python guard test uses the library target.
