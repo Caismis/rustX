@@ -32,13 +32,27 @@ fn manifest_hash(length: u64, count: u64) -> Sha256 {
     digest
 }
 
-pub fn settle(
+pub(super) enum Expected<'a> {
+    Native,
+    Copy(&'a Seal),
+    Capture { length: u64, sha256: [u8; 32] },
+}
+
+pub(super) fn settle(
     file: &mut File,
     reservation: &File,
     root: &std::path::Path,
-    original: Option<&Seal>,
-) -> io::Result<()> {
+    expected: &Expected<'_>,
+) -> io::Result<[u8; 32]> {
     let length = file.metadata()?.len();
+    let mut capture = match expected {
+        Expected::Capture {
+            length: source,
+            sha256,
+        } if *source == length => Some((Sha256::new(), *sha256)),
+        Expected::Capture { .. } => return Err(invalid()),
+        _ => None,
+    };
     let count = count(length);
     let manifest_length = count
         .checked_mul(32)
@@ -54,6 +68,9 @@ pub fn settle(
     while offset < length {
         let size = usize::try_from((length - offset).min(CHUNK_U64)).map_err(|_| invalid())?;
         file.read_exact(&mut buffer[..size])?;
+        if let Some((hash, _)) = &mut capture {
+            hash.update(&buffer[..size]);
+        }
         let digest = Sha256::digest(&buffer[..size]);
         reservation.write_all_at(&digest, HEADER + offset / CHUNK_U64 * 32)?;
         aggregate.update(digest);
@@ -67,9 +84,14 @@ pub fn settle(
         return Err(invalid());
     }
     let digest: [u8; 32] = aggregate.finalize().into();
-    if original.is_some_and(|original| {
-        original.length != length || original.count != count || original.digest != digest
-    }) {
+    if let Expected::Copy(original) = expected
+        && (original.length != length || original.count != count || original.digest != digest)
+    {
+        return Err(invalid());
+    }
+    if let Some((hash, source)) = capture
+        && <[u8; 32]>::from(hash.finalize()) != source
+    {
         return Err(invalid());
     }
     reservation.sync_all()?;
@@ -82,7 +104,8 @@ pub fn settle(
     header[16..24].copy_from_slice(&count.to_le_bytes());
     header[24..56].copy_from_slice(&digest);
     reservation.write_all_at(&header, 0)?;
-    reservation.sync_all()
+    reservation.sync_all()?;
+    Ok(digest)
 }
 
 impl Seal {

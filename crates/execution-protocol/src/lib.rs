@@ -35,7 +35,7 @@ pub mod watch;
 
 /// The only protocol revision this implementation speaks. Incompatible
 /// versions are explicitly rejected; there is no implicit downgrade.
-pub const PROTOCOL_VERSION: u16 = 26;
+pub const PROTOCOL_VERSION: u16 = 27;
 
 /// WebSocket path for this wire revision.
 pub const EXECUTION_PATH: &str = "/execution/v11";
@@ -49,6 +49,9 @@ pub const MAX_ENCODED_FRAME_BYTES: usize = 1024 * 1024;
 /// User Skill transfer uses [`skills::MAX_SKILL_CHUNK_BYTES`] instead. Encoding
 /// expansion still counts against [`MAX_ENCODED_FRAME_BYTES`].
 pub const MAX_RAW_CHUNK_BYTES: usize = 64 * 1024;
+
+/// Eight raw chunks per settled text page leave room for base64 and the frame envelope.
+pub const MAX_SEALED_BASH_PAGE_BYTES: usize = 8 * MAX_RAW_CHUNK_BYTES;
 
 /// A PDF chunk leaves room for base64 expansion and the frame envelope.
 pub const MAX_OFFICE_PREVIEW_CHUNK_BYTES: usize = 704 * 1024;
@@ -1166,7 +1169,7 @@ pub enum ClientRequest {
         /// Optional positive line limit.
         limit: Option<DecimalU64>,
     },
-    /// Transfer one page of a physically settled, sealed Bash text capture.
+    /// Transfer up to [`MAX_SEALED_BASH_PAGE_BYTES`] of a sealed Bash text capture.
     ReadBashOutputRange {
         /// Exact operation under this binding.
         key: crate::process::ProcessOperationKey,

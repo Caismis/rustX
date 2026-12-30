@@ -93,6 +93,8 @@ pub enum Event {
     TerminalPublished,
     /// Runner parsed the terminal frame.
     TerminalObserved,
+    /// Supervisor received the runner acknowledgement.
+    TerminalAcknowledged,
     /// Runner reaped its direct supervisor child.
     DirectChildReaped,
 }

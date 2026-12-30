@@ -700,6 +700,7 @@ fn await_terminal_ack() {
             let kind = buffered[4];
             buffered.drain(..4 + len);
             if kind == MSG_TERMINAL_ACK {
+                trace(TraceEvent::TerminalAcknowledged);
                 return;
             }
         }

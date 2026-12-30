@@ -1,5 +1,6 @@
 use super::{ArtifactReadHandle, ArtifactStore, seal};
 use rustx_identity::{ArtifactId, ConversationId};
+use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::io::{Read as _, Seek as _, Write as _};
 use std::path::Path;
@@ -106,6 +107,32 @@ fn verify(reader: &mut ArtifactReadHandle, bytes: &[u8]) {
     }
     reader.seek(std::io::SeekFrom::End(0)).unwrap();
     reader.finish_verification(verification).unwrap();
+}
+
+#[test]
+fn losing_a_sealed_capture_reclaims_its_bytes_and_never_reuses_the_ordinal() {
+    let directory = tempfile::tempdir().unwrap();
+    let owner = ConversationId::generate();
+    let store = ArtifactStore::new(owner.clone(), directory.path()).unwrap();
+    let id = store.create_artifact().unwrap();
+    let mut writer = store.open_writer(&id).unwrap();
+    writer.write_all(b"lost").unwrap();
+    let pending = writer
+        .finish_capture(4, Sha256::digest(b"lost").into())
+        .unwrap();
+    assert_eq!(
+        pending.version,
+        ArtifactStore::open_owned_reader(directory.path(), &owner, &id)
+            .unwrap()
+            .version()
+    );
+    assert_eq!(store.read_bounded(&id).unwrap(), b"lost");
+    drop(pending);
+    assert!(!store.path_of(&id).exists());
+    drop(store);
+    let reopened = ArtifactStore::new(owner, directory.path()).unwrap();
+    assert!(reopened.open_writer(&id).is_err());
+    assert_ne!(reopened.create_artifact().unwrap(), id);
 }
 
 #[test]

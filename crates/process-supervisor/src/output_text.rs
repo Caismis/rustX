@@ -32,8 +32,8 @@
 /// arbitrary complete result in memory after the foreground spill starts.
 #[derive(Clone, Debug)]
 pub struct TextPreviewCapture {
-    head: Vec<u8>,
-    tail: Vec<u8>,
+    head: String,
+    tail: std::collections::VecDeque<u8>,
     total: u64,
     limit: usize,
 }
@@ -42,8 +42,8 @@ impl TextPreviewCapture {
     /// Creates a preview with the supplied byte bound.
     pub fn new(limit: usize) -> Self {
         Self {
-            head: Vec::new(),
-            tail: Vec::new(),
+            head: String::new(),
+            tail: std::collections::VecDeque::new(),
             total: 0,
             limit,
         }
@@ -51,82 +51,99 @@ impl TextPreviewCapture {
 
     /// Adds one already UTF-8-decoded fragment.
     pub fn push(&mut self, text: &str) {
-        let bytes = text.as_bytes();
-        self.total = self.total.saturating_add(bytes.len() as u64);
-        let half = self.limit / 2;
-        if self.head.len() < self.limit {
-            let take = (self.limit - self.head.len()).min(bytes.len());
-            self.head.extend_from_slice(&bytes[..take]);
+        self.push_with_spill(text);
+    }
+
+    /// On the first overflow, returns the full prefix preceding this fragment.
+    pub fn push_with_spill(&mut self, text: &str) -> Option<String> {
+        let within = self.total <= self.limit as u64;
+        self.total = self.total.saturating_add(text.len() as u64);
+        if self.total <= self.limit as u64 {
+            self.head.push_str(text);
+            return None;
         }
-        if bytes.len() >= half {
-            self.tail.clear();
-            self.tail.extend_from_slice(&bytes[bytes.len() - half..]);
-        } else {
-            self.tail.extend_from_slice(bytes);
-            let overflow = self.tail.len().saturating_sub(half);
-            if overflow > 0 {
-                self.tail.drain(..overflow);
+        let prefix = within.then(|| std::mem::take(&mut self.head));
+        if let Some(prefix) = &prefix {
+            let keep = (self.limit / 2).max(4);
+            self.head
+                .push_str(&prefix[..prefix.floor_char_boundary(keep)]);
+            if prefix.len() < keep {
+                self.head
+                    .push_str(&text[..text.floor_char_boundary(keep - prefix.len())]);
+            }
+            if text.len() < self.limit / 2 {
+                self.retain_tail(prefix.as_bytes());
             }
         }
+        self.retain_tail(text.as_bytes());
+        prefix
+    }
+
+    fn retain_tail(&mut self, bytes: &[u8]) {
+        let half = self.limit / 2;
+        let suffix = &bytes[bytes.len().saturating_sub(half)..];
+        let expired = (self.tail.len() + suffix.len()).saturating_sub(half);
+        self.tail.drain(..expired);
+        self.tail.extend(suffix);
+    }
+
+    /// Reserve space for JSON escaping. Return the original for a first spill.
+    pub fn bound_json_string(&mut self, budget: usize) -> Option<String> {
+        let overflowed = self.total > self.limit as u64;
+        let content = budget.saturating_sub(if overflowed { 4 } else { 2 });
+        let safe = content / 6;
+        if self.head.len() + self.tail.len() <= safe {
+            return None;
+        }
+        let encoded: usize = self
+            .head
+            .bytes()
+            .chain(self.tail.iter().copied())
+            .map(|byte| match byte {
+                b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 8 | 12 => 2,
+                0..=31 => 6,
+                _ => 1,
+            })
+            .sum();
+        if encoded <= content {
+            return None;
+        }
+        if overflowed {
+            self.limit = safe;
+            return None;
+        }
+        let original = std::mem::take(&mut self.head);
+        *self = Self::new(safe);
+        self.push(&original);
+        Some(original)
     }
 
     /// Returns the deterministic preview and whether it crossed the bound.
-    pub fn finish(self) -> (String, bool) {
+    pub fn finish(mut self) -> (String, bool) {
         let bound = self.limit;
-        self.finish_within(bound)
-    }
-
-    /// Returns the deterministic preview within `bound` and whether the
-    /// observed text crossed it. `bound` must not exceed the construction
-    /// bound: the retained head/tail suffices for any bound up to it.
-    pub fn finish_within(self, bound: usize) -> (String, bool) {
-        debug_assert!(bound <= self.limit);
         if self.total <= bound as u64 {
-            let text = String::from_utf8(self.head).expect("the retained preview is decoded text");
-            return (text, false);
+            return (self.head, false);
         }
-        let marker = format!("\n...[truncated {} bytes]...\n", self.total - bound as u64);
-        let content = bound.saturating_sub(marker.len());
-        if content == 0 {
-            let mut marker = marker;
+        let tail = self.tail.make_contiguous();
+        let mut omitted = self.total - bound as u64;
+        loop {
+            let mut marker = format!("\n...[truncated {omitted} bytes]...\n");
             marker.truncate(bound);
-            return (marker, true);
+            let content = bound - marker.len();
+            let head = &self.head[..self.head.floor_char_boundary(content / 2)];
+            let start = ceil_char_boundary(tail, tail.len().saturating_sub(content.div_ceil(2)));
+            let suffix = std::str::from_utf8(&tail[start..]).expect("decoded tail");
+            let actual = self.total - (head.len() + suffix.len()) as u64;
+            if actual == omitted {
+                return (format!("{head}{marker}{suffix}"), true);
+            }
+            omitted = actual;
         }
-        let head_end = floor_char_boundary(&self.head, self.head.len().min(content / 2));
-        let head = &self.head[..head_end];
-        let tail_keep = content - head.len();
-        let tail_start = ceil_char_boundary(&self.tail, self.tail.len().saturating_sub(tail_keep));
-        let mut out = Vec::with_capacity(bound);
-        out.extend_from_slice(head);
-        out.extend_from_slice(marker.as_bytes());
-        out.extend_from_slice(&self.tail[tail_start..]);
-        (
-            String::from_utf8(out).expect("the bounded preview is decoded text"),
-            true,
-        )
     }
 
     /// The first scalar of the observed text, when the capture is non-empty.
-    ///
-    /// The retained head always starts at the first byte, so this is exact
-    /// even after truncation.
     pub fn first_char(&self) -> Option<char> {
-        let width = match self.head.first()? {
-            0x00..=0x7f => 1,
-            0xc0..=0xdf => 2,
-            0xe0..=0xef => 3,
-            _ => 4,
-        };
-        std::str::from_utf8(self.head.get(..width)?)
-            .ok()?
-            .chars()
-            .next()
-    }
-
-    /// Configured preview byte limit.
-    #[must_use]
-    pub fn limit(&self) -> usize {
-        self.limit
+        self.head.chars().next()
     }
 
     /// The complete logical byte count observed by the capture.
@@ -151,65 +168,48 @@ impl IncrementalUtf8Decoder {
     /// Decodes one read chunk, returning the decoded text. An incomplete
     /// trailing sequence is held for the next chunk; invalid sequences
     /// decode to U+FFFD.
-    pub fn push(&mut self, bytes: &[u8]) -> String {
-        if bytes.is_empty() {
-            return String::new();
+    pub fn push<'a>(&mut self, bytes: &'a [u8]) -> std::borrow::Cow<'a, str> {
+        if self.pending.is_empty() {
+            if let Ok(text) = std::str::from_utf8(bytes) {
+                return text.into();
+            }
+            return self.decode(bytes).into();
         }
-        let mut buffer = std::mem::take(&mut self.pending);
-        buffer.extend_from_slice(bytes);
-        self.decode(buffer, false)
+        let mut joined = std::mem::take(&mut self.pending);
+        joined.extend_from_slice(bytes);
+        self.decode(&joined).into()
     }
 
-    /// Flushes the decoder at end-of-stream: an incomplete held sequence
-    /// decodes deterministically to U+FFFD.
+    /// Flushes an incomplete trailing sequence as one replacement character.
     pub fn finish(&mut self) -> String {
-        let pending = std::mem::take(&mut self.pending);
-        if pending.is_empty() {
+        if self.pending.is_empty() {
             return String::new();
         }
-        self.decode(pending, true)
+        self.pending.clear();
+        String::from("\u{FFFD}")
     }
 
-    /// The lossy decode loop: emits every valid prefix verbatim, replaces
-    /// every invalid sequence with U+FFFD, and either holds (`eof ==
-    /// false`) or replaces (`eof == true`) an incomplete trailing sequence.
-    fn decode(&mut self, mut buffer: Vec<u8>, eof: bool) -> String {
-        let mut out = String::new();
+    fn decode(&mut self, mut bytes: &[u8]) -> String {
+        let mut out = String::with_capacity(bytes.len());
         loop {
-            match std::str::from_utf8(&buffer) {
+            match std::str::from_utf8(bytes) {
                 Ok(valid) => {
                     out.push_str(valid);
                     return out;
                 }
                 Err(error) => {
-                    out.push_str(
-                        std::str::from_utf8(&buffer[..error.valid_up_to()])
-                            .expect("the valid prefix is valid"),
-                    );
-                    if let Some(len) = error.error_len() {
-                        out.push('\u{FFFD}');
-                        buffer.drain(..error.valid_up_to() + len);
-                    } else {
-                        // An incomplete trailing sequence: hold it for the
-                        // next chunk, or flush it as U+FFFD at EOF.
-                        if eof {
-                            out.push('\u{FFFD}');
-                        } else {
-                            self.pending = buffer[error.valid_up_to()..].to_vec();
-                        }
+                    let (valid, rest) = bytes.split_at(error.valid_up_to());
+                    out.push_str(std::str::from_utf8(valid).expect("valid prefix"));
+                    let Some(len) = error.error_len() else {
+                        self.pending.extend_from_slice(rest);
                         return out;
-                    }
+                    };
+                    out.push('\u{FFFD}');
+                    bytes = &rest[len..];
                 }
             }
         }
     }
-}
-
-fn floor_char_boundary(text: &[u8], mut index: usize) -> usize {
-    while index > 0 && std::str::from_utf8(&text[..index]).is_err() {
-        index -= 1;
-    }
-    index
 }
 
 fn ceil_char_boundary(text: &[u8], mut index: usize) -> usize {
@@ -306,5 +306,93 @@ mod tests {
         raw.extend_from_slice(stdout[1]);
         raw.extend_from_slice(stderr[1]);
         assert!(std::str::from_utf8(&raw).is_err());
+    }
+    #[test]
+    fn preview_storage_stays_bounded_through_a_hundred_mibibytes() {
+        let block = "x".repeat(4093);
+        let total = 100 * 1024 * 1024;
+        for limit in [16 * 1024, 1024 * 1024] {
+            let mut preview = super::TextPreviewCapture::new(limit);
+            let mut high_water = 0;
+            let mut spilled = 0;
+            for offset in (0..total).step_by(block.len()) {
+                let text = &block[..block.len().min(total - offset)];
+                if let Some(prefix) = preview.push_with_spill(text) {
+                    assert_eq!(spilled, 0);
+                    assert_eq!(prefix.len(), offset);
+                    spilled = prefix.len();
+                }
+                if spilled > 0 {
+                    spilled += text.len();
+                }
+                high_water = high_water.max(preview.head.len() + preview.tail.len());
+            }
+            assert_eq!(spilled, total);
+            assert_eq!(high_water, limit);
+            assert_eq!(preview.total(), total as u64);
+            assert_eq!(preview.finish().0.len(), limit);
+        }
+    }
+
+    #[test]
+    fn a_marker_that_fills_the_preview_counts_all_omitted_bytes() {
+        for bytes in [40, 100, 110, 999, 1_000] {
+            let mut capture = super::TextPreviewCapture::new(28);
+            capture.push(&"x".repeat(bytes));
+            let expected = format!("\n...[truncated {bytes} bytes]...\n");
+            assert_eq!(capture.finish(), (expected[..28].to_string(), true));
+        }
+    }
+
+    #[test]
+    fn spill_hands_off_the_prefix_once_and_reports_only_omitted_bytes() {
+        for source in ["é🌊x".repeat(100), "x".repeat(2_001), "𐍈".repeat(500)] {
+            for limit in [40, 49, 50, 99, 100, 129, 512, 1_000, 2_000, 2_001] {
+                let mut preview = super::TextPreviewCapture::new(limit);
+                let mut spill = None;
+                for (offset, character) in source.char_indices() {
+                    let text = &source[offset..offset + character.len_utf8()];
+                    if let Some(prefix) = preview.push_with_spill(text) {
+                        assert!(spill.replace(prefix).is_none());
+                        assert!(offset <= limit && offset + text.len() > limit);
+                    }
+                    if let Some(full) = &mut spill {
+                        full.push_str(text);
+                    }
+                    assert!(preview.head.len() + preview.tail.len() <= limit);
+                }
+                assert_eq!(
+                    spill.as_deref(),
+                    (source.len() > limit).then_some(source.as_str())
+                );
+                let (visible, truncated) = preview.finish();
+                assert_eq!(truncated, source.len() > limit);
+                if !truncated {
+                    assert_eq!(visible, source);
+                    continue;
+                }
+                assert!(visible.len() <= limit);
+                let (head, rest) = visible.split_once("\n...[truncated ").unwrap();
+                let (count, tail) = rest.split_once(" bytes]...\n").unwrap();
+                assert!(source.starts_with(head) && source.ends_with(tail));
+                assert_eq!(
+                    source.len() - head.len() - tail.len(),
+                    count.parse::<usize>().unwrap()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn valid_pages_are_borrowed_and_invalid_runs_do_not_reorder_streams() {
+        use std::borrow::Cow;
+
+        let mut decoder = IncrementalUtf8Decoder::default();
+        assert!(matches!(decoder.push(b"hello"), Cow::Borrowed("hello")));
+        let mut bytes = vec![0xff; 65_536];
+        bytes.extend_from_slice(b"z\xf0\x9f");
+        assert_eq!(decoder.push(&bytes), "\u{FFFD}".repeat(65_536) + "z");
+        assert_eq!(decoder.push(b"\x98\x80!"), "😀!");
+        assert_eq!(decoder.finish(), "");
     }
 }

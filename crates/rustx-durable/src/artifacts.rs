@@ -276,10 +276,10 @@ impl ArtifactStore {
         #[cfg(test)]
         after_publication();
         Ok(ArtifactWriter {
-            root: self.root.clone(),
+            path,
             file,
             reservation,
-            _lifecycle: self.lifecycle.clone(),
+            lifecycle: self.lifecycle.clone(),
         })
     }
 
@@ -455,11 +455,11 @@ fn validate_id(id: &ArtifactId) -> Result<(), ArtifactError> {
 
 /// A streaming writer bound to one artifact file.
 ///
-/// Writing appends bytes. Only [`Self::finish`] durably settles the bytes and
-/// publishes their native integrity evidence; dropping a writer abandons it.
+/// Writing appends bytes. [`Self::finish`] and [`Self::finish_capture`] settle
+/// them with native integrity evidence. Dropping a writer abandons it.
 pub struct ArtifactWriter {
-    root: PathBuf,
-    _lifecycle: Option<Arc<dyn crate::sqlite::OwnershipLock>>,
+    path: PathBuf,
+    lifecycle: Option<Arc<dyn crate::sqlite::OwnershipLock>>,
     file: File,
     reservation: Flock<File>,
 }
@@ -471,18 +471,50 @@ impl ArtifactWriter {
     /// An error gives no successful settlement receipt. Dropping without calling
     /// finish abandons the writer and does not settle it.
     pub fn finish(mut self) -> Result<(), ArtifactError> {
-        seal::settle(&mut self.file, &self.reservation, &self.root, None)
-            .map_err(|error| ArtifactError::WriteFailed(error.to_string()))
+        self.settle(&seal::Expected::Native).map(drop)
     }
 
     fn finish_copy(mut self, original: &seal::Seal) -> Result<(), ArtifactError> {
-        seal::settle(
-            &mut self.file,
-            &self.reservation,
-            &self.root,
-            Some(original),
-        )
-        .map_err(|error| ArtifactError::WriteFailed(error.to_string()))
+        self.settle(&seal::Expected::Copy(original)).map(drop)
+    }
+
+    /// Seal a capture only if the stored length and digest match its source.
+    /// Dropping the result before publication removes its payload.
+    ///
+    /// # Errors
+    /// Fails on a source mismatch or a storage error.
+    pub fn finish_capture(
+        mut self,
+        length: u64,
+        sha256: [u8; 32],
+    ) -> Result<PendingCapture, ArtifactError> {
+        let path = tempfile::TempPath::try_from_path(&self.path)
+            .map_err(|error| ArtifactError::WriteFailed(error.to_string()))?;
+        let digest = self.settle(&seal::Expected::Capture { length, sha256 })?;
+        Ok(PendingCapture {
+            version: version(&digest),
+            path,
+            _lifecycle: self.lifecycle,
+        })
+    }
+
+    fn settle(&mut self, expected: &seal::Expected<'_>) -> Result<[u8; 32], ArtifactError> {
+        let root = self.path.parent().expect("artifact path has a parent");
+        seal::settle(&mut self.file, &self.reservation, root, expected)
+            .map_err(|error| ArtifactError::WriteFailed(error.to_string()))
+    }
+}
+
+#[must_use]
+pub struct PendingCapture {
+    pub version: String,
+    path: tempfile::TempPath,
+    _lifecycle: Option<Arc<dyn crate::sqlite::OwnershipLock>>,
+}
+
+impl PendingCapture {
+    pub fn retain(mut self) {
+        self.path.disable_cleanup(true);
     }
 }
 
@@ -505,18 +537,21 @@ pub struct ArtifactReadHandle {
     pub seal: seal::Seal,
     pub len: u64,
 }
+fn version(digest: &[u8; 32]) -> String {
+    use std::fmt::Write as _;
+    digest
+        .iter()
+        .fold(String::with_capacity(64), |mut output, byte| {
+            let _ = write!(output, "{byte:02x}");
+            output
+        })
+}
+
 impl ArtifactReadHandle {
     /// Stable identity of the sealed length and ordered chunk digests.
     #[must_use]
     pub fn version(&self) -> String {
-        use std::fmt::Write as _;
-        self.seal
-            .digest()
-            .iter()
-            .fold(String::with_capacity(64), |mut s, byte| {
-                let _ = write!(s, "{byte:02x}");
-                s
-            })
+        version(self.seal.digest())
     }
 
     /// Read only the requested span, authenticating the containing native chunks.

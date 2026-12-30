@@ -4815,6 +4815,23 @@ MCP lifecycle owner's responsibility; it cannot republish configuration.
   Full paths identify actual Client output. A partial log, unavailable Client,
   or storage failure must remain distinguishable from preview truncation.
   A transport record size does not limit the total business result.
+- Inline completion requires a complete capture and exclusive ownership of
+  the private log. An accepted Job keeps its log even for empty output.
+  Overflow spills the complete prefix and the crossing fragment exactly once.
+  The combined Bash preview fits the model result after JSON escaping.
+  Truncation counts omitted UTF-8 bytes, including the text displaced by the
+  marker. Workflow stdout preserves raw bytes.
+- A continuation receipt binds the Conversation and locator, artifact ID and
+  native seal, length, digest and Complete or Partial extent. An unbound receipt
+  is unreadable. Publication never replaces a conflicting receipt. Concurrent
+  identical deliveries resolve to the winning artifact. Discarding a losing
+  payload leaves its ordinal reserved. Publication and retry verify the
+  stored bytes after sealing. Readers of a new receipt wait for the
+  publisher to verify it after rename and directory sync. A failed publisher
+  removes only its own receipt. An unreadable existing receipt fails closed.
+- Cancellation before command startup acknowledges the supervisor's
+  no-ownership report. The process runner still waits to reap the supervisor
+  before it proves physical settlement.
 - Bash requires a process owner. Background admission also requires live
   authority and reachable `job_list`, `job_output` and `job_kill`. Completion,
   cancellation and handoff have one winner. Only direct background-capable

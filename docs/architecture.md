@@ -7467,6 +7467,39 @@ Workflow hydration preserves same-mode manual disclosure. Task virtualization
 uses native task keys for measurements. File-preview version validation keeps
 the stable code-rendering lifecycle and focus.
 
+## Execution output and continuations (#770)
+
+The Execution Client decodes stdout and stderr independently. It counts the
+decoded bytes in arrival order and keeps bounded head and tail previews. On the
+first overflow, the spill writer receives the whole prefix once. A promotable
+shell reserves a Client log at launch so a Job can take over the same command.
+One lock protects the choice between handoff and inline completion.
+An unclaimed complete preview can settle after a length and digest check.
+The combined preview fits both 16 KiB of decoded text and 48 KiB as a JSON
+string. This leaves room in the 64 KiB model result for metadata and a
+continuation. If escaping alone crosses the second limit, the Client spills
+the original bytes at settlement and shortens the preview. Short private
+commands that fit both limits avoid allocating a Session artifact.
+
+For a promised log, the Server reads one sealed text range at a time, at most
+512 KiB per exchange in Execution Protocol 27. Workflow stdout has a separate
+binary contract. Each path reserves one native artifact per result.
+The writer checks the Client digest while sealing 64 KiB chunks from the
+stored file. Its native version identifies the ordered chunk hashes and
+length. The Server no longer hashes incoming pages. A continuation is a
+small receipt installed without replacement. Only callers of that locator
+wait for the publisher, which holds an exclusive lock on the receipt through
+rename, directory sync and readback. It verifies the sealed bytes against
+the writer's version and checks the installed receipt before releasing the
+lock. A failed candidate removes its own receipt. A competing publisher can
+then proceed with its own file. Readers verify the chunks they consume.
+A retry verifies the stored stream and can rebuild the script preview
+without downloading the log again.
+
+MCP and managed Python preserve the order of individual result blocks.
+Code Mode forwards text fragments to the managed output writer. All three paths
+share the preview and spill writer without acquiring a Bash log.
+
 ## Temporary output storage (Issue #520)
 
 `ManagedToolOutput` owns real temporary files and the unchanged Native Write/Edit
@@ -7485,8 +7518,10 @@ is never added to read authorization or the Native mutation guard.
 
 Canonical History, Event Journal, Trace and clients retain the original locator
 and capture-time Complete/Partial facts. They neither own storage nor repair a
-missing file. Forks copy references without acquiring cleanup authority;
-child Conversations allocate independently. Archives omit full auxiliary output.
+missing file. Forks copy disposable references without acquiring cleanup
+authority. For a committed Bash continuation, the fork copies the verified
+artifact and binds a receipt to the new owner. Child Conversations allocate
+independently. Archives omit full auxiliary output.
 A later OS cleanup can make output unavailable without breaking Session recovery,
 history browsing, or continued conversation. Complete oversized output is not
 necessarily reconstructible. See [the archived storage contract](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-520/README.md).

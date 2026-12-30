@@ -1833,7 +1833,7 @@ impl LocalConnection {
             ClientRequest::ReadBashOutputRange { offset, .. } => self
                 .validate_range(
                     offset.get(),
-                    rustx_execution_protocol::MAX_RAW_CHUNK_BYTES,
+                    rustx_execution_protocol::MAX_SEALED_BASH_PAGE_BYTES,
                     None,
                     &reply,
                 )

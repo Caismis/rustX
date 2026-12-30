@@ -258,23 +258,9 @@ fn excerpt(chars: impl Iterator<Item = char>, mut units: usize, mut bytes: usize
 }
 
 async fn spill(context: &ToolExecutionContext<'_>, texts: &[&str]) -> Result<PathBuf, String> {
-    use rustx_execution_protocol::MAX_RAW_CHUNK_BYTES;
     let mut writer = Writer::new(context)?;
-    let mut buffer = Vec::with_capacity(MAX_RAW_CHUNK_BYTES);
     for part in fragments(texts) {
-        let mut remaining = part.as_bytes();
-        while !remaining.is_empty() {
-            let take = (MAX_RAW_CHUNK_BYTES - buffer.len()).min(remaining.len());
-            buffer.extend_from_slice(&remaining[..take]);
-            remaining = &remaining[take..];
-            if buffer.len() == MAX_RAW_CHUNK_BYTES {
-                writer.append(&buffer).await?;
-                buffer.clear();
-            }
-        }
-    }
-    if !buffer.is_empty() {
-        writer.append(&buffer).await?;
+        writer.append(part.as_bytes()).await?;
     }
     writer.finish().await
 }

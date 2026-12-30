@@ -688,7 +688,7 @@ impl PrivateBashStage {
         )
     }
 
-    pub(crate) async fn can_handoff(&self, cancellation: &CancellationSignal) -> bool {
+    pub(crate) async fn claim_handoff(&self, cancellation: &CancellationSignal) -> bool {
         use rustx_execution_protocol::process::OperationState;
 
         let Some(capture) = &self.bash_capture else {
@@ -698,7 +698,7 @@ impl PrivateBashStage {
             biased;
             () = cancellation.cancelled() => false,
             state = capture.state() => match state {
-                Ok(OperationState::Registered | OperationState::Starting | OperationState::Running { .. }) => true,
+                Ok(OperationState::Registered | OperationState::Starting | OperationState::Running { .. }) => capture.claim_handoff(),
                 Ok(OperationState::Exited { .. } | OperationState::Settled(_)) => false,
                 Err(_) => {
                     self.cancel(CancellationReason::RuntimeShutdown);

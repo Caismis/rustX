@@ -1065,7 +1065,14 @@ fn dispatch_session(
         } => operations
             .with_sealed_bash_file(&key, &conversation, |file| {
                 file.read_verified(|root, name, verified| {
-                    capture_range(root, name, verified, offset, None)
+                    capture_range(
+                        root,
+                        name,
+                        verified,
+                        offset,
+                        rustx_execution_protocol::MAX_SEALED_BASH_PAGE_BYTES,
+                        None,
+                    )
                 })
             })
             .and_then(Result::ok)
@@ -1248,6 +1255,7 @@ fn dispatch_session(
                                 name,
                                 verified,
                                 offset,
+                                MAX_RAW_CHUNK_BYTES,
                                 expected_revision.as_deref(),
                             )
                         })
@@ -1483,13 +1491,14 @@ fn capture_range(
     name: &Path,
     verified: fs::File,
     offset: DecimalU64,
+    page_bytes: usize,
     expected: Option<&str>,
 ) -> ClientReply {
     let chunk = rustx_confined_fs::read_open_range(
         verified,
         offset.get(),
-        MAX_RAW_CHUNK_BYTES,
-        MAX_RAW_CHUNK_BYTES,
+        page_bytes,
+        page_bytes,
         expected,
         || root.file(name),
     );

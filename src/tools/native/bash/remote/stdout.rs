@@ -1,4 +1,4 @@
-use std::io::{self, Write as _};
+use std::io;
 
 use base64::Engine as _;
 use rustx_execution_protocol::process::{
@@ -10,8 +10,8 @@ use super::{
     BashCaptureState, DecimalU64, ProcessReply, ProcessRequest, RemoteBash, SettledSnapshot,
 };
 use crate::runtime::cancellation::ExecutionCancellation;
-use crate::runtime::identity::ArtifactId;
-use crate::tools::artifacts::{ArtifactStore, ArtifactWriter};
+use crate::tools::artifacts::ArtifactStore;
+use crate::tools::capture::Publication;
 use crate::tools::executor::ToolExecutionContext;
 use crate::tools::output::stdout::{BoundedStdoutCapture, StdoutContent, StdoutFormat, StdoutRef};
 use crate::tools::types::{
@@ -104,26 +104,20 @@ impl RemoteBash {
         let cancellation = &context.cancellation;
         check_active(cancellation)?;
         let mut writer = if total > capture.limit as u64 {
-            Some(Publication::start(context.artifacts).await?)
+            Some(start_publication(context.artifacts).await?)
         } else {
             None
         };
         let mut inline = Vec::new();
-        let mut hash = Sha256::new();
         let mut offset = 0;
         while offset < total {
             let bytes = self.stdout_page(offset, total, cancellation).await?;
             offset += bytes.len() as u64;
-            hash.update(&bytes);
             if let Some(sink) = writer.take() {
-                writer = Some(sink.append(bytes).await?);
+                writer = Some(append(sink, bytes).await?);
             } else {
                 inline.extend_from_slice(&bytes);
             }
-        }
-        let digest = hash.finalize();
-        if <[u8; 32]>::from(digest) != sha256 {
-            return Err(io::Error::other("Bash stdout digest mismatch"));
         }
         check_active(cancellation)?;
         let publication = if let Some(writer) = writer {
@@ -133,19 +127,22 @@ impl RemoteBash {
             if capture.format == StdoutFormat::Code
                 || matches!(result.content.as_slice(), [ToolResultContent::Json { value }] if capture.fits_inline(value, &captured))
             {
+                let StdoutContent::Inline(bytes) = &captured else {
+                    unreachable!()
+                };
+                if <[u8; 32]>::from(Sha256::digest(bytes)) != sha256 {
+                    return Err(io::Error::other("Bash stdout digest mismatch"));
+                }
                 return Ok(captured);
             }
             let StdoutContent::Inline(bytes) = captured else {
                 unreachable!()
             };
-            Publication::start(context.artifacts)
-                .await?
-                .append(bytes)
-                .await?
+            append(start_publication(context.artifacts).await?, bytes).await?
         };
         let cancellation = cancellation.clone();
         let reference = tokio::task::spawn_blocking(move || {
-            publication.finish(total, format!("{digest:x}"), &cancellation)
+            finish_stdout(publication, total, sha256, &cancellation)
         })
         .await
         .map_err(io::Error::other)??;
@@ -204,49 +201,36 @@ fn check_active(cancellation: &ExecutionCancellation) -> io::Result<()> {
     }
 }
 
-struct Publication {
-    store: ArtifactStore,
-    id: ArtifactId,
-    writer: ArtifactWriter,
+async fn start_publication(store: &ArtifactStore) -> io::Result<Publication> {
+    let store = store.clone();
+    tokio::task::spawn_blocking(move || Publication::start(store))
+        .await
+        .map_err(io::Error::other)?
 }
 
-impl Publication {
-    async fn start(store: &ArtifactStore) -> io::Result<Self> {
-        let store = store.clone();
-        tokio::task::spawn_blocking(move || {
-            let id = store.create_artifact().map_err(io::Error::other)?;
-            let writer = store.open_writer(&id).map_err(io::Error::other)?;
-            Ok(Self { store, id, writer })
-        })
-        .await
-        .map_err(io::Error::other)?
-    }
+async fn append(mut publication: Publication, bytes: Vec<u8>) -> io::Result<Publication> {
+    tokio::task::spawn_blocking(move || {
+        publication.append(&bytes)?;
+        Ok(publication)
+    })
+    .await
+    .map_err(io::Error::other)?
+}
 
-    async fn append(mut self, bytes: Vec<u8>) -> io::Result<Self> {
-        tokio::task::spawn_blocking(move || {
-            self.writer.write_all(&bytes)?;
-            Ok(self)
-        })
-        .await
-        .map_err(io::Error::other)?
-    }
-
-    fn finish(
-        self,
-        bytes: u64,
-        sha256: String,
-        cancellation: &ExecutionCancellation,
-    ) -> io::Result<StdoutRef> {
-        check_active(cancellation)?;
-        self.writer.finish().map_err(io::Error::other)?;
-        let reference = StdoutRef {
-            artifact_id: self.id,
-            bytes,
-            sha256,
-        };
-        crate::tools::output::read_stdout(&self.store, &reference, cancellation, |_| Ok(()))?;
-        Ok(reference)
-    }
+fn finish_stdout(
+    publication: Publication,
+    bytes: u64,
+    sha256: [u8; 32],
+    cancellation: &ExecutionCancellation,
+) -> io::Result<StdoutRef> {
+    check_active(cancellation)?;
+    let artifact_id = publication.finish(bytes, sha256, None)?;
+    check_active(cancellation)?;
+    Ok(StdoutRef {
+        artifact_id,
+        bytes,
+        sha256: rustx_execution_protocol::save::Sha256Hex::from_digest(sha256).into(),
+    })
 }
 
 #[cfg(test)]
@@ -272,47 +256,34 @@ mod tests {
         let signal = CancellationSignal::new();
         let cancelled =
             ExecutionCancellation::detached(signal.clone(), CancellationReason::UserRequested);
-        let digest = format!("{:x}", Sha256::digest(b"abc"));
-        let publication = Publication::start(&store)
-            .await
-            .unwrap()
-            .append(b"abc".to_vec())
+        let digest = Sha256::digest(b"abc").into();
+        let publication = append(start_publication(&store).await.unwrap(), b"abc".to_vec())
             .await
             .unwrap();
-        let id = publication.id.clone();
+        let id = publication.id_for_test();
         signal.cancel();
         assert_eq!(
-            publication
-                .finish(3, digest.clone(), &cancelled)
+            finish_stdout(publication, 3, digest, &cancelled)
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::Interrupted
         );
         assert!(ArtifactStore::open_archive_reader(&root, &id).is_err());
 
-        let publication = Publication::start(&store)
-            .await
-            .unwrap()
-            .append(b"abd".to_vec())
+        let publication = append(start_publication(&store).await.unwrap(), b"abd".to_vec())
             .await
             .unwrap();
-        assert!(publication.finish(3, digest.clone(), &active).is_err());
-        let publication = Publication::start(&store)
-            .await
-            .unwrap()
-            .append(b"abc".to_vec())
+        assert!(finish_stdout(publication, 3, digest, &active).is_err());
+        let publication = append(start_publication(&store).await.unwrap(), b"abc".to_vec())
             .await
             .unwrap();
-        assert!(publication.finish(4, digest.clone(), &active).is_err());
+        assert!(finish_stdout(publication, 4, digest, &active).is_err());
 
-        let publication = Publication::start(&store)
-            .await
-            .unwrap()
-            .append(b"abc".to_vec())
+        let publication = append(start_publication(&store).await.unwrap(), b"abc".to_vec())
             .await
             .unwrap();
         std::fs::rename(&root, directory.path().join("offline")).unwrap();
-        assert!(publication.finish(3, digest, &active).is_err());
-        assert!(Publication::start(&store).await.is_err());
+        assert!(finish_stdout(publication, 3, digest, &active).is_err());
+        assert!(start_publication(&store).await.is_err());
     }
 }

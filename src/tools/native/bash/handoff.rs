@@ -45,7 +45,7 @@ pub(crate) async fn drive_private_bash(
             }
             () = &mut sleep, if !stopping && !budget_elapsed => {
                 budget_elapsed = true;
-                if !stage.can_handoff(cancellation.signal()).await {
+                if !stage.claim_handoff(cancellation.signal()).await {
                     continue;
                 }
                 match stage.adopt(cancellation.signal(), handoff.budget).await {

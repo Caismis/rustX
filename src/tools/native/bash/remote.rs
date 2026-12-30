@@ -1,7 +1,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -55,10 +55,19 @@ pub(crate) fn operation_at(path: &Path) -> Option<BashOutputLocator> {
     })
 }
 
+#[derive(Default, PartialEq)]
+enum LogUse {
+    #[default]
+    Private,
+    Inline,
+    Handoff,
+    Published,
+}
+
 pub(crate) struct BashCaptureOwner {
     endpoint: Arc<LocalExecutionEndpoint>,
     key: ProcessOperationKey,
-    published: AtomicBool,
+    log_use: Mutex<LogUse>,
     discard_started: AtomicBool,
 }
 
@@ -137,7 +146,7 @@ impl BashCaptureOwner {
             .await;
             if !matches!(release, Ok(ProcessReply::OutputReleased { .. })) {
                 endpoint.cut_pair_if_open();
-            } else if !self.published.load(Ordering::Acquire)
+            } else if !self.published()
                 && let Some(discard) = self.discard()
             {
                 let _ = discard.await;
@@ -147,8 +156,51 @@ impl BashCaptureOwner {
         }
     }
 
+    fn claim(&self, usage: LogUse) -> bool {
+        let mut current = self.log_use.lock().expect("Bash log ownership");
+        if *current != LogUse::Private {
+            return false;
+        }
+        *current = usage;
+        true
+    }
+
+    pub(crate) fn claim_handoff(&self) -> bool {
+        self.claim(LogUse::Handoff)
+    }
+
     pub(crate) fn publish(&self) {
-        self.published.store(true, Ordering::Release);
+        let mut current = self.log_use.lock().expect("Bash log ownership");
+        assert!(matches!(*current, LogUse::Private | LogUse::Handoff));
+        *current = LogUse::Published;
+    }
+
+    fn published(&self) -> bool {
+        *self.log_use.lock().expect("Bash log ownership") == LogUse::Published
+    }
+
+    fn stream_sealed(
+        &self,
+        conversation: &ConversationId,
+        seal: BashTextSeal,
+        mut consume: impl FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let length = seal.length.get();
+        let mut offset = 0;
+        while offset < length {
+            let page = self.endpoint.sealed_bash_page(
+                &self.key,
+                conversation.as_str(),
+                offset,
+                Instant::now() + EXCHANGE_BUDGET,
+            )?;
+            if page.metadata.size != seal.length || page.bytes.is_empty() {
+                return Err(io::Error::other("discontinuous Bash capture"));
+            }
+            consume(&page.bytes)?;
+            offset += page.bytes.len() as u64;
+        }
+        Ok(())
     }
 
     pub(crate) fn discard(&self) -> Option<tokio::task::JoinHandle<()>> {
@@ -402,7 +454,7 @@ impl RemoteBash {
             capture: Arc::new(BashCaptureOwner {
                 endpoint,
                 key,
-                published: AtomicBool::default(),
+                log_use: Mutex::default(),
                 discard_started: AtomicBool::default(),
             }),
             live_output,
@@ -549,7 +601,6 @@ impl RemoteBash {
         settled: &std::sync::atomic::AtomicBool,
     ) -> io::Result<ToolExecutionResult> {
         let start = Instant::now();
-        let mut before_start = false;
         let started = self
             .exchange(
                 ProcessRequest::Start {
@@ -558,11 +609,10 @@ impl RemoteBash {
                 Some(&context.cancellation),
             )
             .await;
-        let state = match started {
-            Ok(ProcessReply::State { state, .. }) => state,
+        let (state, before_start) = match started {
+            Ok(ProcessReply::State { state, .. }) => (state, false),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {
-                before_start = true;
-                OperationState::Registered
+                (OperationState::Registered, true)
             }
             Ok(_) => {
                 return Err(io::Error::other(
@@ -600,14 +650,20 @@ impl RemoteBash {
             )
         {
             discard_after_release = true;
-            if snapshot.physical_settlement_proven {
-                output_path = self.promote_text(context, projection).await.ok();
-            }
-            if output_path.is_none() {
-                projection.output = BashCaptureState::Unavailable;
-                projection.text_seal = None;
-                projection.total = None;
-                projection.truncated = true;
+            let delivery = if snapshot.physical_settlement_proven {
+                self.deliver_text(context, projection).await
+            } else {
+                Err(io::Error::other("Bash settlement unproven"))
+            };
+            match delivery {
+                Ok(path) => output_path = path,
+                Err(error) => {
+                    tracing::warn!(%error, "Bash output unavailable");
+                    projection.output = BashCaptureState::Unavailable;
+                    projection.text_seal = None;
+                    projection.total = None;
+                    projection.truncated = true;
+                }
             }
         }
         let released = self.release(&snapshot).await;
@@ -628,7 +684,7 @@ impl RemoteBash {
         if released
             && snapshot.physical_settlement_proven
             && (discard_after_release
-                || ((!self.live_output || self.capture.published.load(Ordering::Acquire))
+                || ((!self.live_output || self.capture.published())
                     && matches!(
                         result.managed_output.as_deref(),
                         Some(ManagedOutputContinuation::Unavailable { .. })
@@ -640,67 +696,81 @@ impl RemoteBash {
         Ok(result)
     }
 
-    async fn promote_text(
+    async fn deliver_text(
         &self,
         context: &ToolExecutionContext<'_>,
         projection: &mut BashCaptureResult,
-    ) -> io::Result<PathBuf> {
+    ) -> io::Result<Option<PathBuf>> {
         let seal = projection.text_seal.ok_or(io::ErrorKind::InvalidData)?;
         let complete = projection.output == BashCaptureState::Complete;
-        let expanded = complete
-            && projection.truncated
-            && self.programmatic
-            && !self.capture.published.load(Ordering::Acquire);
         let owner = self.capture.clone();
         let store = context.artifacts.clone();
         let conversation = context.conversation_id.clone();
+        if store.conversation_id() != &conversation {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        let length = seal.length.get();
+        if complete && projection.total != Some(seal.length) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let expanded = complete && projection.truncated && self.programmatic && !owner.published();
+        if complete
+            && (!projection.truncated || (expanded && length <= PROGRAMMATIC_PREVIEW_BYTES as u64))
+            && owner.claim(LogUse::Inline)
+        {
+            if expanded {
+                let bytes = tokio::task::spawn_blocking(move || {
+                    let mut bytes =
+                        Vec::with_capacity(usize::try_from(length).expect("bounded preview"));
+                    owner.stream_sealed(&conversation, seal, |page| {
+                        bytes.extend_from_slice(page);
+                        Ok(())
+                    })?;
+                    String::from_utf8(bytes).map_err(io::Error::other)
+                })
+                .await
+                .map_err(io::Error::other)??;
+                projection.combined = bytes;
+                projection.truncated = false;
+            }
+            if projection.combined.len() as u64 != length
+                || <[u8; 32]>::from(Sha256::digest(projection.combined.as_bytes())) != seal.sha256
+            {
+                return Err(io::Error::other("Bash preview does not match its seal"));
+            }
+            projection.output = BashCaptureState::None;
+            projection.text_seal = None;
+            return Ok(None);
+        }
+
         let path = owner.output_path(&conversation, None).await?;
         let (path, preview) = tokio::task::spawn_blocking(move || {
-            let length = seal.length.get();
-            if store.conversation_id() != &conversation {
-                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
-            }
             let mut preview = expanded.then(|| TextPreviewCapture::new(PROGRAMMATIC_PREVIEW_BYTES));
             let mut decoder = IncrementalUtf8Decoder::default();
-            let mut publication =
-                if crate::tools::capture::settled(&store, &path, length, seal.sha256, complete)? {
-                    if !expanded {
-                        return Ok((path, None));
-                    }
-                    None
-                } else {
-                    Some(crate::tools::capture::Publication::start(store)?)
-                };
-            let mut offset = 0;
-            while offset < length {
-                let deadline = Instant::now() + EXCHANGE_BUDGET;
-                let page = owner.endpoint.sealed_bash_page(
-                    &owner.key,
-                    conversation.as_str(),
-                    offset,
-                    deadline,
-                )?;
-                let end = offset + page.bytes.len() as u64;
-                if page.offset != offset
-                    || page.metadata.size != seal.length
-                    || page.bytes.is_empty()
-                    || end > length
-                    || page.next_offset != (end < length).then_some(end)
-                {
-                    return Err(io::Error::other("discontinuous Bash capture"));
-                }
-                if let Some(publication) = &mut publication {
-                    publication.append(&page.bytes)?;
-                }
+            let mut observe = |page: &[u8]| {
                 if let Some(preview) = &mut preview {
-                    preview.push(&decoder.push(&page.bytes));
+                    preview.push(&decoder.push(page));
                 }
-                offset = end;
+                Ok(())
+            };
+            if crate::tools::capture::read_existing(
+                &store,
+                &path,
+                length,
+                seal.sha256,
+                complete,
+                &mut observe,
+            )?
+            .is_none()
+            {
+                let mut publication = crate::tools::capture::Publication::start(store)?;
+                owner.stream_sealed(&conversation, seal, |page| {
+                    publication.append(page)?;
+                    observe(page)
+                })?;
+                publication.finish(length, seal.sha256, Some((&path, complete)))?;
             }
-            if let Some(publication) = publication {
-                publication.finish(&path, Some((length, seal.sha256)), complete)?;
-            }
-            Ok((
+            Ok::<_, io::Error>((
                 path,
                 preview.map(|mut preview| {
                     preview.push(&decoder.finish());
@@ -722,7 +792,7 @@ impl RemoteBash {
             projection.combined = text;
             projection.truncated = truncated;
         }
-        Ok(path)
+        Ok(Some(path))
     }
 
     async fn collect_capture(

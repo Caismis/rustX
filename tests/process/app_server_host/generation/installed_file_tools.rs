@@ -69,10 +69,26 @@ fn carries_tool_work(request: &ClientRequest) -> bool {
     }
 }
 
-async fn count_wire(mut client: UnixStream, mut server: UnixStream, wire: Arc<Mutex<Wire>>) {
+async fn count_wire(
+    mut client: UnixStream,
+    mut server: UnixStream,
+    wire: Arc<Mutex<Wire>>,
+    delay: std::time::Duration,
+) {
     while let Ok((request, request_bytes)) = read_frame::<MachineRequest>(&mut server).await {
         write(&mut client, &request).await.unwrap();
         let (reply, reply_bytes) = read_frame::<ClientReply>(&mut client).await.unwrap();
+        if !delay.is_zero()
+            && matches!(
+                &request,
+                MachineRequest::Session {
+                    request: ClientRequest::ReadBashOutputRange { .. },
+                    ..
+                }
+            )
+        {
+            tokio::time::sleep(delay).await;
+        }
         {
             let mut report = wire.lock().unwrap();
             report.pair.record(request_bytes, reply_bytes);
@@ -181,22 +197,35 @@ fn open_descriptors(process: &Path) -> usize {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn installed_native_file_tools_keep_large_results_on_the_client() {
-    installed_file_tools(false).await;
+    installed_file_tools(0, std::time::Duration::ZERO).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn installed_bash_continuation_reads_only_the_selected_client_output() {
-    installed_file_tools(true).await;
+    installed_file_tools(4, std::time::Duration::ZERO).await;
 }
 
-async fn installed_file_tools(spill: bool) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "manual 100 MiB Bash measurement with a delayed range consumer"]
+async fn installed_bash_with_slow_output_consumer() {
+    installed_file_tools(100, std::time::Duration::from_millis(10)).await;
+}
+
+async fn installed_file_tools(bash_mib: usize, delay: std::time::Duration) {
+    let lines = bash_mib * 1024 * 1024 / 256;
+    let spill = lines != 0;
+    let source_bytes = if spill {
+        lines * 256 + BASH_MARKER.len() + 1
+    } else {
+        SOURCE_BYTES + MARKER.len() + 1
+    };
     bounded(async {
         use super::super::super::app_server::process_cpu_and_write_counters as counters;
         use rustx::runtime::identity::AttemptId;
         use std::time::Instant;
         let fixture = crate::common::FixtureServer::start_with_body(move |attempt, _, body| match (spill, attempt) {
             (true, 0) => model_calls([("bash", json!({
-                "command": format!("awk 'BEGIN {{ for (i=1;i<=16384;i++) {{ printf \"%0255d\\n\", i; if (i==8192) print \"{BASH_MARKER}\" }} }}'")
+                "command": format!("awk 'BEGIN {{ for (i=1;i<={lines};i++) {{ printf \"%0255d\\n\", i; if (i==8192) print \"{BASH_MARKER}\" }} }}'")
             }))]),
             (true, 1) => spill_calls(body),
             (false, 0) => model_calls([
@@ -242,7 +271,7 @@ async fn installed_file_tools(spill: bool) {
                 proxy_launch(&witness, scratch.path(), 1).await;
             started.send(client.pid).unwrap();
             let _ = tokio::join!(
-                count_wire(data, server_data, forwarded),
+                count_wire(data, server_data, forwarded, delay),
                 tokio::io::copy_bidirectional(&mut control, &mut server_control)
             );
         });
@@ -283,10 +312,11 @@ async fn installed_file_tools(spill: bool) {
         {
             let wire = wire.lock().unwrap();
             if spill {
-                assert_eq!(wire.bash_pages, 65, "4 MiB and a marker, in 64 KiB pages");
+                assert_eq!(wire.bash_pages, source_bytes.div_ceil(512 * 1024));
+                assert!(wire.tools.largest_reply <= rustx_execution_protocol::MAX_ENCODED_FRAME_BYTES + 4);
                 assert_eq!((wire.bash_read, wire.bash_grep), (0, 0));
                 assert_eq!((wire.read, wire.grep, wire.edit, wire.commit), (0, 0, 0, 0));
-                assert!(wire.tools.total_bytes() <= 6 * 1024 * 1024,
+                assert!(wire.tools.total_bytes() <= source_bytes.div_ceil(3) * 4 + 640 * 1024,
                     "one base64-encoded transfer plus bounded metadata: {wire:?}");
             } else {
                 assert!(final_request.len() < 64 * 1024);
@@ -300,7 +330,8 @@ async fn installed_file_tools(spill: bool) {
                 println!("FILE_TOOL_MEASUREMENT {}", json!({
                     "spill": spill,
                     "settlement_ms": elapsed.as_secs_f64() * 1000.0,
-                    "source_bytes": if spill { 4 * 1024 * 1024 + BASH_MARKER.len() + 1 } else { SOURCE_BYTES + MARKER.len() + 1 },
+                    "source_bytes": source_bytes,
+                    "consumer_delay_ms": delay.as_millis(),
                     "server_cpu_ticks": server_after - server_before,
                     "client_cpu_ticks": client_after - client_before,
                     "server_write_bytes": server_written - server_writes,

@@ -28,6 +28,7 @@ type AllocationHold = (
 );
 
 const NAME_ATTEMPTS: usize = 16;
+const COMBINED_JSON_BYTES: usize = 48 * 1024;
 
 pub(crate) struct Captures {
     directory: Mutex<Option<Arc<Directory>>>,
@@ -497,7 +498,6 @@ pub(crate) struct Capture {
     stdout: Stream,
     stderr: Stream,
     combined: TextPreviewCapture,
-    prefix: Option<String>,
     file: Option<Arc<CaptureFile>>,
     writer: Option<tokio::fs::File>,
     stored: u64,
@@ -526,7 +526,6 @@ impl Capture {
             stdout: Stream::new(),
             stderr: Stream::new(),
             combined: TextPreviewCapture::new(BASH_PREVIEW_BYTES),
-            prefix: file.is_none().then(String::new),
             raw_stdout: file.as_ref().is_some_and(|file| file.raw_stdout),
             hash: Sha256::new(),
             file,
@@ -557,26 +556,35 @@ impl Capture {
         };
         let text = match bytes {
             Some(bytes) => lane.decoder.push(bytes),
-            None => lane.decoder.finish(),
+            None => lane.decoder.finish().into(),
         };
         if text.is_empty() {
             return;
         }
         lane.preview.push(&text);
-        self.combined.push(&text);
+        let prefix = self.combined.push_with_spill(&text);
         if self.failed || self.raw_stdout {
             return;
         }
-        let mut previous = String::new();
-        if let Some(prefix) = self.prefix.as_mut() {
-            if prefix.len() + text.len() <= BASH_PREVIEW_BYTES {
-                prefix.push_str(&text);
+        self.store(prefix, &text, allocate).await;
+    }
+
+    async fn store(
+        &mut self,
+        prefix: Option<String>,
+        text: &str,
+        allocate: impl FnOnce() -> tokio::task::JoinHandle<io::Result<Arc<CaptureFile>>>,
+    ) {
+        let prefix = if self.file.is_none() {
+            let Some(prefix) = prefix else {
                 return;
-            }
-            previous = self.prefix.take().expect("retained prefix");
+            };
             self.file = allocate().await.ok().and_then(Result::ok);
-        }
-        if let Err(error) = self.append(previous.as_bytes(), text.as_bytes()).await {
+            prefix
+        } else {
+            String::new()
+        };
+        if let Err(error) = self.append(prefix.as_bytes(), text.as_bytes()).await {
             tracing::warn!(%error, "Bash output capture failed");
             self.failed = true;
         }
@@ -637,7 +645,15 @@ impl Capture {
         streams_complete: bool,
         started: bool,
         signal: Option<i32>,
+        allocate: impl FnOnce() -> tokio::task::JoinHandle<io::Result<Arc<CaptureFile>>>,
     ) -> (BashCaptureResult, bool) {
+        if !self.raw_stdout
+            && let Some(original) = self.combined.bound_json_string(COMBINED_JSON_BYTES)
+            && self.file.is_none()
+            && !self.failed
+        {
+            self.store(Some(original), "", allocate).await;
+        }
         if (!self.raw_stdout || (!self.failed && streams_complete))
             && let Some(writer) = &self.writer
             && let Err(error) = writer.sync_all().await
@@ -723,6 +739,108 @@ pub(super) fn private_log(target: &Path, temporary: Option<&Path>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn escaped_command_output_spills_once_and_keeps_the_original() {
+        for size in [BASH_PREVIEW_BYTES, BASH_PREVIEW_BYTES + 1] {
+            let captures = Captures::new();
+            let mut file = None;
+            let mut allocate = || {
+                assert!(file.is_none());
+                let result = captures.create(OperationId::new());
+                file = Some(result.as_ref().unwrap().clone());
+                tokio::spawn(async move { result })
+            };
+            let mut capture = Capture::new(None);
+            let data = vec![0; size];
+            capture
+                .push(ProcessStream::Stdout, Some(&data), &mut allocate)
+                .await;
+            let (result, complete) = capture.finish(true, true, None, allocate).await;
+            assert!(complete && result.truncated);
+            assert_eq!(result.output, BashCaptureState::Complete);
+            assert!(serde_json::to_string(&result.combined).unwrap().len() <= COMBINED_JSON_BYTES);
+            let omitted = size - result.combined.matches('\0').count();
+            assert!(
+                result
+                    .combined
+                    .contains(&format!("truncated {omitted} bytes"))
+            );
+            tokio::task::spawn_blocking(move || {
+                let file = file.unwrap();
+                assert_eq!(
+                    std::fs::read(file.output_path(None).unwrap()).unwrap(),
+                    data
+                );
+                file.discard().unwrap();
+                drop(file);
+                captures.close().unwrap();
+            })
+            .await
+            .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn lazy_spill_drains_mixed_streams_from_the_exact_preview_boundary() {
+        let captures = Captures::new();
+        let mut capture = Capture::new(None);
+        let mut allocations = 0;
+        let mut allocate = || {
+            allocations += 1;
+            let file = captures.create(OperationId::new());
+            tokio::spawn(async move { file })
+        };
+        let prefix = "p".repeat(BASH_PREVIEW_BYTES - 1);
+        capture
+            .push(
+                ProcessStream::Stdout,
+                Some(prefix.as_bytes()),
+                &mut allocate,
+            )
+            .await;
+        capture
+            .push(ProcessStream::Stdout, Some(b"\xf0\x9f"), &mut allocate)
+            .await;
+        capture
+            .push(ProcessStream::Stderr, Some(b"E"), &mut allocate)
+            .await;
+        assert!(capture.file.is_none());
+        capture
+            .push(ProcessStream::Stdout, Some(b"\x8c\x8a"), &mut allocate)
+            .await;
+        let file = capture.file.clone().expect("first overflow");
+        capture
+            .push(ProcessStream::Stderr, Some(b"\xffend\xe2"), &mut allocate)
+            .await;
+        capture
+            .push(ProcessStream::Stderr, None, &mut allocate)
+            .await;
+        assert_eq!(allocations, 1);
+        let (result, complete) = capture.finish(true, true, None, || unreachable!()).await;
+        let expected = format!("{prefix}E🌊\u{fffd}end\u{fffd}");
+        assert!(complete && result.truncated);
+        assert!(result.combined.ends_with("E🌊\u{fffd}end\u{fffd}"));
+        assert_eq!(result.stderr, "E\u{fffd}end\u{fffd}");
+        assert_eq!(result.output, BashCaptureState::Complete);
+        let seal = result.text_seal.unwrap();
+        assert_eq!(seal.length.get(), expected.len() as u64);
+        assert_eq!(
+            seal.sha256,
+            <[u8; 32]>::from(Sha256::digest(expected.as_bytes()))
+        );
+        tokio::task::spawn_blocking(move || {
+            assert_eq!(
+                std::fs::read(file.output_path(None).unwrap()).unwrap(),
+                expected.as_bytes()
+            );
+            file.discard().unwrap();
+            drop(file);
+            captures.close().unwrap();
+        })
+        .await
+        .unwrap();
+    }
 
     #[test]
     fn thirty_two_active_bash_captures_block_the_next_allocation_until_discard() {
@@ -854,7 +972,7 @@ mod tests {
             capture
                 .push(ProcessStream::Stdout, Some(b"x"), || unreachable!())
                 .await;
-            capture.finish(true, true, None).await
+            capture.finish(true, true, None, || unreachable!()).await
         });
         assert!(!complete);
         assert_eq!(result.output, BashCaptureState::Partial);
@@ -877,7 +995,14 @@ mod tests {
             .read_verified(|root, name, verified| {
                 std::fs::rename(&path, path.with_extension("old")).unwrap();
                 std::fs::write(&path, b"other").unwrap();
-                crate::capture_range(root, name, verified, 0.into(), None)
+                crate::capture_range(
+                    root,
+                    name,
+                    verified,
+                    0.into(),
+                    rustx_execution_protocol::MAX_RAW_CHUNK_BYTES,
+                    None,
+                )
             })
             .unwrap();
         assert!(

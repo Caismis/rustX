@@ -7,7 +7,14 @@ recovery, Client-owned storage and stdio MCP, and streamed Hosted reception.
 See [the installation guide](installation.md) for
 package contents and startup commands.
 
-## Machine admission in v26
+## Machine admission in v27
+
+Revision 27 reserves 512 KiB before base64 encoding for one
+`ReadBashOutputRange` reply. Only a physically settled text capture can
+use this path. The runtime requests the next page after consuming its
+predecessor. A 100 MiB log takes 200 exchanges. The 1 MiB frame limit,
+control lane, live file reads and raw workflow stdout limits are unchanged.
+Upgrade both endpoints together.
 
 Revision 25 adds managed Workspace operations to the machine lane. Upgrade both sides together.
 
@@ -61,7 +68,7 @@ shared Client context, including before Session creation. `rustx.toml`,
 capture resolves contained links on the Client and watches their dependencies.
 Machine enrollment, workspace registration, and Session admission are independent. See the [machine Client ADR](execution-client-machine-model.md).
 
-Execution protocol revision 26 uses `MachineRequest::Workspace` on the
+Execution protocol revision 27 uses `MachineRequest::Workspace` on the
 authenticated machine lane. `Inspect` returns the authored relative paths,
 a SHA-256 digest covering the Python omission flag, paths, executable bits and bytes, and the Workspace
 configuration for private native validation. The Product Host receives the
@@ -1195,6 +1202,7 @@ no second set may exist.
 | --- | --- |
 | Encoded transport frame (envelope included) | `MAX_ENCODED_FRAME_BYTES` = 1 MiB |
 | Generic raw content chunk before encoding | `MAX_RAW_CHUNK_BYTES` = 64 KiB |
+| Sealed Bash text before encoding | `MAX_SEALED_BASH_PAGE_BYTES` = 512 KiB |
 | User Skill transfer raw chunk before encoding | `skills::MAX_SKILL_CHUNK_BYTES` = 512 KiB (User Skill transfer only) |
 | User Skill `Entries` batch | `skills::MAX_BATCH_ENTRIES` = 128 entries, `skills::MAX_BATCH_PATH_BYTES` = 32 KiB of path names, `skills::MAX_BATCH_BYTES` = 512 KiB of decoded file payload |
 | Data records per connection | `MAX_DATA_RECORDS_PER_CONNECTION` = 8 |

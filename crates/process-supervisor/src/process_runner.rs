@@ -1215,6 +1215,7 @@ impl SupervisedCommandRunner {
                     }
                     Ok(Some(SupervisorEvent::NoOwnership { .. })) => {
                         if matches!(self.lifecycle, ProcessLifecycle::PreOwnership | ProcessLifecycle::OwnershipPossible { .. }) {
+                            send_terminal_ack(&mut self.stream).await;
                             self.lifecycle = ProcessLifecycle::Terminal;
                         } else {
                             self.failure = Some("invalid no-ownership terminal transition".to_owned());
@@ -2095,6 +2096,14 @@ mod tests {
                 .count(),
             1,
             "one cancellation gesture sends exactly one termination frame"
+        );
+        assert_eq!(
+            evidence
+                .iter()
+                .filter(|entry| matches!(entry.event, Event::TerminalAcknowledged))
+                .count(),
+            1,
+            "the supervisor received the terminal acknowledgement before it exited"
         );
         assert_eq!(
             evidence
