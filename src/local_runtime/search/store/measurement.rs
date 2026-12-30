@@ -1,5 +1,5 @@
 use super::super::{
-    CatchUpBudget, CatchUpStatus, ConversationSearchIndex, ConversationSearchScope,
+    CatchUpBudget, CatchUpOutcome, CatchUpStatus, ConversationSearchIndex, ConversationSearchScope,
     PrecheckTermMatch, QueryPolicy, RankingMode, RetirementFilter, SearchQueryRequest, SearchScope,
     SessionSearchBackend, sync_tests::settings,
 };
@@ -190,8 +190,48 @@ fn reads(case: &Case<'_, SqliteConversationStore>) {
                 .collect::<Vec<_>>()
         );
     } else {
-        assert!(tail.records.is_empty());
+        assert_eq!(tail.records, []);
     }
+}
+
+fn branch_fixture(
+    mut parent: SqliteConversationStore,
+    path: &Path,
+) -> (SqliteConversationStore, ConversationId) {
+    let sibling_id = ConversationId::generate();
+    for depth in 0..5 {
+        let cut = parent
+            .read_lineage_cut(parent.load_head().unwrap().revision)
+            .unwrap();
+        let child_id = ConversationId::generate();
+        let through = u64::try_from(cut.whole_prefix(cut.canonical.len())).unwrap();
+        SqliteConversationStore::create_fork(path, &child_id, &cut, through).unwrap();
+        if depth == 0 {
+            let sibling = sibling_id.clone();
+            SqliteConversationStore::create_fork(path, &sibling, &cut, through).unwrap();
+            let sibling = SqliteConversationStore::open(sibling, path).unwrap();
+            sibling
+                .append_canonical(&user_message(
+                    "sibling-only",
+                    "axiomledger718. sibling detail",
+                ))
+                .unwrap();
+        }
+        parent
+            .append_canonical(&user_message(
+                &format!("later-{depth}"),
+                "outside the selected branch",
+            ))
+            .unwrap();
+        parent = SqliteConversationStore::open(child_id, path).unwrap();
+        parent
+            .append_canonical(&user_message(
+                &format!("local-{depth}"),
+                "active in this branch",
+            ))
+            .unwrap();
+    }
+    (parent, sibling_id)
 }
 
 #[tokio::test]
@@ -232,40 +272,7 @@ async fn measure_history_reads() {
             store: &root,
             reopen: None,
         });
-        let mut parent = root;
-        let sibling_id = ConversationId::generate();
-        for depth in 0..5 {
-            let cut = parent
-                .read_lineage_cut(parent.load_head().unwrap().revision)
-                .unwrap();
-            let child_id = ConversationId::generate();
-            let through = u64::try_from(cut.whole_prefix(cut.canonical.len())).unwrap();
-            SqliteConversationStore::create_fork(&path, &child_id, &cut, through).unwrap();
-            if depth == 0 {
-                let sibling = sibling_id.clone();
-                SqliteConversationStore::create_fork(&path, &sibling, &cut, through).unwrap();
-                let sibling = SqliteConversationStore::open(sibling, &path).unwrap();
-                sibling
-                    .append_canonical(&user_message(
-                        "sibling-only",
-                        "axiomledger718. sibling detail",
-                    ))
-                    .unwrap();
-            }
-            parent
-                .append_canonical(&user_message(
-                    &format!("later-{depth}"),
-                    "outside the selected branch",
-                ))
-                .unwrap();
-            parent = SqliteConversationStore::open(child_id, &path).unwrap();
-            parent
-                .append_canonical(&user_message(
-                    &format!("local-{depth}"),
-                    "active in this branch",
-                ))
-                .unwrap();
-        }
+        let (parent, sibling_id) = branch_fixture(root, &path);
         let branch = Case {
             count: n,
             mode: "fork",
@@ -362,81 +369,11 @@ fn search(
         )
     };
     let incomplete = evaluate(input, &backend);
-    assert!(incomplete.pointers.is_empty());
-    let mut documents = ordinary.documents_inserted;
-    let sibling = index
-        .catch_up_conversation(
-            &scope.session_id,
-            sibling_id,
-            CatchUpBudget {
-                max_duration: Duration::from_secs(30),
-                ..CatchUpBudget::default()
-            },
-        )
-        .unwrap();
-    assert!(
-        sibling.is_complete() && sibling.documents_inserted == 1,
-        "{sibling:?}"
-    );
-    let start = Instant::now();
-    loop {
-        let result = index
-            .catch_up_lineage(
-                &scope.session_id,
-                &scope.history,
-                CatchUpBudget {
-                    max_entries: 8192,
-                    max_bytes: 32 * 1024 * 1024,
-                    max_duration: Duration::from_secs(30),
-                },
-            )
-            .unwrap();
-        documents += result.documents_inserted;
-        if result.is_complete() {
-            break;
-        }
-        assert!(result.entries_scanned > 0, "{result:?}");
-    }
-    println!(
-        "index {}",
-        serde_json::json!({"count":count,"docs":documents,"setup_ns":start.elapsed().as_nanos(),"initial_ns":initial_ns,"initial_entries":ordinary.entries_scanned,"initial_coverage":format!("{:?}",ordinary.status)})
-    );
+    assert_eq!(incomplete.pointers, []);
+    finish_indexing(index, scope, sibling_id, &ordinary, initial_ns, count);
     let path = index.index_path();
     let store = SearchIndexStore::open_readonly(path).unwrap();
-    let terms: Vec<_> = recall::extract_precheck_query(input)
-        .terms
-        .into_iter()
-        .map(|term| term.text)
-        .collect();
-    let lookup = store
-        .precheck_terms(
-            scope,
-            &terms,
-            RARE_MAX_MESSAGES,
-            &CancellationToken::new(),
-            None,
-        )
-        .unwrap();
-    for sample in -1..5 {
-        let start = Instant::now();
-        let reader = SearchIndexStore::open_readonly(path).unwrap();
-        let open_ns = start.elapsed().as_nanos();
-        let (found, [extract_ns, rank_ns, render_ns]) = recall::measure_precheck_stages(
-            input,
-            &lookup,
-            &scope.history,
-            &scope.exclude_message_ids,
-            &active,
-        );
-        assert_eq!(found, MessageId::new(id(41)));
-        drop(reader);
-        println!(
-            "stages {}",
-            serde_json::json!({
-                "count":count,"sample":sample,"open_ns":open_ns,"extract_ns":extract_ns,"rank_ns":rank_ns,"render_ns":render_ns
-            })
-        );
-    }
+    precheck_stages(count, path, &store, input, scope, &active);
     let writer = rusqlite::Connection::open(path).unwrap();
     for mode in ["warm", "reopen", "writer"] {
         if mode == "writer" {
@@ -478,6 +415,98 @@ fn search(
         if mode == "writer" {
             writer.execute_batch("ROLLBACK").unwrap();
         }
+    }
+}
+
+fn finish_indexing(
+    index: &ConversationSearchIndex,
+    scope: &ConversationSearchScope,
+    sibling_id: &ConversationId,
+    ordinary: &CatchUpOutcome,
+    initial_ns: u128,
+    count: usize,
+) {
+    let mut documents = ordinary.documents_inserted;
+    let sibling = index
+        .catch_up_conversation(
+            &scope.session_id,
+            sibling_id,
+            CatchUpBudget {
+                max_duration: Duration::from_secs(30),
+                ..CatchUpBudget::default()
+            },
+        )
+        .unwrap();
+    assert!(
+        sibling.is_complete() && sibling.documents_inserted == 1,
+        "{sibling:?}"
+    );
+    let start = Instant::now();
+    loop {
+        let result = index
+            .catch_up_lineage(
+                &scope.session_id,
+                &scope.history,
+                CatchUpBudget {
+                    max_entries: 8192,
+                    max_bytes: 32 * 1024 * 1024,
+                    max_duration: Duration::from_secs(30),
+                },
+            )
+            .unwrap();
+        documents += result.documents_inserted;
+        if result.is_complete() {
+            break;
+        }
+        assert!(result.entries_scanned > 0, "{result:?}");
+    }
+    println!(
+        "index {}",
+        serde_json::json!({"count":count,"docs":documents,"setup_ns":start.elapsed().as_nanos(),"initial_ns":initial_ns,"initial_entries":ordinary.entries_scanned,"initial_coverage":format!("{:?}",ordinary.status)})
+    );
+}
+
+fn precheck_stages(
+    count: usize,
+    path: &Path,
+    store: &SearchIndexStore,
+    input: &str,
+    scope: &ConversationSearchScope,
+    active: &BTreeSet<MessageId>,
+) {
+    let terms: Vec<_> = recall::extract_precheck_query(input)
+        .terms
+        .into_iter()
+        .map(|term| term.text)
+        .collect();
+    let lookup = store
+        .precheck_terms(
+            scope,
+            &terms,
+            RARE_MAX_MESSAGES,
+            &CancellationToken::new(),
+            None,
+        )
+        .unwrap();
+    for sample in -1..5 {
+        let start = Instant::now();
+        let reader = SearchIndexStore::open_readonly(path).unwrap();
+        let open_ns = start.elapsed().as_nanos();
+        let (found, [extract_ns, rank_ns, render_ns]) = recall::measure_precheck_stages(
+            input,
+            &lookup,
+            &scope.history,
+            &scope.exclude_message_ids,
+            active,
+        );
+        assert_eq!(found, MessageId::new(id(41)));
+        drop(reader);
+        println!(
+            "stages {}",
+            serde_json::json!({
+                "count":count,"sample":sample,"open_ns":open_ns,"extract_ns":extract_ns,"rank_ns":rank_ns,"render_ns":render_ns
+            })
+        );
     }
 }
 
@@ -640,6 +669,104 @@ fn writes(store: &SqliteConversationStore, db: &rusqlite::Connection, count: usi
                 println!(
                     "write {}",
                     serde_json::json!({"count":count,"kind":phase,"sample":sample,"wall_ns":wall_ns,"cpu_ns":cpu_ns})
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "manual ranked query plan comparison"]
+fn measure_ranked_query_plans() {
+    use super::super::tests::uncompacted_scope;
+    use super::{
+        DocumentScan, PlannedMatch, SearchMessageRole, build_conversation_scope_sql,
+        count_distinct_messages, fetch_page_hits, plan_match,
+    };
+
+    fn measure<T: PartialEq>(run: impl Fn() -> T) -> (T, String) {
+        let reference = run();
+        let mut samples = [0; 5];
+        for sample in &mut samples {
+            let start = Instant::now();
+            let result = run();
+            *sample = start.elapsed().as_micros();
+            assert!(result == reference);
+        }
+        samples.sort_unstable();
+        (
+            reference,
+            format!(
+                "{}/{}/{}/{}",
+                samples[2], samples[4], samples[0], samples[4]
+            ),
+        )
+    }
+
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch(super::SCHEMA_SQL).unwrap();
+    let target = uncompacted_scope("s", "c", 2048, 2048);
+    let other = uncompacted_scope("other", "other", 0, 0);
+    let mut existing = 0;
+    let expression = "\"common\"";
+    println!(
+        "postings\tvisible\tfilter\thits\tordinal_count_us\tfts_count_us\tordinal_page_us\tfts_page_us\tprobe_us\tcount_plan\tpage_plan"
+    );
+    for postings in [2048, 3048, 12_048, 102_048] {
+        db.execute(
+            "WITH RECURSIVE n(x) AS (VALUES (?1) UNION ALL SELECT x+1 FROM n WHERE x<?2)
+             INSERT INTO documents(session_id,source_conversation_id,entry_id,message_ordinal,
+                message_id,anchor_message_id,committed_at_ms,role,part_kind,part_index,indexed_text)
+             SELECT CASE WHEN x<=2048 THEN ?3 ELSE ?5 END, CASE WHEN x<=2048 THEN ?4 ELSE ?6 END,
+                    x,x,'m'||x,'m',100,CASE WHEN x=1 THEN 'assistant' ELSE 'user' END,'text',0,'common' FROM n",
+            rusqlite::params![
+                existing + 1, postings,
+                target.session_id.as_str(), target.history.conversation_id.as_str(),
+                other.session_id.as_str(), other.history.conversation_id.as_str(),
+            ],
+        ).unwrap();
+        existing = postings;
+        for visible in [5, 12, 16, 32, 64, 128, 256, 512, 1024, 2048] {
+            for role in ["all", "assistant"] {
+                let mut filter = uncompacted_scope("s", "c", visible, visible);
+                let hits = if role == "assistant" {
+                    filter.roles = Some(vec![SearchMessageRole::Assistant]);
+                    1
+                } else {
+                    visible
+                };
+                let scope = build_conversation_scope_sql(&filter).unwrap().unwrap();
+                let costs = |documents| {
+                    let query = PlannedMatch {
+                        expression,
+                        documents,
+                    };
+                    let (total, count) =
+                        measure(|| count_distinct_messages(&db, query, &scope).unwrap());
+                    assert_eq!(total, hits);
+                    let (rows, page) = measure(|| {
+                        fetch_page_hits(&db, query, &scope, RankingMode::StrictBm25, None, 0, 20)
+                            .unwrap()
+                    });
+                    assert_eq!(rows.len() as u64, hits.min(20));
+                    (rows, count, page)
+                };
+                let (base, ordinal_count, ordinal_page) = costs(DocumentScan::Ordinal);
+                let (ranked, fts_count, fts_page) = costs(DocumentScan::Postings);
+                assert_eq!(base, ranked);
+                let name = |plan: PlannedMatch<'_>| {
+                    if plan.documents == DocumentScan::Ordinal {
+                        "ordinal"
+                    } else {
+                        "fts"
+                    }
+                };
+                let ((count_plan, page_plan), probe) = measure(|| {
+                    let plan = plan_match(&db, &scope, expression).unwrap().unwrap();
+                    (name(plan), name(plan.for_ranked_page(hits)))
+                });
+                println!(
+                    "{postings}\t{visible}\t{role}\t{hits}\t{ordinal_count}\t{fts_count}\t{ordinal_page}\t{fts_page}\t{probe}\t{count_plan}\t{page_plan}"
                 );
             }
         }

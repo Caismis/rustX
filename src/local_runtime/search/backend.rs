@@ -1,14 +1,11 @@
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::sync::Arc;
 
 use rustx_durable::history::ConversationHistoryScope;
 use rustx_types::runtime::identity::SessionId;
-use tokio_util::sync::CancellationToken;
 
 use crate::runtime::CancellationSignal;
 use crate::runtime::recall::{
-    ConversationSearchBackend, ConversationSearchBackendError, LineageCoverage, PrecheckTermLookup,
+    ConversationSearchBackend, ConversationSearchBackendError, PrecheckTermLookup,
     PrecheckTermsRequest, ScopedConversationSearchHit, ScopedConversationSearchPage,
     ScopedConversationSearchRequest, SearchCatchUpBudget, SearchCatchUpReport, SearchCatchUpStatus,
 };
@@ -18,8 +15,6 @@ use super::types::{
     CatchUpBudget, CatchUpStatus, ConversationSearchScope, SearchError, SearchHit,
     SearchQueryRequest, SearchScope,
 };
-
-const SIGNAL_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 /// Session-bound search backend that fixes `session_id` internally so callers
 /// in `tools`, `context`, and `agent` can never query across sessions.
@@ -36,93 +31,13 @@ impl SessionSearchBackend {
     }
 }
 
-struct SignalTokenBridge {
-    token: CancellationToken,
-    state: Arc<(Mutex<bool>, Condvar)>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl SignalTokenBridge {
-    fn attach(signal: &CancellationSignal) -> Result<Self, ConversationSearchBackendError> {
-        let token = CancellationToken::new();
-        let state = Arc::new((Mutex::new(false), Condvar::new()));
-        if signal.is_cancelled() {
-            token.cancel();
-            return Ok(Self {
-                token,
-                state,
-                thread: None,
-            });
-        }
-        let watcher_signal = signal.clone();
-        let watcher_token = token.clone();
-        let watcher_state = Arc::clone(&state);
-        let thread = thread::Builder::new()
-            .name("rustx-recall-cancel".to_owned())
-            .spawn(move || {
-                let mut done = watcher_state
-                    .0
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                while !*done {
-                    if watcher_signal.is_cancelled() {
-                        watcher_token.cancel();
-                        return;
-                    }
-                    done = watcher_state
-                        .1
-                        .wait_timeout(done, SIGNAL_POLL_INTERVAL)
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .0;
-                }
-            })
-            .map_err(|error| {
-                ConversationSearchBackendError::Unavailable(format!(
-                    "spawn recall cancellation bridge: {error}"
-                ))
-            })?;
-        Ok(Self {
-            token,
-            state,
-            thread: Some(thread),
-        })
-    }
-
-    fn token(&self) -> &CancellationToken {
-        &self.token
-    }
-}
-
-impl Drop for SignalTokenBridge {
-    fn drop(&mut self) {
-        {
-            let mut done = self.state.0.lock().unwrap_or_else(PoisonError::into_inner);
-            *done = true;
-            self.state.1.notify_one();
-        }
-        if let Some(handle) = self.thread.take() {
-            let _ = handle.join();
-        }
-    }
-}
-
 impl ConversationSearchBackend for SessionSearchBackend {
-    fn is_lineage_covered(
-        &self,
-        scope: &ConversationHistoryScope,
-    ) -> Result<LineageCoverage, ConversationSearchBackendError> {
-        self.index
-            .is_lineage_covered(&self.session_id, scope)
-            .map_err(map_search_error)
-    }
-
     fn catch_up_lineage(
         &self,
         scope: &ConversationHistoryScope,
         budget: SearchCatchUpBudget,
         cancel: &CancellationSignal,
     ) -> Result<SearchCatchUpReport, ConversationSearchBackendError> {
-        let bridge = SignalTokenBridge::attach(cancel)?;
         let outcome = self
             .index
             .catch_up_lineage_with_cancel(
@@ -133,7 +48,7 @@ impl ConversationSearchBackend for SessionSearchBackend {
                     max_bytes: budget.max_bytes,
                     max_duration: budget.max_duration,
                 },
-                bridge.token(),
+                &cancel.physical().child_token(),
             )
             .map_err(map_search_error)?;
         Ok(SearchCatchUpReport {
@@ -150,7 +65,6 @@ impl ConversationSearchBackend for SessionSearchBackend {
         request: ScopedConversationSearchRequest,
         cancel: &CancellationSignal,
     ) -> Result<ScopedConversationSearchPage, ConversationSearchBackendError> {
-        let bridge = SignalTokenBridge::attach(cancel)?;
         let scope = ConversationSearchScope {
             session_id: self.session_id.clone(),
             history: request.history,
@@ -175,10 +89,11 @@ impl ConversationSearchBackend for SessionSearchBackend {
                     include_month_buckets: request.include_month_buckets,
                     expected_revision: request.expected_revision,
                 },
-                bridge.token(),
+                &cancel.physical().child_token(),
             )
             .map_err(map_search_error)?;
         Ok(ScopedConversationSearchPage {
+            incomplete: page.incomplete,
             revision: page.revision,
             total_unique_messages: page.total_unique_messages,
             by_month: page.by_month,
@@ -193,7 +108,6 @@ impl ConversationSearchBackend for SessionSearchBackend {
         request: PrecheckTermsRequest,
         cancel: &CancellationSignal,
     ) -> Result<PrecheckTermLookup, ConversationSearchBackendError> {
-        let bridge = SignalTokenBridge::attach(cancel)?;
         let scope = ConversationSearchScope {
             session_id: self.session_id.clone(),
             history: request.history,
@@ -210,7 +124,7 @@ impl ConversationSearchBackend for SessionSearchBackend {
                 &scope,
                 &request.terms,
                 request.rare_max_messages,
-                bridge.token(),
+                &cancel.physical().child_token(),
                 request.deadline,
             )
             .map_err(map_search_error)

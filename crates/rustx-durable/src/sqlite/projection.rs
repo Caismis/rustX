@@ -951,6 +951,7 @@ pub fn validate_dependencies(
         scope,
         &value.read_cut,
         ResourceLimits::default(),
+        None,
     )?;
     let observed = activation_at_journal_cut(connection, value.read_cut.journal.0)?;
     if observed
@@ -1121,7 +1122,7 @@ pub fn commit(
         if !same_content || input.occupancy != existing.occupancy || input.prefix_proof.is_some() {
             return Err(invalid("reactivation changes immutable checkpoint content"));
         }
-        let cut = super::compaction_resources::cut(transaction, scope)?;
+        let cut = super::compaction_resources::cut(transaction, scope, None)?;
         compile_history(transaction, scope, &cut, Some(existing))?;
     } else {
         if actual.as_ref().is_some_and(|p| {
@@ -1261,7 +1262,7 @@ pub fn selected_history(
     scope: &ConversationId,
     owner: &super::history_cache::Owner,
 ) -> Result<crate::projection::HistoricalModelInput, ConversationStoreError> {
-    let cut = super::compaction_resources::cut(connection, scope)?;
+    let cut = super::compaction_resources::cut(connection, scope, Some(owner))?;
     selected_history_cut(connection, scope, owner, &cut)
 }
 
@@ -1283,6 +1284,41 @@ fn history_head(
     Ok(Some((activation, stored)))
 }
 
+pub(super) struct VerifiedOriginals {
+    epoch: u64,
+    fingerprint: String,
+    originals: Arc<super::history::CheckpointOriginals>,
+}
+
+pub(super) fn history_originals(
+    connection: &Connection,
+    owner: &super::history_cache::Owner,
+) -> Result<Option<Arc<super::history::CheckpointOriginals>>, ConversationStoreError> {
+    let Some((activation, stored)) = history_head(connection)? else {
+        return Ok(None);
+    };
+    let epoch = owner.capture(connection)?;
+    let mut slot = owner
+        .originals
+        .lock()
+        .map_err(|_| storage("checkpoint originals owner"))?;
+    if let Some(cached) = slot.as_ref()
+        && epoch != u64::MAX
+        && cached.epoch == epoch
+        && cached.originals.id == activation.checkpoint_id
+        && cached.fingerprint == stored.fingerprint
+    {
+        return Ok(Some(Arc::clone(&cached.originals)));
+    }
+    let originals = super::history::CheckpointOriginals::verified(&stored.candidate(connection)?)?;
+    *slot = Some(VerifiedOriginals {
+        epoch,
+        fingerprint: stored.fingerprint,
+        originals: Arc::clone(&originals),
+    });
+    Ok(Some(originals))
+}
+
 /// Auxiliary reads may run while a primary Tool batch is still executing.
 /// Select the prefix before the earliest unresolved Tail call, using the native
 /// occurrence index in the same snapshot. Primary compilation remains strict.
@@ -1297,7 +1333,7 @@ pub fn auxiliary_history(
     ),
     ConversationStoreError,
 > {
-    let mut cut = super::compaction_resources::cut(connection, scope)?;
+    let mut cut = super::compaction_resources::cut(connection, scope, Some(owner))?;
     let base = history_head(connection)?.map_or(LedgerFrontier(0), |p| p.1.header.base_frontier);
     let pending = super::canonical::tools::pending(connection, base.0, cut.ledger.0, Some(1))?
         .first()
@@ -1335,15 +1371,15 @@ fn selected_history_cut(
         })
         .map(|(_, h)| h.clone());
     let mut result = if let Some(mut history) = cached {
-        append_history_delta(connection, scope, cut, &mut history, &owner.bodies)?;
+        append_history_delta(connection, scope, cut, &mut history, Some(owner))?;
         history
     } else {
-        compile_history_with_bodies(
+        compile_stored_history(
             connection,
             scope,
             cut,
             history_head(connection)?.as_ref(),
-            Some(&owner.bodies),
+            Some(owner),
         )?
     };
     result
@@ -1457,9 +1493,22 @@ fn append_history_delta(
     scope: &ConversationId,
     cut: &rustx_types::context::resources::ResourceReadCut,
     history: &mut crate::projection::HistoricalModelInput,
-    bodies: &rustx_conversation::bodies::CanonicalBodies,
+    owner: Option<&super::history_cache::Owner>,
 ) -> Result<(), ConversationStoreError> {
-    super::compaction_resources::validate(connection, scope, cut, ResourceLimits::default())?;
+    super::compaction_resources::validate(
+        connection,
+        scope,
+        cut,
+        ResourceLimits::default(),
+        owner,
+    )?;
+    let local_bodies;
+    let bodies = if let Some(owner) = owner {
+        &owner.bodies
+    } else {
+        local_bodies = rustx_conversation::bodies::CanonicalBodies::default();
+        &local_bodies
+    };
     let mut after = history.cut.ledger;
     let mut pending = std::collections::BTreeMap::new();
     let mut query = connection
@@ -1501,7 +1550,7 @@ pub fn history_at(
     scope: &ConversationId,
     expected: Option<&crate::projection::RequestHistoryCut>,
 ) -> Result<crate::projection::HistoricalModelInput, ConversationStoreError> {
-    let mut read_cut = super::compaction_resources::cut(connection, scope)?;
+    let mut read_cut = super::compaction_resources::cut(connection, scope, None)?;
     let checkpoint = history_head(connection)?;
     if let Some(expected) = expected {
         if expected.ledger > read_cut.ledger
@@ -1521,7 +1570,7 @@ pub fn history_at(
         }
         read_cut.ledger = expected.ledger;
     }
-    compile_history_with_bodies(connection, scope, &read_cut, checkpoint.as_ref(), None)
+    compile_stored_history(connection, scope, &read_cut, checkpoint.as_ref(), None)
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1565,12 +1614,12 @@ struct CompiledHead<'a> {
 }
 
 #[allow(clippy::too_many_lines)]
-fn compile_history_with_bodies(
+fn compile_stored_history(
     connection: &Connection,
     scope: &ConversationId,
     read_cut: &rustx_types::context::resources::ResourceReadCut,
     checkpoint: Option<&(ProjectionActivation, pages::Stored)>,
-    bodies: Option<&rustx_conversation::bodies::CanonicalBodies>,
+    owner: Option<&super::history_cache::Owner>,
 ) -> Result<crate::projection::HistoricalModelInput, ConversationStoreError> {
     let selected = checkpoint
         .map(
@@ -1586,7 +1635,7 @@ fn compile_history_with_bodies(
             },
         )
         .transpose()?;
-    assemble_history(connection, scope, read_cut, selected, bodies)
+    assemble_history(connection, scope, read_cut, selected, owner)
 }
 
 fn assemble_history(
@@ -1594,7 +1643,7 @@ fn assemble_history(
     scope: &ConversationId,
     read_cut: &rustx_types::context::resources::ResourceReadCut,
     checkpoint: Option<CompiledHead<'_>>,
-    bodies: Option<&rustx_conversation::bodies::CanonicalBodies>,
+    owner: Option<&super::history_cache::Owner>,
 ) -> Result<crate::projection::HistoricalModelInput, ConversationStoreError> {
     use crate::projection::{HistoricalModelInput, RequestHistoryCut};
     let mut input_manifest =
@@ -1660,14 +1709,7 @@ fn assemble_history(
         input_manifest,
         checkpoint_fingerprint,
     };
-    let local_bodies = rustx_conversation::bodies::CanonicalBodies::default();
-    append_history_delta(
-        connection,
-        scope,
-        read_cut,
-        &mut history,
-        bodies.unwrap_or(&local_bodies),
-    )?;
+    append_history_delta(connection, scope, read_cut, &mut history, owner)?;
     Ok(history)
 }
 
@@ -1708,7 +1750,7 @@ pub fn install_lineage(
                 "inherited checkpoints cannot install source-native coverage authority",
             ));
         }
-        let actual_cut = super::compaction_resources::cut(transaction, scope)?;
+        let actual_cut = super::compaction_resources::cut(transaction, scope, None)?;
         let first = first_activation(transaction, &candidate.checkpoint_id)?;
         if checkpoint.activation.checkpoint_id != candidate.checkpoint_id
             || checkpoint.activation.activation.0

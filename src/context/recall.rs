@@ -408,11 +408,11 @@ struct CandidateGroup {
 /// history recall tools are disabled, and treats every lookup error, timeout,
 /// or cancellation as a clean no-pointer outcome.
 #[allow(clippy::too_many_arguments)]
-pub fn evaluate_precheck(
+pub fn evaluate_precheck<'a>(
     input_text: &str,
     scope: &ConversationHistoryScope,
     exclude_message_ids: &[MessageId],
-    active_message_ids: &BTreeSet<MessageId>,
+    active_message_ids: impl IntoIterator<Item = &'a MessageId>,
     backend: &dyn ConversationSearchBackend,
     history_guidance: SourceExposure,
     budget: Duration,
@@ -482,12 +482,12 @@ pub fn evaluate_precheck(
     }
 }
 
-fn score_and_rank_candidates(
+fn score_and_rank_candidates<'a>(
     extracted: &ExtractedPrecheckQuery,
     lookup: &crate::runtime::recall::PrecheckTermLookup,
     scope: &ConversationHistoryScope,
     exclude_message_ids: &[MessageId],
-    active_message_ids: &BTreeSet<MessageId>,
+    active_message_ids: impl IntoIterator<Item = &'a MessageId>,
 ) -> Vec<CandidateGroup> {
     let excluded_set: BTreeSet<&MessageId> = exclude_message_ids.iter().collect();
     let mut groups: BTreeMap<MessageId, CandidateGroup> = BTreeMap::new();
@@ -505,8 +505,7 @@ fn score_and_rank_candidates(
         let very_rare_entity =
             term.kind == ExtractedTermKind::Entity && *message_count <= VERY_RARE_MAX_MESSAGES;
         for row in candidates {
-            if active_message_ids.contains(&row.message_id)
-                || excluded_set.contains(&row.message_id)
+            if excluded_set.contains(&row.message_id)
                 || !scope.is_ordinal_retired(row.message_ordinal)
             {
                 continue;
@@ -530,14 +529,20 @@ fn score_and_rank_candidates(
         }
     }
 
-    let mut qualified: Vec<CandidateGroup> = groups
-        .into_values()
-        .filter(|group| {
-            group.matched_terms.len() >= 2
-                || group.has_very_rare_entity
-                || (extracted.has_recall_cue && !group.matched_terms.is_empty())
-        })
-        .collect();
+    groups.retain(|_, group| {
+        group.matched_terms.len() >= 2
+            || group.has_very_rare_entity
+            || (extracted.has_recall_cue && !group.matched_terms.is_empty())
+    });
+    if !groups.is_empty() {
+        for active in active_message_ids {
+            groups.remove(active);
+            if groups.is_empty() {
+                break;
+            }
+        }
+    }
+    let mut qualified: Vec<CandidateGroup> = groups.into_values().collect();
     qualified.sort_by(|left, right| {
         right
             .matched_terms
@@ -1275,6 +1280,7 @@ pub mod measurement {
     pub(crate) static SCOPES: AtomicUsize = AtomicUsize::new(0);
     pub(crate) static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
 
+    #[must_use]
     pub fn take() -> [usize; 3] {
         [&HISTORIES, &SCOPES, &LOOKUPS].map(|n| n.swap(0, Ordering::Relaxed))
     }

@@ -737,6 +737,7 @@ pub fn store_transcript_header(
 /// remains private to this write transaction.
 pub fn prepare_native_event_header(
     transaction: &Transaction<'_>,
+    history: &crate::sqlite::history_cache::Owner,
     kind: &str,
     event: &rustx_types::events::types::RuntimeEventEnvelope,
     cursor: crate::TranscriptCursor,
@@ -744,7 +745,7 @@ pub fn prepare_native_event_header(
     execution: Option<&crate::sqlite::observation_execution::Captured>,
 ) -> Result<Vec<u8>, ConversationStoreError> {
     let header = if kind == "attempt_terminal" {
-        let mut cut = cut(transaction, &event.conversation_id)?;
+        let mut cut = super::read_cut(transaction, &event.conversation_id, Some(history))?;
         cut.read.transcript = cursor.get();
         let counts = members.ok_or_else(|| storage("native member header unavailable"))?;
         let process = crate::sqlite::observation_members::pending_process_view(

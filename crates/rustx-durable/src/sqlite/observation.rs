@@ -29,8 +29,26 @@ pub fn cut(
     connection: &Connection,
     conversation: &ConversationId,
 ) -> Result<ObservationReadCut, ConversationStoreError> {
-    let (read, inherited_through) =
-        super::reading::cut_with_inherited_transcript(connection, conversation)?;
+    read_cut(connection, conversation, None)
+}
+
+pub(super) fn store_cut(
+    connection: &Connection,
+    store: &super::SqliteConversationStore,
+) -> Result<ObservationReadCut, ConversationStoreError> {
+    read_cut(
+        connection,
+        &store.conversation_id,
+        Some(&store.conn.history_cache),
+    )
+}
+
+pub(super) fn read_cut(
+    connection: &Connection,
+    conversation: &ConversationId,
+    cache: Option<&super::history_cache::Owner>,
+) -> Result<ObservationReadCut, ConversationStoreError> {
+    let (read, inherited_through) = super::reading::read_cut(connection, conversation, cache)?;
     Ok(ObservationReadCut {
         ledger_through: read.ledger_through,
         transcript_total: read.transcript_total,
@@ -196,10 +214,10 @@ fn limit(limit: usize) -> Result<usize, ConversationStoreError> {
     }
     Ok(limit)
 }
-pub fn enrich_message_header(
+fn enrich_message_header(
     connection: &Connection,
-    conversation: &ConversationId,
     cut: &ObservationReadCut,
+    bytes: &[u8],
     header: &mut MessageHeader,
 ) -> Result<(), ConversationStoreError> {
     if header.role != "assistant" || header.tool_call_count == 0 {
@@ -209,7 +227,15 @@ pub fn enrich_message_header(
         .locator
         .as_ref()
         .ok_or_else(|| storage("native Tool descriptor locator unavailable"))?;
-    let page = super::observation_tools::page(connection, conversation, cut, locator, 0, 32)?;
+    let owner = ToolOwner::from_header(header);
+    let associations = tools_by_locator_at(connection, cut, locator, 0, 32, Some((bytes, &owner)))?;
+    let page = super::observation_tools::page_at(
+        connection,
+        &cut.read.conversation_id,
+        cut,
+        associations,
+        None,
+    )?;
     crate::observation::tool::enrich_message(header, &page)
         .map_err(|error| storage(format!("{error:?}")))
 }
@@ -227,6 +253,23 @@ pub fn messages(
     requested: usize,
 ) -> Result<MessageHeaderPage, ConversationStoreError> {
     validate(connection, conversation, at)?;
+    message_headers(connection, at, offset, requested)
+}
+
+pub(super) fn receipt_headers(
+    connection: &Connection,
+    at: &ObservationReadCut,
+) -> Result<Vec<MessageHeader>, ConversationStoreError> {
+    validate_canonical_provenance(connection, at)?;
+    Ok(message_headers(connection, at, None, 8)?.headers)
+}
+
+fn message_headers(
+    connection: &Connection,
+    at: &ObservationReadCut,
+    offset: Option<u64>,
+    requested: usize,
+) -> Result<MessageHeaderPage, ConversationStoreError> {
     let limit = limit(requested)?;
     let total = at.ledger_through;
     let offset = offset.unwrap_or_else(|| total.saturating_sub(limit as u64));
@@ -256,7 +299,7 @@ pub fn messages(
         if header.ledger_position != Some(expected) {
             return Err(storage("native message descriptor index incomplete"));
         }
-        enrich_message_header(connection, conversation, at, &mut header)?;
+        enrich_message_header(connection, at, &bytes, &mut header)?;
         headers.push(header);
     }
     if headers.len() as u64 != (total - offset).min(limit as u64) {
@@ -1174,12 +1217,22 @@ pub fn pending_page(
     position: crate::observation::PendingPosition,
     page_limit: usize,
 ) -> Result<crate::observation::PendingHeaderPage, ConversationStoreError> {
-    use crate::observation::PendingPosition;
     let page_limit = limit(page_limit)?;
     let actual = super::reading::cut(connection, conversation)?;
     if !at.reconstructible_from(&actual) {
         return Err(ConversationStoreError::ObservationCutExpired);
     }
+    pending_headers(connection, at, position, page_limit)
+}
+
+pub(super) fn pending_headers(
+    connection: &Connection,
+    at: &crate::reading::ConversationReadCut,
+    position: crate::observation::PendingPosition,
+    page_limit: usize,
+) -> Result<crate::observation::PendingHeaderPage, ConversationStoreError> {
+    use crate::observation::PendingPosition;
+    let conversation = &at.conversation_id;
     let (total, rows, next_offset) = match position {
         PendingPosition::AfterSequence(after) => {
             let mut rows = super::inbox::pending_observation_rows(

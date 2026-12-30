@@ -1000,9 +1000,13 @@ def _make_conversation_recall_scenario(
                 or not str(parsed.get("readSource", "")).startswith("conv_")
             ):
                 raise ValueError(f"unexpected canonical recall output: {parsed!r}")
-            if name == "conversation_recall_missing_index":
-                if not parsed.get("searchError") or "foundTotal" in parsed:
-                    raise ValueError(f"offline search must report a failure: {parsed!r}")
+            storage_error = {
+                "conversation_recall_missing_index": "transient search storage failure:",
+                "conversation_recall_locked_index": "database is locked",
+            }.get(name)
+            if storage_error:
+                if storage_error not in parsed.get("searchError", "") or "foundTotal" in parsed:
+                    raise ValueError(f"expected {storage_error!r} from search, got {parsed!r}")
             elif (
                 parsed.get("foundTotal") != 1
                 or parsed.get("foundId") != parsed.get("readId")
@@ -1042,6 +1046,12 @@ def conversation_recall_cue_fallback() -> AdaptiveScenario:
 def conversation_recall_missing_index() -> AdaptiveScenario:
     return _make_conversation_recall_scenario(
         "conversation_recall_missing_index", False, RECALL_IMPLICIT_PROMPT
+    )
+
+
+def conversation_recall_locked_index() -> AdaptiveScenario:
+    return _make_conversation_recall_scenario(
+        "conversation_recall_locked_index", False, RECALL_IMPLICIT_PROMPT
     )
 
 
@@ -1332,6 +1342,7 @@ SCENARIOS = {
     "conversation_recall_with_pointers": conversation_recall_with_pointers,
     "conversation_recall_cue_fallback": conversation_recall_cue_fallback,
     "conversation_recall_missing_index": conversation_recall_missing_index,
+    "conversation_recall_locked_index": conversation_recall_locked_index,
     "conversation_recall_code_mode": conversation_recall_code_mode,
     "frozen_attempt_model": frozen_attempt_model,
 }

@@ -88,7 +88,7 @@ impl SqliteConversationStore {
             {
                 return Err(storage("accepted input was already adopted"));
             }
-            store.observe_idle_adoption(transaction, &mut adopted);
+            observe_idle_adoption(transaction, &mut adopted);
             let attempt = RuntimeEventEnvelope {
                 event_id: EventId::new(""),
                 sequence: 0,
@@ -120,25 +120,20 @@ impl SqliteConversationStore {
         }
         Ok((accepted, started))
     }
-    pub(super) fn observe_idle_adoption(
-        &self,
-        transaction: &rusqlite::Transaction<'_>,
-        adopted: &mut crate::AdoptedBatch,
-    ) {
-        if let Some(event) = &mut adopted.adoption {
-            event.observation = adopted
-                .canonical_receipts
-                .first()
-                .and_then(|receipt| {
-                    observation_receipt::canonical(
-                        transaction,
-                        &self.conversation_id,
-                        event,
-                        Arc::clone(&receipt.observation),
-                    )
-                })
-                .map(EphemeralObservation::new);
-        }
+}
+
+pub(super) fn observe_idle_adoption(
+    transaction: &rusqlite::Transaction<'_>,
+    adopted: &mut crate::AdoptedBatch,
+) {
+    if let Some(event) = &mut adopted.adoption {
+        event.observation = adopted
+            .canonical_receipts
+            .first()
+            .and_then(|receipt| {
+                observation_receipt::canonical(transaction, event, Arc::clone(&receipt.observation))
+            })
+            .map(EphemeralObservation::new);
     }
 }
 
@@ -311,7 +306,7 @@ impl InboxStore for SqliteConversationStore {
             if Self::consume(&store.fail_accept_remaining) {
                 return Err(storage("fault injected: Goal accept commit"));
             }
-            refresh_pending_receipt(tx, &store.conversation_id, &mut accepted)?;
+            refresh_pending_receipt(tx, &store, &mut accepted)?;
             accepted.goal_observation = Some(Arc::new(crate::GoalObservationReceipt {
                 view: rustx_types::observation::goal::RuntimeClientGoalView::from_native(Some(&goal)),
                 native: event
@@ -534,10 +529,10 @@ impl InboxStore for SqliteConversationStore {
                 if let Some(native) = &mut persisted.event.observation
                     && let Some(batch) = native.make_mut::<NativeObservationBatch>()
                 {
-                    batch.read_cut = super::observation::cut(transaction, &owner.conversation_id)?;
+                    batch.read_cut = super::observation::store_cut(transaction, &owner)?;
                     batch.pending = observation_receipt::pending(
                         transaction,
-                        &owner.conversation_id,
+                        &batch.read_cut.read,
                         None,
                         None,
                         None,
@@ -545,7 +540,7 @@ impl InboxStore for SqliteConversationStore {
                 }
                 return Ok((None, persisted.event, true));
             }
-            refresh_pending_receipt(transaction, &owner.conversation_id, &mut accepted)?;
+            refresh_pending_receipt(transaction, &owner, &mut accepted)?;
             if let Some(native) = &mut persisted.event.observation
                 && let Some(batch) = native.make_mut::<NativeObservationBatch>()
             {
@@ -618,11 +613,11 @@ impl InboxStore for SqliteConversationStore {
                 &store.conversation_id,
                 &persisted.event.event,
             )?;
-            refresh_pending_receipt(transaction, &store.conversation_id, &mut accepted)?;
+            refresh_pending_receipt(transaction, &store, &mut accepted)?;
             if let Some(native) = &mut persisted.event.observation
                 && let Some(batch) = native.make_mut::<NativeObservationBatch>()
             {
-                batch.read_cut = super::observation::cut(transaction, &store.conversation_id)?;
+                batch.read_cut = super::observation::store_cut(transaction, &store)?;
                 batch.pending.clone_from(&accepted.pending_observation);
             }
             Ok((accepted, persisted.event))
@@ -668,7 +663,7 @@ impl InboxStore for SqliteConversationStore {
                 attempt_id,
                 false,
             )?;
-            store.observe_idle_adoption(transaction, &mut adopted);
+            observe_idle_adoption(transaction, &mut adopted);
             process_death::reach("before:adopt_pending_batch");
             Ok((adopted, validation))
         })?;
@@ -693,9 +688,10 @@ impl InboxStore for SqliteConversationStore {
             if !super::jobs::mark_job_delivery_done(tx, job)? {
                 return Ok(crate::PendingMutationOutcome::NotPending);
             }
+            let read_cut = reading::cut(tx, &id)?;
             Ok(crate::PendingMutationOutcome::Applied {
-                read_cut: reading::cut(tx, &id)?,
-                pending_observation: observation_receipt::pending(tx, &id, None, None, None),
+                pending_observation: observation_receipt::pending(tx, &read_cut, None, None, None),
+                read_cut,
             })
         })
     }
@@ -833,14 +829,14 @@ pub fn save_goal(
 
 pub fn refresh_pending_receipt(
     connection: &Connection,
-    conversation: &ConversationId,
+    store: &SqliteConversationStore,
     accepted: &mut AcceptedInbound,
 ) -> Result<(), ConversationStoreError> {
-    accepted.read_cut = reading::cut(connection, conversation)?;
+    accepted.read_cut = reading::store_cut(connection, store)?;
     if accepted.pending_observation.is_some() {
         accepted.pending_observation = observation_receipt::pending(
             connection,
-            conversation,
+            &accepted.read_cut,
             Some(accepted.sequence.get()),
             None,
             None,
@@ -1088,16 +1084,17 @@ pub(super) fn insert_inbound_tx(
         } else {
             load_transcript_reference(transaction, "message", message_id.as_str())?
         };
+        let read_cut = reading::store_cut(transaction, store)?;
         return Ok(AcceptedInbound {
             goal_observation: None,
             pending_observation: observation_receipt::pending(
                 transaction,
-                &store.conversation_id,
+                &read_cut,
                 Some(sequence),
                 None,
                 None,
             ),
-            read_cut: reading::cut(transaction, &store.conversation_id)?,
+            read_cut,
             sequence: InboundSequence::new(sequence),
             message_id,
             message,
@@ -1196,16 +1193,17 @@ fn insert_new_inbound(
             params![next, resume],
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error,format!("update inbound sequence: {error}")))?;
+    let read_cut = reading::store_cut(transaction, store)?;
     Ok(AcceptedInbound {
         goal_observation: None,
         pending_observation: observation_receipt::pending(
             transaction,
-            &store.conversation_id,
+            &read_cut,
             Some(sequence),
             None,
             None,
         ),
-        read_cut: reading::cut(transaction, &store.conversation_id)?,
+        read_cut,
         sequence: InboundSequence::new(sequence),
         message_id,
         message,
@@ -1528,10 +1526,10 @@ impl SqliteConversationStore {
             }
             transaction.execute("UPDATE conversations SET record=json_set(record,'$.mutation',(record->>'$.mutation')+1) WHERE rowid=rustx_conversation_row()", [])
                 .map_err(|error| crate::sqlite::sqlite_error(&error,format!("reading mutation: {error}")))?;
-            let read_cut = reading::cut(transaction, &store.conversation_id)?;
+            let read_cut=reading::store_cut(transaction,&store)?;
             let pending_observation = observation_receipt::pending(
                 transaction,
-                &store.conversation_id,
+                &read_cut,
                 text.map(|_| expected.sequence.get()),
                 text.is_none().then_some(expected.sequence.get()),
                 None,
@@ -1587,9 +1585,9 @@ impl SqliteConversationStore {
                         )
                     })?;
             }
-            let read_cut = reading::cut(transaction, &store.conversation_id)?;
+            let read_cut=reading::store_cut(transaction,&store)?;
             let pending_observation =
-                observation_receipt::pending(transaction, &store.conversation_id, None, None, None);
+                observation_receipt::pending(transaction, &read_cut, None, None, None);
             Ok(Outcome::Applied {
                 read_cut,
                 pending_observation,

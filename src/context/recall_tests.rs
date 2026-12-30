@@ -16,10 +16,9 @@ use super::{
 use crate::context::tokens::bytes_to_tokens;
 use crate::runtime::CancellationSignal;
 use crate::runtime::recall::{
-    ConversationSearchBackend, ConversationSearchBackendError, IndexRevision, LineageCoverage,
-    PrecheckCandidateRow, PrecheckTermLookup, PrecheckTermMatch, PrecheckTermsRequest,
-    ScopedConversationSearchPage, ScopedConversationSearchRequest, SearchCatchUpBudget,
-    SearchCatchUpReport, SearchMessageRole,
+    ConversationSearchBackend, ConversationSearchBackendError, IndexRevision, PrecheckCandidateRow,
+    PrecheckTermLookup, PrecheckTermMatch, PrecheckTermsRequest, ScopedConversationSearchPage,
+    ScopedConversationSearchRequest, SearchCatchUpBudget, SearchCatchUpReport, SearchMessageRole,
 };
 
 fn conv_id() -> ConversationId {
@@ -63,8 +62,6 @@ fn compacted_scope(
                 conv_id(),
                 retired_before_ordinal.saturating_sub(1),
             )]),
-            checkpoint_original_ids: BTreeSet::new(),
-            checkpoint_original_ordinals: BTreeSet::new(),
             retired_partition: if retired_before_ordinal > 1 {
                 RetiredPartition::ContinuousPrefix {
                     retired_before_ordinal,
@@ -136,16 +133,6 @@ impl FakePrecheckBackend {
 }
 
 impl ConversationSearchBackend for FakePrecheckBackend {
-    fn is_lineage_covered(
-        &self,
-        _scope: &ConversationHistoryScope,
-    ) -> Result<LineageCoverage, ConversationSearchBackendError> {
-        Ok(LineageCoverage {
-            covered: true,
-            any_indexed: true,
-        })
-    }
-
     fn catch_up_lineage(
         &self,
         _scope: &ConversationHistoryScope,
@@ -585,7 +572,7 @@ fn entity_df_threshold_controls_pointer_without_cue() {
         "optimize recover_existing",
         &scope,
         &[],
-        &BTreeSet::new(),
+        std::iter::from_fn(|| panic!("no qualified candidates need active IDs")),
         &backend_df3,
         SourceExposure::Direct,
         Duration::from_millis(PRECHECK_BUDGET_MS),
@@ -1193,8 +1180,6 @@ mod replay_benchmark {
                     .iter()
                     .map(|s| (s.conversation_id.clone(), s.entry_through))
                     .collect(),
-                checkpoint_original_ids: BTreeSet::new(),
-                checkpoint_original_ordinals: BTreeSet::new(),
                 retired_partition: RetiredPartition::ContinuousPrefix {
                     retired_before_ordinal: retired_end_ordinal + 1,
                 },

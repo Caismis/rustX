@@ -2,8 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::path::Path;
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::thread::{self, JoinHandle};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use rusqlite::config::DbConfig;
@@ -46,7 +45,8 @@ pub const FORMAT_ID: &str = "rustx-search-index/v1";
 pub const TOKENIZER_ID: &str = "unicode61-cjk-gap-v1";
 
 const DEFAULT_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-const INTERRUPT_POLL_INTERVAL: Duration = Duration::from_millis(5);
+const READ_BUSY_TIMEOUT: Duration = Duration::from_millis(50);
+const INTERRUPT_STEPS: i32 = 128;
 const MILLIS_PER_DAY: f64 = 86_400_000.0;
 
 const EXPECTED_TABLES: &[&str] = &[
@@ -141,12 +141,43 @@ CREATE TABLE deleted_sessions (
 ) STRICT;
 ";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileIdentity {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(not(unix))]
+    created: std::time::SystemTime,
+}
+
+impl FileIdentity {
+    fn stat(path: &Path) -> Option<Self> {
+        let metadata = fs::metadata(path).ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            Some(Self {
+                dev: metadata.dev(),
+                ino: metadata.ino(),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Some(Self {
+                created: metadata.created().ok()?,
+            })
+        }
+    }
+}
+
 /// Rebuildable SQLite FTS5 conversation search index.
 ///
 /// All SQLite handles remain private; public methods accept and return domain types only.
 pub struct SearchIndexStore {
     connection: Mutex<Connection>,
     read_only: bool,
+    file_id: FileIdentity,
 }
 
 impl SearchIndexStore {
@@ -162,7 +193,7 @@ impl SearchIndexStore {
         Self::open_or_create_with_timeout(path, DEFAULT_BUSY_TIMEOUT)
     }
 
-    pub(crate) fn open_or_create_with_timeout(
+    pub(super) fn open_or_create_with_timeout(
         path: &Path,
         busy_timeout: Duration,
     ) -> Result<Self, SearchError> {
@@ -187,10 +218,12 @@ impl SearchIndexStore {
             }
         }
         ensure_private_file(path)?;
-        Self::open_writer(path, busy_timeout)
+        Self::open_writer(path, busy_timeout)?.checked()
     }
 
     fn open_writer(path: &Path, busy_timeout: Duration) -> Result<Self, SearchError> {
+        let file_id = FileIdentity::stat(path)
+            .ok_or_else(|| SearchError::Unavailable("search index is missing".into()))?;
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE;
         let mut connection = Connection::open_with_flags(path, flags)
             .map_err(|error| map_sqlite_error(&error, "open search index"))?;
@@ -205,16 +238,22 @@ impl SearchIndexStore {
             })?;
             init_or_validate_immediate(&mut connection, busy_timeout)?;
         } else {
-            validate_schema(&connection)?;
+            validate_schema_snapshot(&mut connection)?;
             retry_sqlite_busy(busy_timeout, "ensure WAL on search index", || {
                 connection.execute_batch("PRAGMA journal_mode = WAL;")
             })?;
         }
 
         register_functions(&connection)?;
+        if busy_timeout != DEFAULT_BUSY_TIMEOUT {
+            connection
+                .busy_timeout(DEFAULT_BUSY_TIMEOUT)
+                .map_err(|error| map_sqlite_error(&error, "restore search writer wait"))?;
+        }
         Ok(Self {
             connection: Mutex::new(connection),
             read_only: false,
+            file_id,
         })
     }
 
@@ -249,17 +288,33 @@ impl SearchIndexStore {
     ///
     /// Returns [`SearchError`] if the file is missing, incompatible, corrupt, or locked.
     pub fn open_readonly(path: &Path) -> Result<Self, SearchError> {
-        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        Self::open_readonly_until(path, None)
+    }
+
+    pub(super) fn open_readonly_until(
+        path: &Path,
+        deadline: Option<Instant>,
+    ) -> Result<Self, SearchError> {
+        let file_id = FileIdentity::stat(path)
+            .ok_or_else(|| SearchError::Unavailable("search index is missing".into()))?;
+        let mut connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|error| map_sqlite_error(&error, "open read-only search index"))?;
         connection
             .set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
             .map_err(|error| map_sqlite_error(&error, "disable checkpoint on close"))?;
-        configure_busy_and_pragmas(&connection, DEFAULT_BUSY_TIMEOUT, true)?;
-        validate_schema_identity(&connection)?;
+        let timeout = busy_timeout(deadline).min(READ_BUSY_TIMEOUT);
+        configure_busy_and_pragmas(&connection, timeout, true)?;
+        validate_schema_snapshot(&mut connection)?;
         register_functions(&connection)?;
+        if timeout != READ_BUSY_TIMEOUT {
+            connection
+                .busy_timeout(READ_BUSY_TIMEOUT)
+                .map_err(|error| map_sqlite_error(&error, "restore search read timeout"))?;
+        }
         Ok(Self {
             connection: Mutex::new(connection),
             read_only: true,
+            file_id,
         })
     }
 
@@ -319,8 +374,7 @@ impl SearchIndexStore {
         if interrupt.is_some_and(InterruptCondition::is_triggered) {
             return Err(SearchError::Cancelled);
         }
-        let mut conn = self.lock_conn()?;
-        with_optional_interrupt(&mut conn, interrupt, |conn| {
+        self.with_interrupt(interrupt, |conn| {
             let rev = read_revision(conn)?;
             let row = conn
                 .query_row(
@@ -415,8 +469,7 @@ impl SearchIndexStore {
             return Err(SearchError::Cancelled);
         }
 
-        let mut conn = self.lock_conn()?;
-        with_optional_interrupt(&mut conn, interrupt, |conn| {
+        self.with_interrupt(interrupt, |conn| {
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|error| map_sqlite_error(&error, "begin apply_batch"))?;
@@ -537,8 +590,7 @@ impl SearchIndexStore {
             return Err(SearchError::Cancelled);
         }
 
-        let mut conn = self.lock_conn()?;
-        with_optional_interrupt(&mut conn, interrupt, |conn| {
+        self.with_interrupt(interrupt, |conn| {
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|error| map_sqlite_error(&error, "begin rewind_conversation"))?;
@@ -700,8 +752,7 @@ impl SearchIndexStore {
             return Err(SearchError::Cancelled);
         }
 
-        let mut conn = self.lock_conn()?;
-        with_optional_interrupt(&mut conn, interrupt, |conn| {
+        self.with_interrupt(interrupt, |conn| {
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|error| map_sqlite_error(&error, "begin upsert_conversation_lineages"))?;
@@ -879,7 +930,7 @@ impl SearchIndexStore {
         self.search_inner(req, None)
     }
 
-    /// Executes a scoped, read-only search query with real SQLite `InterruptHandle` cancellation.
+    /// Executes a scoped, read-only search query with cancellation during SQLite execution.
     ///
     /// # Errors
     ///
@@ -906,8 +957,7 @@ impl SearchIndexStore {
             return Err(SearchError::Cancelled);
         }
 
-        let mut conn = self.lock_conn()?;
-        with_optional_interrupt(&mut conn, interrupt, |conn| {
+        self.with_interrupt(interrupt, |conn| {
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(|error| map_sqlite_error(&error, "begin search snapshot"))?;
@@ -922,14 +972,31 @@ impl SearchIndexStore {
                 });
             }
 
+            let incomplete = match &req.scope {
+                SearchScope::Conversation(scope) => {
+                    !lineage_coverage_tx(
+                        &tx,
+                        &scope.session_id,
+                        &scope.history,
+                        &revision.index_epoch,
+                        false,
+                    )?
+                    .covered
+                }
+                SearchScope::Sessions(_) => false,
+            };
             let Some(compiled) = compile_query(&req.query)? else {
-                return Ok(empty_page(revision));
+                return Ok(empty_page(revision, incomplete));
             };
             let Some(scope_sql) = build_scope_sql(&req.scope)? else {
-                return Ok(empty_page(revision));
+                return Ok(empty_page(revision, incomplete));
             };
 
-            let selection = resolve_active_query(&tx, req, &compiled, &scope_sql, interrupt)?;
+            let Some(selection) =
+                resolve_active_query(&tx, req, &compiled, &scope_sql, incomplete, interrupt)?
+            else {
+                return Ok(empty_page(revision, incomplete));
+            };
             let hits = if selection.total_unique_messages > 0
                 && req.limit > 0
                 && (req.offset as u64) < selection.total_unique_messages
@@ -943,7 +1010,7 @@ impl SearchIndexStore {
                 };
                 fetch_page_hits(
                     &tx,
-                    selection.match_expr,
+                    selection.query,
                     &scope_sql,
                     selection.ranking,
                     effective_half_life,
@@ -958,6 +1025,7 @@ impl SearchIndexStore {
                 < selection.total_unique_messages;
 
             Ok(SearchPage {
+                incomplete,
                 revision,
                 total_unique_messages: selection.total_unique_messages,
                 by_month: selection.by_month,
@@ -972,7 +1040,7 @@ impl SearchIndexStore {
     ///
     /// Returns [`PrecheckTermMatch::TooFrequent`] for any term matching more than
     /// `rare_max_messages` distinct messages, and honors `cancel` and `deadline` via
-    /// SQLite `InterruptHandle`.
+    /// the SQLite progress handler.
     ///
     /// # Errors
     ///
@@ -995,8 +1063,7 @@ impl SearchIndexStore {
         let fetch_limit_i64 =
             query_bound_to_i64(rare_max_messages.saturating_add(1), "rare_max_messages")?;
 
-        let mut conn = self.lock_conn()?;
-        with_optional_interrupt(&mut conn, interrupt.as_ref(), |conn| {
+        self.with_interrupt(interrupt.as_ref(), |conn| {
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(|error| map_sqlite_error(&error, "begin precheck snapshot"))?;
@@ -1029,8 +1096,7 @@ impl SearchIndexStore {
                 });
             }
 
-            let scope_enum = SearchScope::Conversation(Box::new(scope.clone()));
-            let scope_sql = build_scope_sql(&scope_enum)?;
+            let scope_sql = build_conversation_scope_sql(scope)?;
             let results = if let Some(ref scope_clause) = scope_sql {
                 run_precheck_queries(
                     &tx,
@@ -1052,34 +1118,6 @@ impl SearchIndexStore {
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn install_slow_progress_handler_for_test(
-        &self,
-        delay: Duration,
-        entered: std::sync::mpsc::Sender<()>,
-    ) {
-        let fired = std::sync::atomic::AtomicBool::new(false);
-        let conn = self.lock_conn().expect("lock conn");
-        conn.progress_handler(
-            1,
-            Some(move || {
-                if !fired.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                    let _ = entered.send(());
-                }
-                thread::sleep(delay);
-                false
-            }),
-        )
-        .expect("install progress handler");
-    }
-
-    #[cfg(test)]
-    pub(crate) fn clear_progress_handler_for_test(&self) {
-        let conn = self.lock_conn().expect("lock conn");
-        conn.progress_handler(0, Option::<fn() -> bool>::None)
-            .expect("clear progress handler");
-    }
-
     /// Counts distinct eligible messages matching each single term within `scope`.
     ///
     /// # Errors
@@ -1096,8 +1134,7 @@ impl SearchIndexStore {
             .map_err(|error| map_sqlite_error(&error, "begin term frequency snapshot"))?;
 
         let revision = read_revision(&tx)?;
-        let scope_enum = SearchScope::Conversation(Box::new(scope.clone()));
-        let scope_sql = build_scope_sql(&scope_enum)?;
+        let scope_sql = build_conversation_scope_sql(scope)?;
         let mut counts = BTreeMap::new();
 
         for term in terms {
@@ -1109,11 +1146,74 @@ impl SearchIndexStore {
                 counts.insert(term.clone(), 0);
                 continue;
             };
-            let count = count_distinct_messages(&tx, &phrase, scope_clause)?;
+            let count = match plan_match(&tx, scope_clause, &phrase)? {
+                Some(query) => count_distinct_messages(&tx, query, scope_clause)?,
+                None => 0,
+            };
             counts.insert(term.clone(), count);
         }
 
         Ok(TermFrequencyReport { revision, counts })
+    }
+
+    fn with_interrupt<T>(
+        &self,
+        interrupt: Option<&InterruptCondition>,
+        f: impl FnOnce(&mut Connection) -> Result<T, SearchError>,
+    ) -> Result<T, SearchError> {
+        let mut conn = self.lock_conn()?;
+        let Some(condition) = interrupt else {
+            return f(&mut conn);
+        };
+        condition.check()?;
+        let signal = condition.clone();
+        conn.progress_handler(INTERRUPT_STEPS, Some(move || signal.is_triggered()))
+            .map_err(|error| map_sqlite_error(&error, "install search interrupt"))?;
+        let normal = if self.read_only {
+            READ_BUSY_TIMEOUT
+        } else {
+            DEFAULT_BUSY_TIMEOUT
+        };
+        let timeout = condition.busy_timeout();
+        let guard = SqlInterruptGuard {
+            conn: &mut conn,
+            restore_busy_timeout: (timeout < normal).then_some(normal),
+        };
+        if guard.restore_busy_timeout.is_some() {
+            guard
+                .conn
+                .busy_timeout(timeout)
+                .map_err(|error| map_sqlite_error(&error, "bound search lock wait"))?;
+        }
+        let result = f(guard.conn);
+        if matches!(result, Err(SearchError::TransientStorage(_))) {
+            condition.check()?;
+        }
+        result
+    }
+
+    pub(super) fn discard_replaced(slot: &mut Option<Self>, path: &Path) -> bool {
+        if slot
+            .as_ref()
+            .is_some_and(|store| FileIdentity::stat(path) != Some(store.file_id))
+        {
+            *slot = None;
+            return true;
+        }
+        false
+    }
+
+    fn checked(self) -> Result<Self, SearchError> {
+        let check: String = self
+            .lock_conn()?
+            .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
+            .map_err(|error| map_sqlite_error(&error, "quick_check search index"))?;
+        if check != "ok" {
+            return Err(SearchError::IndexCorrupt(format!(
+                "quick_check failed: {check}"
+            )));
+        }
+        Ok(self)
     }
 
     fn ensure_writable(&self) -> Result<(), SearchError> {
@@ -1125,7 +1225,7 @@ impl SearchIndexStore {
         Ok(())
     }
 
-    fn lock_conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>, SearchError> {
+    pub(super) fn lock_conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>, SearchError> {
         self.connection
             .lock()
             .map_err(|_| SearchError::Unavailable("search index lock poisoned".to_owned()))
@@ -1166,7 +1266,15 @@ impl InterruptCondition {
             || self.deadline.is_some_and(|d| Instant::now() >= d)
     }
 
-    fn check(&self) -> Result<(), SearchError> {
+    pub(super) const fn deadline(&self) -> Option<Instant> {
+        self.deadline
+    }
+
+    pub(super) fn busy_timeout(&self) -> Duration {
+        busy_timeout(self.deadline)
+    }
+
+    pub(super) fn check(&self) -> Result<(), SearchError> {
         if self.is_triggered() {
             Err(SearchError::Cancelled)
         } else {
@@ -1175,86 +1283,27 @@ impl InterruptCondition {
     }
 }
 
-struct SqlInterruptGuard {
-    state: Arc<(Mutex<bool>, Condvar)>,
-    thread: Option<JoinHandle<()>>,
+fn busy_timeout(deadline: Option<Instant>) -> Duration {
+    deadline.map_or(DEFAULT_BUSY_TIMEOUT, |until| {
+        until
+            .saturating_duration_since(Instant::now())
+            .saturating_add(Duration::from_millis(1))
+            .min(DEFAULT_BUSY_TIMEOUT)
+    })
 }
 
-impl Drop for SqlInterruptGuard {
+struct SqlInterruptGuard<'a> {
+    conn: &'a mut Connection,
+    restore_busy_timeout: Option<Duration>,
+}
+
+impl Drop for SqlInterruptGuard<'_> {
     fn drop(&mut self) {
-        {
-            let mut done = self.state.0.lock().unwrap_or_else(PoisonError::into_inner);
-            *done = true;
-            self.state.1.notify_one();
-        }
-        if let Some(handle) = self.thread.take() {
-            let _ = handle.join();
+        let _ = self.conn.progress_handler(0, None::<fn() -> bool>);
+        if let Some(timeout) = self.restore_busy_timeout {
+            let _ = self.conn.busy_timeout(timeout);
         }
     }
-}
-
-fn with_optional_interrupt<T>(
-    conn: &mut Connection,
-    interrupt: Option<&InterruptCondition>,
-    f: impl FnOnce(&mut Connection) -> Result<T, SearchError>,
-) -> Result<T, SearchError> {
-    let Some(condition) = interrupt else {
-        return f(conn);
-    };
-    condition.check()?;
-    let handle = conn.get_interrupt_handle();
-    let state = Arc::new((Mutex::new(false), Condvar::new()));
-    let watcher_state = Arc::clone(&state);
-    let watcher_cond = condition.clone();
-    let thread = thread::Builder::new()
-        .name("rustx-sql-interrupt".to_owned())
-        .spawn(move || {
-            let mut done = watcher_state
-                .0
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            while !*done {
-                if watcher_cond.is_triggered() {
-                    drop(done);
-                    handle.interrupt();
-                    done = watcher_state
-                        .0
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner);
-                    if *done {
-                        return;
-                    }
-                    done = watcher_state
-                        .1
-                        .wait_timeout(done, INTERRUPT_POLL_INTERVAL)
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .0;
-                    continue;
-                }
-                let wait = watcher_cond.deadline.map_or(INTERRUPT_POLL_INTERVAL, |d| {
-                    d.saturating_duration_since(Instant::now())
-                        .min(INTERRUPT_POLL_INTERVAL)
-                });
-                if wait.is_zero() {
-                    continue;
-                }
-                done = watcher_state
-                    .1
-                    .wait_timeout(done, wait)
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .0;
-            }
-        })
-        .map_err(|error| {
-            SearchError::Unavailable(format!("spawn sql interrupt watcher: {error}"))
-        })?;
-    let guard = SqlInterruptGuard {
-        state,
-        thread: Some(thread),
-    };
-    let result = f(conn);
-    drop(guard);
-    result
 }
 
 fn lineage_coverage_tx(
@@ -1331,7 +1380,7 @@ fn lineage_coverage_tx(
 }
 
 struct ActiveQuerySelection<'a> {
-    match_expr: &'a str,
+    query: PlannedMatch<'a>,
     ranking: RankingMode,
     relaxed_applied: bool,
     total_unique_messages: u64,
@@ -1354,85 +1403,232 @@ fn validate_half_life_ms(ranking: RankingMode) -> Result<Option<f64>, SearchErro
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DocumentScan {
+    Ordinal,
+    Timestamp,
+    Postings,
+}
+
+#[derive(Clone, Copy)]
+struct PlannedMatch<'a> {
+    expression: &'a str,
+    documents: DocumentScan,
+}
+
+impl PlannedMatch<'_> {
+    fn for_ranked_page(mut self, total: u64) -> Self {
+        const RANK_ONCE_FROM: u64 = 16;
+        if total >= RANK_ONCE_FROM {
+            self.documents = DocumentScan::Postings;
+        }
+        self
+    }
+}
+
+fn ordinal_limit(scope: &ConversationSearchScope) -> Result<i64, SearchError> {
+    let mut end = to_i64(scope.history.readable_end_ordinal, "readable_end_ordinal")?;
+    if let Some(before) = scope.before_ordinal {
+        end = end.min(to_i64(before, "before_ordinal")? - 1);
+    }
+    Ok(end)
+}
+
+fn filtered_document_bound(
+    tx: &Connection,
+    scope: &ScopeSql<'_>,
+    documents: DocumentScan,
+    bound: i64,
+) -> Result<i64, SearchError> {
+    let mut params = scope.params.clone();
+    let limit = push_param(&mut params, Value::Integer(bound));
+    let sql = format!(
+        "WITH {} SELECT count(*) FROM (
+            SELECT 1 FROM {} WHERE 1 {} LIMIT {limit}
+        )",
+        scope.cte_prefix,
+        scope.document_source(documents),
+        scope.where_sql
+    );
+    tx.query_row(&sql, params_from_iter(params), |row| row.get(0))
+        .map_err(|error| map_sqlite_error(&error, "probe ranked document filters"))
+}
+
+fn plan_match<'a>(
+    tx: &Connection,
+    filters: &ScopeSql<'_>,
+    expression: &'a str,
+) -> Result<Option<PlannedMatch<'a>>, SearchError> {
+    const MATCHES_PER_ORDINAL: i64 = 64;
+    const PROBE_GROWTH: i64 = 8;
+    let mut plan = PlannedMatch {
+        expression,
+        documents: DocumentScan::Ordinal,
+    };
+    let Some((scope, mut bound)) = filters.conversation else {
+        return Ok(Some(plan));
+    };
+    let postings_exceed = |limit: i64| {
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM documents_fts
+             WHERE documents_fts MATCH ?1 LIMIT 1 OFFSET ?2)",
+            params![expression, limit],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(|error| map_sqlite_error(&error, "probe ranked match volume"))
+    };
+    let timed = scope.since_ms.is_some() || scope.until_ms.is_some();
+    let prefix = expression.contains('*');
+    if timed || prefix || scope.roles.is_some() || !scope.include_tools {
+        let mut limit = if timed {
+            bound.min(MATCHES_PER_ORDINAL)
+        } else {
+            bound
+        };
+        loop {
+            if !prefix && !postings_exceed(limit / PROBE_GROWTH)? {
+                plan.documents = DocumentScan::Postings;
+                return Ok(Some(plan));
+            }
+            if limit == bound {
+                break;
+            }
+            let more: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM documents INDEXED BY documents_session_time_idx
+                     WHERE session_id = ?1 AND committed_at_ms BETWEEN ?2 AND ?3 LIMIT 1 OFFSET ?4)",
+                    params![
+                        scope.session_id.as_str(),
+                        scope.since_ms.unwrap_or(i64::MIN),
+                        scope.until_ms.unwrap_or(i64::MAX),
+                        limit
+                    ],
+                    |row| row.get(0),
+                )
+                .map_err(|error| map_sqlite_error(&error, "probe ranked time window"))?;
+            if !more {
+                plan.documents = DocumentScan::Timestamp;
+                break;
+            }
+            limit = bound.min(limit.saturating_mul(PROBE_GROWTH));
+        }
+        let cap = if prefix { 2 } else { limit.max(1) };
+        bound = filtered_document_bound(tx, filters, plan.documents, cap)?;
+        if bound == 0 {
+            return Ok(None);
+        }
+    }
+    if bound > 1 && (prefix || !postings_exceed(bound.saturating_mul(MATCHES_PER_ORDINAL))?) {
+        plan.documents = DocumentScan::Postings;
+    }
+    Ok(Some(plan))
+}
+
 fn resolve_active_query<'a>(
     tx: &Connection,
     req: &SearchQueryRequest,
     compiled: &'a super::query::CompiledQuery,
-    scope_sql: &ScopeSql,
+    scope: &ScopeSql<'_>,
+    incomplete: bool,
     interrupt: Option<&InterruptCondition>,
-) -> Result<ActiveQuerySelection<'a>, SearchError> {
-    match req.policy {
-        QueryPolicy::RelaxedOnly => {
-            let (match_expr, is_relaxed_expr) =
-                if let Some(relaxed_match) = compiled.relaxed_match.as_deref() {
-                    (relaxed_match, true)
-                } else {
-                    (compiled.strict_match.as_str(), false)
-                };
-            let (total, by_month) = count_and_bucket(
-                tx,
-                match_expr,
-                scope_sql,
-                req.include_month_buckets,
-                interrupt,
-            )?;
-            Ok(ActiveQuerySelection {
-                match_expr,
-                ranking: RankingMode::StrictBm25,
-                relaxed_applied: is_relaxed_expr && total > 0,
-                total_unique_messages: total,
-                by_month,
-            })
+) -> Result<Option<ActiveQuerySelection<'a>>, SearchError> {
+    let select = |expression: &'a str, ranking, relaxed: bool| -> Result<_, SearchError> {
+        if let Some(cond) = interrupt {
+            cond.check()?;
         }
-        QueryPolicy::Strict | QueryPolicy::Relaxed => {
-            let (strict_total, strict_months) = count_and_bucket(
-                tx,
-                &compiled.strict_match,
-                scope_sql,
-                req.include_month_buckets,
-                interrupt,
-            )?;
-            if strict_total == 0
-                && req.offset == 0
-                && req.policy == QueryPolicy::Relaxed
-                && let Some(relaxed_match) = compiled.relaxed_match.as_deref()
-            {
-                let (relaxed_total, relaxed_months) = count_and_bucket(
-                    tx,
-                    relaxed_match,
-                    scope_sql,
-                    req.include_month_buckets,
-                    interrupt,
-                )?;
-                Ok(ActiveQuerySelection {
-                    match_expr: relaxed_match,
-                    ranking: RankingMode::StrictBm25,
-                    relaxed_applied: relaxed_total > 0,
-                    total_unique_messages: relaxed_total,
-                    by_month: relaxed_months,
-                })
-            } else {
-                Ok(ActiveQuerySelection {
-                    match_expr: compiled.strict_match.as_str(),
-                    ranking: req.ranking,
-                    relaxed_applied: false,
-                    total_unique_messages: strict_total,
-                    by_month: strict_months,
-                })
-            }
-        }
+        let Some(query) = plan_match(tx, scope, expression)? else {
+            return Ok(None);
+        };
+        let (total, by_month) = if req.include_month_buckets {
+            let months = bucket_by_month(tx, query, scope)?;
+            (months.values().sum(), months)
+        } else {
+            (count_distinct_messages(tx, query, scope)?, BTreeMap::new())
+        };
+        let query = if scope.conversation.is_some() {
+            query.for_ranked_page(total)
+        } else {
+            query
+        };
+        Ok(Some(ActiveQuerySelection {
+            query,
+            ranking,
+            relaxed_applied: relaxed && total > 0,
+            total_unique_messages: total,
+            by_month,
+        }))
+    };
+    let relaxed = compiled.relaxed_match.as_deref().filter(|_| !incomplete);
+    if req.policy == QueryPolicy::RelaxedOnly {
+        return select(
+            relaxed.unwrap_or(&compiled.strict_match),
+            RankingMode::StrictBm25,
+            relaxed.is_some(),
+        );
     }
+    let strict = select(&compiled.strict_match, req.ranking, false)?;
+    if strict
+        .as_ref()
+        .is_some_and(|selection| selection.total_unique_messages == 0)
+        && req.offset == 0
+        && req.policy == QueryPolicy::Relaxed
+        && let Some(expression) = relaxed
+    {
+        return select(expression, RankingMode::StrictBm25, true);
+    }
+    Ok(strict)
 }
 
-struct ScopeSql {
+struct ScopeSql<'a> {
+    conversation: Option<(&'a ConversationSearchScope, i64)>,
     cte_prefix: String,
     join_sql: String,
+    active_ranges: Option<String>,
     where_sql: String,
     params: Vec<Value>,
 }
 
-fn empty_page(revision: IndexRevision) -> SearchPage {
+impl ScopeSql<'_> {
+    fn document_source(&self, scan: DocumentScan) -> String {
+        if scan == DocumentScan::Ordinal
+            && let Some(ranges) = &self.active_ranges
+        {
+            return format!(
+                "seg CROSS JOIN ({ranges}) span CROSS JOIN documents d
+                 ON d.source_conversation_id = seg.conv_id AND d.message_ordinal BETWEEN span.lo AND span.hi"
+            );
+        }
+        if scan == DocumentScan::Timestamp {
+            "seg JOIN documents d INDEXED BY documents_session_time_idx
+             ON d.source_conversation_id = seg.conv_id"
+                .to_owned()
+        } else {
+            "seg CROSS JOIN documents d INDEXED BY documents_session_ordinal_idx
+             ON d.source_conversation_id = seg.conv_id"
+                .to_owned()
+        }
+    }
+
+    fn match_source(&self, scan: DocumentScan) -> String {
+        if scan == DocumentScan::Postings {
+            return format!(
+                "documents_fts CROSS JOIN documents d ON d.rowid = documents_fts.rowid {}",
+                self.join_sql
+            );
+        }
+        if self.conversation.is_none() {
+            return "documents_fts JOIN documents d ON d.rowid = documents_fts.rowid".to_owned();
+        }
+        format!(
+            "{} JOIN documents_fts ON d.rowid = documents_fts.rowid",
+            self.document_source(scan)
+        )
+    }
+}
+
+fn empty_page(revision: IndexRevision, incomplete: bool) -> SearchPage {
     SearchPage {
+        incomplete,
         revision,
         total_unique_messages: 0,
         by_month: BTreeMap::new(),
@@ -1442,7 +1638,7 @@ fn empty_page(revision: IndexRevision) -> SearchPage {
     }
 }
 
-fn build_scope_sql(scope: &SearchScope) -> Result<Option<ScopeSql>, SearchError> {
+fn build_scope_sql(scope: &SearchScope) -> Result<Option<ScopeSql<'_>>, SearchError> {
     match scope {
         SearchScope::Conversation(conv) => build_conversation_scope_sql(conv),
         SearchScope::Sessions(sessions) => build_sessions_scope_sql(sessions),
@@ -1451,7 +1647,7 @@ fn build_scope_sql(scope: &SearchScope) -> Result<Option<ScopeSql>, SearchError>
 
 fn build_conversation_scope_sql(
     scope: &ConversationSearchScope,
-) -> Result<Option<ScopeSql>, SearchError> {
+) -> Result<Option<ScopeSql<'_>>, SearchError> {
     let active_segments: Vec<&LineageSegment> = scope
         .history
         .segments
@@ -1500,31 +1696,9 @@ fn build_conversation_scope_sql(
         &mut params,
         Value::Text(scope.session_id.as_str().to_owned()),
     );
-    let end_ord_p = push_param(
-        &mut params,
-        Value::Integer(to_i64(
-            scope.history.readable_end_ordinal,
-            "readable_end_ordinal",
-        )?),
-    );
-    let mut where_sql = format!(
-        "AND d.session_id = {session_p} AND d.entry_id <= seg.entry_through AND d.message_ordinal <= {end_ord_p}"
-    );
-
-    if let Some(before) = scope.before_ordinal {
-        let p = push_param(
-            &mut params,
-            Value::Integer(to_i64(before, "before_ordinal")?),
-        );
-        let _ = write!(where_sql, " AND d.message_ordinal < {p}");
-    }
-
-    append_retirement_filter(
-        &mut where_sql,
-        &mut params,
-        scope.retirement_filter,
-        &scope.history.retirement,
-    )?;
+    let mut where_sql =
+        format!("AND d.session_id = {session_p} AND d.entry_id <= seg.entry_through");
+    let (ordinals, active_ranges) = append_ordinal_filter(&mut where_sql, &mut params, scope)?;
     append_common_filters(
         &mut where_sql,
         &mut params,
@@ -1532,7 +1706,7 @@ fn build_conversation_scope_sql(
         scope.roles.as_deref(),
         scope.since_ms,
         scope.until_ms,
-    )?;
+    );
 
     if !scope.exclude_message_ids.is_empty() {
         let excluded: Vec<&str> = scope
@@ -1551,8 +1725,10 @@ fn build_conversation_scope_sql(
     }
 
     Ok(Some(ScopeSql {
+        conversation: Some((scope, ordinals)),
         cte_prefix,
         join_sql,
+        active_ranges,
         where_sql,
         params,
     }))
@@ -1560,7 +1736,7 @@ fn build_conversation_scope_sql(
 
 fn build_sessions_scope_sql(
     scope: &CrossSessionSearchScope,
-) -> Result<Option<ScopeSql>, SearchError> {
+) -> Result<Option<ScopeSql<'_>>, SearchError> {
     if scope.authorized_sessions.is_empty() {
         return Ok(None);
     }
@@ -1603,11 +1779,13 @@ fn build_sessions_scope_sql(
         scope.roles.as_deref(),
         scope.since_ms,
         scope.until_ms,
-    )?;
+    );
 
     Ok(Some(ScopeSql {
+        conversation: None,
         cte_prefix: String::new(),
         join_sql: String::new(),
+        active_ranges: None,
         where_sql,
         params,
     }))
@@ -1633,99 +1811,89 @@ const fn is_empty_retirement_filter(
     )
 }
 
-fn append_retirement_filter(
+fn append_ordinal_filter(
     where_sql: &mut String,
     params: &mut Vec<Value>,
-    filter: RetirementFilter,
-    retirement: &CompactionRetirement,
-) -> Result<(), SearchError> {
-    match (filter, retirement) {
+    scope: &ConversationSearchScope,
+) -> Result<(i64, Option<String>), SearchError> {
+    let mut active_bounds = None;
+    let partition = match &scope.history.retirement {
+        CompactionRetirement::NoCompaction => &RetiredPartition::Empty,
+        CompactionRetirement::Compacted {
+            retired_partition, ..
+        } => retired_partition,
+    };
+    let mut end = ordinal_limit(scope)?;
+    let ordinals = match (scope.retirement_filter, partition) {
+        (RetirementFilter::AllVisible, _) | (_, RetiredPartition::Empty) => end,
         (
-            RetirementFilter::RetiredOnly,
-            CompactionRetirement::Compacted {
-                retired_partition:
-                    RetiredPartition::ContinuousPrefix {
-                        retired_before_ordinal,
-                    },
-                ..
+            filter,
+            RetiredPartition::ContinuousPrefix {
+                retired_before_ordinal,
             },
         ) => {
-            let p = push_param(
-                params,
-                Value::Integer(to_i64(*retired_before_ordinal, "retired_before_ordinal")?),
-            );
-            let _ = write!(where_sql, " AND d.message_ordinal < {p}");
-            Ok(())
+            let before = to_i64(*retired_before_ordinal, "retired_before_ordinal")?;
+            let retired = end.min((before - 1).max(0));
+            if filter == RetirementFilter::RetiredOnly {
+                end = retired;
+                retired
+            } else {
+                let lower = push_param(params, Value::Integer(before));
+                let _ = write!(where_sql, " AND d.message_ordinal >= {lower}");
+                end - retired
+            }
         }
         (
-            RetirementFilter::ActiveOnly,
-            CompactionRetirement::Compacted {
-                retired_partition:
-                    RetiredPartition::ContinuousPrefix {
-                        retired_before_ordinal,
-                    },
-                ..
+            filter,
+            RetiredPartition::NonContiguous {
+                base_frontier,
+                active_through_base,
             },
         ) => {
-            let p = push_param(
-                params,
-                Value::Integer(to_i64(*retired_before_ordinal, "retired_before_ordinal")?),
-            );
-            let _ = write!(where_sql, " AND d.message_ordinal >= {p}");
-            Ok(())
-        }
-        (
-            RetirementFilter::RetiredOnly,
-            CompactionRetirement::Compacted {
-                retired_partition:
-                    RetiredPartition::NonContiguous {
-                        base_frontier,
-                        active_through_base,
-                    },
-                ..
-            },
-        ) => {
-            let base_p = push_param(
-                params,
-                Value::Integer(to_i64(*base_frontier, "base_frontier")?),
-            );
+            let base = to_i64(*base_frontier, "base_frontier")?;
+            let through = end.min(base);
+            let active = if through == base {
+                active_through_base.len()
+            } else {
+                active_through_base
+                    .range(..=to_u64(through, "retirement bound")?)
+                    .count()
+            };
+            let retired = (through - query_bound_to_i64(active, "active originals")?).max(0);
             let active_json = serde_json::to_string(active_through_base).map_err(|error| {
                 SearchError::InvalidQuery(format!("serialize active_through_base: {error}"))
             })?;
             let active_p = push_param(params, Value::Text(active_json));
-            let _ = write!(
-                where_sql,
-                " AND d.message_ordinal <= {base_p} AND d.message_ordinal NOT IN (SELECT value FROM json_each({active_p}))"
-            );
-            Ok(())
+            if filter == RetirementFilter::RetiredOnly {
+                end = through;
+                let _ = write!(
+                    where_sql,
+                    " AND d.message_ordinal NOT IN (SELECT value FROM json_each({active_p}))"
+                );
+                retired
+            } else {
+                let base_p = push_param(params, Value::Integer(through));
+                let _ = write!(
+                    where_sql,
+                    " AND (d.message_ordinal > {base_p} OR d.message_ordinal IN (SELECT value FROM json_each({active_p})))"
+                );
+                let seeks = active.saturating_mul(scope.history.segments.len());
+                if query_bound_to_i64(seeks, "retained message seeks")? < retired {
+                    active_bounds = Some((active_p, base_p));
+                }
+                end - retired
+            }
         }
-        (
-            RetirementFilter::ActiveOnly,
-            CompactionRetirement::Compacted {
-                retired_partition:
-                    RetiredPartition::NonContiguous {
-                        base_frontier,
-                        active_through_base,
-                    },
-                ..
-            },
-        ) => {
-            let base_p = push_param(
-                params,
-                Value::Integer(to_i64(*base_frontier, "base_frontier")?),
-            );
-            let active_json = serde_json::to_string(active_through_base).map_err(|error| {
-                SearchError::InvalidQuery(format!("serialize active_through_base: {error}"))
-            })?;
-            let active_p = push_param(params, Value::Text(active_json));
-            let _ = write!(
-                where_sql,
-                " AND (d.message_ordinal > {base_p} OR d.message_ordinal IN (SELECT value FROM json_each({active_p})))"
-            );
-            Ok(())
-        }
-        _ => Ok(()),
-    }
+    };
+    let upper = push_param(params, Value::Integer(end));
+    let _ = write!(where_sql, " AND d.message_ordinal <= {upper}");
+    let active_ranges = active_bounds.map(|(active, base)| {
+        format!(
+            "SELECT value AS lo, value AS hi FROM json_each({active}) WHERE value <= {base}
+             UNION ALL SELECT {base}+1, {upper} WHERE {base} < {upper}"
+        )
+    });
+    Ok((ordinals, active_ranges))
 }
 
 fn append_common_filters(
@@ -1735,20 +1903,19 @@ fn append_common_filters(
     roles: Option<&[SearchMessageRole]>,
     since_ms: Option<i64>,
     until_ms: Option<i64>,
-) -> Result<(), SearchError> {
+) {
     if !include_tools {
         where_sql
             .push_str(" AND d.role != 'tool' AND d.part_kind NOT IN ('tool_call', 'tool_result')");
     }
-    if let Some(role_list) = roles {
-        let names: Vec<&str> = role_list.iter().map(|r| r.as_str()).collect();
-        let json = serde_json::to_string(&names)
-            .map_err(|error| SearchError::InvalidQuery(format!("serialize roles: {error}")))?;
-        let p = push_param(params, Value::Text(json));
-        let _ = write!(
-            where_sql,
-            " AND d.role IN (SELECT value FROM json_each({p}))"
-        );
+    if let Some(roles) = roles {
+        let placeholders = roles
+            .iter()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|role| push_param(params, Value::Text(role.as_str().to_owned())))
+            .collect::<Vec<_>>();
+        let _ = write!(where_sql, " AND d.role IN ({})", placeholders.join(", "));
     }
     if let Some(since) = since_ms {
         let p = push_param(params, Value::Integer(since));
@@ -1758,38 +1925,15 @@ fn append_common_filters(
         let p = push_param(params, Value::Integer(until));
         let _ = write!(where_sql, " AND d.committed_at_ms <= {p}");
     }
-    Ok(())
-}
-
-fn count_and_bucket(
-    conn: &Connection,
-    match_expr: &str,
-    scope: &ScopeSql,
-    include_month_buckets: bool,
-    interrupt: Option<&InterruptCondition>,
-) -> Result<(u64, BTreeMap<String, u64>), SearchError> {
-    if let Some(cond) = interrupt {
-        cond.check()?;
-    }
-    let total = count_distinct_messages(conn, match_expr, scope)?;
-    let by_month = if include_month_buckets && total > 0 {
-        if let Some(cond) = interrupt {
-            cond.check()?;
-        }
-        bucket_by_month(conn, match_expr, scope)?
-    } else {
-        BTreeMap::new()
-    };
-    Ok((total, by_month))
 }
 
 fn count_distinct_messages(
     conn: &Connection,
-    match_expr: &str,
-    scope: &ScopeSql,
+    query: PlannedMatch<'_>,
+    scope: &ScopeSql<'_>,
 ) -> Result<u64, SearchError> {
     let mut params = scope.params.clone();
-    let match_p = push_param(&mut params, Value::Text(match_expr.to_owned()));
+    let match_p = push_param(&mut params, Value::Text(query.expression.to_owned()));
     let with_prefix = if scope.cte_prefix.is_empty() {
         String::new()
     } else {
@@ -1798,15 +1942,13 @@ fn count_distinct_messages(
     let sql = format!(
         "{with_prefix}SELECT COUNT(*) FROM (
             SELECT 1
-            FROM documents_fts
-            JOIN documents d ON d.rowid = documents_fts.rowid
-            {join_sql}
+            FROM {source}
             WHERE documents_fts MATCH {match_p}
               AND NOT EXISTS (SELECT 1 FROM deleted_sessions ds WHERE ds.session_id = d.session_id)
               {where_sql}
             GROUP BY d.session_id, d.source_conversation_id, d.entry_id
         )",
-        join_sql = scope.join_sql,
+        source = scope.match_source(query.documents),
         where_sql = scope.where_sql,
     );
     let count: i64 = conn
@@ -1817,11 +1959,11 @@ fn count_distinct_messages(
 
 fn bucket_by_month(
     conn: &Connection,
-    match_expr: &str,
-    scope: &ScopeSql,
+    query: PlannedMatch<'_>,
+    scope: &ScopeSql<'_>,
 ) -> Result<BTreeMap<String, u64>, SearchError> {
     let mut params = scope.params.clone();
-    let match_p = push_param(&mut params, Value::Text(match_expr.to_owned()));
+    let match_p = push_param(&mut params, Value::Text(query.expression.to_owned()));
     let with_prefix = if scope.cte_prefix.is_empty() {
         String::new()
     } else {
@@ -1830,9 +1972,7 @@ fn bucket_by_month(
     let sql = format!(
         "{with_prefix}dedup_messages AS (
             SELECT d.session_id, d.source_conversation_id, d.entry_id, MIN(d.committed_at_ms) AS committed_at_ms
-            FROM documents_fts
-            JOIN documents d ON d.rowid = documents_fts.rowid
-            {join_sql}
+            FROM {source}
             WHERE documents_fts MATCH {match_p}
               AND NOT EXISTS (SELECT 1 FROM deleted_sessions ds WHERE ds.session_id = d.session_id)
               {where_sql}
@@ -1850,7 +1990,7 @@ fn bucket_by_month(
         FROM dedup_messages
         GROUP BY month_bucket
         ORDER BY month_bucket ASC",
-        join_sql = scope.join_sql,
+        source = scope.match_source(query.documents),
         where_sql = scope.where_sql,
     );
     let mut stmt = conn
@@ -1884,7 +2024,7 @@ fn empty_precheck_terms(terms: &[String]) -> BTreeMap<String, PrecheckTermMatch>
 
 fn run_precheck_queries(
     tx: &Connection,
-    scope_clause: &ScopeSql,
+    scope_clause: &ScopeSql<'_>,
     terms: &[String],
     rare_max_messages: usize,
     fetch_limit_i64: i64,
@@ -1980,7 +2120,7 @@ fn probe_precheck_keys(
 }
 
 fn build_precheck_candidates_query(
-    scope: &ScopeSql,
+    scope: &ScopeSql<'_>,
     keys: &[(String, String, i64)],
     match_expr: &str,
     start_marker: &str,
@@ -2045,7 +2185,7 @@ fn build_precheck_candidates_query(
 
 fn fetch_precheck_candidates_for_keys(
     conn: &Connection,
-    scope: &ScopeSql,
+    scope: &ScopeSql<'_>,
     match_expr: &str,
     keys: &[(String, String, i64)],
 ) -> Result<Vec<PrecheckCandidateRow>, SearchError> {
@@ -2107,8 +2247,8 @@ fn fetch_precheck_candidates_for_keys(
 
 fn fetch_page_hits(
     conn: &Connection,
-    match_expr: &str,
-    scope_sql: &ScopeSql,
+    query: PlannedMatch<'_>,
+    scope_sql: &ScopeSql<'_>,
     ranking: RankingMode,
     half_life_ms: Option<f64>,
     offset_i64: i64,
@@ -2119,7 +2259,7 @@ fn fetch_page_hits(
     let end_marker = format!("{HIGHLIGHT_END_SENTINEL}{nonce}{HIGHLIGHT_START_SENTINEL}");
 
     let mut params = scope_sql.params.clone();
-    let match_p = push_param(&mut params, Value::Text(match_expr.to_owned()));
+    let match_p = push_param(&mut params, Value::Text(query.expression.to_owned()));
     let start_p = push_param(&mut params, Value::Text(start_marker.clone()));
     let end_p = push_param(&mut params, Value::Text(end_marker.clone()));
 
@@ -2163,9 +2303,7 @@ fn fetch_page_hits(
                 d.tool_occurrence_block_index,
                 {score_expr} AS rank_score,
                 highlight(documents_fts, 0, {start_p}, {end_p}) AS marked_text
-            FROM documents_fts
-            JOIN documents d ON d.rowid = documents_fts.rowid
-            {join_sql}
+            FROM {source}
             WHERE documents_fts MATCH {match_p}
               AND NOT EXISTS (SELECT 1 FROM deleted_sessions ds WHERE ds.session_id = d.session_id)
               {where_sql}
@@ -2188,7 +2326,7 @@ fn fetch_page_hits(
         WHERE rn = 1
         ORDER BY rank_score ASC, committed_at_ms DESC, message_ordinal DESC, session_id ASC, source_conversation_id ASC, entry_id ASC
         LIMIT {limit_p} OFFSET {offset_p}",
-        join_sql = scope_sql.join_sql,
+        source = scope_sql.match_source(query.documents),
         where_sql = scope_sql.where_sql,
     );
 
@@ -2451,7 +2589,7 @@ fn is_sqlite_busy_or_locked(error: &rusqlite::Error) -> bool {
     )
 }
 
-fn sleep_retry(backoff: &mut Duration, deadline: Instant) {
+pub(super) fn sleep_retry(backoff: &mut Duration, deadline: Instant) {
     let remaining = deadline.saturating_duration_since(Instant::now());
     std::thread::sleep((*backoff).min(remaining));
     *backoff = (*backoff * 2).min(Duration::from_millis(50));
@@ -2496,7 +2634,7 @@ fn init_or_validate_immediate(
                 if fresh {
                     initialize_schema(&tx)?;
                 } else {
-                    validate_schema(&tx)?;
+                    validate_schema_identity(&tx)?;
                 }
                 match tx.commit() {
                     Ok(()) => return Ok(()),
@@ -2566,7 +2704,14 @@ fn initialize_schema(conn: &Connection) -> Result<(), SearchError> {
     .map_err(|error| map_sqlite_error(&error, "stamp search index header"))
 }
 
-fn validate_schema_identity(conn: &Connection) -> Result<(), SearchError> {
+fn validate_schema_snapshot(conn: &mut Connection) -> Result<(), SearchError> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Deferred)
+        .map_err(|error| map_sqlite_error(&error, "begin search schema snapshot"))?;
+    validate_schema_identity(&tx)
+}
+
+fn validate_schema_identity(conn: &rusqlite::Transaction<'_>) -> Result<(), SearchError> {
     let (app_id, version): (i32, i32) = conn
         .query_row(
             "SELECT
@@ -2618,19 +2763,6 @@ fn validate_schema_identity(conn: &Connection) -> Result<(), SearchError> {
         )));
     }
     let _ = read_revision(conn)?;
-    Ok(())
-}
-
-fn validate_schema(conn: &Connection) -> Result<(), SearchError> {
-    validate_schema_identity(conn)?;
-    let check: String = conn
-        .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
-        .map_err(|error| map_sqlite_error(&error, "quick_check search index"))?;
-    if check != "ok" {
-        return Err(SearchError::IndexCorrupt(format!(
-            "quick_check failed: {check}"
-        )));
-    }
     Ok(())
 }
 
@@ -2955,6 +3087,52 @@ impl<T> OptionalExt<T> for rusqlite::Result<T> {
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(error) => Err(error),
         }
+    }
+}
+
+#[test]
+fn schema_check_rejects_a_valid_header_and_format_from_different_snapshots() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("index.sqlite");
+    drop(SearchIndexStore::open_or_create(&path).unwrap());
+    let writer = Connection::open(&path).unwrap();
+    writer
+        .execute(
+            "UPDATE index_meta SET value='invalid' WHERE key='format_id'",
+            [],
+        )
+        .unwrap();
+    let mut reader = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let mut writer = Some(writer);
+    reader
+        .authorizer(Some(move |context: AuthContext<'_>| {
+            if matches!(
+                context.action,
+                AuthAction::Read {
+                    table_name: "index_meta",
+                    ..
+                }
+            ) && let Some(mut writer) = writer.take()
+            {
+                let tx = writer.transaction().unwrap();
+                tx.pragma_update(None, "user_version", 0).unwrap();
+                tx.execute(
+                    "UPDATE index_meta SET value=?1 WHERE key='format_id'",
+                    [FORMAT_ID],
+                )
+                .unwrap();
+                tx.commit().unwrap();
+            }
+            Authorization::Allow
+        }))
+        .unwrap();
+    for field in ["format_id", "user_version"] {
+        assert!(matches!(
+            validate_schema_snapshot(&mut reader),
+            Err(SearchError::IncompatibleFormat(message)) if message.contains(field)
+        ));
     }
 }
 

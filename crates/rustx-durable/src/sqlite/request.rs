@@ -24,8 +24,8 @@ use self::snapshot::{
 use super::RequestStartFaultOperation;
 use super::canonical::canonical_observation_batch;
 use super::canonical::ledger::{
-    append_message_and_surface, ensure_surface_head, load_message, load_message_tx,
-    transcript_visible_message, validate_canonical_frontier,
+    append_message_and_surface, load_message, load_message_tx, transcript_visible_message,
+    validate_canonical_frontier,
 };
 pub use super::journal::{
     ValidatedRequestStart, is_terminal, persist_event_tx, persist_event_tx_deferred,
@@ -194,7 +194,7 @@ impl RequestStore for SqliteConversationStore {
                 let watermark = batch.watermark();
                 let mut current = super::inbox::load_pending_until(transaction, watermark)?;
                 crate::inbox::select_lane(&mut current, start.is_none());
-                let cut = super::compaction_resources::cut(transaction, &store.conversation_id)?;
+                let cut = super::compaction_resources::cut(transaction, &store.conversation_id, Some(&store.conn.history_cache))?;
                 if batch.conversation_id() != &store.conversation_id
                     || cut.ledger.0.checked_add(batch.items().len() as u64)
                         != Some(snapshot.history_cut.ledger.0)
@@ -211,7 +211,7 @@ impl RequestStore for SqliteConversationStore {
                 let active = start.is_none().then(|| snapshot.identity.attempt_id.clone());
                 let mut adopted =
                     store.adopt_pending_tx(transaction, validation.as_mut().unwrap(), watermark, active, true)?;
-                store.observe_idle_adoption(transaction, &mut adopted);
+                super::inbox::observe_idle_adoption(transaction, &mut adopted);
                 let events = if let Some([attempt, turn]) = start {
                     super::attempt_start::insert(&store, transaction, attempt, turn)?.to_vec()
                 } else {
@@ -315,7 +315,7 @@ impl RequestStore for SqliteConversationStore {
                 )?
                 .event,
             );
-            let cut = super::reading::cut(transaction, &owner.conversation_id)?;
+            let cut = super::reading::store_cut(transaction, &owner)?;
             Ok((events, cut))
         })?;
         for event in &events {
@@ -447,12 +447,13 @@ impl RequestStore for SqliteConversationStore {
 
 pub fn request_start_observation_tx(
     transaction: &Transaction<'_>,
-    conversation: &ConversationId,
+    store: &SqliteConversationStore,
     context: &[MessageBlock],
     snapshot: &RequestSnapshot,
     started: RuntimeEventEnvelope,
     contribution_emissions: Vec<RuntimeEventEnvelope>,
 ) -> Result<ModelTurnStartCommit, ConversationStoreError> {
+    let conversation = &store.conversation_id;
     let context_journal_range = Some((
         started.sequence,
         contribution_emissions
@@ -461,7 +462,7 @@ pub fn request_start_observation_tx(
     ));
     let context_receipts = canonical_observation_batch(
         transaction,
-        conversation,
+        store,
         &context
             .iter()
             .map(|message| (message.id(), None))
@@ -472,7 +473,7 @@ pub fn request_start_observation_tx(
     let status_sources = observation_receipt::status_sources(transaction, conversation, snapshot);
     let shared = observation_receipt::request_start(
         transaction,
-        conversation,
+        store,
         &started,
         &contribution_emissions,
         context_receipts
@@ -711,9 +712,6 @@ impl SqliteConversationStore {
                 "fault injected: before request-start context append",
             ));
         }
-        if !context.is_empty() {
-            ensure_surface_head(transaction)?;
-        }
         for message in context {
             if transcript_visible_message(message) {
                 return Err(ConversationStoreError::InvalidReference(
@@ -881,7 +879,7 @@ impl SqliteConversationStore {
             self.insert_contribution_emissions_tx(transaction, snapshot, timestamp)?;
         let result = request_start_observation_tx(
             transaction,
-            &self.conversation_id,
+            self,
             context,
             snapshot,
             persisted.event,

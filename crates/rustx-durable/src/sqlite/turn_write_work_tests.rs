@@ -100,17 +100,17 @@ fn report(tool: bool, phases: &BTreeMap<(&'static str, String), PhaseWork>) {
 fn warmed_turn_write_work_is_fixed() {
     let expected = [
         TurnWork {
-            calls: 246,
+            calls: 232,
             prepares: 37,
-            steps: 11_956,
+            steps: 11_657,
             commits: 7,
             wal_frames: 141,
             event_index_entries: 31,
         },
         TurnWork {
-            calls: 645,
+            calls: 604,
             prepares: 71,
-            steps: 27_790,
+            steps: 26_946,
             commits: 13,
             wal_frames: 321,
             event_index_entries: 63,

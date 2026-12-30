@@ -24,6 +24,7 @@ use rustx_types::runtime::identity::ConversationId;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 pub fn register_integrity_function(connection: &Connection) -> Result<(), ConversationStoreError> {
     use rusqlite::functions::FunctionFlags;
@@ -495,6 +496,7 @@ const SESSION_FORMAT: i32 = 4;
 
 pub(super) fn open_readonly_wal_connection(
     path: &Path,
+    deadline: Option<Instant>,
 ) -> Result<Connection, ConversationStoreError> {
     let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|error| {
@@ -513,6 +515,21 @@ pub(super) fn open_readonly_wal_connection(
             true,
         )
         .map_err(|error| storage(format!("protect rejected SQLite: {error}")))?;
+    if let Some(until) = deadline {
+        let wait = until
+            .saturating_duration_since(Instant::now())
+            .saturating_add(Duration::from_millis(1))
+            .min(Duration::from_millis(super::BUSY_TIMEOUT_MS));
+        connection
+            .busy_timeout(wait)
+            .map_err(|error| storage(format!("bound physical reader wait: {error}")))?;
+        connection
+            .progress_handler(128, Some(move || Instant::now() >= until))
+            .map_err(|error| storage(format!("bound physical reader work: {error}")))?;
+    } else {
+        writer_busy_policy(&connection)
+            .map_err(|error| storage(format!("configure SQLite busy policy: {error}")))?;
+    }
     let mode: String = connection
         .query_row("PRAGMA journal_mode", [], |row| row.get(0))
         .map_err(|error| {
@@ -521,8 +538,6 @@ pub(super) fn open_readonly_wal_connection(
     if mode != "wal" {
         return Err(storage("read-only access requires WAL storage"));
     }
-    writer_busy_policy(&connection)
-        .map_err(|error| storage(format!("configure SQLite busy policy: {error}")))?;
     check_session_format(&connection, false)?;
     register_integrity_function(&connection)?;
     connection
@@ -1048,7 +1063,9 @@ impl SqliteConversationStore {
                 true,
             )
             .map_err(|error| storage(format!("configure stable SQLite plans: {error}")))?;
-        let append_validation = append_validation::Owner::new(&connection)?;
+        let history_cache = history_cache::Owner::new(forked.then_some(row));
+        let append_validation =
+            append_validation::Owner::new(&connection, Arc::clone(&history_cache))?;
         let transaction_writes = Arc::new(AtomicBool::new(false));
         let rollback_writes = Arc::clone(&transaction_writes);
         let rollback = Arc::clone(&append_validation);
@@ -1060,13 +1077,13 @@ impl SqliteConversationStore {
             }))
             .map_err(|error| storage(format!("install canonical rollback observer: {error}")))?;
         let response = observation_response::Owner::new(&connection)?;
-        let history_cache = history_cache::Owner::install(
+        history_cache.install(
             &connection,
             Arc::clone(&append_validation),
             Arc::clone(&response),
             Arc::clone(&transaction_writes),
         )?;
-        let event_guard = event_insert::Guard::new(&connection);
+        let event_guard = event_insert::Guard::new(&connection, Arc::clone(&history_cache));
         let mut store = Self::from_connection_owner(
             conversation_id,
             Arc::new(ConnectionOwner {

@@ -34,8 +34,8 @@ use crate::local_runtime::session_controller::SessionController;
 use crate::runtime::CancellationSignal as RuntimeSignal;
 use crate::runtime::recall::{
     ConversationRecallExecutionContext, ConversationSearchBackend, ConversationSearchBackendError,
-    DocumentPartKind, IndexRevision, LineageCoverage, PrecheckTermLookup, PrecheckTermsRequest,
-    QueryPolicy, RankingMode, ScopedConversationSearchHit, ScopedConversationSearchPage,
+    DocumentPartKind, IndexRevision, PrecheckTermLookup, PrecheckTermsRequest, QueryPolicy,
+    RankingMode, ScopedConversationSearchHit, ScopedConversationSearchPage,
     ScopedConversationSearchRequest, SearchCatchUpBudget, SearchCatchUpReport, SearchCatchUpStatus,
     SearchExcerpt, SearchMessageRole, TurnHistoryExclusion,
 };
@@ -364,17 +364,6 @@ impl FakeBackend {
 }
 
 impl ConversationSearchBackend for FakeBackend {
-    fn is_lineage_covered(
-        &self,
-        _: &ConversationHistoryScope,
-    ) -> Result<LineageCoverage, ConversationSearchBackendError> {
-        let state = self.state.lock().unwrap();
-        Ok(LineageCoverage {
-            covered: state.covered,
-            any_indexed: state.covered,
-        })
-    }
-
     fn catch_up_lineage(
         &self,
         _: &ConversationHistoryScope,
@@ -415,6 +404,7 @@ impl ConversationSearchBackend for FakeBackend {
         }
         if state.strict_mode == FakeStrictMode::Empty && request.policy == QueryPolicy::Strict {
             return Ok(ScopedConversationSearchPage {
+                incomplete: !state.covered,
                 revision: rev,
                 total_unique_messages: 0,
                 by_month: BTreeMap::new(),
@@ -429,6 +419,7 @@ impl ConversationSearchBackend for FakeBackend {
         let hits = state.pages[start..end].to_vec();
         let has_more = end < state.pages.len();
         Ok(ScopedConversationSearchPage {
+            incomplete: !state.covered,
             revision: rev,
             total_unique_messages: total,
             by_month: BTreeMap::from([("2026-12".to_owned(), total)]),
@@ -843,8 +834,11 @@ async fn incomplete_coverage_never_relaxes_on_first_page() {
     assert_eq!(real_page["hits"], json!([]));
 }
 
-#[tokio::test]
-async fn relaxed_later_page_preserves_mode_and_strict_bm25() {
+async fn two_page_search() -> (
+    RealHarness,
+    Arc<FakeBackend>,
+    Arc<ConversationRecallExecutionContext>,
+) {
     let harness = RealHarness::new().await;
     harness.append(&user_msg("seed", "seed message", Utc::now()));
     let fake = FakeBackend::new(FakeBackendState {
@@ -906,6 +900,41 @@ async fn relaxed_later_page_preserves_mode_and_strict_bm25() {
         TurnHistoryExclusion::default(),
         SourceExposure::CodeMode,
     );
+    (harness, fake, recall)
+}
+
+#[tokio::test]
+async fn timed_out_search_keeps_the_coverage_warning_on_continuation() {
+    let (harness, fake, recall) = two_page_search().await;
+    {
+        let mut state = fake.state.lock().unwrap();
+        state.catch_up_status = SearchCatchUpStatus::TimedOut;
+        state.strict_mode = FakeStrictMode::Normal;
+        state.relaxed_applied = false;
+    }
+    let request = json!({"query":"a b", "limit":1});
+    let first = json_payload(&harness.call(request.clone(), Some(recall.clone())).await);
+    assert_eq!(first["incomplete"], true);
+    let mut next = request.clone();
+    next["cursor"] = first["next_cursor"].clone();
+    fake.state.lock().unwrap().catch_up_status = SearchCatchUpStatus::Complete;
+    let second = json_payload(&harness.call(next, Some(recall.clone())).await);
+    assert_eq!(second["hits"][0]["message_id"], "r2");
+    assert_eq!(second["incomplete"], true);
+    assert!(
+        second["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note.as_str().unwrap().contains("not exhaustive"))
+    );
+    let fresh = json_payload(&harness.call(request, Some(recall)).await);
+    assert_eq!(fresh["incomplete"], false);
+}
+
+#[tokio::test]
+async fn relaxed_later_page_preserves_mode_and_strict_bm25() {
+    let (harness, fake, recall) = two_page_search().await;
     let p1 = json_payload(
         &harness
             .call(json!({"query": "a b", "limit": 1}), Some(recall.clone()))

@@ -43,6 +43,7 @@ struct Certificate {
     generation: u64,
 }
 pub struct Owner {
+    history: Arc<super::history_cache::Owner>,
     epoch: AtomicU64,
     identity_rewritten: AtomicBool,
     installed_schema: u64,
@@ -51,7 +52,10 @@ pub struct Owner {
     committed: Mutex<Option<Certificate>>,
 }
 impl Owner {
-    pub fn new(connection: &Connection) -> Result<Arc<Self>, ConversationStoreError> {
+    pub(super) fn new(
+        connection: &Connection,
+        history: Arc<super::history_cache::Owner>,
+    ) -> Result<Arc<Self>, ConversationStoreError> {
         let mut statement = connection.prepare("SELECT cid,name FROM pragma_table_xinfo('entries') WHERE name IN ('message_ordinal','message_id') ORDER BY name")
             .map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
         let columns = statement
@@ -70,6 +74,7 @@ impl Owner {
             )
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
         Ok(Arc::new(Self {
+            history,
             epoch: AtomicU64::new(0),
             identity_rewritten: AtomicBool::new(false),
             installed_schema: Versions::read(connection)?.main_schema,
@@ -81,6 +86,7 @@ impl Owner {
     #[must_use]
     pub fn uninstalled() -> Arc<Self> {
         Arc::new(Self {
+            history: super::history_cache::Owner::uninstalled(),
             epoch: AtomicU64::new(0),
             identity_rewritten: AtomicBool::new(false),
             installed_schema: 0,
@@ -202,8 +208,8 @@ impl Batch {
     ) -> Result<(SurfaceRevision, u64), ConversationStoreError> {
         let versions = Versions::read(transaction)?;
         let epoch = self.owner.epoch.load(Ordering::Acquire);
-        let (ledger, checkpoint) = head_frontier(transaction)?;
-        let revision = SurfaceRevision::new(nonnegative(ledger, "canonical frontier")?);
+        let (ledger, checkpoint) = head_frontier(transaction, Some(&self.owner.history))?;
+        let revision = SurfaceRevision::new(nonnegative(ledger.ordinal, "canonical frontier")?);
         let generation = checkpoint
             .as_ref()
             .map_or(0, |head| head.activation.activation.0);
@@ -230,14 +236,18 @@ impl Batch {
                 work.set((cold + 1, warm));
             });
             if let Some(checkpoint) = checkpoint {
-                validate_checkpoint_head(transaction, ledger, &checkpoint)?;
+                validate_checkpoint_head(transaction, &ledger, &checkpoint)?;
             } else {
                 let count = super::canonical::ledger::validate_append_identities(
                     transaction,
-                    ledger,
+                    &ledger,
                     self.owner.identity_rewritten.load(Ordering::Acquire),
                 )?;
-                super::canonical::ledger::record_identity_frontier(transaction, ledger, count)?;
+                super::canonical::ledger::record_identity_frontier(
+                    transaction,
+                    ledger.ordinal,
+                    count,
+                )?;
             }
         }
         self.proof = reusable.then_some(Certificate {

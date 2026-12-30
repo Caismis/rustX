@@ -314,25 +314,6 @@ pub fn read(
     })
 }
 
-/// Same validation and bytes as the public content chunk, without its transport
-/// Base64 allocation or `ContentRef` clone. No evidence survives this call.
-pub fn read_bytes(
-    connection: &Connection,
-    conversation: &ConversationId,
-    reference: &ContentRef,
-    offset: u64,
-    max_bytes: u32,
-) -> Result<(Vec<u8>, u64), ConversationStoreError> {
-    read_bytes_from(
-        connection,
-        conversation,
-        reference,
-        offset,
-        max_bytes,
-        ReadSource::Current,
-    )
-}
-
 /// Like `canonical_descriptor_at_position`, this is only for a continuous read
 /// phase whose caller already resolved the same source in the current snapshot.
 pub fn canonical_read_bytes_at_position(

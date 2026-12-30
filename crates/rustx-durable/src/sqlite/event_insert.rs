@@ -1,10 +1,9 @@
 //! One native row, with independently prepared optional domains. A rejected
 //! compound INSERT rolls back all preparation before native-first isolation.
 use super::{
-    Connection, ConversationId, ConversationStoreError, MessageBlock, RuntimeEvent,
-    RuntimeEventEnvelope, Transaction, TranscriptCursor, append_facts, observation,
-    observation_event, observation_execution, observation_members, observation_receipt,
-    observation_turn, params,
+    Arc, Connection, ConversationStoreError, MessageBlock, RuntimeEvent, RuntimeEventEnvelope,
+    Transaction, TranscriptCursor, append_facts, observation, observation_event,
+    observation_execution, observation_members, observation_receipt, observation_turn, params,
 };
 use crate::sqlite::canonical::ledger::PendingMessage;
 use crate::sqlite::statements::FixedStatements;
@@ -16,14 +15,18 @@ use rustx_types::events::types::EphemeralObservation;
 /// caller's pinned transaction, so external DDL cannot race the proof.
 pub struct Guard {
     installed: Option<(i64, i64)>,
+    history: Arc<super::history_cache::Owner>,
 }
 impl Guard {
     #[must_use]
     #[cfg(test)]
     pub fn uninstalled() -> Self {
-        Self { installed: None }
+        Self {
+            installed: None,
+            history: super::history_cache::Owner::uninstalled(),
+        }
     }
-    pub fn new(connection: &Connection) -> Self {
+    pub(super) fn new(connection: &Connection, history: Arc<super::history_cache::Owner>) -> Self {
         let installed = connection
             .unchecked_transaction()
             .ok()
@@ -34,7 +37,7 @@ impl Guard {
                     .and_then(|_| schema_versions(&transaction).ok());
                 transaction.commit().ok().and(installed)
             });
-        Self { installed }
+        Self { installed, history }
     }
     pub fn can_prepare(&self, connection: &Connection) -> Result<bool, ConversationStoreError> {
         if let Some(installed) = self.installed {
@@ -105,11 +108,9 @@ pub struct Inserted {
     pub facts: append_facts::Facts,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn prepared(
     guard: &Guard,
     transaction: &Transaction<'_>,
-    conversation: &ConversationId,
     event: &mut RuntimeEventEnvelope,
     json: &str,
     prepare_observation: bool,
@@ -136,7 +137,7 @@ pub fn prepared(
     if !guard.can_prepare(transaction)? {
         return Ok(None);
     }
-    let row = match prepare(transaction, event, entry, previous_members) {
+    let row = match prepare(transaction, &guard.history, event, entry, previous_members) {
         Ok(row) => row,
         Err(
             error @ (ConversationStoreError::OperationCancelled
@@ -179,7 +180,7 @@ pub fn prepared(
     });
     finish(
         transaction,
-        conversation,
+        &guard.history,
         event,
         row,
         prepare_observation,
@@ -205,6 +206,7 @@ pub(super) fn transcript_kind(event: &RuntimeEvent) -> Option<&'static str> {
 
 fn prepare(
     transaction: &Transaction<'_>,
+    history: &super::history_cache::Owner,
     event: &mut RuntimeEventEnvelope,
     entry: &Entry<'_>,
     previous_members: Option<&observation_members::Captured>,
@@ -257,6 +259,7 @@ fn prepare(
         let header =
             super::optional_display_value(observation::index::prepare_native_event_header(
                 transaction,
+                history,
                 kind,
                 event,
                 cursor,
@@ -358,7 +361,7 @@ fn insert(
 
 fn finish(
     transaction: &Transaction<'_>,
-    conversation: &ConversationId,
+    history: &super::history_cache::Owner,
     event: &mut RuntimeEventEnvelope,
     row: Row,
     prepare_observation: bool,
@@ -366,7 +369,7 @@ fn finish(
 ) -> Result<Inserted, ConversationStoreError> {
     super::recovery_frontier::advance(
         transaction,
-        conversation,
+        &event.conversation_id,
         event,
         super::recovery_frontier::Advance::Prepared {
             recovery: entry.recovery.as_deref(),
@@ -382,7 +385,7 @@ fn finish(
         .then(|| {
             observation_receipt::single_inserted(
                 transaction,
-                conversation,
+                observation::read_cut(transaction, &event.conversation_id, Some(history)).ok()?,
                 witness.as_ref()?,
                 !row.available,
                 execution.as_ref(),

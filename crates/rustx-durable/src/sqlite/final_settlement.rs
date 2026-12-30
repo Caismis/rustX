@@ -9,7 +9,6 @@ use super::{
 };
 use crate::sqlite::canonical::canonical_observation_batch;
 use crate::sqlite::canonical::canonical_observation_receipt;
-use crate::sqlite::canonical::ledger::ensure_surface_head;
 use crate::sqlite::canonical::set_canonical_range;
 use crate::sqlite::inbox::{load_pending_until, queued};
 use crate::sqlite::journal::persist_event_tx_deferred;
@@ -167,7 +166,6 @@ impl SqliteConversationStore {
                 stream.start.request_id
             )));
         }
-        ensure_surface_head(transaction)?;
 
         let mut arguments = content::publication_arguments(transaction, stream_id, final_frames)?;
         if let MessageBlock::Assistant(assistant) = message {
@@ -209,13 +207,8 @@ impl SqliteConversationStore {
             )
         })?;
         document::settle(transaction, stream_id, PublicationSettlement::Canonical)?;
-        let mut receipt = canonical_observation_receipt(
-            transaction,
-            &self.conversation_id,
-            message,
-            Some(transcript_cursor),
-            persisted.event.tool_occurrence.clone(),
-        )?;
+        let mut receipt =
+            canonical_observation_receipt(transaction, self, message, Some(transcript_cursor))?;
         let sequence = persisted.event.sequence;
         set_canonical_range(&mut receipt, Some((sequence, sequence)));
         Ok((persisted, receipt))
@@ -239,7 +232,6 @@ impl SqliteConversationStore {
         {
             probe();
         }
-        ensure_surface_head(transaction)?;
 
         let mut items = load_pending_until(transaction, watermark)?;
         let context_only = items
@@ -363,10 +355,9 @@ impl SqliteConversationStore {
         {
             return Err(storage("fault injected: adopt commit"));
         }
-        let read_cut = reading::cut(transaction, &self.conversation_id)?;
         let canonical_receipts = canonical_observation_batch(
             transaction,
-            &self.conversation_id,
+            self,
             &items
                 .iter()
                 .map(|item| (&item.message_id, item.transcript_cursor))
@@ -375,9 +366,13 @@ impl SqliteConversationStore {
                 .as_ref()
                 .map(|event| (event.sequence, event.sequence)),
         )?;
+        let read_cut = match canonical_receipts.first() {
+            Some(receipt) => receipt.observation.read_cut.read.clone(),
+            None => reading::store_cut(transaction, self)?,
+        };
         let pending_observation = observation_receipt::pending(
             transaction,
-            &self.conversation_id,
+            &read_cut,
             None,
             None,
             Some((watermark.get(), items.len() as u64)),
@@ -640,7 +635,7 @@ impl SqliteConversationStore {
             };
             install_model_settlement_observation(
                 transaction,
-                &store.conversation_id,
+                &store,
                 &mut provider,
                 &mut canonical,
                 &mut canonical_receipt,
@@ -706,7 +701,7 @@ impl SqliteConversationStore {
 #[allow(clippy::too_many_arguments)]
 fn install_model_settlement_observation(
     connection: &super::Connection,
-    conversation: &super::ConversationId,
+    store: &SqliteConversationStore,
     provider: &mut super::journal::PersistedEvent,
     canonical: &mut RuntimeEventEnvelope,
     canonical_receipt: &mut TranscriptCommitReceipt,
@@ -782,7 +777,7 @@ fn install_model_settlement_observation(
     });
     let shared = observation_receipt::model_turn_settlement(
         connection,
-        conversation,
+        store,
         (&provider.event, Some(&provider.facts)),
         (canonical, assistant),
         events,

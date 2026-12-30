@@ -34,7 +34,7 @@ use crate::runtime::CancellationSignal;
 use crate::runtime::inbound::{FreshInboundTurn, InitialTurnTrigger};
 use crate::runtime::recall::{
     ConversationRecallExecutionContext, ConversationSearchBackend, ConversationSearchBackendError,
-    IndexRevision, LineageCoverage, PrecheckCandidateRow, PrecheckTermLookup, PrecheckTermMatch,
+    IndexRevision, PrecheckCandidateRow, PrecheckTermLookup, PrecheckTermMatch,
     PrecheckTermsRequest, ScopedConversationSearchPage, ScopedConversationSearchRequest,
     SearchCatchUpBudget, SearchCatchUpReport, SearchMessageRole,
 };
@@ -82,16 +82,6 @@ impl CountingSearchBackend {
 }
 
 impl ConversationSearchBackend for CountingSearchBackend {
-    fn is_lineage_covered(
-        &self,
-        _scope: &ConversationHistoryScope,
-    ) -> Result<LineageCoverage, ConversationSearchBackendError> {
-        Ok(LineageCoverage {
-            covered: true,
-            any_indexed: true,
-        })
-    }
-
     fn catch_up_lineage(
         &self,
         _scope: &ConversationHistoryScope,

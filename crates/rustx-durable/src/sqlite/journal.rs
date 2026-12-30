@@ -435,7 +435,7 @@ impl JournalStore for SqliteConversationStore {
                     }
                     let shared = observation_receipt::workflow_terminal(
                         transaction,
-                        &store.conversation_id,
+                        &store,
                         &persisted_terminal.event,
                         &persisted_output.event,
                     )
@@ -962,7 +962,6 @@ pub(super) fn persist_event_tx_with_requests(
         event_insert::prepared(
             guard,
             transaction,
-            conversation_id,
             &mut event,
             &json,
             prepare_observation,

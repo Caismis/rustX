@@ -582,11 +582,12 @@ impl NativeWaitStore for SqliteConversationStore {
             wait.result = Some(Box::new(result));
             tasks::put_task(tx, &id, KIND, &key, tasks::TERMINAL, None, &wait)?;
             Ok(Some(if consumed {
+                let read_cut = super::reading::cut(tx, &id)?;
                 crate::PendingMutationOutcome::Applied {
-                    read_cut: super::reading::cut(tx, &id)?,
                     pending_observation: super::observation_receipt::pending(
-                        tx, &id, None, None, None,
+                        tx, &read_cut, None, None, None,
                     ),
+                    read_cut,
                 }
             } else {
                 crate::PendingMutationOutcome::NotPending

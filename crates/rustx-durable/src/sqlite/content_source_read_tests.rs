@@ -68,8 +68,15 @@ fn canonical_content_descriptor_and_read_resolve_the_source_once() {
         );
         let mut connection = store.lock().unwrap();
         let transaction = connection.transaction().unwrap();
-        let (bytes, end) =
-            read_bytes(&transaction, store.conversation_id(), &reference, 0, 1024).unwrap();
+        let (bytes, end) = read_bytes_from(
+            &transaction,
+            store.conversation_id(),
+            &reference,
+            0,
+            1024,
+            ReadSource::Current,
+        )
+        .unwrap();
         assert_eq!(take_source_work(), (1, 0));
         assert_eq!(bytes, "exact 水 bytes".as_bytes());
         assert_eq!(end, chunk.end_offset);

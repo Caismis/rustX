@@ -70,7 +70,7 @@ pub(super) fn insert(
     )?;
     let receipt = observation_receipt::attempt_first_turn(
         transaction,
-        &store.conversation_id,
+        store,
         (&attempt.event, Some(&attempt.facts)),
         (&turn.event, Some(&turn.facts)),
     )

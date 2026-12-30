@@ -76,6 +76,7 @@ fn captured_history(
         scope,
         cut,
         ResourceLimits::default(),
+        None,
     )?;
     let previous = at_journal_cut(connection, cut.journal.0)?;
     if previous

@@ -2,6 +2,8 @@
 
 pub(super) mod seed_copy;
 
+use crate::sqlite::history::{LedgerSegment, load_ledger_segments};
+use crate::sqlite::history_cache;
 use crate::sqlite::inbox::pending_message_exists;
 use crate::sqlite::statements::FixedStatements;
 use crate::sqlite::{
@@ -18,17 +20,11 @@ use rustx_types::runtime::identity::{AttemptId, MessageId, ToolCallId, ToolId, T
 use std::collections::BTreeSet;
 
 pub fn ensure_surface_head(transaction: &Transaction<'_>) -> Result<(), ConversationStoreError> {
-    if read_surface_head(transaction)?.is_some() {
+    let (surface, ledger) = surface_and_ledger(transaction, None)?;
+    if surface.is_some() {
         return Ok(());
     }
-    let ledger: i64 = transaction
-        .query_row_cached(
-            "SELECT coalesce(max(message_ordinal),0) FROM conversation_entries WHERE message_ordinal IS NOT NULL",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|e| storage(e.to_string()))?;
-    if ledger != 0 {
+    if ledger.ordinal != 0 {
         return Err(ConversationStoreError::InvalidReference(
             "canonical frontier metadata missing".into(),
         ));
@@ -42,39 +38,62 @@ pub fn ensure_surface_head(transaction: &Transaction<'_>) -> Result<(), Conversa
     Ok(())
 }
 
-pub fn read_surface_head(
+pub(in crate::sqlite) struct Ledger {
+    pub ordinal: i64,
+    segments: Vec<LedgerSegment>,
+}
+
+fn surface_and_ledger(
     connection: &Connection,
-) -> Result<Option<(i64, i64)>, ConversationStoreError> {
-    let (revision, generation): (Option<i64>, Option<i64>) = connection
+    cache: Option<&history_cache::Owner>,
+) -> Result<(Option<i64>, Ledger), ConversationStoreError> {
+    let (revision, generation, local): (Option<i64>, Option<i64>, Option<i64>) = connection
         .query_row_cached(
-            "SELECT record->>'$.surface_revision',record->>'$.surface_generation' FROM conversations WHERE rowid=rustx_conversation_row()",
+            "SELECT c.record->>'$.surface_revision',c.record->>'$.surface_generation',
+                    CASE WHEN c.parent_id IS NULL THEN coalesce(e.message_ordinal,0) END
+             FROM main.conversations c LEFT JOIN main.entries e INDEXED BY entries_message_ordinal
+               ON e.conversation_id=c.id AND e.message_ordinal IS NOT NULL
+             WHERE c.id=rustx_conversation_row()
+             ORDER BY e.message_ordinal DESC LIMIT 1",
             [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("load Surface head: {error}"))
         })?;
-    match (revision, generation) {
-        (Some(revision), Some(generation)) => Ok(Some((revision, generation))),
-        (None, None) => Ok(None),
-        _ => Err(ConversationStoreError::InvalidReference(
+    if revision.is_some() != generation.is_some() {
+        return Err(ConversationStoreError::InvalidReference(
             "canonical frontier metadata is incomplete".into(),
-        )),
+        ));
     }
+    let ledger = if let Some(ordinal) = local {
+        Ledger {
+            ordinal,
+            segments: Vec::new(),
+        }
+    } else {
+        let segments = match cache {
+            Some(cache) => cache.ledger_segments(connection)?,
+            None => load_ledger_segments(connection, None)?,
+        };
+        let ordinal = seq_to_i64(
+            segments
+                .iter()
+                .map(|segment| segment.ordinal)
+                .max()
+                .unwrap_or_default(),
+        )?;
+        Ledger { ordinal, segments }
+    };
+    Ok((revision, ledger))
 }
 
-pub fn head_frontier(
+pub(in crate::sqlite) fn head_frontier(
     connection: &Connection,
-) -> Result<(i64, Option<crate::projection::ProjectionCheckpoint>), ConversationStoreError> {
-    let ledger: i64 = connection
-        .query_row_cached(
-            "SELECT coalesce(max(message_ordinal),0) FROM ledger_entries WHERE message_ordinal IS NOT NULL",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|e| storage(e.to_string()))?;
-    let revision = read_surface_head(connection)?.map(|(revision, _)| revision);
-    if revision.is_none_or(|revision| revision != ledger) && ledger != 0 {
+    cache: Option<&history_cache::Owner>,
+) -> Result<(Ledger, Option<crate::projection::ProjectionCheckpoint>), ConversationStoreError> {
+    let (revision, ledger) = surface_and_ledger(connection, cache)?;
+    if revision.is_none_or(|revision| revision != ledger.ordinal) && ledger.ordinal != 0 {
         return Err(ConversationStoreError::InvalidReference(
             "canonical frontier metadata is missing or inconsistent".into(),
         ));
@@ -83,7 +102,7 @@ pub fn head_frontier(
     let base = checkpoint
         .as_ref()
         .map_or(0, |checkpoint| checkpoint.candidate.base_frontier.0);
-    if base > nonnegative(ledger, "canonical frontier")? {
+    if base > nonnegative(ledger.ordinal, "canonical frontier")? {
         return Err(ConversationStoreError::InvalidReference(
             "checkpoint base exceeds canonical frontier".into(),
         ));
@@ -94,44 +113,69 @@ pub fn head_frontier(
 pub fn load_head(
     connection: &Connection,
 ) -> Result<DurableConversationHead, ConversationStoreError> {
-    let (ledger, checkpoint) = head_frontier(connection)?;
-    materialize_head(connection, ledger, checkpoint)
+    let (ledger, checkpoint) = head_frontier(connection, None)?;
+    materialize_head(connection, &ledger, checkpoint)
 }
 
 fn visit_suffix(
     connection: &Connection,
     mut after: i64,
-    ledger: i64,
+    ledger: &Ledger,
     mut visit: impl FnMut(&str) -> Result<(), ConversationStoreError>,
 ) -> Result<(), ConversationStoreError> {
-    let mut statement = connection.prepare_cached("SELECT message_ordinal, CASE WHEN octet_length(message_id)<=4096 THEN message_id END FROM ledger_entries WHERE message_ordinal>?1 AND message_ordinal<=?2 ORDER BY message_ordinal LIMIT 64").map_err(|e| storage(e.to_string()))?;
-    while after < ledger {
-        let previous = after;
-        let mut rows = statement
-            .query(params![after, ledger])
-            .map_err(|e| storage(e.to_string()))?;
-        while let Some(row) = rows.next().map_err(|e| storage(e.to_string()))? {
-            after = row.get(0).map_err(|e| storage(e.to_string()))?;
-            let value = row.get_ref(1).map_err(|e| storage(e.to_string()))?;
-            if value == rusqlite::types::ValueRef::Null {
-                return Err(crate::context_resources::bound(
-                    "canonical identity record exceeds bound",
-                ));
+    if after >= ledger.ordinal {
+        return Ok(());
+    }
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT message_ordinal, CASE WHEN octet_length(message_id)<=4096 THEN message_id END
+         FROM main.entries INDEXED BY entries_message_ordinal
+         WHERE conversation_id=coalesce(?1,rustx_conversation_row()) AND id<=?2 AND message_ordinal>?3 AND message_ordinal<=?4
+         ORDER BY message_ordinal",
+        )
+        .map_err(|e| storage(e.to_string()))?;
+    let mut scan =
+        |row: Option<i64>, entry: i64, through: i64| -> Result<(), ConversationStoreError> {
+            if through <= after {
+                return Ok(());
             }
-            visit(value.as_str().map_err(|e| storage(e.to_string()))?)?;
+            let mut rows = statement
+                .query(params![row, entry, after, through])
+                .map_err(|e| storage(e.to_string()))?;
+            while let Some(row) = rows.next().map_err(|e| storage(e.to_string()))? {
+                after = row.get(0).map_err(|e| storage(e.to_string()))?;
+                let value = row.get_ref(1).map_err(|e| storage(e.to_string()))?;
+                if value == rusqlite::types::ValueRef::Null {
+                    return Err(crate::context_resources::bound(
+                        "canonical identity record exceeds bound",
+                    ));
+                }
+                visit(value.as_str().map_err(|e| storage(e.to_string()))?)?;
+            }
+            Ok(())
+        };
+    if ledger.segments.is_empty() {
+        scan(None, i64::MAX, ledger.ordinal)?;
+    } else {
+        for segment in &ledger.segments {
+            scan(
+                Some(segment.row),
+                seq_to_i64(segment.lineage.entry_through)?,
+                seq_to_i64(segment.ordinal)?,
+            )?;
         }
-        if after <= previous {
-            return Err(ConversationStoreError::InvalidReference(
-                "missing canonical frontier".into(),
-            ));
-        }
+    }
+    if after != ledger.ordinal {
+        return Err(ConversationStoreError::InvalidReference(
+            "missing canonical frontier".into(),
+        ));
     }
     Ok(())
 }
 
 pub(super) fn visit_active(
     connection: &Connection,
-    ledger: i64,
+    ledger: &Ledger,
     checkpoint: Option<&crate::projection::ProjectionCheckpoint>,
     mut visit: impl FnMut(&str) -> Result<(), ConversationStoreError>,
 ) -> Result<(), ConversationStoreError> {
@@ -159,7 +203,7 @@ pub(in crate::sqlite) fn active_owner(
     owner: &MessageId,
 ) -> Result<bool, ConversationStoreError> {
     use rustx_types::context::checkpoint::CheckpointMessage;
-    let (ledger, checkpoint) = head_frontier(connection)?;
+    let (ledger, checkpoint) = head_frontier(connection, None)?;
     let mut base = 0;
     if let Some(checkpoint) = checkpoint {
         for item in checkpoint.candidate.items.iter() {
@@ -170,20 +214,20 @@ pub(in crate::sqlite) fn active_owner(
         }
         base = seq_to_i64(checkpoint.candidate.base_frontier.0)?;
     }
-    connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM ledger_entries WHERE message_id=?1 AND message_ordinal>?2 AND message_ordinal<=?3)", params![owner.as_str(), base, ledger], |row| row.get(0)).map_err(|error| storage(error.to_string()))
+    connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM ledger_entries WHERE message_id=?1 AND message_ordinal>?2 AND message_ordinal<=?3)", params![owner.as_str(), base, ledger.ordinal], |row| row.get(0)).map_err(|error| storage(error.to_string()))
 }
 
 pub(in crate::sqlite) fn validate_checkpoint_head(
     connection: &Connection,
-    ledger: i64,
+    ledger: &Ledger,
     checkpoint: &crate::projection::ProjectionCheckpoint,
 ) -> Result<(), ConversationStoreError> {
     visit_active(connection, ledger, Some(checkpoint), |_| Ok(()))
 }
 
-fn materialize_head(
+pub(super) fn materialize_head(
     connection: &Connection,
-    ledger: i64,
+    ledger: &Ledger,
     checkpoint: Option<crate::projection::ProjectionCheckpoint>,
 ) -> Result<DurableConversationHead, ConversationStoreError> {
     #[cfg(any(test, feature = "test-hooks"))]
@@ -206,7 +250,7 @@ fn materialize_head(
         Ok(())
     })?;
     Ok(DurableConversationHead {
-        revision: SurfaceRevision::new(nonnegative(ledger, "canonical frontier")?),
+        revision: SurfaceRevision::new(nonnegative(ledger.ordinal, "canonical frontier")?),
         compaction_generation: checkpoint
             .map_or(0, |checkpoint| checkpoint.activation.activation.0),
         active_message_ids: ids,
@@ -228,32 +272,35 @@ pub fn take_head_materializations() -> usize {
 pub fn append_head(
     connection: &Connection,
 ) -> Result<(SurfaceRevision, u64), ConversationStoreError> {
-    let (ledger, checkpoint) = head_frontier(connection)?;
+    let (ledger, checkpoint) = head_frontier(connection, None)?;
     if let Some(checkpoint) = checkpoint {
-        validate_checkpoint_head(connection, ledger, &checkpoint)?;
+        validate_checkpoint_head(connection, &ledger, &checkpoint)?;
         return Ok((
-            SurfaceRevision::new(nonnegative(ledger, "canonical frontier")?),
+            SurfaceRevision::new(nonnegative(ledger.ordinal, "canonical frontier")?),
             checkpoint.activation.activation.0,
         ));
     }
-    let count = validate_append_identities(connection, ledger, false)?;
-    record_identity_frontier(connection, ledger, count)?;
+    let count = validate_append_identities(connection, &ledger, false)?;
+    record_identity_frontier(connection, ledger.ordinal, count)?;
     Ok((
-        SurfaceRevision::new(nonnegative(ledger, "canonical frontier")?),
+        SurfaceRevision::new(nonnegative(ledger.ordinal, "canonical frontier")?),
         0,
     ))
 }
 
 /// Read-only validation of the same head an append would use.
-pub fn validate_head(connection: &Connection) -> Result<SurfaceRevision, ConversationStoreError> {
-    let (ledger, checkpoint) = head_frontier(connection)?;
+pub(super) fn validate_head(
+    connection: &Connection,
+    cache: &history_cache::Owner,
+) -> Result<SurfaceRevision, ConversationStoreError> {
+    let (ledger, checkpoint) = head_frontier(connection, Some(cache))?;
     if let Some(checkpoint) = checkpoint {
-        validate_checkpoint_head(connection, ledger, &checkpoint)?;
+        validate_checkpoint_head(connection, &ledger, &checkpoint)?;
     } else {
-        validate_append_identities(connection, ledger, false)?;
+        validate_append_identities(connection, &ledger, false)?;
     }
     Ok(SurfaceRevision::new(nonnegative(
-        ledger,
+        ledger.ordinal,
         "canonical frontier",
     )?))
 }
@@ -287,9 +334,9 @@ pub fn record_identity_frontier(
 /// must name an existing row at or before the Ledger frontier; only the rows
 /// after it are read, with the same per-identity and working-set bounds.
 /// `from_start` ignores the frontier and validates every row.
-pub fn validate_append_identities(
+pub(in crate::sqlite) fn validate_append_identities(
     connection: &Connection,
-    ledger: i64,
+    ledger: &Ledger,
     from_start: bool,
 ) -> Result<usize, ConversationStoreError> {
     let (through, validated): (i64, i64) = if from_start {
@@ -303,7 +350,7 @@ pub fn validate_append_identities(
         )
         .map_err(|e| storage(e.to_string()))?
     };
-    if through > ledger || (through > 0 && !ledger_position_exists(connection, through)?) {
+    if through > ledger.ordinal || (through > 0 && !ledger_position_exists(connection, through)?) {
         return Err(ConversationStoreError::InvalidReference(
             "canonical identity frontier disagrees with the Ledger".into(),
         ));
@@ -445,7 +492,7 @@ pub fn canonical_surface_tool_id(
     transaction: &Transaction<'_>,
     call_id: &ToolCallId,
 ) -> Result<Option<ToolId>, ConversationStoreError> {
-    let (ledger, checkpoint) = crate::sqlite::canonical::ledger::head_frontier(transaction)?;
+    let (ledger, checkpoint) = head_frontier(transaction, None)?;
     let base = checkpoint
         .as_ref()
         .map_or(0, |checkpoint| checkpoint.candidate.base_frontier.0);
@@ -461,7 +508,7 @@ pub fn canonical_surface_tool_id(
     let owner: Option<String> = transaction
         .query_row_cached(
             CANONICAL_SURFACE_TOOL_SQL,
-            params![call_id.as_str(), base, ledger],
+            params![call_id.as_str(), base, ledger.ordinal],
             |row| row.get(0),
         )
         .optional()
@@ -517,6 +564,9 @@ pub fn append_message_with_head<T>(
     final_publication: bool,
     insert: impl FnOnce(&PendingMessage<'_>) -> Result<T, ConversationStoreError>,
 ) -> Result<(Option<TranscriptCursor>, T), ConversationStoreError> {
+    if head_revision.get() == 0 {
+        ensure_surface_head(transaction)?;
+    }
     let id = rustx_conversation::message_id_of(message);
     let revision = head_revision.next();
     let appended = append_message_entry(
@@ -646,12 +696,12 @@ pub(super) fn append_message_entry<T>(
         return Err(ConversationStoreError::DuplicateMessageId(id));
     }
     super::tools::validate_message(transaction, message)?;
-    let (position, ordinal): (u64, i64) = transaction
+    let ordinal = seq_to_i64(revision.get())?;
+    let position: u64 = transaction
         .query_row_cached(
-            "SELECT coalesce((SELECT id FROM entries ORDER BY id DESC LIMIT 1),0)+1,
-                    coalesce((SELECT message_ordinal FROM ledger_entries WHERE message_ordinal IS NOT NULL ORDER BY message_ordinal DESC LIMIT 1),0)+1",
+            "SELECT coalesce(max(id),0)+1 FROM main.entries",
             [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| row.get(0),
         )
         .map_err(|error| {
             crate::sqlite::sqlite_error(&error, format!("next Ledger position: {error}"))
@@ -685,7 +735,7 @@ pub(super) fn append_message_entry<T>(
     } else {
         1
     };
-    let ordinal = nonnegative(ordinal, "header ledger position")?;
+    let ordinal = revision.get();
     let transcript_cursor =
         transcript_visible_message(message).then(|| TranscriptCursor::new(position));
     crate::sqlite::content::pages::index_message(transaction, ordinal, message)?;
@@ -873,7 +923,7 @@ pub fn load_surface_history(
     connection: &Connection,
     revision: SurfaceRevision,
 ) -> Result<Vec<SurfaceOp>, ConversationStoreError> {
-    let Some((head_revision, _)) = read_surface_head(connection)? else {
+    let (Some(head_revision), _) = surface_and_ledger(connection, None)? else {
         if revision == SurfaceRevision::INITIAL {
             return Ok(Vec::new());
         }
@@ -934,14 +984,17 @@ pub fn validate_canonical_frontier(
     connection: &Connection,
     frontier: rustx_types::context::resources::LedgerFrontier,
 ) -> Result<(), ConversationStoreError> {
-    let head: i64 = connection
+    if frontier.0 == 0 {
+        return Ok(());
+    }
+    let reaches_frontier: bool = connection
         .query_row_cached(
-            "SELECT coalesce(max(message_ordinal),0) FROM ledger_entries WHERE message_ordinal IS NOT NULL",
-            [],
+            "SELECT EXISTS(SELECT 1 FROM ledger_entries WHERE message_ordinal>=?1)",
+            [seq_to_i64(frontier.0)?],
             |row| row.get(0),
         )
-        .map_err(|e| storage(e.to_string()))?;
-    if frontier.0 > nonnegative(head, "canonical frontier")? {
+        .map_err(|error| crate::sqlite::sqlite_error(&error, "check canonical frontier"))?;
+    if !reaches_frontier {
         return Err(ConversationStoreError::InvalidReference(
             "snapshot canonical frontier is beyond durable history".into(),
         ));

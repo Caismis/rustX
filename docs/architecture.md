@@ -7928,8 +7928,8 @@ sets `APPLICATION_ID` to `0x5258_5349` and `USER_VERSION` to `1`, and writes
 - `SearchQueryRequest` and `SearchScope`, with variants `Conversation` and
   `Sessions`, carry validated filters, pagination, policy, and ranking choices.
 - `SearchPage` returns the snapshot `IndexRevision`, `total_unique_messages`,
-  optional month buckets, `relaxed_applied`, deduplicated `SearchHit` rows, and
-  `has_more`.
+  optional month buckets, `relaxed_applied`, deduplicated `SearchHit` rows,
+  `has_more` and the snapshot's `incomplete` flag.
 - `TermFrequencyReport` returns distinct matching message counts per term from
   `count_term_message_frequencies` for read-only recall prechecks.
 - `CatchUpBudget`, `CatchUpOutcome`, and `CatchUpStatus` bound and report
@@ -7946,8 +7946,44 @@ sets `APPLICATION_ID` to `0x5258_5349` and `USER_VERSION` to `1`, and writes
 `ConversationSearchIndex::notify_committed` asynchronously without running
 SQLite I/O on the observation path. `ConversationSearchIndex::search`,
 `count_term_message_frequencies`, and `resolve_source_hit` use a cached
-read-only connection with `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE` and reopen it when
-the file identity changes.
+read-only connection with `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE`. A concurrent
+reader can open a separate connection. The coordinator checks the file
+identity before reusing a connection and after each read or write. On Unix
+it compares the device and inode. A replacement invalidates the result,
+including a purge that committed to the previous file.
+
+The first foreground catch-up opens the writer and runs SQLite
+`quick_check` on a worker thread. The coordinator holds at most one pending
+open. The caller can time out while validation continues. Subsequent writes
+use that same result. Backfill can rebuild a corrupt file. A purge must
+succeed against the current file before cleanup can acknowledge it.
+
+For one conversation, the SQL range has one upper bound. It combines the
+readable end, the caller's pagination limit and any retirement cutoff. The
+count plan checks for more than 64 FTS5 postings per eligible ordinal.
+Sparse matches start from FTS row IDs. For common terms SQLite can start
+from the document indexes. With role, tool or time filters, sparse posting
+lists can end planning early. For a time filter the planner probes the
+timestamp index in growing steps, checking postings at the previous
+step before each increase. Once the window or the ordinal range sets
+the limit, the planner counts eligible documents up to that limit. An
+empty filtered range rules out both strict and relaxed matches in the
+same read transaction. A prefix match can expand the global vocabulary
+even with a one-row limit. The planner checks for eligible documents
+first and skips that expansion when the filtered range is empty.
+
+The ordinal plan starts with each segment and constrains its index scan
+to the requested ordinals. After a non-contiguous compaction it can seek
+each retained original and the active suffix separately. It does so only
+when the number of original lookups across all segments is smaller than
+the number of retired messages those lookups would skip.
+
+Every count, month bucket and ranked page applies the full scope. When the
+caller needs month buckets, their sum gives the distinct total. With at
+least 16 distinct matches, the ranked page starts from FTS to avoid repeated
+BM25 work. Queries with fewer matches keep the count plan. The
+[storage measurements](../benchmarks/runtime/storage/README.md) compare the
+two joins and record both decisions.
 
 `rustx-session-archive/v11` in `src/session_archive.rs` exports only Session
 canonical records, projections, request snapshots, and ArtifactStore bytes. It
@@ -7961,15 +7997,39 @@ Recall uses the shared index for search and reads messages from the canonical st
 - `crates/rustx-durable` owns lineage scope clipping
   (`ConversationHistoryScope::clip_readable_end_ordinal`), ordinal resolution
   (`CanonicalStore::resolve_history_ordinals`), and `VerifiedPrefixCoverage`
-  proof sealing.
+  proof sealing. Ledger reads clip physical segments once per head and visit
+  their ordinal indexes in lineage order. A fork verifies the maximum
+  inherited ordinal against the last physical message at each parent cut.
+  Repeated reads and appends can reuse that proof while the connection's
+  history epoch is unchanged. A local append still checks that the ordinal
+  and Surface indexes point to the same final message and that consecutive
+  segments do not overlap. Suffix reads keep the physical cutoff for each
+  segment in the same transaction. The next validated Surface revision
+  supplies the new message ordinal. The Session still
+  allocates its physical entry ID across all conversations. A history scope
+  resolves verified checkpoint Originals and seeks the newest retired row of
+  each segment. It carries those entry cutoffs into the coverage check.
+- The SQLite connection retains the inherited transcript count and last
+  position under the same history epoch. Each transaction reads its local
+  coordinates. Canonical and tool receipts use the cut captured after the
+  batch's writes. A later terminal event takes a fresh cut. Message pages
+  validate their cut once, then check each tool owner against the stored
+  header bytes and journal boundary before reusing a decoded header.
 - `src/runtime/recall.rs` defines `ConversationSearchBackend`,
   `ConversationRecallExecutionContext`, `TurnHistoryExclusion`, and
   `PrecheckTermsRequest`. It keeps `rusqlite` and `ConversationSearchIndex`
   types out of `tools`, `context`, and `agent`.
 - `src/local_runtime/search/backend.rs` provides `SessionSearchBackend`, which
-  fixes `session_id` internally and bridges `CancellationSignal` to
-  `CancellationToken` so SQLite `InterruptHandle` aborts cancelled searches and
-  prechecks.
+  fixes `session_id` internally and passes a child cancellation token to the
+  store. Single-conversation and lineage catch-up share the same writer and
+  charge lock waits against the remaining time budget. A SQLite progress
+  handler checks the token and deadline during execution. Its guard restores
+  the connection's busy timeout and removes the handler before reuse.
+  Opening an index checks its header, schema and format IDs in one read
+  transaction. Read-only handles allow 50 ms per lock wait. A shorter
+  lookup deadline reduces that allowance. An explicit search can spend
+  longer on ranking.
+  Physical readers apply the remaining deadline before checking WAL mode.
 - `src/tools/native/` implements `conversation_read` and `conversation_search`.
   `src/context/summary_content.rs`, `src/context/chunks.rs`, and
   `src/context/compaction.rs` validate message references in compaction
@@ -7978,8 +8038,11 @@ Recall uses the shared index for search and reads messages from the canonical st
 `SessionRuntimeManager` binds one `SessionSearchBackend` per loaded Session
 runtime through `ToolRuntime::bind_conversation_search`. `AgentExecution`
 attaches per-invocation `ConversationRecallExecutionContext` when executing
-tools, computes `history_guidance_for_tools` for prompt and cue guidance, and
-runs `refresh_recall_pointers` off the async executor via `spawn_blocking`.
+tools and computes `history_guidance_for_tools` for prompt and cue guidance.
+During request staging, `recall_pointers` shares the selected input manifest
+with the request builder. It runs scope capture, ordinal resolution and lookup
+via `spawn_blocking`. Repeated staging reuses the decision while input IDs,
+effective checkpoint and tool exposure agree.
 Only `RequestOnlyModelContext::RuntimeFeedback` carries recall pointers.
 They leave `effective_system_prompt` and canonical history unchanged. See
 [scoped conversation recall tools](conversation-reading.md#scoped-conversation-recall-tools-763)

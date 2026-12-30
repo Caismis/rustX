@@ -8619,7 +8619,9 @@ grants cleanup authority. Only readiness grants receipt authority.
   state, and cursor continuity through `AlreadyCovered` and `GapRejected`. When
   a source store rewinds past `examined_through`, `rewind_conversation` deletes
   rows above `new_through`, increments `generation`, updates the cursor, and
-  bumps `revision` atomically.
+  bumps `revision` atomically. A cursor beyond a fork cutoff may still be
+  valid for the parent. A cursor beyond the parent's physical frontier
+  requires a fresh source check. This includes recovery to an empty ledger.
 - **Deletion fencing and rebuild safety.** Deleting a Session installs a fence
   with `fence_deleting_session` before catalog commit so live queries and
   catch-up exclude it immediately. `CleanupWork` runs `purge_session`, or
@@ -8633,12 +8635,18 @@ grants cleanup authority. Only readiness grants receipt authority.
 - **Index recovery and read-only access.** `open_or_rebuild_with_timeout` replaces
   `index.sqlite` only on `SearchError::IncompatibleFormat` or
   `SearchError::IndexCorrupt`, never on `SearchError::TransientStorage` or
-  `SearchError::Unavailable`. Search never rewrites source Session stores to
-  repair index state. `session/list` never opens Session stores. Canonical
-  commits never block on search indexing. Read-only `search`,
+  `SearchError::Unavailable`. A newly opened writer must pass the schema,
+  format, tokenizer, revision and SQLite `quick_check` checks. A foreground
+  timeout leaves one pending open for the next caller. No caller can use
+  that writer until validation succeeds. A failed integrity check blocks
+  purge and permits background backfill to rebuild a corrupt
+  index. Search never rewrites source Session stores to repair index state.
+  `session/list` never opens Session stores. Canonical commits never block
+  on search indexing. Read-only `search`,
   `count_term_message_frequencies` for recall prechecks, `precheck_terms`, and
   `resolve_source_hit` calls never create `index.sqlite`, take the writer lock,
-  or start backfill.
+  or start backfill. A changed file identity during a read or write
+  invalidates the result, including on a temporary reader and during purge.
 
 ## Conversation recall invariants (#763)
 
@@ -8651,18 +8659,39 @@ grants cleanup authority. Only readiness grants receipt authority.
   one below the earliest `current_turn_anchor_ids` ordinal and exclude
   `excluded_message_ids` (active input wave and owning assistant message).
   Current-turn text cannot match even when `include_active` is `true`.
+- **Fork frontiers and receipts.** The greatest ordinal in the inherited
+  prefix must belong to the last physical message in that prefix. A mismatch
+  aborts the append. A connection can reuse the inherited check only for
+  its own fork and an unchanged history epoch. It cannot publish a new proof
+  from a transaction that changed the prefix. The local Surface and ordinal
+  indexes must agree on the final message. The validated Surface revision
+  and new message ordinal advance together. Receipts use the pending and
+  canonical boundaries captured by their own transaction. A terminal receipt
+  includes all journal events through settlement. External readers still
+  verify their supplied cut.
 - **Direct reads and index catch-up.**
   `conversation_read` reads `CanonicalStore` directly and never opens
-  `index.sqlite`. `conversation_search` caps first-page catch-up at 256
+  `index.sqlite`. Every segment respects its inherited entry cutoff, including
+  an empty prefix. Range continuation counts actual rows even with sparse
+  ordinals. Each scope resolves checkpoint Original IDs at its own cut.
+  Reusing a verified local Original set requires the same connection history
+  epoch, checkpoint ID and fingerprint. The last retired entry in each
+  segment determines the minimum index coverage for retired-only reads.
+  `conversation_search` caps first-page catch-up at 256
   entries, 2 MiB, and 50 ms, and marks partial results `incomplete: true` with
-  a `conversation_read` hint.
+  a `conversation_read` hint. All segments share that deadline, including
+  lineage discovery, writer acquisition and SQLite lock waits. An in-flight
+  file operation or source decode can finish after the deadline.
 - **Strict-then-relaxed search and bound cursors.** The first page ranks strict
-  matches with a 30-day BM25 half-life. Incomplete indexes use `QueryPolicy::Strict`.
-  For complete indexes, `QueryPolicy::Relaxed` allows the same transaction to
-  retry with OR and unweighted BM25 only if strict matching finds nothing.
+  matches with a 30-day BM25 half-life. Coverage, index revision and results
+  come from one read transaction. An incomplete catch-up or a gap in that
+  snapshot keeps matching strict, even if a rebuild began after catch-up.
+  A complete first page can retry with OR and unweighted BM25 only when
+  strict matching finds nothing.
   Range and search cursors bind `conversation_id`, `readable_end_ordinal`,
   `segments_digest`, and `excluded_digest`. Search cursors also bind query,
-  filters, `scope`, `IndexRevision`, `relaxed`, `now_ms`, and `offset`.
+  filters, `scope`, `IndexRevision`, `relaxed`, `incomplete`, `now_ms` and
+  `offset`. A partial search retains its warning on every continuation.
 - **Output budgets and untrusted framing.** `conversation_read` caps JSON output
   at 12,000 estimated tokens and spills tool bodies over 32,768 bytes to
   artifacts. `conversation_search` caps JSON output at 3,000 estimated tokens.
@@ -8679,8 +8708,13 @@ grants cleanup authority. Only readiness grants receipt authority.
   when both recall tools share `Direct` or `CodeMode` exposure, the clipped
   scope has retired messages, and `extract_precheck_query` returns non-empty
   terms. Prechecks neither call `catch_up_lineage` nor create `index.sqlite`.
-  Cancellation or the 50 ms deadline stops SQLite work via `InterruptHandle`.
-  Errors return `None`. The output contains at most 3 pointers, 120 characters
+  SQLite checks cancellation and the 50 ms lookup deadline every 128 virtual
+  machine instructions. The read-only busy timeout uses the remaining
+  lookup budget. The progress handler is scoped to one operation. Time spent
+  within a single SQLite instruction can extend past the deadline. A late
+  precheck result is discarded. Errors yield no pointers. The decision is
+  reusable only for the same input IDs, effective checkpoint and tool
+  exposure. The output contains at most 3 pointers, 120 characters
   per excerpt, and 400 estimated tokens in total. The renderer escapes closing
   `</conversation-recall-pointers>` tags. Only
   `RequestOnlyModelContext::RuntimeFeedback` carries the pointers. They leave

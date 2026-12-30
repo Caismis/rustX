@@ -339,7 +339,7 @@ fn blocking_wait<T>(wait: impl FnOnce() -> T) -> T {
     }
 }
 
-const BUSY_TIMEOUT_MS: i32 = 5000;
+const BUSY_TIMEOUT_MS: u64 = 5_000;
 
 /// SQLite's own busy-timeout schedule (`sqliteDefaultBusyCallback`) under
 /// [`BUSY_TIMEOUT_MS`]: the same delays and the same total budget as
@@ -369,7 +369,8 @@ fn writer_busy_delay(count: i32) -> Option<std::time::Duration> {
                 228_i32.saturating_add(100_i32.saturating_mul(count.saturating_sub(11))),
             )
         });
-    let delay = u64::try_from(delay.min(BUSY_TIMEOUT_MS.saturating_sub(prior))).ok()?;
+    let remaining = BUSY_TIMEOUT_MS.saturating_sub(u64::try_from(prior).ok()?);
+    let delay = u64::try_from(delay).ok()?.min(remaining);
     (delay > 0).then(|| std::time::Duration::from_millis(delay))
 }
 
@@ -563,6 +564,7 @@ impl Drop for ConnectionLease<'_> {
             .as_ref()
             .is_some_and(Connection::is_autocommit)
         {
+            self.owner.history_cache.released();
             self.owner
                 .transaction_writes
                 .store(false, Ordering::Release);

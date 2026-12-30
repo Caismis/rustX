@@ -5,7 +5,10 @@ fn event_guard_reuses_only_the_installed_main_and_temp_schema() {
     connection
         .execute_batch("CREATE TABLE target(value INTEGER)")
         .unwrap();
-    let guard = Guard::new(&connection);
+    let guard = Guard::new(
+        &connection,
+        crate::sqlite::history_cache::Owner::uninstalled(),
+    );
     assert!(guard.installed.is_some());
     GUARD_SCANS.with(|count| count.set(0));
     for _ in 0..32 {
@@ -29,7 +32,10 @@ fn event_guard_does_not_seat_reused_savepoint_schema_versions() {
     connection
         .execute_batch("CREATE TABLE target(value INTEGER)")
         .unwrap();
-    let guard = Guard::new(&connection);
+    let guard = Guard::new(
+        &connection,
+        crate::sqlite::history_cache::Owner::uninstalled(),
+    );
     connection
         .execute_batch("SAVEPOINT change_schema; CREATE TABLE harmless(value INTEGER)")
         .unwrap();
@@ -54,7 +60,10 @@ fn event_guard_observes_external_schema_changes_in_the_current_snapshot() {
     connection
         .execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE target(value INTEGER)")
         .unwrap();
-    let guard = Guard::new(&connection);
+    let guard = Guard::new(
+        &connection,
+        crate::sqlite::history_cache::Owner::uninstalled(),
+    );
     let writer = Connection::open(&path).unwrap();
     let transaction = connection.unchecked_transaction().unwrap();
     assert!(guard.can_prepare(&transaction).unwrap());
@@ -76,7 +85,10 @@ fn event_guard_observes_external_schema_changes_in_the_current_snapshot() {
 fn event_guard_does_not_trust_an_initial_custom_trigger() {
     let connection = Connection::open_in_memory().unwrap();
     connection.execute_batch("CREATE TABLE target(value INTEGER); CREATE TEMP TRIGGER custom_insert_observer AFTER INSERT ON main.target BEGIN SELECT NEW.value; END").unwrap();
-    let guard = Guard::new(&connection);
+    let guard = Guard::new(
+        &connection,
+        crate::sqlite::history_cache::Owner::uninstalled(),
+    );
     assert!(guard.installed.is_none());
     assert!(!guard.can_prepare(&connection).unwrap());
     connection

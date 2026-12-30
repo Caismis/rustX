@@ -571,6 +571,52 @@ async fn single_id_utf8_offset_reassembles_exactly_and_spills_oversized_tool_bod
 }
 
 #[tokio::test]
+async fn escaped_range_continues_by_message_and_items_continue_by_utf8_byte() {
+    let harness = TestHarness::new();
+    let text = "😀雪\t\"\\\n".repeat(18_000);
+    harness.append(&user_msg("large", &text));
+    harness.append(&user_msg("next", "later"));
+    let recall = harness.recall_ctx(TurnHistoryExclusion::default());
+    let first = json_payload(
+        &harness
+            .call(json!({"mode":"range","limit":2}), Some(recall.clone()))
+            .await,
+    );
+    assert_within_budget(&first);
+    assert_eq!(first["messages"][0]["message_id"], "large");
+    let mut assembled = first["messages"][0]["content"].as_str().unwrap().to_owned();
+    let mut offset = first["messages"][0]["next_offset"].as_u64();
+    assert!(offset.is_some());
+    while let Some(start) = offset {
+        assert_eq!(start, assembled.len() as u64);
+        let page = json_payload(
+            &harness
+                .call(
+                    json!({"mode":"items","message_ids":["large"],"offset":start}),
+                    Some(recall.clone()),
+                )
+                .await,
+        );
+        assert_within_budget(&page);
+        let content = page["messages"][0]["content"].as_str().unwrap();
+        assert_ne!(content, "");
+        assembled.push_str(content);
+        offset = page["messages"][0]["next_offset"].as_u64();
+    }
+    assert_eq!(assembled, text);
+    let next = json_payload(
+        &harness
+            .call(
+                json!({"mode":"range","limit":2,"cursor":first["next_cursor"]}),
+                Some(recall),
+            )
+            .await,
+    );
+    assert_eq!(next["messages"][0]["message_id"], "next");
+    assert!(next["next_cursor"].is_null());
+}
+
+#[tokio::test]
 async fn range_clamps_paginates_without_gaps_and_rejects_stale_or_mismatched_cursors() {
     let harness = TestHarness::new();
     for i in 1..=6 {

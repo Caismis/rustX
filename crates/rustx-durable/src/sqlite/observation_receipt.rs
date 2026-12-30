@@ -4,7 +4,7 @@ use super::{Arc, Connection, ConversationId};
 use crate::CanonicalObservationBatch;
 use crate::observation::{
     ModelTurnObservationBoundary, NativeObservationBatch, NativeObservationTransition,
-    NativeToolResultCommit, ObservationEventWitness,
+    NativeToolResultCommit, ObservationEventWitness, ObservationReadCut,
 };
 use crate::sqlite::statements::FixedStatements;
 use rustx_types::events::types::RuntimeEventEnvelope;
@@ -19,7 +19,7 @@ fn witness(
 }
 fn batch(
     connection: &Connection,
-    conversation: &ConversationId,
+    read_cut: ObservationReadCut,
     range: Option<(u64, u64)>,
     canonical: Option<Arc<CanonicalObservationBatch>>,
     transition: NativeObservationTransition,
@@ -30,13 +30,7 @@ fn batch(
             .flatten()
     });
     batch_with_summary(
-        connection,
-        conversation,
-        range,
-        canonical,
-        transition,
-        summary,
-        None,
+        connection, read_cut, range, canonical, transition, summary, None,
     )
 }
 fn terminal_witness(transition: &NativeObservationTransition) -> Option<&ObservationEventWitness> {
@@ -58,7 +52,7 @@ fn terminal_witness(transition: &NativeObservationTransition) -> Option<&Observa
 }
 fn batch_with_summary(
     connection: &Connection,
-    conversation: &ConversationId,
+    read_cut: ObservationReadCut,
     range: Option<(u64, u64)>,
     canonical: Option<Arc<CanonicalObservationBatch>>,
     transition: NativeObservationTransition,
@@ -84,14 +78,13 @@ fn batch_with_summary(
             if first == last && first == witness.sequence => witness.source_unavailable,
         _ => range.is_some_and(|(first,last)| connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM entries INDEXED BY entries_journal_observation_unavailable_idx WHERE conversation_id=rustx_conversation_row() AND wire_sequence>=?1 AND wire_sequence<=?2 AND observation_unavailable=1)",super::params![first,last],|row|row.get(0)).unwrap_or(true)),
     };
-    let read_cut = super::observation::cut(connection, conversation).ok()?;
     let closes_attempt = terminal.is_some()
         || matches!(&transition,
         NativeObservationTransition::Single(witness)
             if matches!(witness.event_kind.as_str(), "attempt_cancelled" | "attempt_timed_out" | "attempt_limit_exceeded"));
     let refresh_pending = closes_attempt && read_cut.read.pending_total > 0;
     let terminal_pending = if refresh_pending {
-        let mut receipt = pending(connection, conversation, None, None, None)?;
+        let mut receipt = pending(connection, &read_cut.read, None, None, None)?;
         Arc::make_mut(&mut receipt).native_release_sequence = range.map(|(_, last)| last);
         Some(receipt)
     } else {
@@ -148,7 +141,7 @@ pub fn single_prepared(
     let witness = stored_events(connection, &[(event, witness)])?.pop()?;
     single_witness(
         connection,
-        conversation,
+        super::observation::cut(connection, conversation).ok()?,
         event.sequence,
         witness,
         execution,
@@ -159,7 +152,7 @@ pub fn single_prepared(
 /// The prepared append proved that no trigger could change the inserted bytes.
 pub fn single_inserted(
     connection: &Connection,
-    conversation: &ConversationId,
+    read_cut: ObservationReadCut,
     capture: &super::observation_event::Captured,
     unavailable: bool,
     execution: Option<&super::observation_execution::Captured>,
@@ -170,7 +163,7 @@ pub fn single_inserted(
             .ok()?;
     single_witness(
         connection,
-        conversation,
+        read_cut,
         witness.sequence,
         witness,
         execution,
@@ -180,7 +173,7 @@ pub fn single_inserted(
 
 fn single_witness(
     connection: &Connection,
-    conversation: &ConversationId,
+    read_cut: ObservationReadCut,
     sequence: u64,
     witness: ObservationEventWitness,
     execution: Option<&super::observation_execution::Captured>,
@@ -198,7 +191,7 @@ fn single_witness(
     });
     batch_with_summary(
         connection,
-        conversation,
+        read_cut,
         Some((sequence, sequence)),
         None,
         transition,
@@ -269,7 +262,7 @@ pub enum ModelTurnBoundaryEvents<'a> {
 
 pub fn attempt_first_turn(
     connection: &Connection,
-    conversation: &ConversationId,
+    store: &super::SqliteConversationStore,
     attempt: PreparedEvent<'_>,
     turn: PreparedEvent<'_>,
 ) -> Option<Arc<NativeObservationBatch>> {
@@ -280,7 +273,7 @@ pub fn attempt_first_turn(
     .into_iter();
     batch(
         connection,
-        conversation,
+        super::observation::store_cut(connection, store).ok()?,
         Some((attempt.0.sequence, turn.0.sequence)),
         None,
         NativeObservationTransition::AttemptFirstTurn {
@@ -295,7 +288,7 @@ pub fn attempt_first_turn(
 #[allow(clippy::too_many_arguments)]
 pub fn model_turn_settlement(
     connection: &Connection,
-    conversation: &ConversationId,
+    store: &super::SqliteConversationStore,
     provider: PreparedEvent<'_>,
     canonical: (&RuntimeEventEnvelope, Arc<CanonicalObservationBatch>),
     boundary: Option<ModelTurnBoundaryEvents<'_>>,
@@ -360,7 +353,7 @@ pub fn model_turn_settlement(
     };
     let mut receipt = batch_with_summary(
         connection,
-        conversation,
+        super::observation::store_cut(connection, store).ok()?,
         Some((first, last)),
         Some(canonical_batch),
         NativeObservationTransition::ModelTurnSettlement {
@@ -382,7 +375,6 @@ pub fn model_turn_settlement(
 
 pub fn canonical(
     connection: &Connection,
-    conversation: &ConversationId,
     event: &RuntimeEventEnvelope,
     canonical: Arc<CanonicalObservationBatch>,
 ) -> Option<Arc<NativeObservationBatch>> {
@@ -398,7 +390,7 @@ pub fn canonical(
     };
     batch(
         connection,
-        conversation,
+        canonical.read_cut.clone(),
         canonical.journal_range,
         Some(canonical),
         transition,
@@ -406,7 +398,7 @@ pub fn canonical(
 }
 pub fn request_start(
     connection: &Connection,
-    conversation: &ConversationId,
+    store: &super::SqliteConversationStore,
     started: &RuntimeEventEnvelope,
     emissions: &[RuntimeEventEnvelope],
     canonical: Option<Arc<CanonicalObservationBatch>>,
@@ -420,7 +412,10 @@ pub fn request_start(
         .collect::<Option<Vec<_>>>()?;
     batch(
         connection,
-        conversation,
+        match &canonical {
+            Some(batch) => batch.read_cut.clone(),
+            None => super::observation::store_cut(connection, store).ok()?,
+        },
         Some((
             started.sequence,
             emissions
@@ -487,7 +482,6 @@ pub fn positive_status(
 }
 pub fn tool_results(
     connection: &Connection,
-    conversation: &ConversationId,
     events: &[RuntimeEventEnvelope],
     messages: &[rustx_types::message::types::MessageBlock],
     canonical: Arc<CanonicalObservationBatch>,
@@ -529,7 +523,7 @@ pub fn tool_results(
         };
         let metadata = crate::sqlite::content::descriptor(
             connection,
-            conversation,
+            &canonical.read_cut.read.conversation_id,
             &source,
             ContentRepresentation::CanonicalJsonV1,
         )
@@ -559,7 +553,7 @@ pub fn tool_results(
     }
     batch(
         connection,
-        conversation,
+        canonical.read_cut.clone(),
         Some((first.sequence, last.sequence)),
         Some(canonical),
         NativeObservationTransition::ToolResults {
@@ -570,13 +564,13 @@ pub fn tool_results(
 }
 pub fn workflow_terminal(
     connection: &Connection,
-    conversation: &ConversationId,
+    store: &super::SqliteConversationStore,
     terminal: &RuntimeEventEnvelope,
     output: &RuntimeEventEnvelope,
 ) -> Option<Arc<NativeObservationBatch>> {
     batch(
         connection,
-        conversation,
+        super::observation::store_cut(connection, store).ok()?,
         Some((terminal.sequence, output.sequence)),
         None,
         NativeObservationTransition::WorkflowTerminal {
@@ -588,22 +582,14 @@ pub fn workflow_terminal(
 
 pub fn pending(
     connection: &Connection,
-    conversation: &ConversationId,
+    read_cut: &crate::reading::ConversationReadCut,
     selected: Option<u64>,
     removed_sequence: Option<u64>,
     adopted: Option<(u64, u64)>,
 ) -> Option<Arc<crate::PendingObservationReceipt>> {
     use crate::observation::{HEADER_PAGE_MAX, PendingPosition};
-    let read_cut = super::reading::cut(connection, conversation).ok()?;
     let read = |position| {
-        super::observation::pending_page(
-            connection,
-            conversation,
-            &read_cut,
-            position,
-            HEADER_PAGE_MAX,
-        )
-        .ok()
+        super::observation::pending_headers(connection, read_cut, position, HEADER_PAGE_MAX).ok()
     };
     let mut page = read(PendingPosition::AfterSequence(0))?;
     let empty_lane = page.next_offset.is_none() && page.headers.iter().all(|header| {
@@ -625,10 +611,9 @@ pub fn pending(
         if let Some(item) = page.headers.iter().find(|item| item.sequence == sequence) {
             return Some(item.clone());
         }
-        super::observation::pending_page(
+        super::observation::pending_headers(
             connection,
-            conversation,
-            &read_cut,
+            read_cut,
             PendingPosition::AfterSequence(sequence.checked_sub(1)?),
             1,
         )
@@ -647,7 +632,7 @@ pub fn pending(
         native_release_sequence: None,
         total: read_cut.pending_total,
         pending_through: read_cut.pending_through,
-        read_cut,
+        read_cut: read_cut.clone(),
         head: page.headers,
         followup_total,
         followups,

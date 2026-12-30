@@ -89,6 +89,7 @@ pub(super) struct History {
     pub addresses: crate::reading::InheritedAddresses,
     pub adopted_batches: Vec<std::ops::RangeInclusive<usize>>,
     pub projections: crate::projection::LineageProjections,
+    pub originals: Option<Arc<super::history::CheckpointOriginals>>,
     pub completed_responses: Vec<crate::response::CompletedResponseProvenance>,
     pub turns: Vec<TurnReadingProvenance>,
     pub occupancy: Option<rustx_types::context::occupancy::ContextOccupancy>,
@@ -157,12 +158,14 @@ impl FrozenParent {
             .cloned()
             .collect();
         let mut projections = crate::projection::LineageProjections::default();
+        let mut last = None;
         for item in cut.projections.iter() {
             let item = item?;
             if item.activation.activation.0 <= self.projection
                 && item.activation.ledger.0 <= self.ledger
             {
                 projections.push(&item)?;
+                last = Some(item.candidate);
             }
         }
         let completed_responses = cut
@@ -175,6 +178,10 @@ impl FrozenParent {
         Ok(History {
             addresses: cut.addresses.clone(),
             adopted_batches,
+            originals: last
+                .as_ref()
+                .map(super::history::CheckpointOriginals::verified)
+                .transpose()?,
             projections,
             completed_responses,
             turns,

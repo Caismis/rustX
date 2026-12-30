@@ -8,6 +8,8 @@ import sys
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from envelopes import CASES
+
 
 def read(log, passed=1):
     contents = log.read_text()
@@ -44,13 +46,28 @@ def times(rows):
 
 def disk_calls(trace):
     for line in trace.read_text().splitlines():
-        match = re.search(r"(\d+)\.(\d{6}) (f(?:data)?sync)\(\d+\)\s+= (\S+)", line)
+        match = re.search(r"(\d+)\.(\d{6}) (f(?:data)?sync)\((\d+)\)\s+= (\S+)", line)
         if match:
-            secs, micros, op, status = match.groups()
+            secs, micros, op, fd, status = match.groups()
             assert status == "0", line
-            yield int(secs) * 10**9 + int(micros) * 1000, op
+            yield int(secs) * 10**9 + int(micros) * 1000, op, int(fd)
         else:
             assert "sync(" not in line and "sync resumed" not in line, line
+
+
+def sync_calls(root, count):
+    calls = []
+    for line in (root / f"{count}-sync.calls").read_text().splitlines():
+        stamp, op, fd, result = line.split()
+        assert op in ("fsync", "fdatasync") and result == "0", line
+        calls.append((int(stamp), op, int(fd)))
+    assert calls
+    if count == 1000:
+        traced = list(disk_calls(root / f"{count}-sync.trace"))
+        assert len(traced) == len(calls)
+        for expected, actual in zip(sorted(traced), sorted(calls), strict=True):
+            assert expected[1:] == actual[1:] and abs(expected[0] - actual[0]) < 100_000_000
+    return calls
 
 
 def corpus(root, count, tables):
@@ -74,6 +91,9 @@ def corpus(root, count, tables):
         assert all(r["count"] == count for batch in run.values() for r in batch)
         assert Counter((r["mode"], r["op"]) for r in run["history"]) == Counter(operations)
         assert len(run["index"]) == 1
+        assert run["index"][0]["docs"] == count + 5
+        assert run["index"][0]["initial_entries"] <= 256
+        assert sorted(r["kind"] for r in run["write_sql"]) == ["text", "tool"]
         for name, keys, expected in [
             ("stages", (), {()}),
             ("recall", ("mode", "probe"), automatic),
@@ -106,8 +126,10 @@ def corpus(root, count, tables):
         )
     for (mode, probe), batch in group(data["recall"], "mode", "probe"):
         skipped = Counter(r["skip"] for r in batch)
-        good = [r for r in batch if r["skip"] != "LookupFailed"]
+        good = [r for r in batch if r["skip"] in (None, "NoQualifiedPointers")]
+        assert all(r["query"] for r in batch)
         assert all(r["hits"] == int(probe == "rare") for r in good)
+        assert all(bool(r["bytes"]) == bool(r["hits"]) for r in batch)
         tables["recall"].append(
             dict(
                 **base,
@@ -116,7 +138,8 @@ def corpus(root, count, tables):
                 n=len(batch),
                 queries=sum(r["query"] for r in batch),
                 hits=sum(r["hits"] for r in batch),
-                errors=skipped["LookupFailed"],
+                lookup_failed=skipped["LookupFailed"],
+                skipped=len(batch) - len(good) - skipped["LookupFailed"],
                 no_hit=sum(r["hits"] == 0 for r in good),
                 over_50ms=sum(r["wall_ns"] > 50_000_000 for r in batch),
                 completed_us=spread((r["wall_ns"] for r in good), 1000),
@@ -124,11 +147,17 @@ def corpus(root, count, tables):
             )
         )
     indexes = data["index"]
+    exhausted = sum(r["initial_coverage"] == "BudgetExhausted" for r in indexes)
+    timed_out = sum(r["initial_coverage"] == "TimedOut" for r in indexes)
+    assert exhausted + timed_out == len(indexes)
     tables["setup"].append(
         dict(
             **base,
             indexed=statistics.median(r["docs"] for r in indexes),
             initial_entries=statistics.median(r["initial_entries"] for r in indexes),
+            budget_exhausted=exhausted,
+            timed_out=timed_out,
+            initial_over_50ms=sum(r["initial_ns"] > 50_000_000 for r in indexes),
             initial_ms=spread((r["initial_ns"] for r in indexes), 1e6),
             backfill_ms=spread((r["setup_ns"] for r in indexes), 1e6),
             **{
@@ -137,13 +166,20 @@ def corpus(root, count, tables):
             },
         )
     )
-    events = list(disk_calls(root / f"{count}-sync.trace"))
-    traced = read(root / f"{count}-sync.log")["write_sql"]
-    assert sorted(r["kind"] for r in traced) == ["text", "tool"]
+    events = sync_calls(root, count)
+    log = root / f"{count}-sync.log"
+    traced = read(log)["write_sql"]
+    assert [(r["count"], r["kind"]) for r in traced] == [(count, "text"), (count, "tool")], log
+    text, tool = traced
+    assert min(events)[0] <= text["end_ns"] < tool["begin_ns"] <= max(events)[0], log
     for (kind,), batch in group(data["write"], "kind"):
         (record,) = [r for r in traced if r["kind"] == kind]
-        syncs = Counter(op for ts, op in events if record["begin_ns"] <= ts <= record["end_ns"])
-        assert events and record["begin_ns"] < record["end_ns"]
+        for r in data["write_sql"]:
+            if r["kind"] == kind:
+                assert r["sizes"] == record["sizes"]
+                assert (r["begins"], r["commits"]) == (record["begins"], record["commits"])
+        syncs = Counter(op for ts, op, _ in events if record["begin_ns"] <= ts <= record["end_ns"])
+        assert record["begin_ns"] < record["end_ns"]
         tables["writes"].append(
             dict(
                 **base,
@@ -154,7 +190,8 @@ def corpus(root, count, tables):
                 commits=record["commits"],
                 fsync=syncs["fsync"],
                 fdatasync=syncs["fdatasync"],
-                **record["sizes"],
+                appended_messages=record["sizes"]["messages"],
+                **{k: v for k, v in record["sizes"].items() if k != "messages"},
             )
         )
         for stage, (calls, prepares, rows, steps) in record["phases"].items():
@@ -171,6 +208,19 @@ def corpus(root, count, tables):
             )
 
 
+def envelopes(root, tables):
+    rows = []
+    for i in (1, 2, 3):
+        trial = (root / f"envelopes-{i}.jsonl").read_text().splitlines()
+        batch = [json.loads(line) for line in trial]
+        assert Counter((r["case"], r["sample"]) for r in batch) == Counter(
+            itertools.product(CASES, range(-1, 5))
+        )
+        rows.extend(r for r in batch if r["sample"] >= 0)
+    for (case,), batch in group(rows, "case"):
+        tables["envelopes"].append(dict(side=root.name, case=case, n=len(batch), **times(batch)))
+
+
 def provider(root, tables):
     scenarios = {
         "conversation_recall_" + case for case in ("with_pointers", "cue_fallback", "missing_index")
@@ -182,7 +232,8 @@ def provider(root, tables):
         if j:
             rows.extend(batch)
     for (scenario,), batch in group(rows, "scenario"):
-        assert len({r["requests"] for r in batch}) == 1
+        assert all(r["requests"] == 3 and r["scopes"] == 1 for r in batch)
+        assert all(r["lookups"] == int(not scenario.endswith("cue_fallback")) for r in batch)
         assert all((r["pointer_tokens"] > 0) == scenario.endswith("with_pointers") for r in batch)
         tables["provider"].append(
             {
@@ -200,12 +251,52 @@ def provider(root, tables):
         )
 
 
+def plans(log):
+    text = log.read_text()
+    assert "test result: ok. 1 passed; 0 failed" in text, log
+    header = text.index("postings\tvisible\t")
+    rows = list(
+        csv.DictReader(
+            (line for line in text[header:].splitlines() if "\t" in line), delimiter="\t"
+        )
+    )
+    cases = itertools.product(
+        (2048, 3048, 12048, 102048),
+        (5, 12, 16, 32, 64, 128, 256, 512, 1024, 2048),
+        ("all", "assistant"),
+    )
+    assert Counter((int(r["postings"]), int(r["visible"]), r["filter"]) for r in rows) == Counter(
+        cases
+    )
+    for row in rows:
+        assert int(row["hits"]) == (1 if row["filter"] == "assistant" else int(row["visible"]))
+        assert {row["count_plan"], row["page_plan"]} <= {"ordinal", "fts"}
+        for key, value in row.items():
+            if key.endswith("_us"):
+                median, p95, low, high = map(int, value.split("/"))
+                assert 0 <= low <= median <= p95 <= high
+    return rows
+
+
 def report(raw, out):
     tables = defaultdict(list)
+    tables["plans"] = plans(raw / "after" / "plans.log")
     for side in ("before", "after"):
         for n in (1000, 10000, 100000):
             corpus(raw / side, n, tables)
+        envelopes(raw / side, tables)
         provider(raw / side, tables)
+    for _, pair in group(tables["writes"], "messages", "kind"):
+        before, after = pair
+        for key in (
+            "begins",
+            "commits",
+            "entries",
+            "appended_messages",
+            "frozen_requests",
+            "input_bytes",
+        ):
+            assert before[key] == after[key], (key, before, after)
     out.mkdir(parents=True, exist_ok=True)
     for table, batch in tables.items():
         with (out / f"{table}.tsv").open("w") as f:

@@ -172,6 +172,7 @@ pub fn validate_call_start_authority_tx(
                 conversation_id,
                 cut,
                 ResourceLimits::default(),
+                None,
             )?;
             for message_id in &start.selected_message_ids {
                 require_message_in_ledger(connection, message_id, cut.ledger.0)?;

@@ -154,7 +154,7 @@ fn encode_header(header: &mut NativeToolObservationHeader, remaining: usize) -> 
     }
 }
 
-fn page_at(
+pub(super) fn page_at(
     connection: &Connection,
     conversation: &ConversationId,
     cut: &ObservationReadCut,

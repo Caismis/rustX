@@ -52,7 +52,7 @@ impl SqliteConversationStore {
         requested: &crate::reading::EntryReadCut,
         upper: Option<&crate::observation::ObservationReadCut>,
     ) -> Result<crate::observation::ObservationReadCut, ConversationStoreError> {
-        let actual = observation::cut(connection, &self.conversation_id)?;
+        let actual = observation::store_cut(connection, self)?;
         let read = reading::at_entry(connection, &actual.read, requested)?;
         if upper.is_some_and(|bound| {
             !read.committed_within(&bound.read)
@@ -1392,7 +1392,7 @@ impl ObservationStore for SqliteConversationStore {
         let transaction = connection
             .transaction()
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        let result = observation::cut(&transaction, &self.conversation_id)?;
+        let result = observation::store_cut(&transaction, self)?;
         transaction
             .commit()
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
@@ -1463,7 +1463,7 @@ impl ObservationStore for SqliteConversationStore {
     fn conversation_read_cut(
         &self,
     ) -> Result<crate::reading::ConversationReadCut, ConversationStoreError> {
-        self.read_transaction(|transaction| reading::cut(transaction, &self.conversation_id))
+        self.read_transaction(|transaction| reading::store_cut(transaction, self))
     }
     fn observation_turns(
         &self,

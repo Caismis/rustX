@@ -613,20 +613,24 @@ impl CanonicalStore for SqliteConversationStore {
                     .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
                 probe();
             }
-            load_head(transaction)
+            let (frontier, checkpoint) = ledger::head_frontier(transaction, Some(&self.conn.history_cache))?;
+            ledger::materialize_head(transaction, &frontier, checkpoint)
         })
     }
     fn validate_head(&self) -> Result<SurfaceRevision, ConversationStoreError> {
-        self.read_transaction(|transaction| ledger::validate_head(transaction))
+        self.read_transaction(|transaction| {
+            ledger::validate_head(transaction, &self.conn.history_cache)
+        })
     }
     fn recovery_order(
         &self,
         mut unresolved: BTreeSet<MessageId>,
     ) -> Result<Vec<MessageId>, ConversationStoreError> {
         self.read_transaction(|transaction| {
-            let (frontier, checkpoint) = ledger::head_frontier(transaction)?;
+            let (frontier, checkpoint) =
+                ledger::head_frontier(transaction, Some(&self.conn.history_cache))?;
             let mut ordered = Vec::with_capacity(unresolved.len());
-            ledger::visit_active(transaction, frontier, checkpoint.as_ref(), |value| {
+            ledger::visit_active(transaction, &frontier, checkpoint.as_ref(), |value| {
                 if let Some(id) = unresolved.take(&MessageId::new(value)) {
                     ordered.push(id);
                 }
@@ -833,8 +837,6 @@ impl CanonicalStore for SqliteConversationStore {
         let message = message.clone();
         let (persisted, receipt, validation) = self.write_batch(move |transaction| {
             let mut validation = append_validation::Batch::begin(&store.conn.append_validation);
-            ensure_surface_head(transaction)?;
-
             let (transcript_cursor, mut persisted) =
                 validation.append_with(transaction, &message, None, false, |entry| {
                     #[cfg(any(test, feature = "test-hooks"))]
@@ -854,13 +856,8 @@ impl CanonicalStore for SqliteConversationStore {
                         },
                     )
                 })?;
-            let mut receipt = canonical_observation_receipt(
-                transaction,
-                &store.conversation_id,
-                &message,
-                transcript_cursor,
-                persisted.event.tool_occurrence.clone(),
-            )?;
+            let mut receipt =
+                canonical_observation_receipt(transaction, &store, &message, transcript_cursor)?;
             set_canonical_range(
                 &mut receipt,
                 Some((persisted.event.sequence, persisted.event.sequence)),
@@ -868,7 +865,6 @@ impl CanonicalStore for SqliteConversationStore {
             persisted.event.observation = if matches!(message, MessageBlock::Tool(_)) {
                 observation_receipt::tool_results(
                     transaction,
-                    &store.conversation_id,
                     std::slice::from_ref(&persisted.event),
                     std::slice::from_ref(&message),
                     Arc::clone(&receipt.observation),
@@ -876,7 +872,6 @@ impl CanonicalStore for SqliteConversationStore {
             } else {
                 observation_receipt::canonical(
                     transaction,
-                    &store.conversation_id,
                     &persisted.event,
                     Arc::clone(&receipt.observation),
                 )
@@ -922,8 +917,6 @@ impl CanonicalStore for SqliteConversationStore {
         let events = events.to_vec();
         let (persisted, receipts, validation) = self.write_batch(move |transaction| {
             let mut validation = append_validation::Batch::begin(&store.conn.append_validation);
-            ensure_surface_head(transaction)?;
-
             let persist_round_event = |event: &RuntimeEventEnvelope| {
                 process_death::reach_event("before:event", &event.event);
                 super::journal::persist_event_tx(
@@ -993,7 +986,7 @@ impl CanonicalStore for SqliteConversationStore {
                 .map(|(first, last)| (first.sequence, last.sequence));
             let receipts = canonical_observation_batch(
                 transaction,
-                &store.conversation_id,
+                &store,
                 &messages
                     .iter()
                     .zip(receipts)
@@ -1006,7 +999,6 @@ impl CanonicalStore for SqliteConversationStore {
                 .and_then(|receipt| {
                     observation_receipt::tool_results(
                         transaction,
-                        &store.conversation_id,
                         &persisted,
                         &messages,
                         Arc::clone(&receipt.observation),
@@ -1100,7 +1092,7 @@ impl CanonicalStore for SqliteConversationStore {
     }
     fn load_inspection_seed(&self) -> Result<crate::InspectionSeed, ConversationStoreError> {
         self.read_transaction(|transaction| {
-            let revision = ledger::validate_head(transaction)?;
+            let revision = ledger::validate_head(transaction, &self.conn.history_cache)?;
             let ids = reconstruct_surface(transaction, revision)?;
             Ok(crate::InspectionSeed {
                 messages: ids
@@ -1253,31 +1245,14 @@ impl CanonicalStore for SqliteConversationStore {
 
 pub fn canonical_observation_receipt(
     connection: &Connection,
-    conversation: &ConversationId,
+    store: &SqliteConversationStore,
     message: &MessageBlock,
     transcript_cursor: Option<TranscriptCursor>,
-    _tool_occurrence: Option<rustx_types::events::types::ToolObservationOccurrence>,
-) -> Result<TranscriptCommitReceipt, ConversationStoreError> {
-    canonical_observation_receipt_for_id(
-        connection,
-        conversation,
-        message.id(),
-        transcript_cursor,
-        None,
-    )
-}
-
-pub fn canonical_observation_receipt_for_id(
-    connection: &Connection,
-    conversation: &ConversationId,
-    message_id: &MessageId,
-    transcript_cursor: Option<TranscriptCursor>,
-    _tool_occurrence: Option<rustx_types::events::types::ToolObservationOccurrence>,
 ) -> Result<TranscriptCommitReceipt, ConversationStoreError> {
     let mut receipts = canonical_observation_batch(
         connection,
-        conversation,
-        &[(message_id, transcript_cursor)],
+        store,
+        &[(message.id(), transcript_cursor)],
         None,
     )?;
     Ok(receipts.remove(0))
@@ -1289,14 +1264,14 @@ pub fn set_canonical_range(receipt: &mut TranscriptCommitReceipt, range: Option<
 
 pub fn canonical_observation_batch(
     connection: &Connection,
-    conversation: &ConversationId,
+    store: &SqliteConversationStore,
     items: &[(&MessageId, Option<TranscriptCursor>)],
     journal_range: Option<(u64, u64)>,
 ) -> Result<Vec<TranscriptCommitReceipt>, ConversationStoreError> {
     if items.is_empty() {
         return Ok(Vec::new());
     }
-    let mut read_cut = observation::cut(connection, conversation)?;
+    let mut read_cut = observation::store_cut(connection, store)?;
     let through = read_cut.read.journal;
     let mut stamped = false;
     let mut source_unavailable = false;
@@ -1323,9 +1298,15 @@ pub fn canonical_observation_batch(
     let first_position = *positions.first().expect("nonempty canonical batch");
     let last_position = *positions.last().expect("nonempty canonical batch");
     if stamped {
-        read_cut = observation::cut(connection, conversation)?;
+        read_cut = observation::store_cut(connection, store)?;
     }
-    let head = canonical_display_head(connection, conversation, &read_cut, &mut source_unavailable);
+    let head = match observation::receipt_headers(connection, &read_cut) {
+        Ok(headers) if !source_unavailable => headers,
+        _ => {
+            source_unavailable = true;
+            Vec::new()
+        }
+    };
     let scalars = complete_canonical_scalars(connection, &read_cut).unwrap_or_else(|_| {
         source_unavailable = true;
         CanonicalSourceScalars::default()
@@ -1401,27 +1382,6 @@ pub fn complete_canonical_scalars(
     })
 }
 
-pub fn canonical_display_head(
-    connection: &Connection,
-    conversation: &ConversationId,
-    cut: &crate::observation::ObservationReadCut,
-    source_unavailable: &mut bool,
-) -> Vec<crate::observation::MessageHeader> {
-    match observation::messages(
-        connection,
-        conversation,
-        cut,
-        Some(cut.ledger_through.saturating_sub(8)),
-        8,
-    ) {
-        Ok(page) if !*source_unavailable => page.headers,
-        _ => {
-            *source_unavailable = true;
-            Vec::new()
-        }
-    }
-}
-
 pub fn append_canonical_messages(
     store: &SqliteConversationStore,
     messages: &[MessageBlock],
@@ -1433,15 +1393,13 @@ pub fn append_canonical_messages(
     let messages = messages.to_vec();
     let (receipts, validation) = store.write_batch(move |transaction| {
         let mut validation = append_validation::Batch::begin(&owner.conn.append_validation);
-        ensure_surface_head(transaction)?;
-
         let mut receipts = Vec::with_capacity(messages.len());
         for message in &messages {
             receipts.push(validation.append(transaction, message, None)?);
         }
         let receipts = canonical_observation_batch(
             transaction,
-            &owner.conversation_id,
+            &owner,
             &messages
                 .iter()
                 .zip(receipts)
@@ -1781,7 +1739,7 @@ impl SqliteConversationStore {
         ledger_through: u64,
     ) -> Result<crate::observation::ObservationReadCut, ConversationStoreError> {
         let connection = self.lock()?;
-        let actual = observation::cut(&connection, &self.conversation_id)?;
+        let actual = observation::store_cut(&connection, self)?;
         if ledger_through > actual.ledger_through {
             return Err(storage("lineage prefix beyond native Ledger"));
         }
@@ -1798,7 +1756,7 @@ impl SqliteConversationStore {
         journal_through: u64,
     ) -> Result<crate::observation::ObservationReadCut, ConversationStoreError> {
         let connection = self.lock()?;
-        let actual = observation::cut(&connection, &self.conversation_id)?;
+        let actual = observation::store_cut(&connection, self)?;
         if ledger_through > actual.ledger_through || journal_through > actual.read.journal {
             return Err(storage("fork cut beyond native history"));
         }

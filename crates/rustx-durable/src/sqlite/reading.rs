@@ -51,20 +51,25 @@ pub fn cut(
     connection: &Connection,
     conversation: &ConversationId,
 ) -> Result<ConversationReadCut, ConversationStoreError> {
-    read_cut(connection, conversation, false).map(|(cut, _)| cut)
+    read_cut(connection, conversation, None).map(|(cut, _)| cut)
 }
 
-pub fn cut_with_inherited_transcript(
+pub(super) fn store_cut(
     connection: &Connection,
-    conversation: &ConversationId,
-) -> Result<(ConversationReadCut, u64), ConversationStoreError> {
-    read_cut(connection, conversation, true)
+    store: &super::SqliteConversationStore,
+) -> Result<ConversationReadCut, ConversationStoreError> {
+    read_cut(
+        connection,
+        &store.conversation_id,
+        Some(&store.conn.history_cache),
+    )
+    .map(|(cut, _)| cut)
 }
 
-fn read_cut(
+pub(super) fn read_cut(
     connection: &Connection,
     conversation: &ConversationId,
-    with_inherited_transcript: bool,
+    cache: Option<&super::history_cache::Owner>,
 ) -> Result<(ConversationReadCut, u64), ConversationStoreError> {
     let (coordinates, through): (String, Option<i64>) = connection
         .query_row_cached(CUT_SQL, [], |row| Ok((row.get(0)?, row.get(1)?)))
@@ -82,13 +87,15 @@ fn read_cut(
         seed,
     } = super::decode(&coordinates, "conversation coordinates")?;
     let inherited_through = if parent_position.is_some() {
-        let (last, count) = super::forks::transcript_bounds(connection)?;
+        let (last, count) = match cache {
+            Some(cache) => cache.inherited_transcript(connection)?,
+            None => super::forks::transcript_bounds(connection)?,
+        };
         transcript = transcript.max(last);
         transcript_total += count;
         u64::try_from(last).map_err(|error| storage(error.to_string()))?
     } else {
-        seed.filter(|_| with_inherited_transcript)
-            .map_or(0, |seed| seed.inherited_transcript_through)
+        seed.map_or(0, |seed| seed.inherited_transcript_through)
     };
     if surface_revision.is_some() != compaction_generation.is_some() {
         return Err(storage("read surface revision fields disagree"));

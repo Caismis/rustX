@@ -1,5 +1,5 @@
 use super::*;
-use rustx::local_runtime::search::{CatchUpBudget, CatchUpStatus};
+use rustx::local_runtime::search::{CatchUpBudget, CatchUpStatus, SearchIndexStore};
 use rustx::message::types::{
     AssistantContentBlock, AssistantMessageBlock, InboundKind, UserMessageBlock, UserSource,
 };
@@ -108,38 +108,40 @@ fn assert_pointers_in_request_only(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn recall_with_strategy_b_pointers_recovers_exact_error() {
-    replay_recall(
-        "conversation_recall_with_pointers",
-        RECALL_IMPLICIT_PROMPT,
-        true,
-        true,
-    )
-    .await;
+    replay_recall(RecallCase::Pointers).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn recall_without_pointers_recovers_via_validated_cues() {
-    replay_recall(
-        "conversation_recall_cue_fallback",
-        RECALL_FALLBACK_PROMPT,
-        true,
-        false,
-    )
-    .await;
+    replay_recall(RecallCase::Cues).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn recall_with_a_missing_index_recovers_the_same_original() {
-    replay_recall(
-        "conversation_recall_missing_index",
-        RECALL_IMPLICIT_PROMPT,
-        false,
-        false,
-    )
-    .await;
+    replay_recall(RecallCase::MissingIndex).await;
 }
 
-async fn replay_recall(scenario: &str, prompt: &str, prime: bool, expect_pointers: bool) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn locked_index_does_not_block_recovery_of_the_original() {
+    replay_recall(RecallCase::LockedIndex).await;
+}
+
+enum RecallCase {
+    Pointers,
+    Cues,
+    MissingIndex,
+    LockedIndex,
+}
+
+async fn replay_recall(case: RecallCase) {
+    use RecallCase::{Cues, LockedIndex, MissingIndex, Pointers};
+    let (scenario, prompt) = match case {
+        Pointers => ("conversation_recall_with_pointers", RECALL_IMPLICIT_PROMPT),
+        Cues => ("conversation_recall_cue_fallback", RECALL_FALLBACK_PROMPT),
+        MissingIndex => ("conversation_recall_missing_index", RECALL_IMPLICIT_PROMPT),
+        LockedIndex => ("conversation_recall_locked_index", RECALL_IMPLICIT_PROMPT),
+    };
+    let expect_pointers = matches!(case, Pointers);
     let Some(emulator) = ProviderEmulator::start(scenario).await else {
         return;
     };
@@ -149,21 +151,34 @@ async fn replay_recall(scenario: &str, prompt: &str, prime: bool, expect_pointer
         ..Setup::new(&format!("emulator/{CHAT_MODEL}"))
     };
     let root = tempfile::tempdir().unwrap();
-    if !prime {
-        let runtime = root.path().join("private");
-        std::fs::create_dir(&runtime).unwrap();
-        std::fs::write(runtime.join("search"), b"offline").unwrap();
-    }
+    let search = root.path().join("private/search");
+    let blocker = match case {
+        Pointers | Cues => None,
+        MissingIndex => {
+            std::fs::create_dir(search.parent().unwrap()).unwrap();
+            std::fs::write(search, b"offline").unwrap();
+            None
+        }
+        LockedIndex => {
+            let path = search.join("index.sqlite");
+            drop(SearchIndexStore::open_or_create(&path).unwrap());
+            let connection = rusqlite::Connection::open(path).unwrap();
+            connection
+                .execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE")
+                .unwrap();
+            Some(connection)
+        }
+    };
     let driver = Driver::start_in(root, &emulator, &setup).await;
     driver.compact_context().await.expect("manual compaction");
-    if prime {
+    if matches!(case, Pointers | Cues) {
         prime_search_index(&driver);
-    } else {
-        assert!(!driver.sessions.search_index().index_path().exists());
     }
+    let path = driver.sessions.search_index().index_path().to_owned();
+    assert_eq!(path.exists(), !matches!(case, MissingIndex));
 
     #[cfg(feature = "test-support")]
-    rustx::context::recall::measurement::take();
+    let _ = rustx::context::recall::measurement::take();
     #[cfg(feature = "test-support")]
     let started = std::time::Instant::now();
     driver.submit(prompt);
@@ -176,8 +191,11 @@ async fn replay_recall(scenario: &str, prompt: &str, prime: bool, expect_pointer
         emulator.finish().await;
         panic!("{outcome:?}");
     }
-    if !prime {
-        assert!(!driver.sessions.search_index().index_path().exists());
+    assert_eq!(path.exists(), !matches!(case, MissingIndex));
+    if let Some(connection) = blocker {
+        assert!(!connection.is_autocommit());
+        drop(connection);
+        SearchIndexStore::open_readonly(&path).unwrap();
     }
     let requests = emulator.requests().await;
     assert_eq!(requests.len(), 3);

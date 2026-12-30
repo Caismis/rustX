@@ -218,7 +218,6 @@ impl PublicationStore for SqliteConversationStore {
             )?;
             persisted.event.observation = observation_receipt::canonical(
                 transaction,
-                &store.conversation_id,
                 &persisted.event,
                 Arc::clone(&receipt.observation),
             )
@@ -260,7 +259,6 @@ impl PublicationStore for SqliteConversationStore {
                 .transpose()?;
             let aborted = if let Some((message, arguments)) = abort_stream(transaction, &start)? {
                 let message = MessageBlock::Assistant(message);
-                super::canonical::ledger::ensure_surface_head(transaction)?;
                 let arguments = arguments
                     .into_iter()
                     .map(|argument| {
@@ -300,10 +298,9 @@ impl PublicationStore for SqliteConversationStore {
                 let mut event = persisted.event;
                 let mut receipt = super::canonical::canonical_observation_receipt(
                     transaction,
-                    &store.conversation_id,
+                    &store,
                     &message,
                     cursor,
-                    None,
                 )?;
                 super::canonical::set_canonical_range(
                     &mut receipt,
@@ -311,7 +308,6 @@ impl PublicationStore for SqliteConversationStore {
                 );
                 event.observation = observation_receipt::canonical(
                     transaction,
-                    &store.conversation_id,
                     &event,
                     Arc::clone(&receipt.observation),
                 )

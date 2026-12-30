@@ -149,13 +149,6 @@ pub struct SearchExcerpt {
     pub highlights: Vec<HighlightSpan>,
 }
 
-/// Coverage of a captured conversation lineage within the current search index epoch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LineageCoverage {
-    pub covered: bool,
-    pub any_indexed: bool,
-}
-
 /// Bounds a synchronous lineage catch-up pass before continuing later or falling back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SearchCatchUpBudget {
@@ -244,6 +237,7 @@ pub struct ScopedConversationSearchHit {
 /// One paginated search response captured at a single index revision snapshot.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScopedConversationSearchPage {
+    pub incomplete: bool,
     pub revision: IndexRevision,
     pub total_unique_messages: u64,
     pub by_month: BTreeMap<String, u64>,
@@ -331,16 +325,6 @@ pub enum ConversationSearchBackendError {
 /// Session-bound conversation recall backend implemented outside `src/tools/`,
 /// `src/context/`, and `src/agent/`.
 pub trait ConversationSearchBackend: Send + Sync {
-    /// Checks whether every non-empty segment in `scope` is indexed in the current epoch.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ConversationSearchBackendError`] when the index exists and cannot be read.
-    fn is_lineage_covered(
-        &self,
-        scope: &ConversationHistoryScope,
-    ) -> Result<LineageCoverage, ConversationSearchBackendError>;
-
     /// Runs bounded catch-up across all segments in `scope`.
     ///
     /// # Errors

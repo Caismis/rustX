@@ -341,7 +341,8 @@ impl StagedInbound {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CachedRecallDecision {
     input_key: Vec<MessageId>,
-    checkpoint_id: Option<rustx_types::runtime::identity::CheckpointId>,
+    checkpoint_id: rustx_types::runtime::identity::CheckpointId,
+    exposure: crate::capabilities::selection::SourceExposure,
     pointers_block: Option<String>,
 }
 

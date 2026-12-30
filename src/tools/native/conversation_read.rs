@@ -10,6 +10,7 @@ use crate::runtime::identity::MessageId;
 use crate::tools::artifacts::ArtifactStore;
 use crate::tools::deadline::ToolProgressCapability;
 use crate::tools::executor::{ToolExecutionContext, ToolExecutionHandle, ToolExecutor};
+use crate::tools::limits::MAX_MODEL_TOOL_RESULT_BYTES;
 use crate::tools::types::{
     ToolDefinition, ToolExecutionResult, ToolInvocation, ToolInvocationPolicy,
 };
@@ -250,6 +251,13 @@ struct ConversationReadMessage {
 impl ConversationReadMessage {
     fn from_rendered(rendered: &RenderedHistoryMessage) -> Self {
         Self {
+            content: rendered.content.clone(),
+            ..Self::metadata(rendered)
+        }
+    }
+
+    fn metadata(rendered: &RenderedHistoryMessage) -> Self {
+        Self {
             message_id: rendered.message_id.clone(),
             source_conversation_id: rendered.source_conversation_id.clone(),
             ordinal: rendered.ordinal,
@@ -258,7 +266,7 @@ impl ConversationReadMessage {
             active: rendered.active,
             tool_name: rendered.tool_name.clone(),
             tool_call_id: rendered.tool_call_id.clone(),
-            content: rendered.content.clone(),
+            content: String::new(),
             truncated: false,
             next_offset: None,
             artifact_refs: rendered.artifact_refs.clone(),
@@ -737,13 +745,13 @@ fn build_single_target_output(
     attached: &mut Vec<FileReference>,
     spilled_ref: &mut Option<FileReference>,
 ) -> Result<ConversationReadOutput, String> {
-    let mut target_view = ConversationReadMessage::from_rendered(target);
+    let mut target_view = ConversationReadMessage::metadata(target);
     if offset.unwrap_or(0) == 0 && target.tool_spill.is_some() {
         let probe = ConversationReadOutput {
             framing: UNTRUSTED_HISTORY_FRAMING.to_owned(),
             mode: ConversationReadMode::Items,
             tail_status: None,
-            messages: vec![target_view.clone()],
+            messages: vec![ConversationReadMessage::from_rendered(target)],
             missing_ids: missing_ids.clone(),
             next_cursor: None,
             notes: notes.clone(),
@@ -775,10 +783,6 @@ fn build_single_target_output(
             spilled_ref.as_ref(),
             false,
         )?;
-    } else {
-        output.messages[0].content.clear();
-        output.messages[0].truncated = false;
-        output.messages[0].next_offset = None;
     }
 
     if let Some(spill) = spilled_ref {
@@ -799,6 +803,9 @@ fn try_fit_single_with_neighbors(
     notes: &[String],
     attached: &mut Vec<FileReference>,
 ) -> Result<Option<ConversationReadOutput>, String> {
+    if messages[target_idx].content.len() > MAX_MODEL_TOOL_RESULT_BYTES {
+        return Ok(None);
+    }
     let mut candidate = ConversationReadOutput {
         framing: UNTRUSTED_HISTORY_FRAMING.to_owned(),
         mode: ConversationReadMode::Items,
@@ -896,15 +903,20 @@ fn fit_message_prefix(
     let base_notes_len = output.notes.len();
     let mut spilled_refs: Vec<Option<FileReference>> = vec![None; original_count];
 
+    let mut content_bytes = 0;
     output.messages = messages
         .iter()
+        .take_while(|message| {
+            content_bytes += message.content.len();
+            content_bytes <= MAX_MODEL_TOOL_RESULT_BYTES
+        })
         .map(ConversationReadMessage::from_rendered)
         .collect();
     if reserve_cursor {
         output.next_cursor = Some(placeholder_cursor());
     }
 
-    let mut kept_len = original_count;
+    let mut kept_len = output.messages.len();
     while kept_len >= 1 {
         output.messages.truncate(kept_len);
         output.notes.truncate(base_notes_len);
@@ -942,8 +954,7 @@ fn fit_message_prefix(
     } else {
         maybe_spill_tool(&mut first, artifacts, &mut attached)?
     };
-    output.messages.truncate(1);
-    output.messages[0] = ConversationReadMessage::from_rendered(&first);
+    output.messages = vec![ConversationReadMessage::metadata(&first)];
     if original_count > 1 {
         output.notes.push(format!(
             "Omitted {} trailing message(s) to fit the {READ_OUTPUT_TOKEN_BUDGET}-token response budget.",
@@ -1023,12 +1034,6 @@ fn fit_content_slice(
         output.next_cursor = Some(placeholder_cursor());
     }
 
-    let boundaries: Vec<usize> = full_content[start..]
-        .char_indices()
-        .skip(1)
-        .map(|(rel, _)| start + rel)
-        .chain(std::iter::once(full_content.len()))
-        .collect();
     let total = full_content.len();
     let probe_note = slice_note(&output.messages[0].message_id, start, total, total);
     let spill_note = spilled_ref.map(|spill| {
@@ -1043,19 +1048,20 @@ fn fit_content_slice(
         output.notes.push(note.clone());
     }
 
-    let mut lo = 0usize;
-    let mut hi = boundaries.len();
+    let mut lo = start + 1;
+    let mut hi =
+        full_content.floor_char_boundary(start.saturating_add(MAX_MODEL_TOOL_RESULT_BYTES)) + 1;
     let mut best = None;
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
-        let end = boundaries[mid];
+        let end = full_content.ceil_char_boundary(mid);
         full_content[start..end].clone_into(&mut output.messages[0].content);
         let truncated = end < full_content.len();
         output.messages[0].truncated = truncated;
         output.messages[0].next_offset = truncated.then_some(end);
         if fits_token_budget(output, READ_OUTPUT_TOKEN_BUDGET)? {
             best = Some(end);
-            lo = mid + 1;
+            lo = end + 1;
         } else {
             hi = mid;
         }
@@ -1066,7 +1072,7 @@ fn fit_content_slice(
     let message = &mut output.messages[0];
     let end = best.unwrap_or_else(|| {
         retain_spilled_artifact(message, spilled_ref);
-        boundaries[0]
+        full_content.ceil_char_boundary(start + 1)
     });
     full_content[start..end].clone_into(&mut message.content);
     message.truncated = end < total;
