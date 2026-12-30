@@ -82,5 +82,9 @@ fn t11_t14_t20_ordered_schema_properties_preserve_complete_checkpoint_bytes_and_
     assert!(ordered > 100 && fallbacks < old_fallbacks);
     let value: Value = serde_json::from_slice(actual.0.as_ref().unwrap()).unwrap();
     assert_eq!(value["read_cut"]["through"], u64::MAX.to_string());
-    assert_eq!(value["read_cut"]["revision"], u64::MAX.to_string());
+    assert_eq!(value["cursor"], u64::MAX.to_string());
+    assert_eq!(
+        value["read_cut"]["domain_revisions"]["trace"],
+        u64::MAX.to_string()
+    );
 }

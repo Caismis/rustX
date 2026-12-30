@@ -71,9 +71,17 @@ const committed: RuntimeClientTranscriptEntry = { cursor: '100', turn_process: p
 const live = { ...snapshot(), conversation_id: 'c', attempt: { attempt_id: 'a', phase: { type: 'running' as const }, turn: 1, in_flight: { message_id: 'live-message', blocks: [{ type: 'reasoning' as const, block_index: 0, text }] } } };
 const prefix = 'Released paragraph.\n'.repeat(1500), suffix = 'An extended prefix.\n';
 const reference: ContentRef = { conversation_id: 'c', source: { type: 'live_publication_prefix', component: 'payload', stream_id: 'stream', message_id: 'message', attempt_id: 'a', turn_id: 't', publication_request_id: 'request', block_index: 0 }, representation: 'utf8_text', content_revision: 1, readable_end: prefix.length };
-const contentChunk = (ref: ContentRef): ContentChunk => ({ content_ref: ref, offset: 0, end_offset: ref.readable_end, readable_end: ref.readable_end, data_base64: btoa(prefix + (ref.content_revision === 2 ? suffix : '')), next_offset: null, complete: true });
-let finishPrefix: (() => void) | undefined;
-const readPrefix = async (ref: ContentRef) => ref.content_revision === 1 ? contentChunk(ref) : new Promise<ContentChunk>(resolve => { finishPrefix = () => resolve(contentChunk(ref)); });
+let requestedOffset: number | undefined;
+let finishPrefix: () => void;
+const releaseSuffix = new Promise<void>(resolve => { finishPrefix = resolve; });
+async function readPrefix(ref: ContentRef, offset: number): Promise<ContentChunk> {
+  if (ref.content_revision === 2) {
+    requestedOffset = offset;
+    await releaseSuffix;
+  }
+  const bytes = (prefix + suffix).slice(offset, ref.readable_end);
+  return { content_ref: ref, offset, end_offset: ref.readable_end, readable_end: ref.readable_end, data_base64: btoa(bytes), next_offset: null, complete: true };
+}
 const rowActions: TrajectoryRowActions = { select: () => {}, toggleTurn: () => {}, toggleCalls: () => {}, foldableTurns: new Set(), callOwners: new Set(), requestNumbers: new Map() };
 const execution = (message: string, id: string): ForegroundToolExecution => ({ occurrence: { locator: { type: 'by_message_id', message_id: message }, block_index: 0 }, message_id: message, block_index: 0, call_id: id, tool_id: 'tool-read', name: 'read', assembly_complete: true, committed_result_deferred: false, state: { type: 'running', arguments: JSON.stringify({ path: message + '.txt' }) } });
 const firstTool = execution('first', 'first-call'), secondTool = execution('second', 'second-call');
@@ -129,7 +137,7 @@ function Continuity() {
     Object.assign(window, { continuity: {
       publish: () => publish(true),
       advancePrefix: () => setFrontier({ ...reference, content_revision: 2, readable_end: prefix.length + suffix.length }),
-      finishPrefix: () => finishPrefix?.(),
+      prefixOffset: () => requestedOffset, finishPrefix,
       setRows,
       publishTools: () => setToolsStage(descriptorScene ? 3 : 2), commitTools: () => { if (descriptorScene) server.held.add('session/tracePage'); setToolsStage(1); },
       hydrateTools: () => { setToolsStage(2); server.held.delete('session/tracePage'); for (const row of server.requests) if (row.socket === server.socket && row.request.method === 'session/tracePage' && row.request.params.domain === 'messages.message:second.blocks') server.reply(row.request); },

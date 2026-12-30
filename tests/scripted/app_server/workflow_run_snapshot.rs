@@ -477,20 +477,27 @@ async fn issue552_live_and_cold_workflow_run_snapshots_preserve_admitted_revisio
         .await;
         assert!(before_cut_hdr.is_none());
 
-        let expired_cut_resp = connection
-            .handle_request(Request {
-                jsonrpc: JsonRpcVersion::V2,
-                id: RequestId::Integer(next_id),
-                call: Method::ConversationWorkflowRunSnapshotHeader {
-                    target: target0_reloaded.clone(),
-                    agent_id: None,
-                    cut: Some(checkpoint_after_run1.read_cut.clone()),
-                    run_id: start2.run_id.clone(),
-                },
-            })
-            .await;
-        next_id += 1;
-        assert!(matches!(expired_cut_resp, Response::Failure(_)));
+        let (prior_header, prior_doc) = read_live_snapshot_json(
+            &connection,
+            &mut next_id,
+            &target0_reloaded,
+            Some(checkpoint_after_run1.read_cut.clone()),
+            &start1.run_id,
+            WORKFLOW_SNAPSHOT_CHUNK_BYTES,
+        )
+        .await;
+        assert_eq!(prior_header.unwrap(), hdr1);
+        assert_eq!(prior_doc.unwrap(), doc1);
+        let (later_header, _) = read_live_snapshot_json(
+            &connection,
+            &mut next_id,
+            &target0_reloaded,
+            Some(checkpoint_after_run1.read_cut.clone()),
+            &start2.run_id,
+            WORKFLOW_SNAPSHOT_CHUNK_BYTES,
+        )
+        .await;
+        assert!(later_header.is_none());
 
         // Missing run_id returns null cleanly without synthesizing or falling back to YAML on disk.
         let missing_run = WorkflowRunId {
@@ -1119,7 +1126,8 @@ async fn issue552_rpc_header_and_chunk_authorization_routing_and_warmed_cache_de
             .unwrap()
             .read
             .mutation_revision = u64::MAX;
-        let stale_cut = cp_before.read_cut.clone();
+        let mut foreign_activation = cp0.read_cut.clone();
+        foreign_activation.activation_id = Some(SubagentId::for_conversation(&conv0, 1));
         let mut no_source_cut = cp0.read_cut.clone();
         no_source_cut.source_cut = None;
         let live_denials = [
@@ -1145,7 +1153,7 @@ async fn issue552_rpc_header_and_chunk_authorization_routing_and_warmed_cache_de
             (
                 target0.clone(),
                 None,
-                Some(stale_cut),
+                Some(foreign_activation),
                 start1.run_id.clone(),
             ),
             (

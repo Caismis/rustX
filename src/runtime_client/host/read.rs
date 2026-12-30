@@ -200,20 +200,11 @@ impl ClientInner {
         }
         let state = self.state.lock().expect("published native content cut");
         if let Some(cut) = cut {
-            if cut.conversation_id != self.conversation_id {
-                return Err(RuntimeClientError::ReadCutExpired);
-            }
             super::super::trace_observation::validate_published(
                 cut,
                 &state.projection.checkpoint_read_cut(),
-            )?;
-            cut.source_cut
-                .clone()
-                .filter(|source| {
-                    source.read.conversation_id == cut.conversation_id
-                        && source.read.journal == cut.through
-                })
-                .ok_or(RuntimeClientError::ReadCutExpired)
+            )
+            .cloned()
         } else {
             state.projection.validate_published_source()?;
             state
@@ -229,9 +220,6 @@ impl ClientInner {
         cut: &crate::observation::cut::ViewSources,
         instance: &crate::runtime::workflow::WorkflowNodeInstance,
     ) -> Result<Option<crate::durable::observation::WorkflowTraceNode>, RuntimeClientError> {
-        if cut.conversation_id != self.conversation_id {
-            return Err(RuntimeClientError::ReadCutExpired);
-        }
         if instance.block.run.conversation_id != self.conversation_id {
             return Err(RuntimeClientError::InvalidRequest {
                 message: "workflow node belongs to another conversation".into(),

@@ -117,14 +117,8 @@ async fn goal351_create_while_idle_admits_one_continuation_and_drain_preserves_a
     let (attachment, _) = host
         .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .unwrap();
-    let subscription = attachment
-        .subscribe_view(
-            host.checkpoint()
-                .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
-                .unwrap()
-                .1,
-        )
-        .unwrap();
+    let start = host.checkpoint().unwrap().cursor;
+    let subscription = attachment.subscribe_view(start).unwrap();
     composed.runtime.activate();
     assert_eq!(
         model.requests(),
@@ -149,19 +143,15 @@ async fn goal351_create_while_idle_admits_one_continuation_and_drain_preserves_a
     assert_eq!(model.requests().len(), 1);
     let view = composed.runtime.goal_view().unwrap().unwrap();
     assert_eq!(view.current.as_ref().unwrap().autonomous_rounds_consumed, 1);
-    let (created_event, created_cursor) = goal_view(&subscription).await;
-    assert_eq!(created_event.current.unwrap().autonomous_rounds_consumed, 0);
-    let (admitted_event, admitted_cursor) = goal_view(&subscription).await;
-    assert!(admitted_cursor > created_cursor);
-    assert_eq!(admitted_event, goal_display(&view));
-    assert_eq!(
-        host.checkpoint()
-            .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
-            .unwrap()
-            .0
-            .goal,
-        Some(goal_display(&view))
-    );
+    let (admitted, cursor) = goal_view(&subscription, |goal| {
+        goal.current
+            .as_ref()
+            .is_some_and(|state| state.autonomous_rounds_consumed == 1)
+    })
+    .await;
+    assert!(cursor > start);
+    assert_eq!(admitted, goal_display(&view));
+    assert_eq!(host.checkpoint().unwrap().snapshot.goal, Some(admitted));
     assert!(model.requests()[0].messages.iter().any(|message| matches!(message.as_canonical(), Some(MessageBlock::User(user)) if matches!(user.kind, InboundKind::GoalContinuation(_)))));
 
     composed.runtime.shutdown().await.unwrap();
@@ -173,11 +163,6 @@ async fn goal351_create_while_idle_admits_one_continuation_and_drain_preserves_a
     assert_eq!(
         after.current.as_ref().unwrap().phase,
         rustx::goal::GoalPhase::Active
-    );
-    assert!(
-        tokio::time::timeout(Duration::from_millis(50), goal_view(&subscription))
-            .await
-            .is_err()
     );
     composed.runtime.admit_now_for_test();
     assert_eq!(
@@ -2713,6 +2698,7 @@ fn goal_display(view: &rustx::goal::GoalView) -> rustx::observation::goal::Runti
 
 async fn goal_view(
     subscription: &rustx::runtime_client::ViewSubscription,
+    matches: impl Fn(&rustx::observation::goal::RuntimeClientGoalView) -> bool,
 ) -> (
     rustx::observation::goal::RuntimeClientGoalView,
     rustx::runtime_client::RuntimeClientCursor,
@@ -2721,7 +2707,9 @@ async fn goal_view(
         loop {
             match subscription.next().await {
                 rustx::runtime_client::ViewDelivery::View(current) => {
-                    if let Some(view) = &current.snapshot.goal {
+                    if let Some(view) = &current.snapshot.goal
+                        && matches(view)
+                    {
                         return (view.clone(), current.cursor);
                     }
                 }
@@ -2862,7 +2850,7 @@ async fn goal_safe_boundary_origin(source: UserSource, newer_human: bool) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn goal351_runtime_client_projection_same_cursor_controls_and_replay() {
+async fn goal351_runtime_client_projection_same_cursor_controls_and_resubscribe() {
     use rustx::goal::{GoalControl, GoalMutation};
     let extensions = direct_goal();
     let (_dir, tools) = todo_tool_runtime("conv_daf85bf4-ff53-7400-afbf-d4e4d8b4dc5b", &extensions);
@@ -2916,7 +2904,6 @@ async fn goal351_runtime_client_projection_same_cursor_controls_and_replay() {
     let mut expected_reference = None;
     let mut first_reference = None;
     let mut last_cursor = initial.cursor;
-    let mut published = Vec::new();
     for mutation in [
         None,
         Some(GoalMutation::Pause),
@@ -2955,7 +2942,7 @@ async fn goal351_runtime_client_projection_same_cursor_controls_and_replay() {
         );
         assert_eq!(checkpoint.snapshot.goal, Some(expected.clone()));
         assert_eq!(
-            goal_view(&subscription).await,
+            goal_view(&subscription, |_| true).await,
             (expected.clone(), checkpoint.cursor)
         );
         let (read_attachment, _) = host
@@ -2963,11 +2950,10 @@ async fn goal351_runtime_client_projection_same_cursor_controls_and_replay() {
             .unwrap();
         let independently_read = read_attachment.checkpoint().unwrap();
         assert_eq!(independently_read.cursor, checkpoint.cursor);
-        assert_eq!(independently_read.snapshot.goal, Some(expected.clone()));
+        assert_eq!(independently_read.snapshot.goal, Some(expected));
         first_reference.get_or_insert_with(|| reference.clone().unwrap());
         expected_reference = reference;
         last_cursor = checkpoint.cursor;
-        published.push((expected, last_cursor));
     }
     let unchanged = inner
         .goal_control(GoalControl::Mutate {
@@ -3001,10 +2987,11 @@ async fn goal351_runtime_client_projection_same_cursor_controls_and_replay() {
         projected.current.as_ref().unwrap().activation,
         rustx::goal::GoalActivation::Armed
     );
-    let replay = attachment.subscribe_view(initial.cursor).unwrap();
-    for expected in published {
-        assert_eq!(goal_view(&replay).await, expected);
-    }
+    let resumed = attachment.subscribe_view(initial.cursor).unwrap();
+    assert_eq!(
+        goal_view(&resumed, |_| true).await,
+        (projected, last_cursor)
+    );
     inner.unpark_projection_worker();
     composed.runtime.shutdown().await.unwrap();
 }
@@ -3025,9 +3012,12 @@ async fn goal84_runtime_client_subscriber_sees_model_create_block_and_complete()
                 serde_json::json!({"action":"blocked","goal_id":"goal-1","revision":1,"blocked_reason":"Need access"})
             },
         };
+        let (release, wait) = support::fake::model_release();
+        let mut update_turn = tool_turn(&[update]);
+        update_turn.insert(0, FakeStep::ParkUntilReleased(wait));
         let model = fake_model(vec![
             tool_turn(&[goal_create_call()]),
-            tool_turn(&[update]),
+            update_turn,
             vec![FakeStep::ParkUntilCancelled],
         ]);
         let capability =
@@ -3045,12 +3035,7 @@ async fn goal84_runtime_client_subscriber_sees_model_create_block_and_complete()
             .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
             .unwrap();
         let subscription = attachment
-            .subscribe_view(
-                host.checkpoint()
-                    .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
-                    .unwrap()
-                    .1,
-            )
+            .subscribe_view(host.checkpoint().unwrap().cursor)
             .unwrap();
         composed.runtime.activate();
         let accepted = composed
@@ -3058,30 +3043,26 @@ async fn goal84_runtime_client_subscriber_sees_model_create_block_and_complete()
             .submit_inbound(inbound("unused", "Keep working until deployment succeeds").content)
             .await
             .unwrap();
-        let (created, cursor1) = goal_view(&subscription).await;
+        let (created, cursor1) = goal_view(&subscription, |goal| goal.current.is_some()).await;
         let created = created.current.unwrap();
         assert_eq!(created.phase, rustx::goal::GoalPhase::Active);
         assert!(
             matches!(created.origin,rustx::observation::goal::RuntimeClientGoalOrigin::HumanAttempt{message_id:Some(message_id),..} if message_id==accepted.message_id)
         );
-        let (updated, cursor2) = goal_view(&subscription).await;
+        release.send_replace(true);
+        let phase = if complete {
+            rustx::goal::GoalPhase::Complete
+        } else {
+            rustx::goal::GoalPhase::Blocked
+        };
+        let (updated, cursor2) = goal_view(&subscription, |goal| {
+            goal.current
+                .as_ref()
+                .is_some_and(|state| state.phase == phase)
+        })
+        .await;
         assert!(cursor2 > cursor1);
-        assert_eq!(
-            updated.current.as_ref().unwrap().phase,
-            if complete {
-                rustx::goal::GoalPhase::Complete
-            } else {
-                rustx::goal::GoalPhase::Blocked
-            }
-        );
-        assert_eq!(
-            host.checkpoint()
-                .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
-                .unwrap()
-                .0
-                .goal,
-            Some(updated)
-        );
+        assert_eq!(host.checkpoint().unwrap().snapshot.goal, Some(updated));
         composed.runtime.shutdown().await.unwrap();
     }
 }

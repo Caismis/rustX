@@ -612,10 +612,10 @@ pub(super) fn history_domain(domain: &str) -> bool {
         || super::response::identity_selection(domain).is_some()
 }
 
-pub(crate) fn validate_published(
-    cut: &ViewSources,
+pub(crate) fn validate_published<'a>(
+    cut: &'a ViewSources,
     published: &ViewSources,
-) -> Result<(), RuntimeClientError> {
+) -> Result<&'a crate::durable::observation::ObservationReadCut, RuntimeClientError> {
     if cut.activation_id == published.activation_id
         && cut.conversation_id == published.conversation_id
         && let (Some(source), Some(upper)) = (&cut.source_cut, &published.source_cut)
@@ -624,7 +624,7 @@ pub(crate) fn validate_published(
         && source.read.committed_within(&upper.read)
         && source.inherited_through == upper.inherited_through
     {
-        return Ok(());
+        return Ok(source);
     }
     Err(RuntimeClientError::ReadCutExpired)
 }

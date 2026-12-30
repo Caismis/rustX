@@ -105,16 +105,17 @@ it('keeps independent native approvals addressed to the selected stopped Fleet m
   expect(server.replies).toHaveLength(2);
 });
 
-it('returns through Session actions and opens each stopped Fleet member with its own native draft', async () => {
+async function editStoppedFleetDrafts() {
   await mounted();
   const members = ['A','B'].map(id => ({session_id:id, membership_id:`member-${id}`, conversation_id:server.summary(id).thread_id}));
   server.handlers.set('fleet/list', () => ({type:'fleets', fleets:[{fleet_id:'team', name:'Team', revision:'1', max_active_members:2, run_id:null, closing:false, edges:[], members}]}));
   server.handlers.set('fleet/card', () => ({type:'fleet_card', result:{peers:[]}}));
-  const editor = () => screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement;
+  const editor = () => screen.getByLabelText('Message') as HTMLTextAreaElement;
   const visit = async (id: string) => {
-    fireEvent.click(screen.getByRole('button', {name:'Session actions'}));
+    fireEvent.click(screen.getByLabelText('Session actions'));
     fireEvent.click(screen.getByRole('menuitem', {name:'Fleets'}));
-    const member = await screen.findByRole('button', {name:`Session ${id}`});
+    const list = await screen.findByLabelText('Members of Team');
+    const member = within(list).getByRole('button', {name:`Session ${id}`});
     await act(async () => fireEvent.click(member));
     await waitForUI(() => expect(document.querySelector('#session-title')?.textContent).toContain(`Session ${id}`));
     expect(primary('Home').getAttribute('aria-current')).toBe('page');
@@ -127,6 +128,11 @@ it('returns through Session actions and opens each stopped Fleet member with its
   expect(screen.queryByText('draft-A.txt')).toBeNull();
   expect(editor().value).toBe('');
   fireEvent.change(editor(), {target:{value:'Draft B'}});
+  return { at, editor, members, visit };
+}
+
+it('returns through Session actions and opens each stopped Fleet member with its own native draft', async () => {
+  const { at, editor, visit } = await editStoppedFleetDrafts();
   await visit('A');
   expect(editor().value).toBe('Draft A');
   expect(screen.getByText('draft-A.txt')).toBeTruthy();
@@ -134,6 +140,10 @@ it('returns through Session actions and opens each stopped Fleet member with its
   expect(editor().value).toBe('Draft B');
   expect(server.claims()).toEqual([server.client.target('B')]);
   expect(executableRequests(at).filter(row => !['thread/resume', 'session/detach'].includes(row.request.method))).toEqual([]);
+});
+
+it('a late reply clears only the submitted Fleet member draft', async () => {
+  const { at, editor, members, visit } = await editStoppedFleetDrafts();
   server.held.add('turn/start');
   fireEvent.keyDown(editor(), {key:'Enter'});
   const sent = await server.waitFor('turn/start', 1);

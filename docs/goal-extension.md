@@ -474,10 +474,10 @@ Active Goal now also requires durable authorization to pursue it.
 
 ## Review repair regressions
 
-- `goal351_runtime_client_projection_same_cursor_controls_and_replay`:
-  parks the projection after real control commits; snapshot and attach retain the
-  old Goal/cursor, then exact folds advance cursors, deliver events, and replay.
-  Stale CAS emits nothing.
+- `goal351_runtime_client_projection_same_cursor_controls_and_resubscribe`:
+  exercises each control with the projection worker parked. Each commit publishes
+  one current view. A subscriber resuming from the initial cursor gets the final
+  state directly. A stale CAS leaves the cursor unchanged.
 - `goal84_runtime_client_subscriber_sees_model_create_block_and_complete`:
   subscribers present before invocation observe model create and block/complete.
 - `goal351_create_while_idle_admits_one_continuation_and_drain_preserves_active`:

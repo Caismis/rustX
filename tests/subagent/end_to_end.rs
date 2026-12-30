@@ -138,10 +138,14 @@ async fn reopen_parent(
     .await
 }
 
+fn has_tool_history(body: &str) -> bool {
+    body.contains("\\\"role\\\":\\\"tool\\\"") || body.contains("\"role\":\"tool\"")
+}
+
 fn route(body: &str) -> crate::common::FixtureReply {
     if body.contains("CHILD-ANSWER") {
         crate::common::sse_fixture("openai_chat", "subagent_parent_final.sse")
-    } else if body.contains("\\\"role\\\":\\\"tool\\\"") || body.contains("\"role\":\"tool\"") {
+    } else if has_tool_history(body) {
         crate::common::sse_fixture("openai_chat", "plain_text.sse")
     } else if body.contains("count the workspace files") {
         crate::common::sse_fixture("openai_chat", "subagent_child_answer.sse")
@@ -152,8 +156,7 @@ fn route(body: &str) -> crate::common::FixtureReply {
 
 fn shared_subdirectory_route(body: &str) -> crate::common::FixtureReply {
     let is_parent = body.contains("please delegate the shared scope");
-    let has_tool_history =
-        body.contains("\\\"role\\\":\\\"tool\\\"") || body.contains("\"role\":\"tool\"");
+    let has_tool_history = has_tool_history(body);
     if is_parent && !has_tool_history {
         crate::common::sse_fixture("openai_chat", "issue189_subagent_tool_call.sse")
     } else if is_parent {
@@ -171,8 +174,7 @@ fn hard_parent_death_route(
     body: &str,
     gate: &Arc<crate::common::HeaderGate>,
 ) -> crate::common::FixtureReply {
-    let has_tool_history =
-        body.contains("\\\"role\\\":\\\"tool\\\"") || body.contains("\"role\":\"tool\"");
+    let has_tool_history = has_tool_history(body);
     if body.contains("please delegate hard parent death gate") && !has_tool_history {
         crate::common::sse_fixture("openai_chat", "subagent_hard_death_tool_call.sse")
     } else if body.contains("hard parent death gate") && !has_tool_history {
@@ -501,8 +503,19 @@ async fn a_child_inherits_the_parents_default_model_profile() {
 
 #[allow(clippy::too_many_lines)]
 async fn subagent_process_stack(alias_root: bool, default_profile: bool) {
-    let server =
-        crate::common::FixtureServer::start_with_body(|_attempt, _head, body| route(body)).await;
+    let child_reply = crate::common::HeaderGate::new();
+    let server = crate::common::FixtureServer::start_with_body(move |_, _, body| {
+        let reply = route(body);
+        if body.contains("please delegate") {
+            if has_tool_history(body) {
+                child_reply.release();
+            }
+            reply
+        } else {
+            reply.with_header_gate(Arc::clone(&child_reply))
+        }
+    })
+    .await;
     let root = tempfile::tempdir().expect("temp root");
     if alias_root {
         std::fs::create_dir(root.path().join("canonical-product")).unwrap();
@@ -631,13 +644,17 @@ max_output_tokens = { mode = "limit", tokens = 333 }"#,
         .iter()
         .filter(|body| body.contains("please delegate"));
     assert_eq!(bodies.len(), 4);
-    assert_eq!(parent_requests.clone().count(), 3);
+    assert!(
+        parent_requests
+            .map(|body| body.contains("CHILD-ANSWER"))
+            .eq([false, false, true])
+    );
     let budget = |request: &serde_json::Value| {
         request["max_tokens"]
             .as_u64()
             .or_else(|| request["max_completion_tokens"].as_u64())
     };
-    for body in parent_requests.chain(std::iter::once(child_request)) {
+    for body in &bodies {
         let request: serde_json::Value = serde_json::from_str(body).unwrap();
         if default_profile {
             assert_eq!(request["model"], "delegated-model");
@@ -732,15 +749,6 @@ max_output_tokens = { mode = "limit", tokens = 333 }"#,
                     == subagent.child_conversation_id.as_str())
     );
 
-    let bodies = (0..server.attempt_count())
-        .map(|index| server.request_body(usize::try_from(index).expect("index fits usize")))
-        .collect::<Vec<_>>();
-    let child_request = bodies
-        .iter()
-        .find(|body| {
-            body.contains("count the workspace files") && !body.contains("please delegate")
-        })
-        .expect("the child runtime called the provider");
     assert!(
         !child_request.contains("\"name\":\"agent__spawn\""),
         "the child has no subagent tool (no recursion): {child_request}"
@@ -1141,8 +1149,7 @@ struct ExecutionFingerprint {
 }
 
 fn request_kind(body: &str) -> &'static str {
-    let has_tool_history =
-        body.contains("\\\"role\\\":\\\"tool\\\"") || body.contains("\"role\":\"tool\"");
+    let has_tool_history = has_tool_history(body);
     if body.contains("CHILD-ANSWER") {
         "parent-final"
     } else if body.contains("please delegate hard parent death gate") && !has_tool_history {

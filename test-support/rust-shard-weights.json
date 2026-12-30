@@ -4753,7 +4753,7 @@
   "scripted_suites::extensions::goal351_pause_or_drain_before_the_round_frontier_consumes_no_round": 0.274,
   "scripted_suites::extensions::goal351_paused_goal_admits_zero_rounds_and_a_human_turn_charges_no_budget": 0.207,
   "scripted_suites::extensions::goal351_recovery_starts_only_when_a_composed_runtime_is_explicitly_opened": 0.412,
-  "scripted_suites::extensions::goal351_runtime_client_projection_same_cursor_controls_and_replay": 0.274,
+  "scripted_suites::extensions::goal351_runtime_client_projection_same_cursor_controls_and_resubscribe": 0.274,
   "scripted_suites::extensions::goal351_stopped_phases_admit_nothing_and_resume_alone_restores_eligibility": 0.207,
   "scripted_suites::extensions::goal351_trace_still_identifies_the_exact_native_goal_tools": 0.412,
   "scripted_suites::extensions::goal84_failed_create_retains_authorization_for_later_valid_create": 0.274,

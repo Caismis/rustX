@@ -34,7 +34,7 @@
 //!
 //! The internal [`RuntimeEvent`](crate::events::types::RuntimeEvent)
 //! vocabulary is an execution-fact vocabulary, **not** the wire contract.
-//! [`RuntimeClientCheckpoint`] and
+//! [`checkpoint::RuntimeClientCheckpoint`] and
 //! [`RuntimeClientSnapshot`] are
 //! explicit runtime-owned projection types with their own versioning,
 //! lifecycle semantics, and cursor domain. Issue #36 binds stdio JSONL and
