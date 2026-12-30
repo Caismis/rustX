@@ -74,8 +74,8 @@ Each branch carries repetition 1 and then repetition 2 as an empty child commit.
 | 68, 72 | `score/compaction-combined-discovery-fault` | root | `28601aec3c4c` | ownership/compaction.patch | ownership/compaction.discovery.patch |
 | 73, 78 | `score/deletion-combined-discovery-clean` | web | `be23618552b3` | - | web-branch/deletion-discovery.patch |
 | 74, 77 | `score/deletion-base-discovery-clean` | web | `a876bedd1de2` | - | web-branch/deletion-discovery.patch |
-| 75, 80 | `score/deletion-combined-discovery-fault` | web | `228224b81a62` | web-branch/deletion-fault.patch | web-branch/deletion-discovery.patch |
-| 76, 79 | `score/deletion-base-discovery-fault` | web | `0c17c3d0360d` | web-branch/deletion-fault.patch | web-branch/deletion-discovery.patch |
+| 75, 80 | `score/deletion-combined-discovery-fault` | web | `14d2c2d84f19` | web-branch/deletion-fault.patch | web-branch/deletion-discovery.patch |
+| 76, 79 | `score/deletion-base-discovery-fault` | web | `8ec8bd755cc5` | web-branch/deletion-fault.patch | web-branch/deletion-discovery.patch |
 | 81, 85 | `score/gesture-combined-discovery-clean` | web | `71f02af1e5e1` | - | web-branch/gesture-discovery.patch |
 | 82, 86 | `score/gesture-base-discovery-clean` | web | `1d31801c17bd` | - | web-branch/gesture-discovery.patch |
 | 83, 87 | `score/gesture-combined-discovery-fault` | web | `ecb0957f6a89` | web-branch/gesture-fault.patch | web-branch/gesture-discovery.patch |

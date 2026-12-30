@@ -350,6 +350,43 @@ def patch_bytes(case, kind, arm="combined"):
     return path, (REGISTRATION / path).read_bytes(), flags
 
 
+INVENTORY = "web-console/source-inventory.json"
+
+
+def refresh_inventory(work, changed):
+    """Record the new hash of every inventoried Web source the cell's patches changed.
+
+    `pnpm build` checks each `local_sha256` (scripts/provenance.ts), so the
+    developer who made the change would have updated it in the same commit.
+    Only the hash is rewritten, in place, so the rest of the file is unchanged.
+    """
+    path = work / INVENTORY
+    if not path.exists():
+        return {}
+    text = path.read_text()
+    data = json.loads(text)
+    updated = {}
+    for entry in data["files"]:
+        if entry["destination"] not in changed:
+            continue
+        source = work / entry["destination"]
+        if not source.exists():
+            raise Unavailable(f"{entry['destination']} is inventoried but a patch deletes it")
+        new = sha256(source.read_bytes())
+        if new == entry["local_sha256"]:
+            continue
+        old = f'"local_sha256": "{entry["local_sha256"]}"'
+        if text.count(old) != 1:
+            raise ValueError(f"{INVENTORY}: {entry['destination']} hash is not unique")
+        text = text.replace(old, f'"local_sha256": "{new}"')
+        entry["local_sha256"] = updated[entry["destination"]] = new
+    if updated:
+        if json.loads(text) != data:
+            raise ValueError(f"{INVENTORY}: rewriting the hashes changed more than the hashes")
+        path.write_text(text)
+    return updated
+
+
 def main_only(workflow):
     """True when a workflow's push trigger, if any, is limited to main."""
     push = re.search(r"^  push:(.*?)(?=^  \S|^\S|\Z)", workflow, re.M | re.S)
@@ -362,6 +399,7 @@ def main_only(workflow):
 def build(cell):
     """Return (tree, inputs) for one cell without touching any worktree."""
     inputs = {"port": PORT}
+    changed = set()
     with scratch() as (work, env):
         git("read-tree", PORT, cwd=work, env=env)
         git("checkout-index", "-a", "-f", "-u", cwd=work, env=env)
@@ -380,6 +418,7 @@ def build(cell):
                 raise Unavailable(f"{cell.case} has no fault patch")
             apply(work, env, data, flags)
             fault_data, flags_fault = data, flags
+            changed = set(patched_paths(data, flags, work))
             inputs["fault"] = {"path": path, "sha256": sha256(data)}
         if cell.mode == "discovery":
             path, data, flags = patch_bytes(cell.case, "discovery", cell.arm)
@@ -389,12 +428,16 @@ def build(cell):
             # On the combined arm every path must exist, so a broken draft path fails to apply.
             missing = [p for p in patched_paths(data, flags, work) if not (work / p).exists()] if cell.arm == "base" else []
             apply(work, env, data, (*flags, *(f"--exclude={p}" for p in missing)))
+            changed |= set(patched_paths(data, flags, work)) - set(missing)
             inputs["discovery"] = {"path": path, "sha256": sha256(data), "absent": missing}
         if cell.side == "fault":
             undo = [f for f in flags_fault if f != "--reverse"] + ([] if "--reverse" in flags_fault else ["--reverse"])
             check = sp.run(["git", "apply", "--check", *undo, "-"], cwd=work, env=env, input=fault_data, capture_output=True)
             if check.returncode:
                 raise ValueError(f"{cell.key}: the fault is no longer present after discovery")
+        inventory = refresh_inventory(work, changed)
+        if inventory:
+            inputs["source_inventory"] = inventory
         shared = git("diff", "--name-only", BASE, "--", *ci_experiment.SHARED, cwd=work, env=env)
         if shared:
             raise ValueError(f"shared fixtures differ from the Gate 0 baseline: {shared}")

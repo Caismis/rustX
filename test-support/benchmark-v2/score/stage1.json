@@ -2584,7 +2584,7 @@
       "branch": "score/deletion-combined-discovery-fault",
       "key": "deletion-combined-discovery-fault-1",
       "status": "planned",
-      "tree": "228224b81a62765bb64b701ab858a0839313d7f9",
+      "tree": "14d2c2d84f1944a4094db061fc7bd7004d9bdd84",
       "inputs": {
         "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
         "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
@@ -2596,6 +2596,9 @@
           "path": "web-branch/deletion-discovery.patch",
           "sha256": "971aced490e175d02151ba4fa552a7ea15900b04458383befc76adc13b47857b",
           "absent": []
+        },
+        "source_inventory": {
+          "web-console/src/app/resources/shared/McpPermissionDetail.tsx": "7b0766077e293bc2bb9da526bea38f2a258489a580a2fee9c81ea4625567dc44"
         },
         "jobs": [
           "browser-prepare",
@@ -2618,7 +2621,7 @@
       "branch": "score/deletion-base-discovery-fault",
       "key": "deletion-base-discovery-fault-1",
       "status": "planned",
-      "tree": "0c17c3d0360dc2b4427b1268c7c2d3ab2144ffab",
+      "tree": "8ec8bd755cc50efe6194a67b5d0578e8a7d88d27",
       "inputs": {
         "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
         "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
@@ -2631,6 +2634,9 @@
           "path": "web-branch/deletion-discovery.patch",
           "sha256": "971aced490e175d02151ba4fa552a7ea15900b04458383befc76adc13b47857b",
           "absent": []
+        },
+        "source_inventory": {
+          "web-console/src/app/resources/shared/McpPermissionDetail.tsx": "7b0766077e293bc2bb9da526bea38f2a258489a580a2fee9c81ea4625567dc44"
         },
         "jobs": [
           "browser-prepare",
@@ -2714,7 +2720,7 @@
       "branch": "score/deletion-base-discovery-fault",
       "key": "deletion-base-discovery-fault-2",
       "status": "planned",
-      "tree": "0c17c3d0360dc2b4427b1268c7c2d3ab2144ffab",
+      "tree": "8ec8bd755cc50efe6194a67b5d0578e8a7d88d27",
       "inputs": {
         "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
         "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
@@ -2727,6 +2733,9 @@
           "path": "web-branch/deletion-discovery.patch",
           "sha256": "971aced490e175d02151ba4fa552a7ea15900b04458383befc76adc13b47857b",
           "absent": []
+        },
+        "source_inventory": {
+          "web-console/src/app/resources/shared/McpPermissionDetail.tsx": "7b0766077e293bc2bb9da526bea38f2a258489a580a2fee9c81ea4625567dc44"
         },
         "jobs": [
           "browser-prepare",
@@ -2749,7 +2758,7 @@
       "branch": "score/deletion-combined-discovery-fault",
       "key": "deletion-combined-discovery-fault-2",
       "status": "planned",
-      "tree": "228224b81a62765bb64b701ab858a0839313d7f9",
+      "tree": "14d2c2d84f1944a4094db061fc7bd7004d9bdd84",
       "inputs": {
         "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
         "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
@@ -2761,6 +2770,9 @@
           "path": "web-branch/deletion-discovery.patch",
           "sha256": "971aced490e175d02151ba4fa552a7ea15900b04458383befc76adc13b47857b",
           "absent": []
+        },
+        "source_inventory": {
+          "web-console/src/app/resources/shared/McpPermissionDetail.tsx": "7b0766077e293bc2bb9da526bea38f2a258489a580a2fee9c81ea4625567dc44"
         },
         "jobs": [
           "browser-prepare",

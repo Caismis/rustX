@@ -1,4 +1,5 @@
 import contextlib
+import dataclasses
 import hashlib
 import json
 import sys
@@ -159,6 +160,32 @@ class Plan(unittest.TestCase):
         with mock.patch.object(cells, "patch_bytes", drafts):
             with self.assertRaisesRegex(cells.Unavailable, "patch does not apply"):
                 cells.build(cell)
+
+    def test_fault_trees_carry_the_inventory_hash_of_the_sources_they_change(self):
+        # pnpm build rejects a tree whose inventoried Web source differs from its local_sha256.
+        cell = cells.Cell("deletion", ("web",), "combined", "discovery", "fault", 1)
+        tree, inputs = cells.build(cell)
+        changed = "web-console/src/app/resources/shared/McpPermissionDetail.tsx"
+        source = aggregate.sp.check_output(["git", "cat-file", "blob", f"{tree}:{changed}"], cwd=cells.REPO)
+        inventory = json.loads(cells.git("cat-file", "blob", f"{tree}:{cells.INVENTORY}", cwd=cells.REPO))
+        (entry,) = [e for e in inventory["files"] if e["destination"] == changed]
+        self.assertEqual(entry["local_sha256"], cells.sha256(source))
+        self.assertEqual(inputs["source_inventory"], {changed: cells.sha256(source)})
+        diff = cells.git("diff", "--numstat", cells.PORT, tree, "--", cells.INVENTORY, cwd=cells.REPO)
+        self.assertEqual(diff, f"1\t1\t{cells.INVENTORY}")
+        clean, inputs = cells.build(dataclasses.replace(cell, side="clean"))
+        self.assertNotIn("source_inventory", inputs)
+
+    def test_inventory_refresh_rejects_a_deleted_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            write(work / cells.INVENTORY, {"files": [{"destination": "web-console/a.ts", "local_sha256": "0" * 64}]})
+            self.assertEqual(cells.refresh_inventory(work, {"web-console/b.ts"}), {})
+            with self.assertRaisesRegex(cells.Unavailable, "a patch deletes it"):
+                cells.refresh_inventory(work, {"web-console/a.ts"})
+            (work / "web-console/a.ts").write_text("x")
+            self.assertEqual(cells.refresh_inventory(work, {"web-console/a.ts"}), {"web-console/a.ts": cells.sha256(b"x")})
+            self.assertEqual(json.loads((work / cells.INVENTORY).read_text())["files"][0]["local_sha256"], cells.sha256(b"x"))
 
     def test_repetitions_are_distinct_commits_of_one_tree(self):
         tree = cells.git("rev-parse", f"{cells.PORT}^{{tree}}", cwd=cells.REPO)
