@@ -3,7 +3,7 @@ import { PeerId } from './PeerSession';
 import { peerResult } from '../../../../protocol/app-server/peer';
 import { useState } from 'react';
 import { codeModeChild, CODE_MODE_PAGE_SIZE } from '../../../../protocol/app-server/code-mode';
-import { checkpointReadCutKey } from '../../../../protocol/app-server/content-identity';
+import { traceSourceKey, viewSourcesKey } from '../../../../protocol/app-server/content-identity';
 import { readTraceValue } from '../../client/trace-content';
 import { parseJson } from '../../../../protocol/app-server/json';
 import { traceReaderIdentity, type TraceFieldReader } from '../../client/trace';
@@ -13,7 +13,7 @@ import { Button } from '../../components/ui/button';
 import { blockCss } from '../../presentation/agent/blockCss';
 import { CodeModeStatus } from './CodeModeStatus';
 import { ToolPresentation } from './ToolPresentation';
-import type { CodeModeChild, CodeModeObservation, RuntimeClientToolOccurrence, CheckpointPage, CheckpointReadCut } from '../../../../protocol/app-server/v108';
+import type { CodeModeChild, CodeModeObservation, RuntimeClientToolOccurrence, CheckpointPage, ViewSources } from '../../../../protocol/app-server/v108';
 import { useTranslation } from '../../locale/react';
 import { ToolCard, type ToolCardView } from '../../presentation/agent/ToolCard';
 import { CatalogIcon } from '../../presentation/catalog/CatalogIcon';
@@ -35,7 +35,7 @@ export function useCodeModeRun({ identity, revision, read, cut, domain, reader, 
   identity: string;
   revision: string | undefined;
   read: { page: ReadPage; value: TraceFieldReader['value'] } | undefined;
-  cut?: CheckpointReadCut;
+  cut?: ViewSources;
   domain?: string;
   reader?: TraceFieldReader;
   inline?: CodeModeObservation | null;
@@ -44,7 +44,7 @@ export function useCodeModeRun({ identity, revision, read, cut, domain, reader, 
 }) {
   const [limit, setLimit] = useState(CODE_MODE_PAGE_SIZE);
   const [retryCount, setRetryCount] = useState(0);
-  const versionKey = cut ? checkpointReadCutKey(cut) : revision;
+  const versionKey = cut ? traceSourceKey(cut) : revision;
   const requestKey = read && versionKey !== undefined
     ? JSON.stringify([versionKey, reader ? traceReaderIdentity(reader) : null, children, limit, retryCount])
     : undefined;
@@ -58,7 +58,7 @@ export function useCodeModeRun({ identity, revision, read, cut, domain, reader, 
       let offset = 1;
       while (owns() && children && offset <= total && rows.size < limit) {
         const page = await pageFn(offset, Math.min(CODE_MODE_PAGE_SIZE, limit - rows.size), owns);
-        if (page.total !== header.total || page.domain !== header.domain || page.cursor !== header.cursor) {
+        if (page.total !== header.total || page.domain !== header.domain || viewSourcesKey(page.read_cut) !== viewSourcesKey(header.read_cut)) {
           throw new Error('Code Mode observation cut changed.');
         }
         for (const item of page.items) {

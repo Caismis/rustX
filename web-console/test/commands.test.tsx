@@ -330,7 +330,7 @@ describe('successful command draft consumption', () => {
     server.held.add('resources/read');
     server.handlers.set('resources/read', () => {
       if (failure) throw new RpcFailure({ code: -32000, message: 'Capability read refused' });
-      return domainReceipt('capabilities',[{ configured_tools: [], revision: '0' }]);
+      return domainReceipt('capabilities',[{ revision: '0' }]);
     });
     const input = await open('/tools');
     expect(input).toHaveProperty('value', '/tools');
@@ -344,7 +344,7 @@ describe('successful command draft consumption', () => {
 describe('inbound transport frontier', () => {
   it('counts inbound already in the bounded client pipeline before a socket slot is available', async () => {
     await subject(); server.held.add('resources/read'); server.held.add('turn/start');
-    server.handlers.set('resources/read', () => (domainReceipt('capabilities',[{ configured_tools: [], revision: '0' }])));
+    server.handlers.set('resources/read', () => (domainReceipt('capabilities',[{ revision: '0' }])));
     const reads = Array.from({ length: 6 }, () => server.client.request({ method: 'resources/read', params: { target: server.client.target('A') } }, 'domain_page'));
     const work = server.client.send('A', 'queued transport');
     expect(methods()).not.toContain('turn/start');
@@ -959,7 +959,7 @@ it('UI retirement after committed Switch and before follow-up admission leaves a
 });
 it('Retry retires queued input before dispatch without replaying the committed Branch or Switch', async () => {
   const { scope, selection, navigation } = await subject(), original = server.client.sendContent.bind(server.client);
-  server.handlers.set('resources/read', () => (domainReceipt('capabilities',[{ configured_tools: [], revision: '0' }])));
+  server.handlers.set('resources/read', () => (domainReceipt('capabilities',[{ revision: '0' }])));
   let reads: Promise<unknown>[] = [];
   let queued!: () => void; const staged = new Promise<void>(resolve => { queued = resolve; });
   vi.spyOn(server.client, 'sendContent').mockImplementation((...args) => {

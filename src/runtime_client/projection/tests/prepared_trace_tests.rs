@@ -35,7 +35,7 @@ fn prepared_trace_owner_reuses_exact_rows_and_retires_after_native_terminal_inst
     );
 
     publish_source_fact(&mut projection, |projection| {
-        projection.publish(RuntimeClientEvent::TraceChanged);
+        projection.publish();
     });
     let unrelated = projection.checkpoint_candidate().unwrap();
     assert!(projection.trace_head.same_owner(&old_owner));

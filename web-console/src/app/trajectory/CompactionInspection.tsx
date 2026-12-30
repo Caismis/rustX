@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { useReadSnapshot } from '../useReadSnapshot';
-import type { CheckpointReadCut, TraceInspectionCompactionCall, TraceInspectionCompactionCalls, RuntimeClientProjectionHeadView } from '../../../../protocol/app-server/v108';
-import { checkpointReadCutKey } from '../../../../protocol/app-server/content-identity';
+import type { ViewSources, TraceInspectionCompactionCall, TraceInspectionCompactionCalls, RuntimeClientProjectionHeadView } from '../../../../protocol/app-server/v108';
+import { traceSourceKey } from '../../../../protocol/app-server/content-identity';
 import { compactionCallsPage, compactionPageOffset, compactionRequestsPage, type CompactionPhysicalRequest } from '../../client/compaction-inspection';
 import { traceReaderIdentity, traceReaderScope, type TraceFieldReader } from '../../client/trace';
 import { classifyTraceError, rawTraceErrorDetail, type TraceReadErrorKind } from '../../client/trace-errors';
@@ -15,11 +15,11 @@ interface CallView { identity: string; items: TraceInspectionCompactionCall[]; n
 /** One selected native operation and one frozen read family; all actions read. */
 export function CompactionInspection({ initial, checkpoint, cut, reader, accepted, onRetryDetail }: {
   initial: TraceInspectionCompactionCalls; checkpoint?: RuntimeClientProjectionHeadView | null;
-  cut: CheckpointReadCut; reader: TraceFieldReader; accepted?: number;
+  cut: ViewSources; reader: TraceFieldReader; accepted?: number;
   onRetryDetail?: () => void;
 }) {
   const tx = useTranslation();
-  const identity = JSON.stringify([traceReaderIdentity(reader), checkpointReadCutKey(cut), initial]);
+  const identity = JSON.stringify([traceReaderIdentity(reader), traceSourceKey(cut), initial]);
   const owner = JSON.stringify([traceReaderScope(reader), cut.conversation_id, cut.activation_id, initial.domain]);
   const [selection, select] = useState<{ owner: string; call: TraceInspectionCompactionCall }>();
   const [more, setMore] = useState<CallView>();
@@ -130,13 +130,13 @@ interface PhysicalRequestState {
 
 function PhysicalRequests({ call, cut, reader, owner, onRetryDetail }: {
   call: TraceInspectionCompactionCall;
-  cut: CheckpointReadCut;
+  cut: ViewSources;
   reader: TraceFieldReader;
   owner: string;
   onRetryDetail?: () => void;
 }) {
   const tx = useTranslation();
-  const identity = JSON.stringify([checkpointReadCutKey(cut), call]);
+  const identity = JSON.stringify([traceSourceKey(cut), call]);
   const requestOwner = JSON.stringify([owner, call.call_id]);
   const latest = useRef({ identity, reader, requestOwner });
   latest.current = { identity, reader, requestOwner };

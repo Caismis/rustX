@@ -216,7 +216,6 @@ it.each(['wrong-conversation', 'released'] as const)('cold History pagination ca
   expect(s.requests.some(({ request }) => ['turn/start', 'turn/steer', 'session/setModel'].includes(request.method))).toBe(false);
 });
 
-
 it('a transmitted switch excludes Opens through queued Release and settles native B selection', async () => {
   const s = await setup(); await s.client.attach('A', 'left');
   s.held.add('session/switchNode'); const switching = s.client.switchNode('A', 'right');
@@ -523,18 +522,17 @@ it('generic request cannot bypass the actor to acquire, switch, detach or delete
   expect(s.client.getSnapshot()).toBe(before); expect(s.requests).toHaveLength(count); expect(s.claims()).toEqual([target]);
 });
 
-
 it('equivalent Open joins observation resynchronization without reviving revoked control', async () => {
   const s = await setup(); await s.client.attach('A', 'left');
-  const proof = s.client.getSnapshot().views.A.attachmentObservation, target = s.target('A');
+  const proof = s.client.getSnapshot().views.A.attachmentObservation;
   s.held.add('session/checkpoint');
-  s.socket.deliver({ jsonrpc: '2.0', method: 'session/resyncRequired', params: { target, after_cursor: '0', earliest_serviceable: '1' } });
+  const refreshing = s.client.refresh('A');
   const read = await s.waitFor('session/checkpoint', 2);
   expect(s.client.isAttachmentControlCurrent('A', proof)).toBe(false);
   await expect(s.client.send('A', 'unrepaired input')).rejects.toThrow('not authoritatively attached');
   expect(() => s.client.target('A')).toThrow();
   const opening = s.client.attach('A', 'left');
-  s.held.delete('session/checkpoint'); s.reply(read); await opening;
+  s.held.delete('session/checkpoint'); s.reply(read); await Promise.all([opening, refreshing]);
   expect(s.client.isAttachmentObservationCurrent('A', proof)).toBe(true);
   expect(requests(s).map(row => row.method)).toEqual(['thread/resume']);
   expect(s.claims()).toHaveLength(1);
@@ -560,7 +558,6 @@ it('a lost initial subscription receipt cannot enable input from its retained ch
   expect(s.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(1);
   expect(s.requests.filter(row => row.request.method === 'session/subscribe')).toHaveLength(1);
 });
-
 
 it('equivalent Open after navigation replacement observes the original exact native result without a second claim', async () => {
   const s = await setup(); s.held.add('thread/resume');

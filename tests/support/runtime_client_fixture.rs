@@ -31,7 +31,6 @@ impl RuntimeClientFixture {
             scripts: Vec::new(),
             model: None,
             base_tools: ToolRegistry::new(),
-            replay_limit: None,
             status_engine: AgentStatusEngine::default(),
             initial_messages: Vec::new(),
             durable_history: Vec::new(),
@@ -70,7 +69,6 @@ pub struct RuntimeClientFixtureBuilder {
     scripts: Vec<Vec<FakeStep>>,
     model: Option<FakeModel>,
     base_tools: ToolRegistry,
-    replay_limit: Option<usize>,
     status_engine: AgentStatusEngine,
     initial_messages: Vec<MessageBlock>,
     durable_history: Vec<MessageBlock>,
@@ -106,12 +104,6 @@ impl RuntimeClientFixtureBuilder {
         self.agent_activation.profile.tools.native =
             crate::scripted_suites::common::fixture_tool_selection(&tools).native;
         self.base_tools = tools;
-        self
-    }
-
-    #[must_use]
-    pub fn replay_limit(mut self, limit: Option<usize>) -> Self {
-        self.replay_limit = limit;
         self
     }
 
@@ -330,7 +322,6 @@ impl RuntimeClientFixtureBuilder {
         .expect("conversation runtime");
         let host = RuntimeClientHost::new(RuntimeClientHostConfig {
             runtime: runtime.clone(),
-            replay_limit: self.replay_limit,
         })
         .expect("runtime client host");
         runtime.activate();

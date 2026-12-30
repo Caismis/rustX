@@ -1497,15 +1497,21 @@ async fn running_child_inspection_is_execution_independent() {
         final_gate.release();
         tokio::time::timeout(LIVENESS, async {
             loop {
-                let event = parent.next_event().await;
-                if event.facts().iter().any(|fact|matches!(fact,
-                    rustx::runtime_client::event::RuntimeClientEvent::AttemptSettled {
-                        attempt_id,
-                        outcome: rustx::runtime_client::event::RuntimeClientOutcome::Completed { .. }
-                    } if *attempt_id == final_attempt
-                )) { break; }
+                let view = parent.next_view().await;
+                if view.snapshot.attempt.as_ref().is_some_and(|attempt| {
+                    attempt.attempt_id.as_ref() == Some(&final_attempt)
+                        && matches!(attempt.phase,
+                            rustx::runtime_client::RuntimeClientAttemptPhase::Settled {
+                                outcome: rustx::runtime_client::RuntimeClientOutcome::Completed { .. }
+                            }
+                        )
+                }) {
+                    break;
+                }
             }
-        }).await.expect("the child-answer attempt settles through its event channel");
+        })
+        .await
+        .expect("the child-answer attempt settles");
         let final_snapshot = parent.snapshot().await;
         let child_state = final_snapshot
             .agents
@@ -2155,9 +2161,9 @@ async fn child_durable_trace_reads_survive_live_to_exit_with_live_cut() {
         panic!("live child trace");
     };
     let live_cut = live_trace.read_cut.clone().expect("live child trace cut");
-    assert!(
-        live_cut.revision > 0,
-        "live child trace must issue revision > 0 cut"
+    assert_eq!(
+        live_cut.source_cut.as_ref().unwrap().read.journal,
+        live_cut.through
     );
     assert_eq!(
         live_cut.activation_id.as_ref(),

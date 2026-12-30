@@ -1,6 +1,7 @@
+use super::super::projection::CheckpointSeed;
 use super::{
-    Arc, AttachmentId, ClientInner, EventDelivery, EventSubscription, RuntimeClientCursor,
-    RuntimeClientError, RuntimeClientResult, SubscriberPoll, SubscriptionInner,
+    Arc, AttachmentId, ClientInner, RuntimeClientCursor, RuntimeClientError, RuntimeClientResult,
+    SubscriberPoll, SubscriptionInner, ViewDelivery, ViewSubscription,
 };
 use crate::runtime::observation::ConversationObservation;
 
@@ -12,102 +13,48 @@ impl Drop for SubscriptionInner {
         }
     }
 }
-impl core::fmt::Debug for EventSubscription {
+impl core::fmt::Debug for ViewSubscription {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("EventSubscription")
+        f.debug_struct("ViewSubscription")
             .field("subscriber_id", &self.inner.subscriber_id)
             .finish()
     }
 }
 
 impl ClientInner {
-    pub(crate) async fn observe_events(
+    pub(crate) async fn observe_view(
         self: &Arc<Self>,
         attachment_id: &AttachmentId,
         after_cursor: RuntimeClientCursor,
     ) -> Result<RuntimeClientResult, RuntimeClientError> {
-        let (subscription, _) = self.subscribe_events(attachment_id, after_cursor)?;
-        let mut cursor = after_cursor;
-        let mut events = Vec::new();
-        let mut bytes = 0usize;
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-        loop {
-            let delivery = if events.is_empty() {
-                match tokio::time::timeout_at(deadline, subscription.next()).await {
-                    Ok(delivery) => delivery,
-                    Err(_) => break,
-                }
-            } else {
-                subscription.try_next()
-            };
-            match delivery {
-                EventDelivery::Event(event) => {
-                    let weight = rustx_types::observation::bounded::bounded_bytes(
-                        &event,
-                        crate::observation::bounded::CHECKPOINT_TARGET_BYTES,
-                    )
-                    .ok_or_else(|| RuntimeClientError::InvalidState {
-                        message: "projection published an unbounded transition".into(),
-                    })?
-                    .len();
-                    if bytes + weight > crate::observation::bounded::CHECKPOINT_TARGET_BYTES {
-                        break;
-                    }
-                    if event.cursor.get()
-                        != cursor
-                            .get()
-                            .checked_add(1)
-                            .ok_or(RuntimeClientError::ProjectionExhausted)?
-                    {
-                        return Err(RuntimeClientError::ResyncRequired {
-                            after_cursor,
-                            earliest_serviceable: event.cursor,
-                        });
-                    }
-                    bytes += weight;
-                    cursor = event.cursor;
-                    events.push(event);
-                    if events.len() == crate::observation::bounded::CHECKPOINT_PAGE_ITEMS {
-                        break;
-                    }
-                }
-                EventDelivery::Pending => break,
-                EventDelivery::ResyncRequired {
-                    after_cursor,
-                    earliest_serviceable,
-                } => {
-                    return Err(RuntimeClientError::ResyncRequired {
-                        after_cursor,
-                        earliest_serviceable,
-                    });
-                }
-                EventDelivery::Unavailable { message } => {
-                    return Err(RuntimeClientError::ObservationUnavailable { message });
-                }
-                EventDelivery::Exhausted => return Err(RuntimeClientError::ProjectionExhausted),
-                EventDelivery::Closed => {
-                    return Err(RuntimeClientError::ObservationUnavailable {
-                        message: "native observation source ended".into(),
-                    });
-                }
+        let (subscription, _) = self.subscribe_view(attachment_id, after_cursor)?;
+        let delivery =
+            tokio::time::timeout(std::time::Duration::from_secs(10), subscription.next()).await;
+        let view = match delivery {
+            Ok(ViewDelivery::View(view)) => Some(view),
+            Err(_) | Ok(ViewDelivery::Pending) => None,
+            Ok(ViewDelivery::Unavailable { message }) => {
+                return Err(RuntimeClientError::ObservationUnavailable { message });
             }
-        }
-        Ok(RuntimeClientResult::EventBatch {
-            after_cursor,
-            cursor,
-            events,
-        })
+            Ok(ViewDelivery::Exhausted) => return Err(RuntimeClientError::ProjectionExhausted),
+            Ok(ViewDelivery::Closed) => {
+                return Err(RuntimeClientError::ObservationUnavailable {
+                    message: "native observation source ended".into(),
+                });
+            }
+        };
+        Ok(RuntimeClientResult::CurrentView { view })
     }
 
     pub(crate) fn subscription_journal_frontier(&self) -> u64 {
         self.pending.committed_journal_frontier()
     }
 
-    pub(crate) fn subscribe_events(
+    pub(crate) fn subscribe_view(
         self: &Arc<Self>,
         attachment_id: &AttachmentId,
         after_cursor: RuntimeClientCursor,
-    ) -> Result<(EventSubscription, RuntimeClientResult), RuntimeClientError> {
+    ) -> Result<(ViewSubscription, RuntimeClientResult), RuntimeClientError> {
         self.ensure_worker();
         let mut state = self.state.lock().expect("native projection lock");
         let previous_subscriber = state
@@ -128,7 +75,7 @@ impl ClientInner {
         self.pending
             .push(ConversationObservation::JournalSourceReady);
         Ok((
-            EventSubscription {
+            ViewSubscription {
                 inner: Arc::new(SubscriptionInner {
                     auxiliary: self
                         .runtime
@@ -147,7 +94,7 @@ impl ClientInner {
     pub(crate) fn subscription_superseded(
         &self,
         attachment_id: &AttachmentId,
-        observed: &EventSubscription,
+        observed: &ViewSubscription,
     ) -> bool {
         if !std::ptr::eq(self, observed.inner.host.as_ptr()) {
             return false;
@@ -161,7 +108,7 @@ impl ClientInner {
     }
 }
 
-impl EventSubscription {
+impl ViewSubscription {
     pub(crate) async fn next_auxiliary(
         &self,
     ) -> crate::runtime::auxiliary::observer::AuxiliarySegment {
@@ -174,55 +121,57 @@ impl EventSubscription {
     ///
     /// A re-subscription installs a *new* registration and closes the previous
     /// one. A consumer parked on the previous handle therefore observes
-    /// [`EventDelivery::Closed`], which means "this registration was replaced",
+    /// [`ViewDelivery::Closed`], which means "this registration was replaced",
     /// not "this attachment ended". Only identity can tell those apart.
     #[must_use]
     pub fn same_registration(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
     }
 
-    fn poll(&self) -> EventDelivery {
+    fn poll(&self) -> Result<ViewDelivery, (Arc<ClientInner>, Arc<CheckpointSeed>)> {
         let Some(host) = self.inner.host.upgrade() else {
-            return EventDelivery::Closed;
+            return Ok(ViewDelivery::Closed);
         };
-        let mut state = host.state.lock().expect("native projection lock");
-        match state.projection.poll_subscriber(self.inner.subscriber_id) {
-            SubscriberPoll::Event(event) => EventDelivery::Event(event),
-            SubscriberPoll::Pending => EventDelivery::Pending,
-            SubscriberPoll::Closed => EventDelivery::Closed,
-            SubscriberPoll::Unavailable { message } => EventDelivery::Unavailable { message },
-            SubscriberPoll::Lagged {
-                after_cursor,
-                earliest_serviceable,
-            } => EventDelivery::ResyncRequired {
-                after_cursor,
-                earliest_serviceable,
+        let polled = host
+            .state
+            .lock()
+            .expect("native projection lock")
+            .projection
+            .poll_subscriber(self.inner.subscriber_id);
+        Ok(match polled {
+            SubscriberPoll::Preparing(seed) => return Err((host, seed)),
+            SubscriberPoll::View(seed) => match seed.display() {
+                Ok(view) => ViewDelivery::View(view),
+                Err(error) => ViewDelivery::Unavailable {
+                    message: format!("{error:?}"),
+                },
             },
-            SubscriberPoll::Exhausted => EventDelivery::Exhausted,
-        }
+            SubscriberPoll::Pending => ViewDelivery::Pending,
+            SubscriberPoll::Closed => ViewDelivery::Closed,
+            SubscriberPoll::Unavailable { message } => ViewDelivery::Unavailable { message },
+            SubscriberPoll::Exhausted => ViewDelivery::Exhausted,
+        })
     }
 
-    /// Waits for the next delivery of the observation stream.
-    ///
-    /// Never returns [`EventDelivery::Pending`]: it parks on the
-    /// subscriber's wakeup handle until an event, a closure, a lag, or
-    /// exhaustion is observable. Parking holds no lock.
-    pub async fn next(&self) -> EventDelivery {
+    /// Waits for a newer view or the end of the registration.
+    pub async fn next(&self) -> ViewDelivery {
         loop {
             match self.poll() {
-                EventDelivery::Pending => {}
-                delivery => return delivery,
+                Err((host, seed)) => seed.prepare_frozen_head(&host.store).await,
+                Ok(ViewDelivery::Pending) => self.inner.notify.notified().await,
+                Ok(delivery) => return delivery,
             }
-            // `Notify::notify_one` stores one permit even with no waiter,
-            // so a publication between the poll above and this await is
-            // never missed.
-            self.inner.notify.notified().await;
         }
     }
 
     /// Polls for the next delivery without waiting.
     #[must_use]
-    pub fn try_next(&self) -> EventDelivery {
-        self.poll()
+    pub fn try_next(&self) -> ViewDelivery {
+        loop {
+            match self.poll() {
+                Err((host, seed)) => seed.load_frozen_head(host.store.as_ref()),
+                Ok(delivery) => return delivery,
+            }
+        }
     }
 }

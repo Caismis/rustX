@@ -209,7 +209,6 @@ async fn alternating_select_adopt_failures_exhaust_one_admission_cycle() {
     let host = crate::runtime_client::RuntimeClientHost::new(
         crate::runtime_client::RuntimeClientHostConfig {
             runtime: runtime.clone(),
-            replay_limit: None,
         },
     )
     .expect("runtime client host");
@@ -217,7 +216,7 @@ async fn alternating_select_adopt_failures_exhaust_one_admission_cycle() {
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach runtime client");
     let subscription = attachment
-        .subscribe_events(crate::runtime_client::RuntimeClientCursor::new(0))
+        .subscribe_view(crate::runtime_client::RuntimeClientCursor::new(0))
         .expect("subscribe runtime client");
     runtime.activate();
 
@@ -231,27 +230,26 @@ async fn alternating_select_adopt_failures_exhaust_one_admission_cycle() {
     let failure = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             match subscription.next().await {
-                crate::runtime_client::EventDelivery::Event(event)
-                    if event.event.facts().iter().any(|fact| matches!(fact, crate::runtime_client::RuntimeClientEvent::RuntimeDurabilityFailed {
-                            operation,
-                            ..
-                        } if operation == "select_pending_batch")) =>
-                {
-                    break event;
+                crate::runtime_client::ViewDelivery::View(view) => {
+                    if view.snapshot.durability_failure.is_some() {
+                        break view;
+                    }
                 }
-                crate::runtime_client::EventDelivery::Event(_) => {}
                 delivery => panic!("unexpected terminal client delivery: {delivery:?}"),
             }
         }
     })
     .await
     .expect("the alternating fault sequence reaches explicit failure");
-    assert!(failure.event.facts().iter().any(
-        |fact| matches!(fact, crate::runtime_client::RuntimeClientEvent::RuntimeDurabilityFailed {
-            operation,
-            ..
-        } if operation == "select_pending_batch")
-    ));
+    assert_eq!(
+        failure
+            .snapshot
+            .durability_failure
+            .as_ref()
+            .unwrap()
+            .operation,
+        "select_pending_batch"
+    );
 
     assert!(
         store
@@ -294,20 +292,20 @@ async fn alternating_select_adopt_failures_exhaust_one_admission_cycle() {
     let mut cursor = failure.cursor.get();
     loop {
         let event = match subscription.try_next() {
-            crate::runtime_client::EventDelivery::Event(event) => event,
-            crate::runtime_client::EventDelivery::Pending => break,
+            crate::runtime_client::ViewDelivery::View(event) => event,
+            crate::runtime_client::ViewDelivery::Pending => break,
             other => panic!("unexpected delivery: {other:?}"),
         };
-        cursor += 1;
-        assert_eq!(event.cursor.get(), cursor);
-        assert!(event.event.facts().iter().any(|fact| matches!(
-            fact,
-            crate::runtime_client::RuntimeClientEvent::ReadDomainsUpdated { .. }
-        )));
+        assert!(event.cursor.get() > cursor);
+        cursor = event.cursor.get();
+        assert_eq!(
+            event.snapshot.durability_failure,
+            failure.snapshot.durability_failure
+        );
     }
     assert!(
         cursor >= snapshot_cursor.get(),
-        "snapshot suffix is fully replayable"
+        "the latest view spans the snapshot"
     );
 }
 

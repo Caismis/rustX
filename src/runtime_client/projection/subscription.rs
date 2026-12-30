@@ -1,7 +1,7 @@
 use super::SharedSnapshot;
 use super::{
-    Arc, Notify, RuntimeClientCursor, RuntimeClientError, RuntimeClientProjection,
-    RuntimeClientProtocolEvent, Subscriber, SubscriberPoll,
+    Arc, Notify, RuntimeClientCursor, RuntimeClientError, RuntimeClientProjection, Subscriber,
+    SubscriberPoll,
 };
 
 impl Drop for Subscriber {
@@ -14,22 +14,6 @@ impl Drop for Subscriber {
 }
 
 impl RuntimeClientProjection {
-    pub(super) fn earliest_serviceable(&self) -> RuntimeClientCursor {
-        match self.replay.front() {
-            Some((cursor, _)) => RuntimeClientCursor::new(cursor.get().saturating_sub(1)),
-            None => self.cursor,
-        }
-    }
-
-    /// Registers a subscriber consuming from `after_cursor` and returns its
-    /// registration identity and wakeup handle.
-    ///
-    /// No events are copied into the subscriber: the bounded replay ring is
-    /// the one retained backlog and the subscriber is a cursor into it.
-    /// Serviceability is checked at registration under the caller's
-    /// synchronization boundary, so a resume after a serviceable cursor has
-    /// no gap and an expired cursor fails explicitly with
-    /// `resync_required`.
     pub(crate) fn subscribe(
         &mut self,
         after_cursor: RuntimeClientCursor,
@@ -42,11 +26,9 @@ impl RuntimeClientProjection {
                 message: message.clone(),
             });
         }
-        let earliest = self.earliest_serviceable();
-        if after_cursor > self.cursor || after_cursor < earliest {
-            return Err(RuntimeClientError::ResyncRequired {
-                after_cursor,
-                earliest_serviceable: earliest,
+        if after_cursor > self.cursor {
+            return Err(RuntimeClientError::InvalidRequest {
+                message: "view version exceeds the published version".into(),
             });
         }
         let subscriber_id = self.next_subscriber_id;
@@ -58,15 +40,8 @@ impl RuntimeClientProjection {
         self.subscribers.push(Subscriber {
             id: subscriber_id,
             consumed: after_cursor,
-            bases: super::publication::DeliveryBases::default(),
             notify: notify.clone(),
         });
-        // A subscriber registered behind the current cursor already has
-        // retained work: arm its first wakeup so a parked consumer never
-        // waits for the next publication to observe the existing gap.
-        if after_cursor < self.cursor {
-            notify.notify_one();
-        }
         Ok((subscriber_id, notify))
     }
 
@@ -74,7 +49,6 @@ impl RuntimeClientProjection {
         if self.exhausted {
             return SubscriberPoll::Exhausted;
         }
-        let earliest = self.earliest_serviceable();
         let Some(subscriber) = self
             .subscribers
             .iter_mut()
@@ -91,34 +65,15 @@ impl RuntimeClientProjection {
         if consumed >= self.cursor {
             return SubscriberPoll::Pending;
         }
-        if consumed < earliest {
-            return SubscriberPoll::Lagged {
-                after_cursor: consumed,
-                earliest_serviceable: earliest,
-            };
+        if let Some(seed) = &self.published_seed
+            && seed.snapshot.shutting_down
+            && seed.read_domains.is_some()
+            && seed.display.get().is_none()
+        {
+            return SubscriberPoll::Preparing(Arc::clone(seed));
         }
-        let wanted = consumed.get().checked_add(1);
-        let Some((cursor, event)) = wanted
-            .and_then(|wanted| wanted.checked_sub(self.replay.front()?.0.get()))
-            .and_then(|offset| usize::try_from(offset).ok())
-            .and_then(|index| self.replay.get(index))
-            .filter(|(cursor, _)| Some(cursor.get()) == wanted)
-        else {
-            return SubscriberPoll::Lagged {
-                after_cursor: consumed,
-                earliest_serviceable: earliest,
-            };
-        };
-        let Some(event) = subscriber.bases.delivery(event) else {
-            return SubscriberPoll::Unavailable {
-                message: "native replay baseline unavailable".into(),
-            };
-        };
-        subscriber.consumed = *cursor;
-        SubscriberPoll::Event(RuntimeClientProtocolEvent {
-            cursor: *cursor,
-            event,
-        })
+        subscriber.consumed = self.cursor;
+        SubscriberPoll::View(self.checkpoint_seed())
     }
 
     pub(crate) fn remove_subscriber(&mut self, subscriber_id: u64) {
@@ -127,8 +82,7 @@ impl RuntimeClientProjection {
             .iter()
             .position(|subscriber| subscriber.id == subscriber_id)
         {
-            let subscriber = self.subscribers.remove(index);
-            subscriber.notify.notify_one();
+            self.subscribers.swap_remove(index);
         }
     }
 
@@ -158,11 +112,6 @@ impl RuntimeClientProjection {
             });
         }
         Ok(self.snapshot_ref())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn replay_len(&self) -> usize {
-        self.replay.len()
     }
 
     #[cfg(test)]

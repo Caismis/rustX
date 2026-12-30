@@ -208,8 +208,7 @@ async fn selected_child_delivery_with_trace_fault() {
     );
     let broken = registry.transcript_store(&activation.subagent_id).unwrap();
     assert!(
-        crate::runtime_client::RuntimeClientHost::new_durable(std::sync::Arc::new(broken), None)
-            .is_err(),
+        crate::runtime_client::RuntimeClientHost::new_durable(std::sync::Arc::new(broken)).is_err(),
         "the unrelated own Trace header really prevents whole historical Host construction"
     );
 

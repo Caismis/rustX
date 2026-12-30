@@ -2,7 +2,6 @@ use crate::durable::ConversationStore;
 use crate::observation::preflight;
 use crate::runtime_client::checkpoint;
 use crate::runtime_client::projection::CheckpointSeed;
-use crate::runtime_client::projection::{encoded_event_bytes, publication::compact_replay_storage};
 
 fn compare_original(seed: &CheckpointSeed) {
     let (mut original, eviction) = seed.checkpoint_unfitted().unwrap();
@@ -56,9 +55,13 @@ fn incremental_checkpoint_reuses_unchanged_domains_without_capture_or_whole_fit(
     crate::observation::capture::take_capture_work();
     checkpoint::metadata_fragment::take_array_work();
     publish_source_fact(&mut projection, |projection| {
-        projection.publish(RuntimeClientEvent::TraceChanged);
+        projection.publish();
     });
     let current = projection.checkpoint_seed();
+    assert_eq!(crate::observation::capture::take_capture_work(), [0; 6]);
+    assert_eq!(checkpoint::metadata_fragment::take_array_work(), [0; 3]);
+    let view = current.display().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&view, &current.display().unwrap()));
     let work = crate::observation::capture::take_capture_work();
     assert_eq!(
         checkpoint::metadata_fragment::take_array_work(),
@@ -69,14 +72,7 @@ fn incremental_checkpoint_reuses_unchanged_domains_without_capture_or_whole_fit(
     assert!(work[1] >= 19, "prepared domains replay admission: {work:?}");
     assert_eq!(work[2], 0, "normal workset stays inside certified budgets");
     assert_eq!(work[3], 0, "no complete checkpoint fit walk");
-    assert_eq!(
-        work[4], 0,
-        "ordinary delta never materializes a full checkpoint"
-    );
-    assert_eq!(
-        work[5], 0,
-        "prepared charges skip repeated full-event preflight"
-    );
+    assert_eq!(work[4], 1, "observers share one materialized view");
     assert!(current.prepared.shared(&historical.prepared, "messages"));
     compare_original(&current);
     assert_eq!(
@@ -191,7 +187,7 @@ fn incremental_transcript_cut_changes_reuse_rows_and_keep_current_envelope() {
     for revision in [9, 99, 999, 9_007_199_254_740_990] {
         let current = change_transcript_seed(&original, |seed| {
             seed.cursor = RuntimeClientCursor::new(revision);
-            seed.read_cut.revision = revision;
+
             let page = &mut seed.snapshot.transcript;
             page.source_cut.as_mut().unwrap().read.journal = revision;
             page.next_cursor =
@@ -407,32 +403,10 @@ fn checkpoint_descriptor_and_metadata_rows_keep_the_admitted_owner() {
     assert_eq!(serde_json::to_vec(&first).unwrap(), frozen);
 }
 
-#[test]
-fn retained_vector_compaction_preserves_exact_event_bytes_and_rows() {
-    let (projection, _store) = initialized_source_projection();
-    let mut metadata = projection
-        .checkpoint_seed()
-        .capture_checkpoint()
-        .unwrap()
-        .metadata;
-    Arc::make_mut(&mut metadata.content).reserve(1024);
-    Arc::make_mut(&mut metadata.collections).reserve(1024);
-    let mut events = Vec::with_capacity(128);
-    events.push(RuntimeClientEvent::TraceChanged);
-    let mut event = RuntimeClientEvent::ProjectionTransition { events, metadata };
-    let before =
-        encoded_event_bytes(&event, crate::observation::bounded::CHECKPOINT_TARGET_BYTES).unwrap();
-    compact_replay_storage(&mut event);
-    assert_eq!(
-        encoded_event_bytes(&event, crate::observation::bounded::CHECKPOINT_TARGET_BYTES).unwrap(),
-        before
-    );
-    let RuntimeClientEvent::ProjectionTransition { events, metadata } = &event else {
-        unreachable!()
-    };
-    assert!(events.capacity() <= events.len() * 2);
-    assert!(metadata.content.capacity() <= metadata.content.len().max(1) * 2);
-    assert!(metadata.collections.capacity() <= metadata.collections.len() * 2);
+fn native_batch(
+    event: &RuntimeEventEnvelope,
+) -> &crate::durable::observation::NativeObservationBatch {
+    event.observation.as_ref().unwrap().get().unwrap()
 }
 
 #[test]
@@ -482,8 +456,8 @@ fn incremental_checkpoint_publishes_async_compaction_lifecycle_without_mutating_
         )
         .unwrap();
     publish_source_fact(&mut projection, |projection| {
-        projection.apply_native_batch(started.observation.as_ref().and_then(|receipt| receipt.get::<crate::durable::observation::NativeObservationBatch>()).unwrap());
-        projection.apply_native_batch(generating.observation.as_ref().and_then(|receipt| receipt.get::<crate::durable::observation::NativeObservationBatch>()).unwrap());
+        projection.apply_native_batch(native_batch(&started));
+        projection.apply_native_batch(native_batch(&generating));
     });
     let held = projection.checkpoint_seed();
     let held_bytes = serde_json::to_vec(&held.checkpoint_candidate().unwrap()).unwrap();
@@ -501,7 +475,7 @@ fn incremental_checkpoint_publishes_async_compaction_lifecycle_without_mutating_
             ))
             .unwrap();
         publish_source_fact(&mut projection, |projection| {
-            projection.apply_native_batch(event.observation.as_ref().and_then(|receipt| receipt.get::<crate::durable::observation::NativeObservationBatch>()).unwrap());
+            projection.apply_native_batch(native_batch(&event));
         });
         let current = projection.checkpoint_seed();
         assert!(!current.prepared.shared(&prior.prepared, "context"));
@@ -510,10 +484,15 @@ fn incremental_checkpoint_publishes_async_compaction_lifecycle_without_mutating_
         assert_eq!(operations.len(), 1);
         assert_eq!(operations[0].status, status(phase));
         assert_eq!(operations[0].live, !phase.is_terminal());
-        assert!(projection.replay.back().unwrap().1.facts().iter().any(
-            |fact| matches!(fact, RuntimeClientEvent::ContextCompactionOperationUpdated { context }
-                if context.compaction_operations[0].status == status(phase))
-        ));
+        assert_eq!(
+            current
+                .display()
+                .unwrap()
+                .snapshot
+                .context
+                .compaction_operations,
+            *operations
+        );
         compare_original(&current);
         assert_eq!(
             serde_json::to_vec(&held.checkpoint_candidate().unwrap()).unwrap(),

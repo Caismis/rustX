@@ -82,7 +82,7 @@ async fn assert_workflow_delivery(scheduled: bool) {
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .unwrap();
     let before = fixture.host.checkpoint().unwrap();
-    let live = attachment.subscribe_events(before.cursor).unwrap();
+    let live = attachment.subscribe_view(before.cursor).unwrap();
     let attempt_id = node.block.run.origin.attempt_id().cloned();
     let invocation = ToolInvocationId::Workflow {
         node: Box::new(node),
@@ -123,14 +123,12 @@ async fn assert_workflow_delivery(scheduled: bool) {
         .commit_workflow_delivery(delivery, Box::new(|| false))
         .unwrap();
     owner.publish_committed(saved.sequence);
-    let refreshed = |record: &RuntimeClientProtocolEvent| {
-        matches!(record.event.as_ref(), RuntimeClientEvent::ReadDomainsUpdated { transcript, .. }
-            if transcript.entries.iter().any(|entry| matches!(&entry.item,
-                RuntimeClientTranscriptItem::WorkflowDelivery { sequence, .. } if *sequence == saved.sequence)))
+    let refreshed = |view: &RuntimeClientCheckpoint| {
+        view.snapshot.transcript.entries.iter().any(|entry| matches!(&entry.item, RuntimeClientTranscriptItem::WorkflowDelivery{sequence,..} if *sequence==saved.sequence))
     };
     let received = receive_until(&live, refreshed).await;
-    let replay = attachment.subscribe_events(before.cursor).unwrap();
-    assert_eq!(receive_until(&replay, refreshed).await, received);
+    let resumed = attachment.subscribe_view(before.cursor).unwrap();
+    assert_eq!(receive_until(&resumed, refreshed).await, received);
     let after = fixture.host.checkpoint().unwrap();
     assert_eq!(after.snapshot.transcript.entries.len(), 1);
     assert!(matches!(&after.snapshot.transcript.entries[0].item,
@@ -141,7 +139,7 @@ async fn assert_workflow_delivery(scheduled: bool) {
 
 fn read(
     inner: &super::super::ClientInner,
-    cut: &crate::observation::cut::CheckpointReadCut,
+    cut: &crate::observation::cut::ViewSources,
     start: u64,
 ) -> WorkflowNodeTraceState {
     let page = inner
@@ -294,7 +292,7 @@ async fn assert_live_overlay(prior_instances: usize, node_name: &str) {
         WorkflowNodeTraceState::Incomplete
     );
 
-    let cold = RuntimeClientHost::new_durable(inner.store.clone(), None).unwrap();
+    let cold = RuntimeClientHost::new_durable(inner.store.clone()).unwrap();
     let sink = super::super::NativePublicationProjection {
         inner: Arc::downgrade(&cold.inner),
     };

@@ -9,7 +9,7 @@ use super::RuntimeEvent;
 use super::{
     AGENT_STATUS_WINDOW, AgentStatusView, AttemptFailure, BackgroundExecutionSnapshot,
     ConversationId, InboundItem, InboundItemView, MessageBlock, RuntimeClientAttemptFailure,
-    RuntimeClientCursor, RuntimeClientEvent, RuntimeClientJob, bounded_diagnostic,
+    RuntimeClientJob, bounded_diagnostic,
 };
 
 #[cfg(test)]
@@ -22,71 +22,6 @@ pub(crate) fn is_attempt_terminal(event: &RuntimeEvent) -> bool {
             | RuntimeEvent::AttemptTimedOut { .. }
             | RuntimeEvent::AttemptLimitExceeded { .. }
     )
-}
-pub(super) fn accumulate_finite_facts(
-    buffer: &mut (Vec<RuntimeClientEvent>, usize, bool),
-    event: RuntimeClientEvent,
-) {
-    if buffer.2 {
-        return;
-    }
-    let events = match event {
-        RuntimeClientEvent::ProjectionTransition { events, .. } => events,
-        event => vec![event],
-    };
-    if buffer.0.len() + events.len() > crate::observation::bounded::CHECKPOINT_PAGE_ITEMS {
-        buffer.0.clear();
-        buffer.2 = true;
-    } else {
-        buffer.0.extend(events);
-    }
-}
-#[cfg(test)]
-pub(super) fn accumulate_transition(
-    buffer: &mut (Vec<RuntimeClientEvent>, usize, bool),
-    event: RuntimeClientEvent,
-) {
-    if buffer.2 {
-        return;
-    }
-    let count = match &event {
-        RuntimeClientEvent::ProjectionTransition { events, .. } => events.len(),
-        _ => 1,
-    };
-    let bytes = rustx_types::observation::bounded::bounded_bytes(
-        &event,
-        crate::observation::bounded::CHECKPOINT_TARGET_BYTES / 2,
-    );
-    if let Some(bytes) = bytes
-        && buffer.0.len() + count <= crate::observation::bounded::CHECKPOINT_PAGE_ITEMS
-        && buffer.1 + bytes.len() <= crate::observation::bounded::CHECKPOINT_TARGET_BYTES / 2
-    {
-        buffer.1 += bytes.len();
-        match event {
-            RuntimeClientEvent::ProjectionTransition { events, .. } => buffer.0.extend(events),
-            event => buffer.0.push(event),
-        }
-    } else {
-        buffer.0.clear();
-        buffer.2 = true;
-    }
-}
-pub(super) fn set_checkpoint_transition_cursor(
-    event: &mut RuntimeClientEvent,
-    cursor: RuntimeClientCursor,
-) {
-    match event {
-        RuntimeClientEvent::CheckpointAdvanced { checkpoint, .. } => {
-            checkpoint.cursor = cursor;
-            checkpoint.read_cut.revision = cursor.get();
-        }
-        RuntimeClientEvent::ProjectionTransition { events, .. } => {
-            for event in events {
-                set_checkpoint_transition_cursor(event, cursor);
-            }
-        }
-        _ => {}
-    }
 }
 pub(crate) fn client_failure(failure: &AttemptFailure) -> RuntimeClientAttemptFailure {
     crate::observation::failure::finite_attempt_failure(failure).0

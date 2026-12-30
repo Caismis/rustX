@@ -101,23 +101,14 @@ class Fixture {
   }
 }
 
-function cutDiagnostic(cut: import('../../protocol/app-server/v108.ts').CheckpointReadCut | undefined) {
+function cutDiagnostic(cut: import('../../protocol/app-server/v108.ts').ViewSources | undefined) {
   if (!cut) return undefined;
   const source = cut.source_cut;
   return { conversation_id: cut.conversation_id, activation_id: cut.activation_id,
-    revision: cut.revision, through: cut.through,
+    live: cut.live, through: cut.through,
     source: source ? { conversation_id: source.read.conversation_id, journal: source.read.journal,
       ledger: source.ledger_through, transcript: source.transcript_total, surface: source.surface_revision,
       pending: source.read.pending_through } : null };
-}
-
-function eventDiagnostic(event: import('../../protocol/app-server/v108.ts').RuntimeClientEvent) {
-  if (event.type === 'checkpoint_advanced') return { type: event.type, cursor: event.checkpoint.cursor,
-    conversation_id: event.checkpoint.snapshot.conversation_id, cut: cutDiagnostic(event.checkpoint.read_cut),
-    attempt: event.checkpoint.snapshot.attempt?.phase.type };
-  if (event.type === 'projection_transition') return { type: event.type, cut: cutDiagnostic(event.metadata.read_cut),
-    facts: event.events.slice(0, 32).map(fact => fact.type) };
-  return { type: event.type };
 }
 
 async function deliver(host: AppServerHost, cwd: string, fixture: Fixture, provider: ProviderEmulator): Promise<AppServerSession> {
@@ -126,14 +117,17 @@ async function deliver(host: AppServerHost, cwd: string, fixture: Fixture, provi
   const session = await host.attach(created.session.id, created.session.active_node);
   const records: object[] = [];
   const stop = host.client.onNotification(notification => {
-    if (notification.method !== 'session/event' && notification.method !== 'session/resyncRequired') return;
+    if (notification.method !== 'session/view' && notification.method !== 'session/observationUnavailable') return;
     const target = notification.params.target;
     if (target.session_id !== session.target.session_id || target.conversation_id !== session.target.conversation_id
       || target.runtime_incarnation !== session.target.runtime_incarnation || target.attachment_id !== session.target.attachment_id) return;
     if (records.length === 32) records.shift();
-    records.push(notification.method === 'session/event'
-      ? { cursor: notification.params.cursor, ...eventDiagnostic(notification.params.event) }
-      : { type: notification.method, after: notification.params.after_cursor, reason: notification.params.reason });
+    if (notification.method === 'session/view') {
+      const {view}=notification.params;
+      records.push({cursor:view.cursor,conversation_id:view.snapshot.conversation_id,cut:cutDiagnostic(view.read_cut),attempt:view.snapshot.attempt?.phase.type});
+    } else {
+      records.push({type:notification.method,message:notification.params.message});
+    }
   });
   try {
     await session.submitInbound([{ type: "text", text: "tui present: deliver the report" }]);

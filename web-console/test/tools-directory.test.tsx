@@ -12,15 +12,15 @@ function panel(current = () => true) {
   return succeeded;
 }
 it('shows an inline complete tool directory without supplementary reads', async () => {
-  await setup(); server.handlers.set('resources/read', () => domainReceipt('capabilities', [{ configured_tools: [{ name: 'complete-tool' }], revision: '0' }]));
+  await setup(); server.handlers.set('resources/read', () => domainReceipt('capabilities', [{ tools: [{ name: 'complete-tool' }], revision: '0' }]));
   panel(); expect(await screen.findByText(/complete-tool/)).toBeTruthy();
   expect(server.requests.some(row => row.request.method === 'conversation/checkpointPage')).toBe(false);
 });
 it.each([false, true])('automatically completes a bounded directory with deferred header=%s and deferred tool bodies', async deferred => {
   await setup();
-  const receipt = domainReceipt('capabilities', [deferred ? null : { revision: '0', configured_tools: [{ name: 'first-tool' }] }]);
+  const receipt = domainReceipt('capabilities', [deferred ? null : { revision: '0', tools: [{ name: 'first-tool' }] }]);
   receipt.page.items[0]!.deferred = deferred; receipt.page.items[0]!.body_complete = false;
-  receipt.page.collections = [{ domain: 'capabilities.configured_tools', revision: '0', total: '2', loaded: deferred ? '0' : '1', next_offset: deferred ? '0' : '1' }];
+  receipt.page.collections = [{ domain: 'capabilities.tools', revision: '0', total: '2', loaded: deferred ? '0' : '1', next_offset: deferred ? '0' : '1' }];
   server.handlers.set('resources/read', () => receipt);
   server.handlers.set('conversation/checkpointPage', request => {
     if (request.method !== 'conversation/checkpointPage') throw Error('Wrong request');
@@ -44,8 +44,8 @@ it.each([false, true])('automatically completes a bounded directory with deferre
 });
 it('retires a directory read when its attachment changes and does not publish or request another page', async () => {
   await setup();
-  const receipt = domainReceipt('capabilities', [{ revision: '0', configured_tools: [] }]);
-  receipt.page.collections = [{ domain: 'capabilities.configured_tools', revision: '0', total: '2', loaded: '0', next_offset: '0' }];
+  const receipt = domainReceipt('capabilities', [{ revision: '0', tools: [] }]);
+  receipt.page.collections = [{ domain: 'capabilities.tools', revision: '0', total: '2', loaded: '0', next_offset: '0' }];
   server.handlers.set('resources/read', () => receipt); server.held.add('conversation/checkpointPage');
   const original = server.client.target('A');
   const succeeded = panel();
@@ -53,7 +53,7 @@ it('retires a directory read when its attachment changes and does not publish or
   server.nodeSnapshots.set('replacement-node', { ...snapshot('A'), conversation_id: 'replacement-conversation' });
   await server.client.switchNode('A', 'replacement-node'); await server.client.attach('A');
   expect(server.client.target('A')).not.toEqual(original);
-  server.handlers.set('conversation/checkpointPage', () => ({ type: 'checkpoint_page', page: { ...receipt.page, domain: 'capabilities.configured_tools', total: '2', next_offset: '1',
+  server.handlers.set('conversation/checkpointPage', () => ({ type: 'checkpoint_page', page: { ...receipt.page, domain: 'capabilities.tools', total: '2', next_offset: '1',
     items: [{ offset: '0', identity: 'obsolete', content: [], deferred: false, value: { name: 'obsolete-tool' } }] } }));
   await act(async () => server.reply(request));
   expect(screen.queryByText(/obsolete-tool/)).toBeNull(); expect(succeeded).not.toHaveBeenCalled();

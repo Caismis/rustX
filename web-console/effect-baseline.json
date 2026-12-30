@@ -289,7 +289,7 @@
     "src/app/agent/useWorkflowContent.ts": [
       {
         "owner": "useWorkflowContent",
-        "hash": "87e8ee41e89b"
+        "hash": "2f75226ed1de"
       }
     ],
     "src/app/agent/user-message-edit.ts": [
@@ -867,7 +867,7 @@
       },
       {
         "owner": "WorkflowRunCanvas",
-        "hash": "d6c69b4549a5"
+        "hash": "ca56ad3aa544"
       },
       {
         "owner": "WorkflowRunCanvas",

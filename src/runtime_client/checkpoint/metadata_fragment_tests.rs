@@ -2,7 +2,6 @@ use super::*;
 use crate::observation::bounded::bounded_structural_len_with_budget;
 use crate::observation::{content::*, preflight, structural_json};
 use crate::runtime::identity::{AttemptId, ConversationId, MessageId};
-use crate::runtime_client::event::RuntimeClientEvent;
 
 fn binding() -> ContentBinding {
     ContentBinding {
@@ -27,11 +26,12 @@ fn binding() -> ContentBinding {
 }
 fn metadata() -> ProjectionMetadata {
     ProjectionMetadata {
-        read_cut: CheckpointReadCut {
+        read_cut: ViewSources {
             canonical_foreground: None,
             conversation_id: binding().content_ref.conversation_id.clone(),
             activation_id: None,
-            revision: 9,
+
+            live: None,
             through: 99,
             source_cut: None,
             domain_revisions: crate::observation::metadata::MetadataFragment::default(),
@@ -49,18 +49,10 @@ fn encoded<T: Serialize + schemars::JsonSchema>(value: &T) -> serde_json::Result
         root: &root,
     })
 }
-fn compare(metadata: ProjectionMetadata, count: usize) {
-    let arrays = metadata_fragment::MetadataArrays::default().prepare(&metadata);
-    let events = (0..count)
-        .map(|turn| RuntimeClientEvent::AttemptTurnUpdated {
-            attempt_id: AttemptId::new("attempt\"\\\n水"),
-            turn: u32::try_from(turn).unwrap(),
-        })
-        .collect::<Vec<_>>();
-    let events_budget = preflight::required_safe_integer_budget(&events, CHECKPOINT_TARGET_BYTES);
-    let event = RuntimeClientEvent::ProjectionTransition { events, metadata };
-    let budget = preflight::required_safe_integer_budget(&event, CHECKPOINT_TARGET_BYTES);
-    let bytes = encoded(&event).ok();
+fn compare(metadata: &ProjectionMetadata, count: usize) {
+    let arrays = metadata_fragment::MetadataArrays::default().prepare(metadata);
+    let budget = arrays.fragment_budget();
+    let bytes = encoded(metadata).ok();
     let mut limits = vec![0, 1, 128, CHECKPOINT_TARGET_BYTES];
     if let Some(bytes) = &bytes {
         limits.extend([bytes.len() - 1, bytes.len(), bytes.len() + 1]);
@@ -69,29 +61,18 @@ fn compare(metadata: ProjectionMetadata, count: usize) {
         limits.extend([budget - 1, budget, budget + 1]);
     }
     for limit in limits {
-        let original = bounded_structural_len_with_budget(&event, limit, budget);
-        let actual =
-            metadata_fragment::transition_length(&event, events_budget, budget, limit, None);
-        assert_eq!(actual, original, "limit={limit}, count={count}");
+        let actual = bounded_structural_len_with_budget(metadata, limit, budget);
         assert_eq!(
-            metadata_fragment::transition_length(
-                &event,
-                events_budget,
-                budget,
-                limit,
-                Some(&arrays)
-            ),
-            original,
-            "cached array proof: limit={limit}, count={count}"
+            actual,
+            bounded_structural_len_with_budget(metadata, limit, None),
+            "count={count}, limit={limit}"
         );
         if let Some(actual) = actual {
             assert_eq!(Some(actual), bytes.as_ref().map(Vec::len));
         }
     }
-    let RuntimeClientEvent::ProjectionTransition { metadata, .. } = event else {
-        unreachable!()
-    };
-    let direct = preflight::required_safe_integer_budget(&metadata, CHECKPOINT_TARGET_BYTES);
+
+    let direct = preflight::required_safe_integer_budget(metadata, CHECKPOINT_TARGET_BYTES);
     assert_eq!(
         metadata
             .fragment_budget()
@@ -140,19 +121,19 @@ fn metadata_array_cache_requires_ordered_owners_and_preserves_stable_duplicates(
     );
     for revision in [9, 10, 99, 100, u64::MAX] {
         let mut repeated = original.clone();
-        repeated.read_cut.revision = revision;
+        repeated.read_cut.through = revision;
         let prepared = cache.prepare(&repeated);
         assert_eq!(prepared.fragment_budget(), repeated.fragment_budget());
         prepared.sort_into(&mut repeated);
         let mut expected = original.clone();
-        expected.read_cut.revision = revision;
+        expected.read_cut.through = revision;
         Arc::make_mut(&mut expected.content).sort_by(|a, b| a.path.cmp(&b.path));
         Arc::make_mut(&mut expected.collections).sort_by(|a, b| a.domain.cmp(&b.domain));
         assert_eq!(
             serde_json::to_vec(&repeated).unwrap(),
             serde_json::to_vec(&expected).unwrap()
         );
-        compare(repeated, 2);
+        compare(&repeated, 2);
     }
     metadata_fragment::take_array_work();
     let mut repeated = original.clone();
@@ -204,7 +185,7 @@ fn metadata_array_cache_invalidates_changed_authority_without_changing_old_cut()
     assert!(changed.fragment_budget().is_none());
     assert!(prepared.fragment_budget().is_some());
     assert_eq!(encoded(&old).unwrap(), old_bytes);
-    compare(value, 1);
+    compare(&value, 1);
 }
 
 fn array_metadata(keys: &[usize]) -> ProjectionMetadata {
@@ -309,14 +290,14 @@ fn sorted_capture_transfers_the_input_buffers_and_reuses_them_at_new_cuts() {
         assert_eq!(metadata_fragment::take_array_work(), [2, 2, 0]);
         for revision in [100, u64::MAX] {
             let mut repeated = first.clone();
-            repeated.read_cut.revision = revision;
+            repeated.read_cut.through = revision;
             let prepared = cache.prepare(&repeated);
             crate::observation::metadata::take_clone_work();
             prepared.sort_into(&mut repeated);
             assert_eq!(crate::observation::metadata::take_clone_work(), 0);
             assert!(Arc::ptr_eq(&first.content, &repeated.content));
             assert!(Arc::ptr_eq(&first.collections, &repeated.collections));
-            assert_eq!(repeated.read_cut.revision, revision);
+            assert_eq!(repeated.read_cut.through, revision);
             assert_eq!(metadata_fragment::take_array_work(), [0, 0, 2]);
         }
     }
@@ -371,7 +352,7 @@ fn metadata_sort_live_binding_misses_release_the_previous_prepared_owner() {
                 .collect::<Vec<_>>(),
             ["key-000", "key-001", "key-002"]
         );
-        compare(value.clone(), 1);
+        compare(&value, 1);
         previous = Some(value);
     }
 }
@@ -415,8 +396,8 @@ fn immutable_metadata_fragments_preserve_schema_wire_and_exact_budget_boundaries
             );
         }
         for cursor in [9, 10, 99, 100, 9_007_199_254_740_991, u64::MAX] {
-            value.read_cut.revision = cursor;
-            compare(value.clone(), count);
+            value.read_cut.through = cursor;
+            compare(&value, count);
         }
     }
 }
@@ -428,7 +409,7 @@ fn immutable_metadata_fragments_preserve_invalid_and_oversized_admission() {
         let mut content = binding();
         std::sync::Arc::make_mut(&mut content.content_ref).content_revision = revision;
         Arc::make_mut(&mut value.content).push(content.into());
-        compare(value, 2);
+        compare(&value, 2);
     }
     for length in [
         CHECKPOINT_TARGET_BYTES - 1024,
@@ -444,7 +425,7 @@ fn immutable_metadata_fragments_preserve_invalid_and_oversized_admission() {
             .chain(std::iter::once("x".repeat(length)))
             .collect();
         Arc::make_mut(&mut value.content).push(content.into());
-        compare(value, 1);
+        compare(&value, 1);
     }
 }
 
@@ -505,63 +486,6 @@ fn prepared_capture_reuses_metadata_value_and_exact_length_without_deep_copy() {
         1,
         "capture replay neither clones nor remeasures metadata"
     );
-}
-
-#[test]
-fn metadata_binding_merge_reuses_only_ordered_owners_and_keeps_duplicate_priority() {
-    use metadata_fragment::{BindingFragments, MetadataArrays, take_evidence_work};
-    let cache = MetadataArrays::default();
-    let mut first = binding();
-    first.path = vec!["existing".into()];
-    std::sync::Arc::make_mut(&mut first.content_ref).content_revision = 90;
-    let mut duplicate = first.clone();
-    std::sync::Arc::make_mut(&mut duplicate.content_ref).content_revision = 91;
-    let prefix: Vec<MetadataFragment<_>> = vec![first.into(), duplicate.into()];
-    let mut a = binding();
-    a.path = vec!["new".into()];
-    std::sync::Arc::make_mut(&mut a.content_ref).content_revision = 1;
-    let mut b = a.clone();
-    std::sync::Arc::make_mut(&mut b.content_ref).content_revision = 2;
-    let heads: BindingFragments = std::sync::Arc::new(vec![prefix[0].clone(), a.into(), b.into()]);
-    let oracle = |prefix: &[MetadataFragment<ContentBinding>], heads: &[BindingFragments]| {
-        let mut result = prefix.to_vec();
-        for group in heads {
-            for value in group.iter() {
-                if !result.iter().any(|old| old.path == value.path) {
-                    result.push(value.clone());
-                }
-            }
-        }
-        result
-    };
-    take_evidence_work();
-    let mut first = prefix.clone();
-    cache.append_evidence(&mut first, vec![heads.clone()]);
-    assert_eq!(take_evidence_work(), 1);
-    assert_eq!(first, oracle(&prefix, std::slice::from_ref(&heads)));
-    let mut second = prefix.clone();
-    cache.append_evidence(&mut second, vec![heads.clone()]);
-    assert_eq!(take_evidence_work(), 0);
-    assert!(first.iter().zip(&second).all(|(a, b)| a.same_owner(b)));
-    assert_eq!(second[0].content_ref.content_revision, 90);
-    assert_eq!(second[1].content_ref.content_revision, 91);
-    assert_eq!(second[2].content_ref.content_revision, 1);
-    let mut changed = prefix.clone();
-    changed[0].deferred = false;
-    let expected = oracle(&changed, std::slice::from_ref(&heads));
-    cache.append_evidence(&mut changed, vec![heads.clone()]);
-    assert_eq!(take_evidence_work(), 1);
-    assert_eq!(changed, expected);
-    let replaced = std::sync::Arc::new(heads.as_ref().clone());
-    let mut output = prefix.clone();
-    cache.append_evidence(&mut output, vec![replaced]);
-    assert_eq!(take_evidence_work(), 1);
-    let mut reordered = prefix;
-    reordered.swap(0, 1);
-    let expected = oracle(&reordered, std::slice::from_ref(&heads));
-    cache.append_evidence(&mut reordered, vec![heads]);
-    assert_eq!(take_evidence_work(), 1);
-    assert_eq!(reordered, expected);
 }
 
 #[test]

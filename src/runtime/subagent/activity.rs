@@ -1149,11 +1149,6 @@ mod tests {
                     ),
                     crate::runtime::identity::InteractionId::new("interaction-1"),
                 ),
-                outcome: crate::runtime::interaction::InteractionOutcome::Responded {
-                    response: crate::runtime::interaction::InteractionResponse::Approval {
-                        decision: crate::runtime::interaction::ApprovalDecision::Allow,
-                    },
-                },
                 audit: None,
             },
         );
@@ -1542,11 +1537,6 @@ mod tests {
                     ),
                     crate::runtime::identity::InteractionId::new("interaction-1"),
                 ),
-                outcome: crate::runtime::interaction::InteractionOutcome::Responded {
-                    response: crate::runtime::interaction::InteractionResponse::Approval {
-                        decision: crate::runtime::interaction::ApprovalDecision::Allow,
-                    },
-                },
                 audit: None,
             },
         );

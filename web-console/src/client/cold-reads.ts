@@ -90,6 +90,7 @@ export class ColdReads {
       admission = await this.port.admit(id, current);
       if (!admission || !allowed()) return;
       let cache: TranscriptCache | undefined = this.port.state().views[id]?.preview?.conversationId === conversation ? this.port.state().views[id]!.preview!.history : undefined;
+      if (cache?.window) return;
       if (!cache) {
         const result = await this.port.request({ method: 'session/history', params: { session_id: id, node_id: node, at: { type: 'latest' }, limit: HISTORY_PAGE_SIZE } }, 'session_history', undefined, admission);
         if (!allowed() || result.conversation_id !== conversation || result.window.cut.conversation_id !== conversation) return;
@@ -132,7 +133,7 @@ export class ColdReads {
         cache = { ...replaceTranscript(result.window.page), loading: true, initialLoading: true };
         publish(cache);
       } else {
-        if (cache.loading || cache.error || cache.page.next_cursor == null || transcriptHydrated(cache)) return;
+        if (cache.window || cache.loading || cache.error || cache.page.next_cursor == null || transcriptHydrated(cache)) return;
         cache = { ...cache, loading: true, initialLoading: true, error: undefined };
         publish(cache);
       }

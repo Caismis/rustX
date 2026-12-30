@@ -1,9 +1,9 @@
-import type { CheckpointPage, CheckpointPageItem, CheckpointReadCut, ContentRef, TraceContentBlock, TraceDetail, TraceInspectionHead, TraceInspectionMessage, TraceRecord } from '../../protocol/app-server/v108';
+import type { CheckpointPage, CheckpointPageItem, ViewSources, ContentRef, TraceContentBlock, TraceDetail, TraceInspectionHead, TraceInspectionMessage, TraceRecord } from '../../protocol/app-server/v108';
 import type { TraceFieldReader } from '../src/client/trace';
 import { checkpoint, snapshot } from './fixture';
 
 /** The finite native protocol shapes used by real App Server detail reads. */
-export function nativeTraceFixture(record: TraceRecord, detail: TraceDetail, cut: CheckpointReadCut = checkpoint(snapshot()).read_cut) {
+export function nativeTraceFixture(record: TraceRecord, detail: TraceDetail, cut: ViewSources = checkpoint(snapshot()).read_cut) {
   const pages = new Map<string, CheckpointPageItem[]>(), values = new Map<string, string>(), contents = new Map<string, string>();
   const domain = `trace.records.${record.id.slice(6)}.detail`;
   const addValue = (domain: string, item: number, path: string[], value: unknown) => values.set(JSON.stringify([domain, item, path]), JSON.stringify(value));
@@ -44,14 +44,14 @@ export function nativeTraceFixture(record: TraceRecord, detail: TraceDetail, cut
       value = { id: record.id, kind: 'tool', record: headRecord, content: { type: 'tool', definition } } satisfies TraceInspectionHead;
     } else value = { id: record.id, kind: record.kind, record: headRecord, content: { type: 'messages', page: { domain: `${domain}.messages`, total: String(messages.length), items: messages, next_offset: null } } } satisfies TraceInspectionHead;
   }
-  const page: CheckpointPage = { read_cut: cut, cursor: cut.revision, domain, total: '1', next_offset: null, collections: [], items: [{ offset: '0', identity: record.id, value, deferred: true, body_complete: false, content: [] }] };
+  const page: CheckpointPage = { read_cut: cut, domain, total: '1', next_offset: null, collections: [], items: [{ offset: '0', identity: record.id, value, deferred: true, body_complete: false, content: [] }] };
   type NativeSource = { [Key in 'page' | 'value' | 'content']: (...args: Parameters<NonNullable<TraceFieldReader[Key]>>) => Awaited<ReturnType<NonNullable<TraceFieldReader[Key]>>> };
   const original: NativeSource = {
     page(cut, domain, offset, current) {
       if (!current()) throw Error('Fixture view replaced');
       const items = pages.get(domain); if (!items) throw Error(`Unexpected native page ${domain}`);
       const end = Math.min(offset + 8, items.length);
-      return { read_cut: cut, cursor: cut.revision, domain, total: String(items.length), items: items.slice(offset, end), next_offset: end < items.length ? String(end) : null, collections: [] };
+      return { read_cut: cut, domain, total: String(items.length), items: items.slice(offset, end), next_offset: end < items.length ? String(end) : null, collections: [] };
     },
     value(cut, field, offset, current) {
       if (!current()) throw Error('Fixture view replaced');

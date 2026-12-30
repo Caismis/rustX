@@ -32,7 +32,7 @@ async fn explicit_checkpoint_repairs_a_real_source_fault_on_the_original_worker_
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .unwrap();
     let before = fixture.host.checkpoint().unwrap();
-    let subscriber = attachment.subscribe_events(before.cursor).unwrap();
+    let subscriber = attachment.subscribe_view(before.cursor).unwrap();
     let native = fixture
         .store
         .as_ref()
@@ -57,14 +57,14 @@ async fn explicit_checkpoint_repairs_a_real_source_fault_on_the_original_worker_
         .push(ConversationObservation::JournalSourceReady);
     assert!(matches!(
         subscriber.next().await,
-        EventDelivery::Unavailable { .. }
+        ViewDelivery::Unavailable { .. }
     ));
     assert!(matches!(
         fixture.host.checkpoint(),
         Err(RuntimeClientError::ObservationUnavailable { .. })
     ));
     assert!(matches!(
-        attachment.subscribe_events(before.cursor),
+        attachment.subscribe_view(before.cursor),
         Err(RuntimeClientError::ObservationUnavailable { .. })
     ));
     {
@@ -87,21 +87,15 @@ async fn explicit_checkpoint_repairs_a_real_source_fault_on_the_original_worker_
         model.requests(),
         [] as [crate::model::types::ModelRequest; 0]
     );
-    let EventDelivery::Event(event) = subscriber.try_next() else {
+    let ViewDelivery::View(event) = subscriber.try_next() else {
         panic!("one original-worker repair transition")
     };
     assert_eq!(event.cursor, repaired.cursor);
-    assert!(
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::ReadDomainsUpdated { .. }))
-    );
-    assert!(matches!(subscriber.try_next(), EventDelivery::Pending));
+    assert_eq!(*event, repaired);
+    assert!(matches!(subscriber.try_next(), ViewDelivery::Pending));
     assert_eq!(fixture.host.checkpoint().unwrap(), repaired);
-    let renewed = attachment.subscribe_events(repaired.cursor).unwrap();
-    assert!(matches!(renewed.try_next(), EventDelivery::Pending));
+    let renewed = attachment.subscribe_view(repaired.cursor).unwrap();
+    assert!(matches!(renewed.try_next(), ViewDelivery::Pending));
     fixture.runtime.shutdown().await.unwrap();
     inner.drain_projection().await.unwrap();
 }
@@ -259,7 +253,7 @@ fn hold_repair_publication(
 ) -> std::sync::mpsc::Sender<()> {
     let (entered_tx, entered) = std::sync::mpsc::channel();
     let (release, released) = std::sync::mpsc::channel::<()>();
-    *gate.encoding_hook.lock().unwrap() = Some(Box::new(move || {
+    *gate.before_publish.lock().unwrap() = Some(Box::new(move || {
         entered_tx.send(()).unwrap();
         released.recv().unwrap();
     }));
@@ -289,20 +283,19 @@ async fn checkpoint_source_repair_fails_at_its_deadline_and_a_later_checkpoint_r
         matches!(
             &expired,
             Err(RuntimeClientError::ObservationUnavailable { message })
-                if message.contains("deadline exhausted before its publication installed")
+                if message.contains("deadline exhausted")
         ),
         "{expired:?}"
     );
-    assert!(
-        gate.order.try_lock().is_err(),
-        "the publication was still held when the repair failed"
-    );
+    let progress = gate.generation();
     release.send(()).unwrap();
     let host = fixture.host.clone();
     let recovered = tokio::task::spawn_blocking(move || {
-        assert!(
-            gate.wait_installed(std::time::Instant::now() + std::time::Duration::from_secs(30))
+        gate.wait_after(
+            progress,
+            std::time::Instant::now() + std::time::Duration::from_secs(30),
         );
+        assert!(gate.generation() > progress);
         host.checkpoint()
     })
     .await
@@ -322,15 +315,23 @@ async fn installed_checkpoint_source_repair_returns_without_waiting() {
         .host
         .fail_projection_read_for_test("held original Source fault");
     let gate = fixture.host.inner.publication_gate.clone();
-    let (entered_tx, entered) = std::sync::mpsc::channel();
-    *gate.encoding_hook.lock().unwrap() = Some(Box::new(move || entered_tx.send(()).unwrap()));
+    let owner = fixture.host.inner.clone();
     let installed = gate.clone();
     *gate.repair_request_hook.lock().unwrap() = Some(Box::new(move || {
-        entered.recv().unwrap();
-        assert!(
-            installed
-                .wait_installed(std::time::Instant::now() + std::time::Duration::from_secs(30))
-        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let progress = installed.generation();
+            if owner
+                .lock_published_state()
+                .projection
+                .read_domain_cut()
+                .is_none()
+            {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            installed.wait_after(progress, deadline);
+        }
         *installed.repair_settle_hook.lock().unwrap() = Some(Box::new(|| {
             panic!("an installed repair awaited a publication")
         }));

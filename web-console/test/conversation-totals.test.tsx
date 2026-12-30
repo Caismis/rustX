@@ -48,7 +48,7 @@ it('the composer reserves its totals row without displaying stale readings acros
   expect(dock()?.textContent).toContain('10%');
 });
 
-it('a different Conversation never lends its retained checkpoint totals', async () => {
+it('a branch change releases the old checkpoint before rendering the next totals', async () => {
   server = new Server();
   server.snapshots.set('A', measured('A'));
   server.nodeSnapshots.set('right', measured('right'));
@@ -64,7 +64,7 @@ it('a different Conversation never lends its retained checkpoint totals', async 
   await act(async () => {});
   const view = server.client.getSnapshot().views.A;
   expect(view.target?.conversation_id).toBe('conversation-right');
-  expect(view.checkpoint?.snapshot.conversation_id).toBe('conversation-A');
+  expect(view.checkpoint).toBeUndefined();
   expect(view.snapshot).toBeUndefined();
   expect(dock()?.getAttribute('aria-hidden')).toBe('true');
   expect(dock()?.textContent).toBe('');

@@ -2,8 +2,7 @@ use super::super::trace_observation;
 use super::read::model_name_page_item;
 use super::read::transcript_native_field;
 use super::{
-    ClientInner, ConversationObservation, Ordering, RuntimeClientCursor, RuntimeClientError,
-    TranscriptFieldSource,
+    ClientInner, ConversationObservation, Ordering, RuntimeClientError, TranscriptFieldSource,
 };
 use crate::runtime_client::checkpoint::RuntimeClientCheckpoint;
 use std::sync::Arc;
@@ -11,30 +10,13 @@ use std::sync::Arc;
 impl ClientInner {
     pub(crate) fn checkpoint_page(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         domain: &str,
         offset: u64,
         limit: usize,
     ) -> Result<super::super::checkpoint::CheckpointPage, RuntimeClientError> {
-        if cut.conversation_id != self.conversation_id {
-            return Err(RuntimeClientError::ReadCutExpired);
-        }
-        let history = trace_observation::history_domain(domain);
-        let live = {
-            let state = self.lock_published_state();
-            if history {
-                trace_observation::validate_published(
-                    cut,
-                    &state.projection.checkpoint_read_cut(),
-                )?;
-                None
-            } else {
-                state.projection.validate_checkpoint_cut(cut)?;
-                matches!(domain, "attempt.in_flight.blocks" | "attempt.foreground")
-                    .then(|| state.projection.live_page_source(cut))
-                    .flatten()
-            }
-        };
+        use super::read::DetailSource;
+        let source = self.detail_source(cut, domain)?;
         #[cfg(test)]
         {
             let hook = self.checkpoint_page_admitted_hook.lock().unwrap().take();
@@ -42,7 +24,7 @@ impl ClientInner {
                 hook();
             }
         }
-        if history {
+        if let DetailSource::History = source {
             if trace_observation::workflow_selection(domain).is_some() && self.runtime.is_some() {
                 let published = self.lock_published_state().projection.checkpoint_seed();
                 if let Some(live) = published.live_workflows_at(cut) {
@@ -70,7 +52,7 @@ impl ClientInner {
         if let Some(page) = self.domain_source_page(cut, domain, offset, limit)? {
             return Ok(page);
         }
-        if let Some((source, revision)) = live {
+        if let DetailSource::Live { source, revision } = source {
             return self.live_page(cut, domain, offset, limit, &source, revision);
         }
         if domain == "attempt.foreground" && cut.canonical_foreground.is_some() {
@@ -85,16 +67,8 @@ impl ClientInner {
         if domain == "jobs" || domain == "agents" {
             return self.collection_page(cut, domain, offset, limit);
         }
-        if super::super::state_observation::selection(domain).is_some()
-            && self.state_source_available(cut, domain)?
-        {
-            return super::super::state_observation::page(
-                self.store.as_ref(),
-                cut,
-                domain,
-                offset,
-                limit,
-            );
+        if let Some(source) = self.state_source(cut, domain)? {
+            return source.page(offset, limit);
         }
         if let Some(field) = transcript_native_field(domain) {
             return self.transcript_field_page(cut, domain, field.0, field.1, offset, limit);
@@ -109,7 +83,7 @@ impl ClientInner {
 
     pub(super) fn published_checkpoint_page(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         domain: &str,
         offset: u64,
         limit: usize,
@@ -124,7 +98,7 @@ impl ClientInner {
 
     pub(super) fn pending_checkpoint_page(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         source_cut: &crate::durable::observation::ObservationReadCut,
         domain: &str,
         offset: u64,
@@ -155,7 +129,7 @@ impl ClientInner {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(super::super::checkpoint::CheckpointPage {
             collections: Vec::new(),
-            cursor: RuntimeClientCursor::new(cut.revision),
+
             read_cut: cut.clone(),
             domain: domain.into(),
             total: source.total,
@@ -166,7 +140,7 @@ impl ClientInner {
 
     pub(super) fn transcript_field_source(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         cursor: u64,
     ) -> Result<TranscriptFieldSource, RuntimeClientError> {
         let source_cut = cut
@@ -193,7 +167,7 @@ impl ClientInner {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn transcript_field_page(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         domain: &str,
         cursor: u64,
         field: &str,
@@ -290,7 +264,7 @@ impl ClientInner {
         };
         Ok(super::super::checkpoint::CheckpointPage {
             collections: Vec::new(),
-            cursor: RuntimeClientCursor::new(cut.revision),
+
             read_cut: cut.clone(),
             domain: domain.into(),
             total,
@@ -389,7 +363,7 @@ impl ClientInner {
     pub(crate) fn checkpoint_with_trace(
         &self,
         records: &[crate::observation::trace::TraceCursor],
-    ) -> Result<super::super::checkpoint::RuntimeClientCheckpoint, RuntimeClientError> {
+    ) -> Result<RuntimeClientCheckpoint, RuntimeClientError> {
         if records.len() > super::super::trace::TRACE_RECORD_LIMIT {
             return Err(RuntimeClientError::InvalidRequest {
                 message: "Trace refresh limit is 8".into(),
@@ -484,13 +458,7 @@ impl ClientInner {
                     return Err(RuntimeClientError::ReadCutExpired);
                 }
                 if state.projection.read_domain_cut().is_none() {
-                    drop(state);
-                    if self.publication_gate.wait_installed(deadline) {
-                        return Ok(());
-                    }
-                    return Err(RuntimeClientError::ObservationUnavailable {
-                        message: "checkpoint Source repair deadline exhausted before its publication installed".into(),
-                    });
+                    return Ok(());
                 }
                 if self.pending.is_closed()
                     || !self.pending.can_publish_prepared_reads()
@@ -506,6 +474,16 @@ impl ClientInner {
                     message: "checkpoint Source repair deadline exhausted".into(),
                 });
             }
+            #[cfg(test)]
+            if let Some(hook) = self
+                .publication_gate
+                .repair_settle_hook
+                .lock()
+                .unwrap()
+                .take()
+            {
+                hook();
+            }
             self.publication_gate.wait_after(progress, deadline);
         }
     }
@@ -515,7 +493,7 @@ impl ClientInner {
         seed: &crate::runtime_client::projection::CheckpointSeed,
         records: &[crate::observation::trace::TraceCursor],
         deadline: std::time::Instant,
-    ) -> Result<super::super::checkpoint::RuntimeClientCheckpoint, RuntimeClientError> {
+    ) -> Result<RuntimeClientCheckpoint, RuntimeClientError> {
         #[cfg(test)]
         {
             let hook = self.checkpoint_read_hook.lock().unwrap().take();
@@ -524,16 +502,6 @@ impl ClientInner {
             }
         }
         let mut checkpoint = seed.checkpoint_with_read_domains(self.store.as_ref())?;
-        for index in 0..checkpoint.content.len() {
-            let binding = &checkpoint.content[index];
-            if let Some(reference) = self.materialize_content_binding(binding)?
-                && &reference != binding.content_ref.as_ref()
-            {
-                Arc::make_mut(&mut checkpoint.content)[index] =
-                    binding.resolve(&Arc::new(reference));
-            }
-        }
-        self.materialize_auxiliary_audit_frontier(&mut checkpoint, deadline)?;
         if !records.is_empty() {
             self.materialize_trace(&mut checkpoint.snapshot, &checkpoint.read_cut, records)?;
             let collections = Arc::make_mut(&mut checkpoint.collections);
@@ -548,77 +516,24 @@ impl ClientInner {
                 }
                 .into(),
             );
+            super::super::checkpoint::fit_checkpoint(&mut checkpoint)?;
         }
         if std::time::Instant::now() >= deadline {
             return Err(RuntimeClientError::ObservationUnavailable {
                 message: "checkpoint materialization deadline exhausted".into(),
             });
         }
-        super::super::checkpoint::fit_checkpoint(&mut checkpoint)?;
-        self.state
-            .lock()
-            .expect("published checkpoint fence")
-            .projection
-            .validate_checkpoint_cut(&checkpoint.read_cut)?;
         Ok(checkpoint)
     }
 
-    fn materialize_auxiliary_audit_frontier(
-        &self,
-        checkpoint: &mut super::checkpoint::RuntimeClientCheckpoint,
-        deadline: std::time::Instant,
-    ) -> Result<(), RuntimeClientError> {
-        if std::time::Instant::now() >= deadline {
-            return Err(RuntimeClientError::ObservationUnavailable {
-                message: "checkpoint auxiliary audit deadline exhausted".into(),
-            });
-        }
-        let total = self
-            .store
-            .auxiliary_audit_total(crate::model::auxiliary::AuxiliaryAuditCut {
-                journal: checkpoint.read_cut.through,
-            })
-            .map_err(RuntimeClientError::observation_store_error)?;
-        if total > 9_007_199_254_740_991 {
-            return Err(RuntimeClientError::ObservationUnavailable {
-                message: "auxiliary audit total exceeds the protocol integer domain".into(),
-            });
-        }
-        if std::time::Instant::now() >= deadline {
-            return Err(RuntimeClientError::ObservationUnavailable {
-                message: "checkpoint auxiliary audit deadline exhausted".into(),
-            });
-        }
-        let collections = Arc::make_mut(&mut checkpoint.collections);
-        collections.retain(|frontier| frontier.domain != crate::runtime_client::auxiliary::DOMAIN);
-        collections.push(
-            crate::observation::cut::CollectionFrontier {
-                domain: crate::runtime_client::auxiliary::DOMAIN.into(),
-                revision: checkpoint
-                    .read_cut
-                    .domain_revisions
-                    .get("auxiliary")
-                    .copied()
-                    .unwrap_or(0),
-                total,
-                loaded: 0,
-                next_offset: (total > 0).then_some(0),
-            }
-            .into(),
-        );
-        Ok(())
-    }
-
-    pub(crate) fn checkpoint(
-        &self,
-    ) -> Result<super::super::checkpoint::RuntimeClientCheckpoint, RuntimeClientError> {
+    pub(crate) fn checkpoint(&self) -> Result<RuntimeClientCheckpoint, RuntimeClientError> {
         self.checkpoint_with_trace(&[])
     }
 
     pub(super) fn materialize_trace(
         &self,
         snapshot: &mut super::super::snapshot::RuntimeClientSnapshot,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         records: &[crate::observation::trace::TraceCursor],
     ) -> Result<(), RuntimeClientError> {
         snapshot.trace_updates = super::super::trace::TraceProjection::at_cut(

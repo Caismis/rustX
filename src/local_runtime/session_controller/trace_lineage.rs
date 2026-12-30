@@ -2,7 +2,7 @@ use super::{SessionController, SessionError, SessionId, SessionNodeId, SessionRe
 use crate::durable::observation::ObservationReadCut;
 use crate::durable::store::LineageRequest;
 use crate::durable::{ProjectionStore, RequestStore};
-use crate::observation::cut::CheckpointReadCut;
+use crate::observation::cut::ViewSources;
 use crate::observation::trace::{TraceCursor, TracePage};
 use crate::runtime::identity::ConversationId;
 use crate::runtime_client::RuntimeClientError;
@@ -403,7 +403,7 @@ impl SessionController {
                 let projection =
                     TraceProjection::at_cut(&store, &native).map_err(SessionError::Store)?;
                 let page = read(&projection, before.as_ref()).map_err(SessionError::Store)?;
-                Ok((page, CheckpointReadCut::history(native)))
+                Ok((page, ViewSources::history(native)))
             })
             .await?;
             if page.records.is_empty() {
@@ -477,7 +477,7 @@ impl SessionController {
                 .map_err(SessionError::Store)?;
             Ok(crate::runtime_client::trace_observation::history_detail(
                 &store,
-                &CheckpointReadCut::history(native),
+                &ViewSources::history(native),
                 &format!("trace:{local}"),
             ))
         })

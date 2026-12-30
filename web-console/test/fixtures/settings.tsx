@@ -1,5 +1,5 @@
 import {applicationReceipt} from '../fixture';
-import { contentAdvance } from '../fixture';
+import { streamingText } from '../fixture';
 import { sourceReceipt } from '../fixture';
 import { boundedSettings } from "../fixture";
 // Deterministic generated-protocol projection, never imported by production.
@@ -8,7 +8,7 @@ import { App } from '../../src/app/App';
 import { Server, endpoint } from '../fixture';
 import { cfg3Application, cfg3Effective, cfg3Source } from '../cfg3-data';
 import { RpcFailure } from '../../src/client/errors';
-import type { ConfigurationApplication, RuntimeClientEvent, SourceMutation } from '../../../protocol/app-server/v108';
+import type { ConfigurationApplication, SourceMutation } from '../../../protocol/app-server/v108';
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
 import '../../src/presentation/theme/typography.css';
@@ -295,18 +295,12 @@ server.handlers.set('session/effectiveConfiguration', () => ({ type: 'effective_
 // identity, ordering and request counts. Test fixture only.
 (window as unknown as { rustxNativeRequests: () => unknown[] }).rustxNativeRequests = () => server.requests.map(item => item.request);
 (window as unknown as { rustxReplaceAuthority: () => Promise<void> }).rustxReplaceAuthority = async () => { server.authorityId = 'replacement-authority'; await server.connect(); };
-// Streams one long answer for Session A through the production client fold,
-// one delta per task so every delta can paint. Test fixture only.
+
 (window as unknown as { rustxStream: (deltas: number) => Promise<void> }).rustxStream = async deltas => {
-  const deliver = (event: RuntimeClientEvent) => {
-    server.cursor++;
-    server.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: server.target('A'), cursor: String(server.cursor), event } });
-  };
-  deliver({ type: 'attempt_started', attempt_id: 'streamed-attempt' });
-  deliver({ type: 'assistant_message_started', attempt_id: 'streamed-attempt', message_id: 'streamed-message', request_id: 'request' });
+  const initial = server.snapshots.get('A')!;
   for (let delta = 0; delta < deltas; delta++) {
     await new Promise(resolve => setTimeout(resolve));
-    deliver(contentAdvance({attempt_id:'streamed-attempt',message_id:'streamed-message',block_index:0,kind:'text',delta:'x'}, delta, delta + 1));
+    server.durableUpdate('A',streamingText(initial,'x'.repeat(delta+1),'streamed-attempt','streamed-message'));
   }
   await new Promise(resolve => setTimeout(resolve));
 };

@@ -226,7 +226,7 @@ it('an initial read keeps walking after a page that adds only deferred positions
   reader.observe({ ...snapshot(), conversation_id: child, transcript: { entries: Array.from({ length: 8 }, (_, i) => entry(160 + i)), next_cursor: '160' } });
   await reader.loadInitial();
   const reads = server.requests.filter(row => row.request.method === 'agent/transcript').map(row => (row.request.params as { at: { before: string } }).at.before);
-  expect(reads).toContain('159');
+  expect(reads).toEqual(['160', '128']);
 });
 
 it('a retired read cannot clear the live request\'s loading state or write its stale error', async () => {

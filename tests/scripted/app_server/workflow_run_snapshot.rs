@@ -132,7 +132,7 @@ async fn read_live_snapshot_json(
     connection: &AppServerConnection,
     next_id: &mut i64,
     target: &AttachmentTarget,
-    cut: Option<crate::observation::cut::CheckpointReadCut>,
+    cut: Option<crate::observation::cut::ViewSources>,
     run_id: &WorkflowRunId,
     chunk_limit: usize,
 ) -> (Option<WorkflowRunSnapshotHeader>, Option<serde_json::Value>) {
@@ -198,7 +198,7 @@ async fn read_cold_snapshot_json(
     connection: &AppServerConnection,
     next_id: &mut i64,
     session_id: &SessionId,
-    cut: &crate::observation::cut::CheckpointReadCut,
+    cut: &crate::observation::cut::ViewSources,
     run_id: &WorkflowRunId,
 ) -> (Option<WorkflowRunSnapshotHeader>, Option<serde_json::Value>) {
     let id = *next_id;
@@ -1113,9 +1113,13 @@ async fn issue552_rpc_header_and_chunk_authorization_routing_and_warmed_cache_de
         let mut future_cut = cp0.read_cut.clone();
         future_cut.through = crate::observation::content::CONTENT_SAFE_INTEGER_MAX;
         let mut future_rev_live = cp0.read_cut.clone();
-        future_rev_live.revision = crate::observation::content::CONTENT_SAFE_INTEGER_MAX;
-        let mut stale_cut = cp_before.read_cut.clone();
-        stale_cut.revision = 0;
+        future_rev_live
+            .source_cut
+            .as_mut()
+            .unwrap()
+            .read
+            .mutation_revision = u64::MAX;
+        let stale_cut = cp_before.read_cut.clone();
         let mut no_source_cut = cp0.read_cut.clone();
         no_source_cut.source_cut = None;
         let live_denials = [

@@ -3,7 +3,7 @@ import { compactReceipt } from './fixture';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { ContextSeat, projectCompactionSeat } from '../src/app/agent/ContextSeat';
-import { Server, snapshot, projectionHead } from './fixture';
+import { checkpoint, Server, snapshot, projectionHead } from './fixture';
 import type { CompactionOperationPhase, RuntimeClientContextView, RuntimeClientCompactionOperation } from '../../protocol/app-server/v108';
 let server: Server;
 beforeEach(async () => { server = new Server(); await server.attached('A'); });
@@ -260,7 +260,7 @@ it('a replacement attachment rejects the held old response', async () => {
   server.reply(pending); await Promise.resolve();
   expect(server.client.getSnapshot().views.A.compactionRequest?.requestId).toBe(newerId);
   const current = server.client.getSnapshot();
-  server.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: old, cursor: String(server.cursor + 1n), event: { type: 'context_compaction_failed', error: 'obsolete attachment', context: { ...base, compaction_error: 'obsolete attachment' } } } });
+  server.socket.view(old, checkpoint({...snapshot(),context:{...base,compaction_error:'obsolete attachment'}}, String(server.cursor + 1n)));
   expect(server.client.getSnapshot()).toBe(current);
   expect(server.client.getSnapshot().views.A.compactionRequest?.status).toBe('submitting');
   await act(async () => server.reply(newer));
@@ -288,7 +288,7 @@ it.each(['conversation', 'incarnation', 'authority'] as const)('reconnect retire
   }
   expect(server.client.getSnapshot().views.A?.compactionRequest).toBeUndefined();
   const current = server.client.getSnapshot(); oldSocket.deliver(response);
-  oldSocket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: pending.method === 'context/compact' ? pending.params.target : server.client.target('A'), cursor: String(server.cursor + 1n), event: { type: 'context_compaction_failed', error: 'obsolete poison', context: { ...base, compaction_error: 'obsolete poison' } } } });
+  oldSocket.view(pending.method === 'context/compact' ? pending.params.target : server.client.target('A'), checkpoint({...snapshot(),context:{...base,compaction_error:'obsolete poison'}}, String(server.cursor + 1n)));
   expect(server.client.getSnapshot()).toBe(current);
 });
 it('confirmed commit survives a failed explicit refresh', async () => {

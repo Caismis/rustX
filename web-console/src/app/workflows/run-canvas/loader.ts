@@ -1,6 +1,6 @@
 import { validateCanonicalInspectionPage } from '../../../../../protocol/app-server/trace-inspection';
 import type {
-  CheckpointReadCut,
+  ViewSources,
   TraceRecord,
   WorkflowFileDocument,
   WorkflowRunId,
@@ -52,7 +52,7 @@ function isValidTraceNode(value: unknown): value is WorkflowTraceNode {
  * pulling unbounded history merely to display a graph. */
 export async function readBoundedTraceWorkflowNodes(
   reader: TraceFieldReader,
-  cut: CheckpointReadCut,
+  cut: ViewSources,
   root: TraceRecord,
   current: () => boolean,
   maxNodes = DEFAULT_MAX_TRACE_NODES,

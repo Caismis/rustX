@@ -13,8 +13,7 @@ function lifecycle(record:TraceRecord):TraceLifecycle {
   tool:record.tool?{started:record.tool.started,outcome:record.tool.outcome,detail:record.tool.detail}:null};
 }
 function emit(cursor:string){
- const published=checkpoint(snapshot(),cursor);
- server.socket.deliver({jsonrpc:'2.0',method:'session/event',params:{target:server.target('A'),cursor,event:{type:'projection_transition',events:[{type:'trace_changed'}],metadata:{read_cut:published.read_cut,content:published.content,collections:published.collections}}}});
+ server.advanceJournal(cursor);
 }
 const traceRequests=()=>server.requests.filter(({request})=>request.method==='session/trace').map(({request})=>request as Extract<Request,{method:'session/trace'}>);
 

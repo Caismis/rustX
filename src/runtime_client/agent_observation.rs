@@ -5,8 +5,7 @@ use super::{
     host::ClientInner,
     types::{
         RUNTIME_CLIENT_PROTOCOL_VERSION, RequestId, RuntimeClientCursor, RuntimeClientError,
-        RuntimeClientProtocolEvent, RuntimeClientRequest, RuntimeClientResponse,
-        RuntimeClientResult,
+        RuntimeClientRequest, RuntimeClientResponse, RuntimeClientResult,
     },
 };
 use crate::durable::ObservationStore;
@@ -40,10 +39,8 @@ pub enum AgentObservation {
         cursor: Option<AgentObservationCursor>,
         checkpoint: Box<RuntimeClientCheckpoint>,
     },
-    Events {
-        after: AgentObservationCursor,
+    Unchanged {
         cursor: AgentObservationCursor,
-        events: Vec<RuntimeClientProtocolEvent>,
     },
     ResyncRequired {
         agent_id: AgentId,
@@ -280,7 +277,7 @@ impl Peer {
     }
     fn validate_cut(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
     ) -> Result<(), RuntimeClientError> {
         self.validate_scope(&cut.conversation_id, cut.activation_id.as_ref())
     }
@@ -430,63 +427,27 @@ impl Peer {
         }
         Ok(result)
     }
-    async fn events(
+    async fn view(
         &mut self,
         after_cursor: RuntimeClientCursor,
-    ) -> Result<(Vec<RuntimeClientProtocolEvent>, RuntimeClientCursor), RuntimeClientError> {
+    ) -> Result<Option<RuntimeClientCheckpoint>, RuntimeClientError> {
         let id = self.next_id();
-        match self
-            .request(RuntimeClientRequest::ObserveEvents { id, after_cursor })
+        let RuntimeClientResult::CurrentView { view } = self
+            .request(RuntimeClientRequest::ObserveView { id, after_cursor })
             .await?
+        else {
+            return Err(failed("expected a current view"));
+        };
+        let Some(view) = view else {
+            return Ok(None);
+        };
+        self.validate_cut(&view.read_cut)?;
+        if view.cursor <= after_cursor
+            || view.snapshot.conversation_id != view.read_cut.conversation_id
         {
-            RuntimeClientResult::EventBatch {
-                after_cursor: actual,
-                cursor,
-                events,
-            } if actual == after_cursor => {
-                let mut consumed = after_cursor;
-                for event in &events {
-                    if event.cursor.get()
-                        != consumed
-                            .get()
-                            .checked_add(1)
-                            .ok_or(RuntimeClientError::ProjectionExhausted)?
-                    {
-                        return Err(failed("noncontiguous native event batch"));
-                    }
-                    match event.event.as_ref() {
-                        super::event::RuntimeClientEvent::ProjectionTransition {
-                            metadata, ..
-                        } => self.validate_cut(&metadata.read_cut)?,
-                        super::event::RuntimeClientEvent::CheckpointAdvanced {
-                            checkpoint, ..
-                        } => self.validate_cut(&checkpoint.read_cut)?,
-                        super::event::RuntimeClientEvent::ProjectionDelta { metadata, .. } => {
-                            self.validate_scope(
-                                &metadata.read_cut.conversation_id,
-                                metadata.read_cut.activation_id.as_ref(),
-                            )?;
-                            if metadata.base_cursor != consumed
-                                || metadata.read_cut.revision != event.cursor.get()
-                            {
-                                return Err(failed(
-                                    "native delta does not name its exact preceding cursor",
-                                ));
-                            }
-                        }
-                        _ => return Err(failed("native event lacks complete read-cut evidence")),
-                    }
-                    consumed = event.cursor;
-                }
-                if cursor != consumed {
-                    return Err(failed(
-                        "batch cursor does not cover exactly its complete events",
-                    ));
-                }
-                Ok((events, cursor))
-            }
-            _ => Err(failed("unexpected events response")),
+            return Err(failed("invalid child view identity or version"));
         }
+        Ok(Some(std::sync::Arc::unwrap_or_clone(view)))
     }
 }
 async fn live_observation(
@@ -498,42 +459,26 @@ async fn live_observation(
     permit: tokio::sync::OwnedSemaphorePermit,
 ) -> Result<AgentObservation, RuntimeClientError> {
     let mut peer = Peer::open(path, conversation_id, activation_id, permit).await?;
-    Ok(if let Some(after) = after {
-        match peer.events(after.cursor).await {
-            Ok((events, cursor)) => AgentObservation::Events {
-                cursor: AgentObservationCursor {
-                    cursor,
-                    ..after.clone()
-                },
-                after,
-                events,
-            },
-            Err(RuntimeClientError::ResyncRequired { .. }) => {
-                return Ok(AgentObservation::ResyncRequired {
-                    agent_id: id.clone(),
-                    conversation_id: conversation_id.clone(),
-                    activation_id: activation_id.clone(),
-                    source: ObservationSource::Live,
-                    reason: "native replay cursor expired".into(),
-                });
-            }
-            Err(error) => return Err(error),
-        }
+    let checkpoint = if let Some(after) = after {
+        let Some(view) = peer.view(after.cursor).await? else {
+            return Ok(AgentObservation::Unchanged { cursor: after });
+        };
+        view
     } else {
-        let checkpoint = peer.checkpoint().await?;
-        AgentObservation::Checkpoint {
+        peer.checkpoint().await?
+    };
+    Ok(AgentObservation::Checkpoint {
+        agent_id: id.clone(),
+        conversation_id: conversation_id.clone(),
+        activation_id: activation_id.clone(),
+        source: ObservationSource::Live,
+        cursor: Some(AgentObservationCursor {
             agent_id: id.clone(),
             conversation_id: conversation_id.clone(),
             activation_id: activation_id.clone(),
-            source: ObservationSource::Live,
-            cursor: Some(AgentObservationCursor {
-                agent_id: id.clone(),
-                conversation_id: conversation_id.clone(),
-                activation_id: activation_id.clone(),
-                cursor: checkpoint.cursor,
-            }),
-            checkpoint: Box::new(checkpoint),
-        }
+            cursor: checkpoint.cursor,
+        }),
+        checkpoint: Box::new(checkpoint),
     })
 }
 
@@ -544,17 +489,17 @@ fn durable_host(
     let store = registry
         .transcript_store(activation)
         .map_err(|error| failed(format!("{error:?}")))?;
-    super::host::RuntimeClientHost::new_durable(std::sync::Arc::new(store), None).map_err(failed)
+    super::host::RuntimeClientHost::new_durable(std::sync::Arc::new(store)).map_err(failed)
 }
 
-fn historical_selection(cut: &crate::observation::cut::CheckpointReadCut, domain: &str) -> bool {
+fn historical_selection(cut: &crate::observation::cut::ViewSources, domain: &str) -> bool {
     cut.source_cut.is_some() && super::trace_observation::history_domain(domain)
 }
 
 fn cold_agent_value_read(
     registry: &crate::runtime::subagent::SubagentRegistry,
     activation: &SubagentId,
-    cut: &crate::observation::cut::CheckpointReadCut,
+    cut: &crate::observation::cut::ViewSources,
     domain: &str,
     item_offset: u64,
     path: &[String],
@@ -581,7 +526,7 @@ fn cold_agent_value_read(
 fn cold_agent_page(
     registry: &crate::runtime::subagent::SubagentRegistry,
     activation: &SubagentId,
-    cut: &crate::observation::cut::CheckpointReadCut,
+    cut: &crate::observation::cut::ViewSources,
     domain: &str,
     offset: u64,
     limit: usize,
@@ -887,7 +832,7 @@ impl ClientInner {
 
     pub(crate) async fn checkpoint_page_async(
         self: &std::sync::Arc<Self>,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         domain: &str,
         offset: u64,
         limit: usize,
@@ -908,7 +853,7 @@ impl ClientInner {
 
     pub(crate) async fn checkpoint_value_read_async(
         self: &std::sync::Arc<Self>,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         domain: &str,
         item_offset: u64,
         path: &[String],
@@ -1053,7 +998,7 @@ impl ClientInner {
     pub(crate) async fn agent_checkpoint_value_read(
         &self,
         id: &AgentId,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         domain: &str,
         item_offset: u64,
         path: &[String],
@@ -1144,7 +1089,7 @@ impl ClientInner {
     pub(crate) async fn agent_checkpoint_page(
         &self,
         id: &AgentId,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         domain: &str,
         offset: u64,
         limit: usize,
@@ -1222,7 +1167,7 @@ impl ClientInner {
     pub(crate) async fn agent_workflow_trace_node(
         &self,
         id: &AgentId,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         instance: crate::runtime::workflow::WorkflowNodeInstance,
     ) -> Result<Option<crate::durable::observation::WorkflowTraceNode>, RuntimeClientError> {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);

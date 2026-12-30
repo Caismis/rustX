@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import { useReadSnapshot } from '../useReadSnapshot';
-import { checkpointReadCutKey } from '../../../../protocol/app-server/content-identity';
+import { viewSourcesKey } from '../../../../protocol/app-server/content-identity';
 import { validateCanonicalInspectionPage } from '../../../../protocol/app-server/trace-inspection';
 import { traceReaderIdentity, traceReaderScope, type TraceCache } from '../../client/trace';
 import { classifyTraceError, rawTraceErrorDetail, type TraceReadErrorKind } from '../../client/trace-errors';
@@ -71,7 +71,7 @@ export function useWorkflowNodes(cache: TraceCache, roots: readonly TraceRecord[
         while (offset !== null) {
           const page = await rootReader.page(cut, collection.domain, offset, owns);
           if (!owns()) return nodes;
-          if (page.domain !== collection.domain || checkpointReadCutKey(page.read_cut) !== checkpointReadCutKey(cut) || page.total !== collection.total) {
+          if (page.domain !== collection.domain || viewSourcesKey(page.read_cut) !== viewSourcesKey(cut) || page.total !== collection.total) {
             throw Error('Original Workflow node page changed.');
           }
           validateCanonicalInspectionPage(page, offset, collection.total, true);

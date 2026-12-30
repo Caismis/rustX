@@ -248,7 +248,6 @@ export function capabilities(revision: number): CapabilityView {
   ];
   return {
     revision: revision.toString(),
-    configured_tools: tools,
     tools,
     available_tools: tools,
     skills: [
@@ -595,7 +594,7 @@ export function catalogModel(
 }
 
 export function checkpoint(value: RuntimeClientSnapshot, cursor: string = '0'): import('../../../protocol/app-server/v108.ts').RuntimeClientCheckpoint {
-  return {snapshot:value,cursor,read_cut:{conversation_id:value.conversation_id,revision:cursor,through:cursor,domain_revisions:{},collection_cuts:{}},content:[],collections:[]};
+  return {snapshot:value,cursor,read_cut:{conversation_id:value.conversation_id,through:cursor,domain_revisions:{},collection_cuts:{}},content:[],collections:[]};
 }
 
 export function boundedSettings(value:import('../../../protocol/app-server/v108.ts').SourceSettings):Extract<import('../../../protocol/app-server/v108.ts').MethodResult,{type:'source_settings'}>['projection'] {
@@ -603,15 +602,10 @@ export function boundedSettings(value:import('../../../protocol/app-server/v108.
 }
 
 export const utf8Length = (text: string) => new TextEncoder().encode(text).length;
-export function contentAdvance(input: {attempt_id:string;message_id:string;block_index:number;kind:'text'|'reasoning'|'refusal'|'tool_call_arguments';delta:string}, base=0, revision=1, conversation=snapshot().conversation_id): Extract<import('../../../protocol/app-server/v108.ts').RuntimeClientEvent,{type:'block_content_advanced'}> {
- const end=base+utf8Length(input.delta);
- return {type:'block_content_advanced',position:input.block_index,attempt_id:input.attempt_id,message_id:input.message_id,block_index:input.block_index,kind:input.kind,base_length:String(base),end_length:String(end),content_revision:String(revision),inline_delta:input.delta,
-   content_ref:{conversation_id:conversation,source:{type:'live_publication_prefix',component:'payload',stream_id:`stream-${input.attempt_id}`,message_id:input.message_id,attempt_id:input.attempt_id,turn_id:`turn-${input.attempt_id}`,publication_request_id:`request-${input.attempt_id}`,block_index:input.block_index},representation:input.kind==='tool_call_arguments'?'raw_json_utf8':'utf8_text',content_revision:revision,readable_end:end}};
-}
 
 export function settingsReceipt(settings: import('../../../protocol/app-server/v108.ts').SessionPersistentState,revision='0'): Extract<import('../../../protocol/app-server/v108.ts').MethodResult,{type:'settings'}> {return {type:'settings',projection:{revision,cwd:settings.cwd,inline:settings,reference:null}};}
 
-export function domainReceipt(domain:string,items:unknown[],options:{total?:number;next?:number|null}={}):Extract<import('../../../protocol/app-server/v108.ts').MethodResult,{type:'domain_page'}>{const cut=checkpoint(snapshot()).read_cut;return {type:'domain_page',page:{domain,cursor:'0',read_cut:cut,total:String(options.total??items.length),items:items.map((value,index)=>({offset:String(index),identity:String(index),value,content:[],deferred:false})),next_offset:options.next==null?null:String(options.next)}};}
+export function domainReceipt(domain:string,items:unknown[],options:{total?:number;next?:number|null}={}):Extract<import('../../../protocol/app-server/v108.ts').MethodResult,{type:'domain_page'}>{const cut=checkpoint(snapshot()).read_cut;return {type:'domain_page',page:{domain,read_cut:cut,total:String(options.total??items.length),items:items.map((value,index)=>({offset:String(index),identity:String(index),value,content:[],deferred:false})),next_offset:options.next==null?null:String(options.next)}};}
 export function jobReceipt(job:Pick<import('../../../protocol/app-server/v108.ts').RuntimeClientJob,'job_id'|'state'> & Partial<Omit<import('../../../protocol/app-server/v108.ts').RuntimeClientJob,'job_id'|'state'>>):Extract<import('../../../protocol/app-server/v108.ts').MethodResult,{type:'job_outcome'}>{return {type:'job_outcome',job_id:job.job_id,state:job.state};}
 export function goalReceipt(view:import('../../../protocol/app-server/v108.ts').RuntimeClientGoalView):Extract<import('../../../protocol/app-server/v108.ts').MethodResult,{type:'goal_mutation'}>{return {type:'goal_mutation',reference:view.current?.reference??null};}
 export function compactReceipt(context:Partial<import('../../../protocol/app-server/v108.ts').RuntimeClientContextView>):Extract<import('../../../protocol/app-server/v108.ts').MethodResult,{type:'context_compacted'}>{return {type:'context_compacted',compaction:context.latest_compaction??null};}

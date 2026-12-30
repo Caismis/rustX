@@ -127,7 +127,6 @@ impl ClientInner {
         let cut = self.lock_published_state().projection.checkpoint_read_cut();
         Ok(RuntimeClientResult::DomainPage {
             page: crate::runtime_client::checkpoint::CheckpointPage {
-                cursor: super::RuntimeClientCursor::new(cut.revision),
                 read_cut: cut,
                 domain: format!("workflow_children.{}", child.activation_id),
                 total: 1,

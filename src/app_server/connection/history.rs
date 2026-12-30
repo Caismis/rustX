@@ -9,7 +9,7 @@ use crate::app_server::rpc_error::{client_error, domain, manager_error, session_
 use crate::durable::observation::ObservationReadCut;
 use crate::durable::{ConversationStore, ObservationStore, SqliteConversationStore};
 use crate::local_runtime::session::{SessionId, SessionNodeId};
-use crate::observation::cut::CheckpointReadCut;
+use crate::observation::cut::ViewSources;
 use crate::runtime_client::history_observation;
 use crate::runtime_client::types::RuntimeClientError;
 
@@ -497,8 +497,8 @@ impl AppServerConnection {
         &self,
         session: &SessionId,
         node: Option<&SessionNodeId>,
-        cut: &CheckpointReadCut,
-        read: impl FnOnce(&dyn ConversationStore, &CheckpointReadCut) -> Result<T, RuntimeClientError>
+        cut: &ViewSources,
+        read: impl FnOnce(&dyn ConversationStore, &ViewSources) -> Result<T, RuntimeClientError>
         + Send
         + 'static,
     ) -> Result<T, RpcError> {
@@ -515,8 +515,8 @@ impl AppServerConnection {
         &self,
         session: &SessionId,
         node: Option<&SessionNodeId>,
-        cut: &CheckpointReadCut,
-    ) -> Result<(SessionId, SessionNodeId, CheckpointReadCut), RpcError> {
+        cut: &ViewSources,
+    ) -> Result<(SessionId, SessionNodeId, ViewSources), RpcError> {
         let (selected, conversation) = self
             .sessions
             .history_target(session, node)
@@ -533,9 +533,6 @@ impl AppServerConnection {
         if source.read.conversation_id == conversation {
             return Ok((session.clone(), selected, cut.clone()));
         }
-        if cut.revision != 0 {
-            return Err(domain(ErrorData::ReadCutExpired));
-        }
         let Some((source_session, source_node, source_cut)) = self
             .sessions
             .lineage_trace_source(session, Some(&selected), source)
@@ -544,7 +541,7 @@ impl AppServerConnection {
         else {
             return Err(domain(ErrorData::ReadCutExpired));
         };
-        let store_cut = CheckpointReadCut::history(source_cut);
+        let store_cut = ViewSources::history(source_cut);
         Ok((source_session, source_node, store_cut))
     }
 
@@ -577,7 +574,7 @@ impl AppServerConnection {
         &self,
         session_id: &SessionId,
         node_id: Option<&SessionNodeId>,
-        cut: CheckpointReadCut,
+        cut: ViewSources,
         run_id: crate::runtime::workflow::WorkflowRunId,
     ) -> Result<
         Option<(
@@ -625,10 +622,10 @@ fn entry_source(
     store: &SqliteConversationStore,
     cut: &crate::durable::reading::EntryReadCut,
     upper: Option<&ObservationReadCut>,
-) -> Result<CheckpointReadCut, RuntimeClientError> {
+) -> Result<ViewSources, RuntimeClientError> {
     store
         .observation_entry_cut(cut, upper)
-        .map(CheckpointReadCut::history)
+        .map(ViewSources::history)
         .map_err(RuntimeClientError::observation_store_error)
 }
 

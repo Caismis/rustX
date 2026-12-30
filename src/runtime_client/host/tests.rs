@@ -42,7 +42,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 
 use super::{
-    EventDelivery, EventSubscription, ProjectionWorker, RuntimeClientHost, RuntimeClientHostConfig,
+    ProjectionWorker, RuntimeClientHost, RuntimeClientHostConfig, ViewDelivery, ViewSubscription,
 };
 use crate::context::{
     AgentStatusClock, AgentStatusConfig, AgentStatusEngine, DefaultTokenEstimator, TokenEstimator,
@@ -69,12 +69,11 @@ use crate::runtime::identity::{
 };
 use crate::runtime::request_history::RequestHistory;
 use crate::runtime::types::RuntimeClock;
-use crate::runtime_client::event::RuntimeClientEvent;
+use crate::runtime_client::checkpoint::RuntimeClientCheckpoint;
 use crate::runtime_client::host::HostConstructionError;
 use crate::runtime_client::snapshot::RuntimeClientAttemptPhase;
 use crate::runtime_client::types::{
-    RuntimeClientCursor, RuntimeClientError, RuntimeClientProtocolEvent, RuntimeClientRequest,
-    RuntimeClientResult,
+    RuntimeClientCursor, RuntimeClientError, RuntimeClientRequest, RuntimeClientResult,
 };
 use crate::scripted_suites::support::model::scripted_session_model;
 use crate::tools::background::{
@@ -552,7 +551,6 @@ async fn host_fixture_before_activation(
     .expect("conversation runtime");
     let host = RuntimeClientHost::new(RuntimeClientHostConfig {
         runtime: runtime.clone(),
-        replay_limit: None,
     })
     .expect("runtime client host");
     (
@@ -634,7 +632,6 @@ async fn host_fixture_with_runtime_probe(
     .expect("conversation runtime with probe");
     let config = RuntimeClientHostConfig {
         runtime: runtime.clone(),
-        replay_limit: None,
     };
     let host = match projection_probe {
         Some(probe) => RuntimeClientHost::with_probe(config, probe.clone()),
@@ -1021,76 +1018,47 @@ fn append_durable_history(
 
 const STREAM_LIVENESS_GUARD: std::time::Duration = std::time::Duration::from_secs(45);
 
-fn complete_transition(event: &RuntimeClientEvent) -> &RuntimeClientEvent {
-    match event {
-        RuntimeClientEvent::ProjectionDelta { metadata, .. } => metadata
-            .native_transition
-            .as_deref()
-            .expect("frozen native replay carrier"),
-        event => event,
-    }
+fn settled(view: &RuntimeClientCheckpoint) -> bool {
+    matches!(
+        view.snapshot.attempt.as_ref().map(|a| &a.phase),
+        Some(RuntimeClientAttemptPhase::Settled { .. })
+    )
 }
-
+fn running(view: &RuntimeClientCheckpoint) -> bool {
+    matches!(
+        view.snapshot.attempt.as_ref().map(|a| &a.phase),
+        Some(RuntimeClientAttemptPhase::Running)
+    )
+}
+fn streaming(view: &RuntimeClientCheckpoint) -> bool {
+    view.content.iter().any(|binding| {
+        binding.content_ref.readable_end > 0
+            && matches!(
+                binding.content_ref.source,
+                crate::observation::content::ContentSource::LivePublicationPrefix { .. }
+            )
+    })
+}
 async fn receive_until(
-    subscription: &EventSubscription,
-    mut predicate: impl FnMut(&RuntimeClientProtocolEvent) -> bool,
-) -> Vec<RuntimeClientProtocolEvent> {
+    subscription: &ViewSubscription,
+    mut predicate: impl FnMut(&RuntimeClientCheckpoint) -> bool,
+) -> Arc<RuntimeClientCheckpoint> {
     tokio::time::timeout(STREAM_LIVENESS_GUARD, async {
-        let mut seen = Vec::new();
+        let mut last = None;
         loop {
             let delivery = subscription.next().await;
-            let EventDelivery::Event(event) = delivery else {
-                panic!("subscription must stay open and contiguous, got {delivery:?}");
+            let ViewDelivery::View(view) = delivery else {
+                panic!("subscription must stay open, got {delivery:?}")
             };
-            let revision = match event.event.as_ref() {
-                RuntimeClientEvent::ProjectionTransition { metadata, .. } => {
-                    metadata.read_cut.revision
-                }
-                RuntimeClientEvent::ProjectionDelta { metadata, .. } => metadata.read_cut.revision,
-                _ => panic!("one complete native transition"),
-            };
-            assert_eq!(revision, event.cursor.get());
-            let matched = complete_transition(&event.event)
-                .facts()
-                .iter()
-                .any(|fact| {
-                    predicate(&RuntimeClientProtocolEvent {
-                        cursor: event.cursor,
-                        event: Arc::new(fact.clone()),
-                    })
-                });
-            seen.push(event);
-            if matched {
-                return seen;
+            assert!(last.is_none_or(|cursor| cursor < view.cursor));
+            if predicate(&view) {
+                return view;
             }
+            last = Some(view.cursor);
         }
     })
     .await
     .expect("the observation stream must not stall")
-}
-
-async fn receive_until_metadata(
-    subscription: &EventSubscription,
-    mut predicate: impl FnMut(&super::super::checkpoint::ProjectionMetadata) -> bool,
-) -> RuntimeClientProtocolEvent {
-    tokio::time::timeout(STREAM_LIVENESS_GUARD, async {
-        loop {
-            let EventDelivery::Event(event) = subscription.next().await else {
-                panic!("native subscription must remain contiguous");
-            };
-            let RuntimeClientEvent::ProjectionTransition { metadata, .. } = complete_transition(&event.event) else {
-                panic!("one complete native transition");
-            };
-            assert_eq!(metadata.read_cut.revision, event.cursor.get());
-            if predicate(metadata) { return RuntimeClientProtocolEvent {cursor:event.cursor,event:Arc::new(complete_transition(&event.event).clone())}; }
-            if let Some(outcome) = complete_transition(&event.event).facts().iter().find_map(|fact| match fact {
-                RuntimeClientEvent::AttemptSettled { outcome, .. } => Some(outcome),
-                _ => None,
-            }) {
-                panic!("native producer settled before the expected published block frontier: {outcome:?}");
-            }
-        }
-    }).await.expect("the native metadata stream must advance")
 }
 
 fn append_auxiliary_test_primary_facts(store: &SqliteConversationStore, ordinal: u64) {
@@ -1138,7 +1106,7 @@ fn cold_checkpoint_discovers_existing_auxiliary_audit_with_dense_paging() {
             .unwrap();
     }
     let expected_journal = store.observation_read_cut().unwrap().read.journal;
-    let host = RuntimeClientHost::new_durable(Arc::new(store), Some(16)).unwrap();
+    let host = RuntimeClientHost::new_durable(Arc::new(store)).unwrap();
     let checkpoint = host.checkpoint().unwrap();
     assert_eq!(checkpoint.read_cut.through, expected_journal);
     assert!(checkpoint.read_cut.through > 33);
@@ -1193,7 +1161,7 @@ fn cold_empty_auxiliary_audit_has_no_pages_after_long_unrelated_history() {
             )))
             .unwrap();
     }
-    let host = RuntimeClientHost::new_durable(Arc::new(store), Some(16)).unwrap();
+    let host = RuntimeClientHost::new_durable(Arc::new(store)).unwrap();
     let checkpoint = host.checkpoint().unwrap();
     let frontier = checkpoint
         .collections
@@ -1233,7 +1201,7 @@ fn auxiliary_checkpoint_page_retains_its_exact_target_and_read_cut() {
             )))
             .unwrap();
     }
-    let host = RuntimeClientHost::new_durable(store.clone(), Some(16)).unwrap();
+    let host = RuntimeClientHost::new_durable(store.clone()).unwrap();
     let checkpoint = host.checkpoint().unwrap();
     let first = host
         .inner
@@ -1282,14 +1250,11 @@ fn auxiliary_checkpoint_page_retains_its_exact_target_and_read_cut() {
         Err(RuntimeClientError::ReadCutExpired)
     ));
 
-    let mut wrong_revision = checkpoint.read_cut.clone();
-    *wrong_revision
-        .domain_revisions
-        .entry("auxiliary".into())
-        .or_default() += 1;
+    let mut wrong_journal = checkpoint.read_cut.clone();
+    wrong_journal.through += 1;
     assert!(matches!(
         host.inner.checkpoint_page(
-            &wrong_revision,
+            &wrong_journal,
             crate::runtime_client::auxiliary::DOMAIN,
             0,
             32,
@@ -1311,8 +1276,7 @@ async fn durable_attachment_replays_child_history_without_writing_or_copying() {
         .read_events(None, 64)
         .expect("journal before inspection")
         .events;
-    let host =
-        RuntimeClientHost::new_durable(fixture.store.clone(), Some(16)).expect("inspection host");
+    let host = RuntimeClientHost::new_durable(fixture.store.clone()).expect("inspection host");
     assert!(host.inner.runtime.is_none(), "inspection owns no runtime");
 
     let (attachment, initialized) = host
@@ -1413,7 +1377,7 @@ fn durable_attachment_resyncs_cancelled_child_after_runtime_disappears() {
     store
         .initialize(std::slice::from_ref(&partial_user))
         .expect("partial child seed");
-    let host = RuntimeClientHost::new_durable(store.clone(), None).expect("inspection host");
+    let host = RuntimeClientHost::new_durable(store.clone()).expect("inspection host");
     let (attachment, initialized) = host
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("initial attach");
@@ -1421,7 +1385,7 @@ fn durable_attachment_resyncs_cancelled_child_after_runtime_disappears() {
         panic!("durable attach must initialize");
     };
     let initial = host.checkpoint().unwrap();
-    let subscription = attachment.subscribe_events(initial.cursor).unwrap();
+    let subscription = attachment.subscribe_view(initial.cursor).unwrap();
     let (snapshot, _) = host
         .checkpoint()
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
@@ -1453,8 +1417,8 @@ fn durable_attachment_resyncs_cancelled_child_after_runtime_disappears() {
         .expect("attempt cancellation");
 
     assert_eq!(host.checkpoint().unwrap(), initial);
-    assert!(matches!(subscription.try_next(), EventDelivery::Pending));
-    let fresh = RuntimeClientHost::new_durable(store.clone(), None).unwrap();
+    assert!(matches!(subscription.try_next(), ViewDelivery::Pending));
+    let fresh = RuntimeClientHost::new_durable(store.clone()).unwrap();
     let (repaired, cursor) = fresh
         .checkpoint()
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
@@ -1509,7 +1473,7 @@ fn ext256_historical_inspection_reports_no_effective_extension_composition() {
         ))
         .expect("attempt start");
 
-    let host = RuntimeClientHost::new_durable(store, None).expect("inspection host");
+    let host = RuntimeClientHost::new_durable(store).expect("inspection host");
     let (attachment, initialized) = host
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("durable attach");
@@ -1545,59 +1509,17 @@ fn ext256_historical_inspection_reports_no_effective_extension_composition() {
 struct StagedFrameProbe {
     staged: std::sync::mpsc::Receiver<()>,
     proceed: std::sync::mpsc::Sender<()>,
-    encoding: std::sync::mpsc::Receiver<()>,
-    finish_encoding: std::sync::mpsc::Sender<()>,
-    committed: std::sync::mpsc::Receiver<crate::observation::content::ContentRef>,
-}
 
-fn install_publication_encoding_probe(
-    inner: &super::ClientInner,
-    owner: Arc<super::ClientInner>,
-    future_reference: crate::observation::content::ContentRef,
-    before: RuntimeClientCursor,
-    encoding_tx: std::sync::mpsc::Sender<()>,
-    encode_release_rx: std::sync::mpsc::Receiver<()>,
-) {
-    *inner.publication_gate.encoding_hook.lock().unwrap() = Some(Box::new(move || {
-        let state = owner
-            .state
-            .try_lock()
-            .expect("encoding releases raw Projection");
-        assert_eq!(state.projection.cursor(), before);
-        assert!(
-            state
-                .projection
-                .validate_live_content_ref(&future_reference)
-                .is_err()
-        );
-        let seed = state.projection.checkpoint_seed();
-        drop(state);
-        assert_eq!(seed.checkpoint_candidate().unwrap().cursor, before);
-        assert_eq!(
-            owner.checkpoint().unwrap().cursor,
-            before,
-            "the actual checkpoint reader materializes frozen C while D encodes"
-        );
-        let admitted = owner.admit_attachment_identity(true).unwrap();
-        let (subscription, _) = owner
-            .subscribe_events(admitted.attachment_id(), before)
-            .unwrap();
-        drop(subscription);
-        owner.detach(admitted.attachment_id());
-        encoding_tx.send(()).unwrap();
-        encode_release_rx.recv().unwrap();
-    }));
+    committed: std::sync::mpsc::Receiver<crate::observation::content::ContentRef>,
 }
 
 fn install_staged_frame_probe(inner: &Arc<super::ClientInner>) -> StagedFrameProbe {
     let (stage_tx, stage_rx) = std::sync::mpsc::channel();
     let (resume_tx, resume_rx) = std::sync::mpsc::channel();
     let (committed_tx, committed_rx) = std::sync::mpsc::channel();
-    let (encoding_tx, encoding_rx) = std::sync::mpsc::channel();
-    let (encode_release_tx, encode_release_rx) = std::sync::mpsc::channel();
-    let mut encode_release_rx = Some(encode_release_rx);
+
     let mut candidate = None;
-    let encoding_owner = Arc::clone(inner);
+
     *inner.publication_commit_hook.lock().unwrap() =
         Some(Box::new(move |inner, observations, committed| {
             let frame = super::publication_frame(observations).expect("actual staged frame");
@@ -1635,18 +1557,7 @@ fn install_staged_frame_probe(inner: &Arc<super::ClientInner>) -> StagedFramePro
                         .validate_live_content_ref(&reference)
                         .is_err()
                 );
-                let owner = Arc::clone(&encoding_owner);
-                let future_reference = reference.clone();
-                let encoding_tx = encoding_tx.clone();
-                let encode_release_rx = encode_release_rx.take().unwrap();
-                install_publication_encoding_probe(
-                    inner,
-                    owner,
-                    future_reference,
-                    before,
-                    encoding_tx,
-                    encode_release_rx,
-                );
+
                 candidate = Some((reference, before));
                 stage_tx.send(()).unwrap();
                 resume_rx.recv().unwrap();
@@ -1655,8 +1566,7 @@ fn install_staged_frame_probe(inner: &Arc<super::ClientInner>) -> StagedFramePro
     StagedFrameProbe {
         staged: stage_rx,
         proceed: resume_tx,
-        encoding: encoding_rx,
-        finish_encoding: encode_release_tx,
+
         committed: committed_rx,
     }
 }
@@ -1704,12 +1614,7 @@ async fn t19_staged_frame_is_projected_before_observer_returns_to_release() {
     probe.staged.recv().unwrap();
     assert!(probe.committed.try_recv().is_err());
     probe.proceed.send(()).unwrap();
-    probe.encoding.recv().unwrap();
-    assert!(
-        probe.committed.try_recv().is_err(),
-        "U cannot pass an unencoded D"
-    );
-    probe.finish_encoding.send(()).unwrap();
+
     let reference = probe.committed.recv().unwrap();
     assert!(reference.readable_end <= 80_000);
     // Armed before the trigger: settlement wakes only registered waiters.
@@ -1739,28 +1644,25 @@ fn assert_adopted_input(request: &ModelRequest, message_id: &MessageId) {
     }));
 }
 
-fn assert_read_domain_replay(
+fn assert_current_domains(
     inner: &super::ClientInner,
     after_cursor: RuntimeClientCursor,
     cursor: RuntimeClientCursor,
 ) {
     let mut state = inner.lock_state();
     let (subscriber, _) = state.projection.subscribe(after_cursor).unwrap();
-    for expected in after_cursor.get() + 1..=cursor.get() {
-        let super::super::projection::SubscriberPoll::Event(event) =
+    if cursor > after_cursor {
+        let super::super::projection::SubscriberPoll::View(seed) =
             state.projection.poll_subscriber(subscriber)
         else {
-            panic!("derived suffix");
+            panic!("latest read domains")
         };
-        assert_eq!(event.cursor.get(), expected);
-        assert!(
-            event
-                .event
-                .facts()
-                .iter()
-                .any(|fact| matches!(fact, RuntimeClientEvent::ReadDomainsUpdated { .. }))
-        );
+        assert_eq!(seed.display().unwrap().cursor, cursor);
     }
+    assert!(matches!(
+        state.projection.poll_subscriber(subscriber),
+        super::super::projection::SubscriberPoll::Pending
+    ));
     drop(state);
 }
 
@@ -1768,6 +1670,79 @@ fn wire_value<T: serde::Serialize + schemars::JsonSchema>(value: &T) -> serde_js
     let mut bytes = Vec::new();
     crate::observation::structural_json::to_writer(&mut bytes, value).unwrap();
     serde_json::from_slice(&bytes).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn doubling_streamed_output_does_not_grow_the_current_view_per_suffix() {
+    let suffix = "a".repeat(255) + "🌊" + &"b".repeat(1789);
+    let mut steps = vec![GatedStep::Emit(ModelEvent::Started)];
+    let gates = (0..48)
+        .map(|_| {
+            let (release, wait) = model_release();
+            steps.extend([
+                GatedStep::ParkUntilReleased(wait),
+                GatedStep::Emit(ModelEvent::TextDelta {
+                    block_index: ContentBlockIndex::new(0),
+                    text: suffix.clone(),
+                }),
+            ]);
+            release
+        })
+        .collect::<Vec<_>>();
+    let (finish, wait) = model_release();
+    steps.extend([
+        GatedStep::ParkUntilReleased(wait),
+        GatedStep::Emit(ModelEvent::Completed {
+            finish_reason: ModelFinishReason::Stop,
+            usage: None,
+        }),
+    ]);
+    let (_, fixture) = host_fixture(vec![steps], ToolRegistry::new(), status_engine()).await;
+    let (attachment, _) = fixture
+        .host
+        .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
+        .unwrap();
+    let subscription = attachment
+        .subscribe_view(fixture.host.checkpoint().unwrap().cursor)
+        .unwrap();
+    fixture
+        .host
+        .submit_inbound(submit_content("stream traffic"))
+        .await
+        .unwrap();
+    let mut traffic = [0_usize; 2];
+    for (step, gate) in gates.into_iter().enumerate() {
+        gate.send(true).unwrap();
+        let end = ((step + 1) * suffix.len()) as u64;
+        let view = receive_until(&subscription, |view| {
+            view.content.iter().any(|binding| {
+                binding.path.as_ref() == ["attempt", "in_flight", "blocks", "0", "text"]
+                    && binding.deferred
+                    && binding.content_ref.readable_end == end
+            })
+        })
+        .await;
+        let flight = view
+            .snapshot
+            .attempt
+            .as_ref()
+            .unwrap()
+            .in_flight
+            .as_ref()
+            .unwrap();
+        let crate::runtime_client::snapshot::InFlightBlock::Text { text, .. } = &flight.blocks[0]
+        else {
+            panic!()
+        };
+        assert_eq!(text, &suffix[..255]);
+        traffic[step / 24] += serde_json::to_vec(&*view).unwrap().len();
+    }
+    assert!(traffic[1] <= traffic[0] + 24 * 256, "{traffic:?}");
+    let settled = fixture.runtime.settlement_signal().notified();
+    tokio::pin!(settled);
+    settled.as_mut().enable();
+    finish.send(true).unwrap();
+    settled.await;
 }
 
 fn many_live_block_steps(
@@ -1864,13 +1839,13 @@ async fn t06_t14_many_live_blocks_keep_every_descriptor_after_inline_budget_exha
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .unwrap();
     let initial = inner.checkpoint().unwrap();
-    let subscription = attachment.subscribe_events(initial.cursor).unwrap();
+    let subscription = attachment.subscribe_view(initial.cursor).unwrap();
     fixture
         .host
         .submit_inbound(submit_content("all native block descriptors"))
         .await
         .unwrap();
-    receive_until_metadata(&subscription, |metadata| {
+    receive_until(&subscription, |metadata| {
         metadata.content.iter().any(|binding| {
             binding.path.as_ref() == ["attempt", "in_flight", "blocks", "31", "text"]
         })
@@ -1893,10 +1868,22 @@ async fn t06_t14_many_live_blocks_keep_every_descriptor_after_inline_budget_exha
         32,
         "each native loaded position keeps its exact frontier"
     );
-    assert!(
-        prefixes.iter().any(|binding| binding.deferred),
-        "optional inline bytes exhausted the aggregate budget"
-    );
+    assert!(prefixes.iter().all(|binding| binding.deferred));
+    let blocks = &before
+        .snapshot
+        .attempt
+        .as_ref()
+        .unwrap()
+        .in_flight
+        .as_ref()
+        .unwrap()
+        .blocks;
+    for block in blocks {
+        let crate::runtime_client::snapshot::InFlightBlock::Text { text, .. } = block else {
+            panic!()
+        };
+        assert_eq!(text.len(), 256);
+    }
     let last = prefixes
         .iter()
         .find(|binding| binding.path[3] == "31")
@@ -1904,18 +1891,14 @@ async fn t06_t14_many_live_blocks_keep_every_descriptor_after_inline_budget_exha
         .content_ref
         .clone();
     suffix_tx.send(true).unwrap();
-    let update = receive_until_metadata(&subscription, |metadata| {
+    let update = receive_until(&subscription, |metadata| {
         metadata.content.iter().any(|binding| {
             binding.path.as_ref() == ["attempt", "in_flight", "blocks", "31", "text"]
                 && binding.content_ref.readable_end > last.readable_end
         })
     })
     .await;
-    let RuntimeClientEvent::ProjectionTransition { metadata, .. } =
-        complete_transition(&update.event)
-    else {
-        unreachable!()
-    };
+    let metadata = &update;
     let event_ref = &metadata
         .content
         .iter()
@@ -1959,17 +1942,17 @@ async fn t16_registration_and_identity_do_not_acquire_source_preparation() {
     let task = tokio::task::spawn_blocking(move || {
         let attachment = worker_inner.admit_attachment_identity(false).unwrap();
         let (first, _) = worker_inner
-            .subscribe_events(attachment.attachment_id(), cursor)
+            .subscribe_view(attachment.attachment_id(), cursor)
             .unwrap();
-        assert!(matches!(first.try_next(), EventDelivery::Pending));
+        assert!(matches!(first.try_next(), ViewDelivery::Pending));
         let (second, _) = worker_inner
-            .subscribe_events(attachment.attachment_id(), cursor)
+            .subscribe_view(attachment.attachment_id(), cursor)
             .unwrap();
         assert!(worker_inner.subscription_superseded(attachment.attachment_id(), &first));
-        assert!(matches!(first.try_next(), EventDelivery::Closed));
+        assert!(matches!(first.try_next(), ViewDelivery::Closed));
         drop(first);
         worker_inner.detach(attachment.attachment_id());
-        assert!(matches!(second.try_next(), EventDelivery::Closed));
+        assert!(matches!(second.try_next(), ViewDelivery::Closed));
         drop(second);
         drop(attachment);
         complete_tx.send(()).unwrap();
@@ -2280,77 +2263,46 @@ async fn incremental_projection_independent_snapshot_capture() {
         .unwrap();
     let initial = fixture.host.inner.checkpoint().unwrap();
     let c = initial.cursor;
-    let subscription = attachment.subscribe_events(c).unwrap();
+    let subscription = attachment.subscribe_view(c).unwrap();
     fixture
         .host
         .submit_inbound(submit_content("projection equivalence"))
         .await
         .unwrap();
-    let mut events =
-        receive_until(&subscription, |event| {
-            complete_transition(&event.event).facts().iter().any(|fact| {
-            matches!(
-                fact,
-                RuntimeClientEvent::BlockContentAdvanced { content_ref, .. }
-                    if content_ref.readable_end > 0 && matches!(
-                        &content_ref.source,
-                        crate::observation::content::ContentSource::LivePublicationPrefix { .. }
-                    )
-            )
-        })
-        })
-        .await;
-    continue_stream.send_replace(true);
-    events.extend(
-        receive_until(&subscription, |event| {
-            event
-                .event
-                .facts()
-                .iter()
-                .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-        })
-        .await,
-    );
-    let terminal_read = |event: &RuntimeClientProtocolEvent| {
-        complete_transition(&event.event)
-            .facts()
-            .iter()
-            .any(|fact| {
-                matches!(fact, RuntimeClientEvent::ReadDomainsUpdated { transcript, .. }
-                if transcript.entries.iter().any(|entry| entry.completed_response.is_some()))
-            })
-    };
-    if !events.iter().any(terminal_read) {
-        events.extend(receive_until(&subscription, terminal_read).await);
-    }
-    let expected = fixture.host.inner.checkpoint().unwrap();
-    let n = expected.cursor;
-    while events.last().is_none_or(|event| event.cursor < n) {
-        let EventDelivery::Event(event) = subscription.next().await else {
-            panic!("contiguous event");
-        };
-        events.push(event);
-    }
-    let mut cursor = c.get();
-    for event in &events {
-        cursor += 1;
-        assert_eq!(event.cursor.get(), cursor);
-    }
-    assert_eq!(cursor, n.get());
-    let (expired_cursor, expired_reference) = events
+    let live = receive_until(&subscription, streaming).await;
+    let expired_cursor = live.cursor;
+    let expired_reference = live
+        .content
         .iter()
-        .find_map(|event| {
-            complete_transition(&event.event).facts().iter().find_map(|fact| match fact {
-                RuntimeClientEvent::BlockContentAdvanced { content_ref, .. }
-                    if content_ref.readable_end > 0
-                        && matches!(
-                            &content_ref.source,
-                            crate::observation::content::ContentSource::LivePublicationPrefix { .. }
-                        ) => Some((event.cursor, content_ref.clone())),
-                _ => None,
-            })
+        .find(|binding| {
+            binding.content_ref.readable_end > 0
+                && matches!(
+                    binding.content_ref.source,
+                    crate::observation::content::ContentSource::LivePublicationPrefix { .. }
+                )
         })
-        .expect("actual released nonempty LiveRef in the original native stream");
+        .unwrap()
+        .content_ref
+        .as_ref()
+        .clone();
+    continue_stream.send_replace(true);
+    let terminal = receive_until(&subscription, |view| {
+        settled(view)
+            && view
+                .snapshot
+                .transcript
+                .entries
+                .iter()
+                .any(|entry| entry.completed_response.is_some())
+    })
+    .await;
+    fixture.host.projection_settled().await;
+    let expected = fixture.host.inner.checkpoint().unwrap();
+    assert!(
+        expired_cursor > c
+            && terminal.cursor > expired_cursor
+            && expected.cursor >= terminal.cursor
+    );
     assert!(matches!(
         fixture
             .store
@@ -2363,17 +2315,12 @@ async fn incremental_projection_independent_snapshot_capture() {
         fixture.host.inner.content_read(&expired_reference, 0, 1),
         Err(RuntimeClientError::ContentSourceUnavailable)
     ));
-    let replay = attachment.subscribe_events(c).unwrap();
-    let mut replayed = Vec::with_capacity(events.len());
-    for original in &events {
-        let EventDelivery::Event(event) = replay.try_next() else {
-            panic!("the exact original cut remains serviceable after Live expiry");
-        };
-        assert_eq!(event.cursor, original.cursor);
-        replayed.push(event);
-    }
-    assert_eq!(replayed, events);
-    assert_eq!(replayed.last().unwrap().cursor, n);
+    let replacement = attachment.subscribe_view(c).unwrap();
+    let ViewDelivery::View(current) = replacement.try_next() else {
+        panic!("late viewer receives current state")
+    };
+    assert_eq!(*current, expected);
+    assert!(matches!(replacement.try_next(), ViewDelivery::Pending));
     assert!(expected.snapshot.transcript.statistics.is_some());
     assert!(
         expected
@@ -2383,6 +2330,23 @@ async fn incremental_projection_independent_snapshot_capture() {
             .iter()
             .any(|entry| entry.completed_response.is_some())
     );
+    for entry in &expected.snapshot.transcript.entries {
+        if let crate::observation::transcript::RuntimeClientTranscriptItem::Message { message } =
+            &entry.item
+            && matches!(message, MessageBlock::Assistant(_))
+        {
+            assert!(
+                expected
+                    .snapshot
+                    .message_descriptors
+                    .iter()
+                    .any(|descriptor| {
+                        descriptor.identity.as_ref() == Some(message.id())
+                            && descriptor.transcript_cursor == Some(entry.cursor)
+                    })
+            );
+        }
+    }
     let checkpoint = |value| {
         wire_value(&Response::Success(Box::new(Success {
             jsonrpc: JsonRpcVersion::V2,
@@ -2400,25 +2364,21 @@ async fn incremental_projection_independent_snapshot_capture() {
         runtime_incarnation: serde_json::from_str("1").unwrap(),
         attachment_id: attachment.attachment_id().clone(),
     };
-    let wire: Vec<_> = replayed
-        .into_iter()
-        .map(|event| {
-            wire_value(&Notification {
-                jsonrpc: JsonRpcVersion::V2,
-                notification: NotificationMethod::Event {
-                    target: target.clone(),
-                    registration_id: "capture-registration".into(),
-                    cursor: event.cursor,
-                    event: event.event,
-                },
-            })
+    let wire = [live, current].map(|view| {
+        wire_value(&Notification {
+            jsonrpc: JsonRpcVersion::V2,
+            notification: NotificationMethod::View {
+                target: target.clone(),
+                registration_id: "capture-registration".into(),
+                view,
+            },
         })
-        .collect();
+    });
     if let Ok(path) = std::env::var("RUSTX_PROJECTION_CAPTURE") {
         std::fs::write(
             path,
             serde_json::to_string_pretty(&serde_json::json!({
-                "initial": checkpoint(initial), "events": wire, "expected": checkpoint(expected),
+            "initial":checkpoint(initial),"views":wire,"expected":checkpoint(expected),
                 "expired_live_reference": {
                     "cursor": expired_cursor.get().to_string(),
                     "reference": wire_value(&expired_reference),
@@ -2440,7 +2400,7 @@ async fn submit_when_idle_admits_and_runs_the_attempt() {
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
     let subscription = attachment
-        .subscribe_events(RuntimeClientCursor::new(0))
+        .subscribe_view(RuntimeClientCursor::new(0))
         .expect("subscribe");
 
     let response = attachment
@@ -2462,48 +2422,23 @@ async fn submit_when_idle_admits_and_runs_the_attempt() {
         "conv_7d0e433c-438a-7d1c-8bf7-e3e68527161b-inbound-1"
     );
 
-    let mut settled = 0;
-    let events = receive_until(&subscription, |event| {
-        if event
-            .event
-            .facts()
+    let view = receive_until(&subscription, settled).await;
+    assert_eq!(
+        view.snapshot
+            .messages
             .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-        {
-            settled += 1;
-            return true;
-        }
-        false
-    })
-    .await;
-    let settled_events: Vec<_> = events
-        .iter()
-        .filter(|event| {
-            event
-                .event
-                .facts()
-                .iter()
-                .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-        })
-        .collect();
-    assert_eq!(settled_events.len(), 1);
-    assert_eq!(settled, 1);
-
-    let commits: Vec<_> = events
-        .iter()
-        .flat_map(|event| complete_transition(&event.event).facts())
-        .filter_map(|fact| match fact {
-            RuntimeClientEvent::MessageCommitted {
-                message,
-                transcript_cursor,
-                ..
-            } if message.id() == &message_id => Some(transcript_cursor),
-            _ => None,
-        })
-        .collect();
+            .filter(|message| message.id() == &message_id)
+            .count(),
+        1
+    );
     assert!(
-        matches!(commits.as_slice(), [Some(_)]),
-        "expected one positioned commit for the adopted user, got {commits:?}"
+        fixture
+            .store
+            .as_ref()
+            .unwrap()
+            .message_transcript_cursor(&message_id)
+            .unwrap()
+            .is_some()
     );
 
     let requests = adapter.requests();
@@ -2584,7 +2519,7 @@ async fn settled_host_retains_distinct_overflow_request_snapshots() {
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
     let subscription = attachment
-        .subscribe_events(RuntimeClientCursor::new(0))
+        .subscribe_view(RuntimeClientCursor::new(0))
         .expect("subscribe");
 
     attachment
@@ -2593,14 +2528,7 @@ async fn settled_host_retains_distinct_overflow_request_snapshots() {
             content: submit_content(&"first historical request and its facts; ".repeat(32)),
         })
         .await;
-    receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
+    receive_until(&subscription, settled).await;
     await_request_history_len(&fixture.host, 1).await;
 
     attachment
@@ -2609,14 +2537,7 @@ async fn settled_host_retains_distinct_overflow_request_snapshots() {
             content: submit_content("second"),
         })
         .await;
-    receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
+    receive_until(&subscription, settled).await;
     await_request_history_len(&fixture.host, 3).await;
 
     let history = fixture.host.request_history();
@@ -2864,7 +2785,7 @@ async fn submit_while_busy_queues_for_the_next_drain() {
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
     let subscription = attachment
-        .subscribe_events(RuntimeClientCursor::new(0))
+        .subscribe_view(RuntimeClientCursor::new(0))
         .expect("subscribe");
 
     let first = attachment
@@ -2878,10 +2799,7 @@ async fn submit_while_busy_queues_for_the_next_drain() {
         Some(RuntimeClientResult::InboundAccepted { .. })
     ));
 
-    receive_until(&subscription, |event| {
-        complete_transition(&event.event).facts().iter().any(|fact| matches!(fact, RuntimeClientEvent::BlockContentAdvanced { kind, .. } if kind == "text"))
-    })
-    .await;
+    receive_until(&subscription, streaming).await;
     assert_eq!(adapter.requests().len(), 1);
     assert!(fixture.host.has_current_attempt());
 
@@ -2910,14 +2828,7 @@ async fn submit_while_busy_queues_for_the_next_drain() {
     assert_eq!(adapter.requests().len(), 1, "no second AgentExecution yet");
 
     release_tx.send(true).expect("release");
-    receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
+    receive_until(&subscription, settled).await;
     let requests = adapter.requests();
     assert_eq!(requests.len(), 2, "the drained batch opens a second turn");
     assert!(
@@ -2965,7 +2876,7 @@ async fn cancel_current_attempt_acceptance_is_not_settlement() {
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
     let subscription = attachment
-        .subscribe_events(RuntimeClientCursor::new(0))
+        .subscribe_view(RuntimeClientCursor::new(0))
         .expect("subscribe");
 
     attachment
@@ -2974,14 +2885,7 @@ async fn cancel_current_attempt_acceptance_is_not_settlement() {
             content: submit_content("go"),
         })
         .await;
-    receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptStarted { .. }))
-    })
-    .await;
+    receive_until(&subscription, running).await;
 
     let response = attachment.handle_request(RuntimeClientRequest::CancelCurrentAttempt {
         id: crate::runtime_client::RequestId::new(2),
@@ -3018,28 +2922,13 @@ async fn cancel_current_attempt_acceptance_is_not_settlement() {
     );
 
     let _ = release_tx.send(true);
-    let events = receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
-    let settled: Vec<_> = events
-        .iter()
-        .filter(|event| {
-            complete_transition(&event.event).facts().iter().any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled {
-                    outcome: crate::runtime_client::event::RuntimeClientOutcome::Cancelled { .. },
-                    ..
-                }))
-        })
-        .collect();
-    assert_eq!(
-        settled.len(),
-        1,
-        "terminal cancellation observed exactly once"
-    );
+    let view = receive_until(&subscription, settled).await;
+    assert!(matches!(
+        view.snapshot.attempt.as_ref().unwrap().phase,
+        RuntimeClientAttemptPhase::Settled {
+            outcome: crate::runtime_client::event::RuntimeClientOutcome::Cancelled { .. }
+        }
+    ));
     let (snapshot, _) = checkpoint_state(&fixture.host);
     assert!(matches!(
         snapshot.attempt.expect("attempt view").phase,
@@ -3113,20 +3002,15 @@ async fn detach_is_not_cancellation() {
     );
     release_tx.send(true).expect("release");
     let subscription = second
-        .subscribe_events(cursor)
+        .subscribe_view(cursor)
         .expect("resume from the retained cursor");
-    receive_until(&subscription, |event| {
-        complete_transition(&event.event).facts().iter().any(|fact| {
-            matches!(
-                fact,
-                RuntimeClientEvent::AttemptSettled {
-                    outcome: crate::runtime_client::event::RuntimeClientOutcome::Completed { .. },
-                    ..
-                }
-            )
-        })
-    })
-    .await;
+    let view = receive_until(&subscription, settled).await;
+    assert!(matches!(
+        view.snapshot.attempt.as_ref().unwrap().phase,
+        RuntimeClientAttemptPhase::Settled {
+            outcome: crate::runtime_client::event::RuntimeClientOutcome::Completed { .. }
+        }
+    ));
 }
 
 fn publish_pending_mutation(
@@ -3329,9 +3213,8 @@ async fn pending_snapshot_and_reattach_repair_a_committed_unpublished_mutation()
     inner.park_projection_worker();
     let checkpoint = fixture.host.checkpoint().unwrap();
     let before = checkpoint.snapshot;
-    let revision = |cut: crate::observation::cut::CheckpointReadCut| {
-        cut.source_cut.unwrap().read.mutation_revision
-    };
+    let revision =
+        |cut: crate::observation::cut::ViewSources| cut.source_cut.unwrap().read.mutation_revision;
     let mutation = revision(checkpoint.read_cut);
     assert_eq!(before.inbound.pending.len(), 1);
     let held_attempt = before
@@ -3595,7 +3478,7 @@ async fn detach_does_not_affect_conversation_or_future_async_admission() {
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
     let subscription = attachment
-        .subscribe_events(RuntimeClientCursor::new(0))
+        .subscribe_view(RuntimeClientCursor::new(0))
         .expect("subscribe");
     // Armed before the trigger: settlement wakes only registered waiters.
     let first_settled = fixture.runtime.settlement_signal().notified();
@@ -3607,14 +3490,7 @@ async fn detach_does_not_affect_conversation_or_future_async_admission() {
             content: submit_content("first"),
         })
         .await;
-    receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
+    receive_until(&subscription, settled).await;
     first_settled.await;
     let (before, _) = fixture
         .host
@@ -3723,7 +3599,7 @@ async fn canonical_history_has_one_owner_at_a_time() {
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
     let subscription = attachment
-        .subscribe_events(RuntimeClientCursor::new(0))
+        .subscribe_view(RuntimeClientCursor::new(0))
         .expect("subscribe");
 
     assert_eq!(
@@ -3749,14 +3625,11 @@ async fn canonical_history_has_one_owner_at_a_time() {
         })
         .await;
 
-    receive_until(&subscription, |event| {
-        complete_transition(&event.event)
-            .facts()
+    receive_until(&subscription, |view| {
+        view.snapshot
+            .messages
             .iter()
-            .any(|fact| {
-                matches!(fact, RuntimeClientEvent::MessageCommitted { message, .. }
-                if matches!(message, MessageBlock::Assistant(_)))
-            })
+            .any(|message| matches!(message, MessageBlock::Assistant(_)))
     })
     .await;
     await_background_started(&mut tool_started, "the parking tool started").await;
@@ -3793,22 +3666,8 @@ async fn canonical_history_has_one_owner_at_a_time() {
     );
 
     release.send_replace(true);
-    let settlement = receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
-    let committed_during_attempt: Vec<&MessageBlock> = settlement
-        .iter()
-        .flat_map(|event| complete_transition(&event.event).facts())
-        .filter_map(|fact| match fact {
-            RuntimeClientEvent::MessageCommitted { message, .. } => Some(message),
-            _ => None,
-        })
-        .collect();
+    let settlement = receive_until(&subscription, settled).await;
+    let committed_during_attempt = &settlement.snapshot.messages;
     assert!(
         committed_during_attempt
             .iter()
@@ -3828,14 +3687,7 @@ async fn canonical_history_has_one_owner_at_a_time() {
             content: submit_content("third"),
         })
         .await;
-    receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
+    receive_until(&subscription, settled).await;
 
     let requests = adapter.requests();
     assert_eq!(
@@ -4280,7 +4132,7 @@ async fn trace_snapshot_cut_excludes_commits_after_cursor_capture() {
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .unwrap();
     let (baseline, cursor) = checkpoint_state(&fixture.host);
-    let subscription = attachment.subscribe_events(cursor).unwrap();
+    let subscription = attachment.subscribe_view(cursor).unwrap();
     let (entered_tx, entered_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     *inner.checkpoint_read_hook.lock().unwrap() = Some(Box::new(move || {
@@ -4316,7 +4168,7 @@ async fn trace_snapshot_cut_excludes_commits_after_cursor_capture() {
     let (before, returned) = task.await.unwrap();
     assert_eq!(returned, cursor);
     assert_eq!(before.trace, baseline.trace);
-    assert!(matches!(subscription.try_next(), EventDelivery::Pending));
+    assert!(matches!(subscription.try_next(), ViewDelivery::Pending));
     let _ = inner.trace_page(None, 32, Vec::new()).unwrap();
     assert_eq!(host_projection_snapshot(&inner).1, cursor);
     let sink = super::NativePublicationProjection {
@@ -4346,7 +4198,7 @@ async fn trace_snapshot_cut_excludes_commits_after_cursor_capture() {
         after_cursor,
         "discovering historical records does not publish a new display cursor"
     );
-    assert!(matches!(subscription.try_next(), EventDelivery::Event(_)));
+    assert!(matches!(subscription.try_next(), ViewDelivery::View(_)));
     drop(attachment);
     let (_, reconnect) = fixture
         .host
@@ -4358,7 +4210,7 @@ async fn trace_snapshot_cut_excludes_commits_after_cursor_capture() {
     let (reconnect, cursor) = checkpoint_state(&fixture.host);
     assert_eq!(reconnect.trace, continuous.trace);
     assert!(cursor >= after_cursor);
-    assert_read_domain_replay(&inner, after_cursor, cursor);
+    assert_current_domains(&inner, after_cursor, cursor);
     inner.unpark_projection_worker();
 }
 
@@ -4434,7 +4286,7 @@ async fn checkpoint_retains_cut_across_two_native_admissions() {
     inner.checkpoint_read_hook.lock().unwrap().take();
     assert_eq!(observed.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert_eq!(checkpoint.read_cut, frozen);
-    assert_eq!(checkpoint.cursor.get(), frozen.revision);
+
     assert_eq!(checkpoint.snapshot.transcript, expected.transcript);
     assert_eq!(checkpoint.snapshot.context.occupancy, expected.occupancy);
     assert_eq!(
@@ -4447,38 +4299,29 @@ async fn checkpoint_retains_cut_across_two_native_admissions() {
         .host
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .unwrap();
-    let replay = attachment.subscribe_events(checkpoint.cursor).unwrap();
-    let mut consumed = checkpoint.cursor;
-    while consumed < current {
-        let EventDelivery::Event(event) = replay.try_next() else {
-            panic!("captured checkpoint must retain every concurrent native publication");
-        };
-        assert_eq!(event.cursor.get(), consumed.get() + 1);
-        consumed = event.cursor;
-    }
+    let replacement = attachment.subscribe_view(checkpoint.cursor).unwrap();
+    assert!(matches!(replacement.try_next(),ViewDelivery::View(view) if view.cursor>=current));
     fixture.runtime.shutdown().await.unwrap();
     inner.drain_projection().await.unwrap();
 }
 
+fn measured_turn(input_tokens: u64) -> Vec<GatedStep> {
+    let mut steps = one_turn_stop();
+    let Some(GatedStep::Emit(ModelEvent::Completed { usage, .. })) = steps.last_mut() else {
+        panic!("terminal fixture");
+    };
+    *usage = Some(crate::model::ModelUsage {
+        input_tokens: Some(input_tokens),
+        output_tokens: Some(17),
+        total_tokens: Some(input_tokens + 17),
+        details: None,
+    });
+    steps
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn dormant_shutdown_checkpoint_materializes_the_frozen_native_cut() {
-    let scripts = [113, 229]
-        .into_iter()
-        .map(|input_tokens| {
-            let mut steps = one_turn_stop();
-            let Some(GatedStep::Emit(ModelEvent::Completed { usage, .. })) = steps.last_mut()
-            else {
-                panic!("terminal fixture");
-            };
-            *usage = Some(crate::model::ModelUsage {
-                input_tokens: Some(input_tokens),
-                output_tokens: Some(17),
-                total_tokens: Some(input_tokens + 17),
-                details: None,
-            });
-            steps
-        })
-        .collect();
+    let scripts = [113, 229].into_iter().map(measured_turn).collect();
     let (_, fixture) = host_fixture(scripts, ToolRegistry::new(), status_engine()).await;
     for text in ["unobserved first", "unobserved second"] {
         let mut settled = Box::pin(fixture.runtime.settlement_signal().notified());
@@ -4519,7 +4362,7 @@ async fn dormant_shutdown_checkpoint_materializes_the_frozen_native_cut() {
             "must stay outside shutdown cut",
         )))
         .unwrap();
-    for _ in 0..2 {
+    for round in 0..2 {
         let (attachment, _) = fixture
             .host
             .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
@@ -4530,6 +4373,22 @@ async fn dormant_shutdown_checkpoint_materializes_the_frozen_native_cut() {
             "inspection must not publish after shutdown"
         );
         assert_eq!(checkpoint.read_cut, frozen);
+        let subscription = attachment
+            .subscribe_view(RuntimeClientCursor::new(0))
+            .unwrap();
+        if round == 0 {
+            let cancelled = inner
+                .lock_published_state()
+                .projection
+                .poll_subscriber(subscription.inner.subscriber_id);
+            assert!(matches!(
+                cancelled,
+                super::super::projection::SubscriberPoll::Preparing(_)
+            ));
+            drop(cancelled);
+        }
+        let delivered = receive_until(&subscription, |view| view.snapshot.shutting_down).await;
+        assert_eq!(*delivered, checkpoint);
         assert_eq!(checkpoint.snapshot.transcript, expected.transcript);
         assert_eq!(checkpoint.snapshot.context.occupancy, expected.occupancy);
         assert_eq!(
@@ -4576,7 +4435,7 @@ async fn background_commits_are_readable_before_registry_publication() {
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .unwrap();
     let subscription = attachment
-        .subscribe_events(RuntimeClientCursor::new(0))
+        .subscribe_view(RuntimeClientCursor::new(0))
         .unwrap();
     let registry = fixture.runtime.tool_runtime().background().clone();
     let (tool, mut started, release) = ParkingBackgroundTool::new();
@@ -4626,14 +4485,11 @@ async fn background_commits_are_readable_before_registry_publication() {
     let dispatch = job_record(dispatch_trace);
     assert_eq!(dispatch.timing.ended_at, None);
     await_background_started(&mut started, "published background").await;
-    receive_until(&subscription, |event| {
-        complete_transition(&event.event)
-            .facts()
+    receive_until(&subscription, |view| {
+        view.snapshot
+            .jobs
             .iter()
-            .any(|fact| {
-                matches!(fact, RuntimeClientEvent::JobUpdated { job, .. }
-                    if job.job_id == execution_id)
-            })
+            .any(|job| job.job_id == execution_id)
     })
     .await;
     fixture.host.projection_settled().await;
@@ -4706,7 +4562,7 @@ async fn background_commits_are_readable_before_registry_publication() {
 fn assert_source_failure_preserves_retained_cut(
     host: &RuntimeClientHost,
     attachment: &crate::runtime_client::RuntimeAttachment,
-    subscriber: &EventSubscription,
+    subscriber: &ViewSubscription,
     retained: &crate::runtime_client::checkpoint::RuntimeClientCheckpoint,
 ) -> crate::runtime_client::projection::ReadDomainCut {
     let inner = &host.inner;
@@ -4731,12 +4587,12 @@ fn assert_source_failure_preserves_retained_cut(
         Err(RuntimeClientError::ObservationUnavailable { .. })
     ));
     assert!(matches!(
-        attachment.subscribe_events(cursor),
+        attachment.subscribe_view(cursor),
         Err(RuntimeClientError::ObservationUnavailable { .. })
     ));
     assert!(matches!(
         subscriber.try_next(),
-        EventDelivery::Unavailable { .. }
+        ViewDelivery::Unavailable { .. }
     ));
     let old_page = inner
         .checkpoint_page(&retained.read_cut, "capabilities.available_tools", 0, 1)
@@ -4753,7 +4609,7 @@ fn assert_source_failure_preserves_retained_cut(
 
 fn assert_source_repair_resumes_normal_events(
     inner: &super::ClientInner,
-    recovered: &EventSubscription,
+    recovered: &ViewSubscription,
     cursor: RuntimeClientCursor,
 ) {
     super::publication::commit_display(&inner.state, &inner.publication_gate, |projection| {
@@ -4764,7 +4620,7 @@ fn assert_source_repair_resumes_normal_events(
             },
         });
     });
-    let EventDelivery::Event(started) = recovered.try_next() else {
+    let ViewDelivery::View(started) = recovered.try_next() else {
         panic!("normal start delivery resumes after genuine source repair");
     };
     assert_eq!(started.cursor.get(), cursor.get() + 1);
@@ -4775,17 +4631,11 @@ fn assert_source_repair_resumes_normal_events(
             event: RuntimeEvent::TurnStarted,
         });
     });
-    let EventDelivery::Event(event) = recovered.try_next() else {
+    let ViewDelivery::View(event) = recovered.try_next() else {
         panic!("normal delivery resumes without another snapshot");
     };
     assert_eq!(event.cursor.get(), cursor.get() + 1);
-    assert!(
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptTurnUpdated { turn: 1, .. }))
-    );
+    assert_eq!(event.snapshot.attempt.as_ref().unwrap().turn, 1);
 }
 
 #[tokio::test]
@@ -4804,7 +4654,7 @@ async fn panicked_projection_source_installs_same_cut_unavailability_without_spi
             state.projection.read_domain_fence(),
         )
     };
-    let subscriber = attachment.subscribe_events(cursor).unwrap();
+    let subscriber = attachment.subscribe_view(cursor).unwrap();
     *inner.read_domain_hook.lock().unwrap() = Some(Box::new(|| {
         panic!("private Source panic payload must not enter display diagnostics");
     }));
@@ -4815,7 +4665,7 @@ async fn panicked_projection_source_installs_same_cut_unavailability_without_spi
     inner
         .pending
         .push(ConversationObservation::JournalSourceReady);
-    let EventDelivery::Unavailable { message } = subscriber.next().await else {
+    let ViewDelivery::Unavailable { message } = subscriber.next().await else {
         panic!("a Source panic must resolve subscribers as unavailable");
     };
     assert!(message.contains("native projection Source task panicked"));
@@ -4850,7 +4700,7 @@ async fn source_failure_is_unavailable_until_same_cut_native_read_repair() {
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .unwrap();
     let cursor = inner.lock_state().projection.cursor();
-    let subscriber = attachment.subscribe_events(cursor).unwrap();
+    let subscriber = attachment.subscribe_view(cursor).unwrap();
     let retained = fixture.host.checkpoint().unwrap();
     let source_fault = source_recovery_tests::corrupt_occupancy(&fixture);
     *inner.read_domain_hook.lock().unwrap() = Some(Box::new(|| {
@@ -4866,7 +4716,7 @@ async fn source_failure_is_unavailable_until_same_cut_native_read_repair() {
     inner
         .pending
         .push(ConversationObservation::JournalSourceReady);
-    let EventDelivery::Unavailable { message } = subscriber.next().await else {
+    let ViewDelivery::Unavailable { message } = subscriber.next().await else {
         panic!("Source failure reports unavailability without an ordinary event");
     };
     assert!(message.contains("one read fault"));
@@ -4897,20 +4747,14 @@ async fn source_failure_is_unavailable_until_same_cut_native_read_repair() {
     };
     assert!(same_fence && valid && no_spin);
     assert_eq!(fixture.host.checkpoint().unwrap(), repaired);
-    let EventDelivery::Event(repair) = subscriber.try_next() else {
+    let ViewDelivery::View(repair) = subscriber.try_next() else {
         panic!("genuine Source repair publishes one complete transition");
     };
     assert_eq!(repair.cursor, recovered_cursor);
-    assert!(
-        repair
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::ReadDomainsUpdated { .. }))
-    );
-    let recovered = attachment.subscribe_events(recovered_cursor).unwrap();
-    assert!(matches!(subscriber.try_next(), EventDelivery::Closed));
-    assert!(matches!(recovered.try_next(), EventDelivery::Pending));
+    assert_eq!(*repair, repaired);
+    let recovered = attachment.subscribe_view(recovered_cursor).unwrap();
+    assert!(matches!(subscriber.try_next(), ViewDelivery::Closed));
+    assert!(matches!(recovered.try_next(), ViewDelivery::Pending));
     assert_source_repair_resumes_normal_events(&inner, &recovered, recovered_cursor);
 }
 
@@ -4972,7 +4816,7 @@ async fn historical_candidate_cannot_repair_newer_dirty_or_failed_cut() {
 }
 
 #[tokio::test]
-async fn snapshot_candidate_survives_moving_head_and_replays_exact_suffix() {
+async fn snapshot_candidate_survives_moving_head_and_subscribes_to_quiet_tail() {
     let (_, fixture) = host_fixture(Vec::new(), ToolRegistry::new(), status_engine()).await;
     let inner = fixture.host.weak_inner().upgrade().unwrap();
     super::publication::commit_display(&inner.state, &inner.publication_gate, |projection| {
@@ -5001,17 +4845,14 @@ async fn snapshot_candidate_survives_moving_head_and_replays_exact_suffix() {
     assert_eq!(candidate.snapshot.attempt.as_ref().unwrap().turn, 0);
     let mut state = inner.lock_state();
     let (subscriber, _) = state.projection.subscribe(candidate.cursor).unwrap();
-    for turn in 1..=8 {
-        let super::super::projection::SubscriberPoll::Event(event) =
-            state.projection.poll_subscriber(subscriber)
-        else {
-            panic!("exact replay suffix");
-        };
-        assert_eq!(event.cursor.get(), cursor.get() + u64::from(turn));
-        assert!(
-            complete_transition(&event.event).facts().iter().any(|fact| matches!(fact, RuntimeClientEvent::AttemptTurnUpdated { turn: actual, .. } if *actual == turn))
-        );
-    }
+    let super::super::projection::SubscriberPoll::View(seed) =
+        state.projection.poll_subscriber(subscriber)
+    else {
+        panic!("quiet tail")
+    };
+    let view = seed.display().unwrap();
+    assert_eq!(view.cursor.get(), cursor.get() + 8);
+    assert_eq!(view.snapshot.attempt.as_ref().unwrap().turn, 8);
     assert_eq!(
         state
             .projection
@@ -5055,25 +4896,17 @@ async fn dormant_dirty_subscription_hydrates_without_a_checkpoint() {
         .host
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .unwrap();
-    let subscription = attachment.subscribe_events(cursor).unwrap();
+    let subscription = attachment.subscribe_view(cursor).unwrap();
     tokio::time::timeout(STREAM_LIVENESS_GUARD, entered_rx)
         .await
         .unwrap()
         .unwrap();
     assert!(inner.lock_state().projection.read_domain_cut().is_some());
     release.send(()).unwrap();
-    let events = receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::ReadDomainsUpdated { .. }))
+    receive_until(&subscription, |view| {
+        !view.snapshot.transcript.entries.is_empty()
     })
     .await;
-    assert_ne!(
-        events,
-        [] as [crate::runtime_client::types::RuntimeClientProtocolEvent; 0]
-    );
     assert!(inner.lock_state().projection.read_domain_cut().is_none());
     let checkpoint = attachment.checkpoint().unwrap();
     assert!(!checkpoint.snapshot.transcript.entries.is_empty());
@@ -5082,7 +4915,7 @@ async fn dormant_dirty_subscription_hydrates_without_a_checkpoint() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn dormant_display_waits_for_checkpoint_demand_and_preserves_replay() {
+async fn dormant_display_waits_for_checkpoint_demand_and_publishes_the_latest_view() {
     use std::sync::atomic::Ordering;
     let (_, fixture) = host_fixture(Vec::new(), ToolRegistry::new(), status_engine()).await;
     let inner = fixture.host.weak_inner().upgrade().unwrap();
@@ -5139,85 +4972,24 @@ async fn dormant_display_waits_for_checkpoint_demand_and_preserves_replay() {
         .unwrap();
     assert!(inner.lock_state().projection.read_domain_cut().is_some());
     assert_eq!(current.read_cut, frozen);
-    assert_eq!(current.cursor.get(), frozen.revision);
+
     inner.checkpoint_read_hook.lock().unwrap().take();
     assert!(current.cursor > before.cursor);
     let (attachment, _) = fixture
         .host
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .unwrap();
-    let replay = attachment.subscribe_events(before.cursor).unwrap();
-    let mut consumed = before.cursor;
-    while consumed < current.cursor {
-        let EventDelivery::Event(event) = replay.try_next() else {
-            panic!("late observer must retain every serviceable semantic cursor");
-        };
-        assert_eq!(event.cursor.get(), consumed.get() + 1);
-        consumed = event.cursor;
-    }
+    let subscription = attachment.subscribe_view(before.cursor).unwrap();
+    assert!(
+        matches!(subscription.try_next(),ViewDelivery::View(view) if view.cursor==current.cursor)
+    );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     fixture.runtime.shutdown().await.unwrap();
     inner.drain_projection().await.unwrap();
 }
 
-fn fold_captured_snapshot_fact(
-    snapshot: &mut super::super::snapshot::RuntimeClientSnapshot,
-    event: &RuntimeClientEvent,
-) {
-    match event {
-        RuntimeClientEvent::MessageDescriptorCommitted {
-            head,
-            evicted_message_id,
-            ..
-        } => {
-            snapshot.message_descriptors = head.iter().cloned().collect();
-            if let Some(id) = evicted_message_id {
-                snapshot.messages.retain(|message| message.id() != id);
-            }
-        }
-        RuntimeClientEvent::MessageCommitted {
-            message,
-            evicted_message_id,
-            ..
-        } => {
-            if let Some(id) = evicted_message_id {
-                snapshot.messages.retain(|message| message.id() != id);
-            }
-            if let Some(current) = snapshot
-                .messages
-                .iter_mut()
-                .find(|current| current.id() == message.id())
-            {
-                current.clone_from(message);
-            } else {
-                snapshot.messages.push(message.clone());
-            }
-        }
-        RuntimeClientEvent::ReadDomainsUpdated {
-            projection_head,
-            transcript,
-            trace,
-            occupancy,
-            todos,
-        } => {
-            snapshot.context.projection_head.clone_from(projection_head);
-            snapshot.transcript.clone_from(transcript);
-            if let Some(trace) = trace {
-                snapshot.trace.clone_from(trace);
-            }
-            snapshot.context.occupancy.clone_from(occupancy);
-            snapshot.todos.clone_from(todos);
-        }
-        RuntimeClientEvent::CheckpointAdvanced { checkpoint, .. } => {
-            snapshot.clone_from(&checkpoint.snapshot);
-        }
-        RuntimeClientEvent::TraceChanged => {}
-        _ => panic!("unexpected captured-cut fact"),
-    }
-}
-
 #[tokio::test]
-async fn captured_snapshot_excludes_later_durable_messages_and_replay_converges() {
+async fn captured_snapshot_excludes_later_durable_messages_and_a_late_view_converges() {
     let (_, fixture) = host_fixture(Vec::new(), ToolRegistry::new(), status_engine()).await;
     let inner = fixture.host.weak_inner().upgrade().unwrap();
     let baseline = inner.snapshot_candidate().unwrap();
@@ -5244,7 +5016,7 @@ async fn captured_snapshot_excludes_later_durable_messages_and_replay_converges(
         "later durable bodies cannot leak backward"
     );
     inner.snapshot_read_hook.lock().unwrap().take();
-    let mut replayed = candidate.snapshot.clone();
+
     let mut state = inner.lock_state();
     assert!(
         !state.projection.install_read_domains(
@@ -5269,27 +5041,22 @@ async fn captured_snapshot_excludes_later_durable_messages_and_replay_converges(
     let current = inner.snapshot_candidate().unwrap();
     let mut state = inner.lock_published_state();
     let (subscriber, _) = state.projection.subscribe(candidate.cursor).unwrap();
-    let mut through = candidate.cursor;
-    while through < state.projection.cursor() {
-        let super::super::projection::SubscriberPoll::Event(event) =
-            state.projection.poll_subscriber(subscriber)
-        else {
-            panic!("contiguous replay");
-        };
-        assert_eq!(event.cursor.get(), through.get() + 1);
-        through = event.cursor;
-        for fact in complete_transition(&event.event).facts() {
-            fold_captured_snapshot_fact(&mut replayed, fact);
-        }
-    }
+    let super::super::projection::SubscriberPoll::View(seed) =
+        state.projection.poll_subscriber(subscriber)
+    else {
+        panic!("latest state")
+    };
+    let view = seed.display().unwrap();
+    assert_eq!(view.cursor, state.projection.cursor());
     assert!(matches!(
         state.projection.poll_subscriber(subscriber),
         super::super::projection::SubscriberPoll::Pending
     ));
     drop(state);
+    assert_eq!(view.snapshot.messages, current.snapshot.messages);
     assert_eq!(
-        replayed, current.snapshot,
-        "replay equals independent authoritative completion"
+        view.snapshot.message_descriptors,
+        current.snapshot.message_descriptors
     );
 }
 
@@ -5356,21 +5123,28 @@ async fn captured_pending_body_survives_later_edit_removal_and_commit() {
 }
 
 #[tokio::test]
-async fn captured_snapshot_survives_replay_eviction_but_subscribe_requires_resync() {
+async fn captured_snapshot_can_subscribe_after_4097_updates() {
     let (_, fixture) = host_fixture(Vec::new(), ToolRegistry::new(), status_engine()).await;
     let inner = fixture.host.weak_inner().upgrade().unwrap();
     let state = inner.state.clone();
     *inner.snapshot_read_hook.lock().unwrap() = Some(Box::new(move || {
         let mut state = state.lock().unwrap();
-        for _ in 0..=super::super::projection::RUNTIME_CLIENT_REPLAY_LIMIT_DEFAULT {
+        for _ in 0..4097 {
             state.projection.apply(ConversationObservation::Shutdown);
         }
     }));
     let candidate = inner.snapshot_candidate().unwrap();
     assert!(!candidate.snapshot.shutting_down);
+    let mut state = inner.lock_state();
+    let (id, _) = state.projection.subscribe(candidate.cursor).unwrap();
+    let super::super::projection::SubscriberPoll::View(seed) = state.projection.poll_subscriber(id)
+    else {
+        panic!("newest publication")
+    };
+    assert!(seed.display().unwrap().snapshot.shutting_down);
     assert!(matches!(
-        inner.lock_state().projection.subscribe(candidate.cursor),
-        Err(RuntimeClientError::ResyncRequired { .. })
+        state.projection.poll_subscriber(id),
+        super::super::projection::SubscriberPoll::Pending
     ));
 }
 
@@ -5655,35 +5429,16 @@ async fn snapshot_cursor_race_snapshot_wins() {
 
     admission_gate.release();
     let subscription = attachment
-        .subscribe_events(cursor)
+        .subscribe_view(cursor)
         .expect("resume after the snapshot cursor");
-    let events = receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::InboundEnqueued { .. }))
-    })
-    .await;
+    let view = receive_until(&subscription, settled).await;
+    assert!(view.cursor > cursor);
     assert!(
-        events.iter().all(|event| event.cursor > cursor),
-        "every resumed event is strictly after the snapshot cursor"
+        view.snapshot
+            .messages
+            .iter()
+            .any(|message| message.id().as_str().ends_with("-inbound-1"))
     );
-    assert!(events.iter().any(|event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::InboundEnqueued { .. }))
-    }));
-    receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -5744,35 +5499,17 @@ async fn snapshot_cursor_race_publish_wins() {
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
     let subscription = attachment
-        .subscribe_events(cursor)
+        .subscribe_view(cursor)
         .expect("resume from the pre-transition cursor");
     control.release();
-    let mut saw_inbound = false;
-    loop {
-        let delivery = tokio::time::timeout(STREAM_LIVENESS_GUARD, subscription.next())
-            .await
-            .expect("stream must not stall");
-        let EventDelivery::Event(event) = delivery else {
-            panic!("subscription stays open and contiguous, got {delivery:?}");
-        };
-        if event
-            .event
-            .facts()
+    let view = receive_until(&subscription, settled).await;
+    assert!(view.cursor > cursor);
+    assert!(
+        view.snapshot
+            .messages
             .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::InboundEnqueued { .. }))
-        {
-            saw_inbound = true;
-        }
-        if event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-        {
-            break;
-        }
-    }
-    assert!(saw_inbound, "the transition event is on the stream");
+            .any(|message| message.id().as_str().ends_with("-inbound-1"))
+    );
     assert!(
         after_snapshot.messages.iter().any(|message| matches!(
             message,
@@ -5794,12 +5531,12 @@ async fn resubscription_is_superseded_before_local_handle_publication() {
         .checkpoint()
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
         .unwrap();
-    let old = attachment.subscribe_events(cursor).unwrap();
+    let old = attachment.subscribe_view(cursor).unwrap();
     let (new, _) = fixture
         .host
-        .subscribe_events(attachment.attachment_id(), cursor)
+        .subscribe_view(attachment.attachment_id(), cursor)
         .unwrap();
-    assert!(matches!(old.try_next(), EventDelivery::Closed));
+    assert!(matches!(old.try_next(), ViewDelivery::Closed));
     assert!(attachment.subscription().unwrap().same_registration(&old));
     assert!(
         attachment.superseded(&old),
@@ -5814,11 +5551,11 @@ async fn resubscription_is_superseded_before_local_handle_publication() {
         !attachment.superseded(&new),
         "real detach is not replacement"
     );
-    assert!(matches!(new.try_next(), EventDelivery::Closed));
+    assert!(matches!(new.try_next(), ViewDelivery::Closed));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn replay_resync_and_cursor_survival() {
+async fn reconnect_installs_the_terminal_state_and_rejects_future_versions() {
     let (_, fixture) =
         host_fixture(vec![one_turn_stop()], ToolRegistry::new(), status_engine()).await;
     let (attachment, _) = fixture
@@ -5826,7 +5563,7 @@ async fn replay_resync_and_cursor_survival() {
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
     let subscription = attachment
-        .subscribe_events(RuntimeClientCursor::new(0))
+        .subscribe_view(RuntimeClientCursor::new(0))
         .expect("subscribe");
     attachment
         .handle_request_async(RuntimeClientRequest::SubmitInbound {
@@ -5834,15 +5571,8 @@ async fn replay_resync_and_cursor_survival() {
             content: submit_content("go"),
         })
         .await;
-    let events = receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
-    let terminal_cursor = events.last().expect("terminal event").cursor;
+    let terminal = receive_until(&subscription, settled).await;
+    let terminal_cursor = terminal.cursor;
 
     attachment.detach();
     let (second, _) = fixture
@@ -5850,27 +5580,16 @@ async fn replay_resync_and_cursor_survival() {
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("reattach");
     let second_subscription = second
-        .subscribe_events(RuntimeClientCursor::new(0))
-        .expect("resume from the retained stream");
-    let replayed = receive_until(&second_subscription, |event| {
-        event.cursor == terminal_cursor
-    })
-    .await;
-    assert_eq!(
-        replayed.last().expect("terminal replayed").cursor,
-        terminal_cursor,
-        "the full retained stream is replayable after reconnect"
-    );
-    assert!(
-        replayed
-            .windows(2)
-            .all(|pair| pair[0].cursor < pair[1].cursor)
-    );
+        .subscribe_view(RuntimeClientCursor::new(0))
+        .expect("resume from an older version");
+    let resumed = receive_until(&second_subscription, settled).await;
+    assert!(resumed.cursor >= terminal_cursor);
+    assert_eq!(resumed.snapshot.attempt, terminal.snapshot.attempt);
 
     let error = second
-        .subscribe_events(RuntimeClientCursor::new(terminal_cursor.get() + 100))
+        .subscribe_view(RuntimeClientCursor::new(terminal_cursor.get() + 100))
         .expect_err("ahead of the stream");
-    assert!(matches!(error, RuntimeClientError::ResyncRequired { .. }));
+    assert!(matches!(error, RuntimeClientError::InvalidRequest { .. }));
 }
 
 fn dispatch_background_fixture(
@@ -6046,7 +5765,7 @@ async fn background_lifecycle_projection_and_protocol_cancel() {
     // reason, never the physical outcome (Issue #202), so the execution
     // settles as `Succeeded`, not `Cancelled`.
     let subscription = attachment
-        .subscribe_events(cursor)
+        .subscribe_view(cursor)
         .expect("observe terminal notice attempt");
     release.send_replace(true);
     let RuntimeClientResult::JobOutcome { job_id, state } =
@@ -6064,14 +5783,7 @@ async fn background_lifecycle_projection_and_protocol_cancel() {
     )
     .await;
     assert_eq!(terminal.state, BackgroundLifecycle::Succeeded);
-    receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
+    receive_until(&subscription, settled).await;
     let (snapshot, _) = fixture
         .host
         .checkpoint()
@@ -6154,7 +5866,7 @@ async fn job_list_preserves_domain_bound_order_and_omission_metadata() {
         .attach(super::super::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .unwrap();
     let subscription = attachment
-        .subscribe_events(RuntimeClientCursor::new(0))
+        .subscribe_view(RuntimeClientCursor::new(0))
         .unwrap();
     let registry = fixture.runtime.background_registry();
     let mut ids = Vec::new();
@@ -6210,7 +5922,13 @@ async fn job_list_preserves_domain_bound_order_and_omission_metadata() {
             .take(MAX_JOB_LIST_LIMIT)
             .collect::<Vec<_>>()
     );
-    receive_until(&subscription, |event| complete_transition(&event.event).facts().iter().any(|fact| matches!(fact, RuntimeClientEvent::JobUpdated { job, .. } if Some(&job.job_id) == ids.last() && job.state == crate::tools::background::BackgroundLifecycle::Succeeded))).await;
+    receive_until(&subscription, |view| {
+        view.snapshot.jobs.iter().any(|job| {
+            Some(&job.job_id) == ids.last()
+                && job.state == crate::tools::background::BackgroundLifecycle::Succeeded
+        })
+    })
+    .await;
     let RuntimeClientResult::JobPage { page } = attachment.job_list(false, None).unwrap() else {
         panic!("bounded jobs page");
     };
@@ -6281,7 +5999,7 @@ async fn background_survives_attempt_termination() {
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
     let subscription = attachment
-        .subscribe_events(RuntimeClientCursor::new(0))
+        .subscribe_view(RuntimeClientCursor::new(0))
         .expect("subscribe");
     attachment
         .handle_request_async(RuntimeClientRequest::SubmitInbound {
@@ -6289,14 +6007,7 @@ async fn background_survives_attempt_termination() {
             content: submit_content("go"),
         })
         .await;
-    receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
+    receive_until(&subscription, settled).await;
 
     let (snapshot, _) = fixture
         .host
@@ -6332,7 +6043,7 @@ async fn agent_status_projection_shares_one_composition() {
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
     let subscription = attachment
-        .subscribe_events(RuntimeClientCursor::new(0))
+        .subscribe_view(RuntimeClientCursor::new(0))
         .expect("subscribe");
     attachment
         .handle_request_async(RuntimeClientRequest::SubmitInbound {
@@ -6340,57 +6051,17 @@ async fn agent_status_projection_shares_one_composition() {
             content: submit_content("go"),
         })
         .await;
-    let events = receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AgentStatusComposed { .. }))
-    })
-    .await;
-    let facts: Vec<_> = events
-        .iter()
-        .flat_map(|event| complete_transition(&event.event).facts())
-        .collect();
-    let status_index = facts
-        .iter()
-        .position(|fact| matches!(fact, RuntimeClientEvent::AgentStatusComposed { .. }))
-        .expect("status event index");
-    let committed_index = facts
-        .iter()
-        .position(|fact| {
-            matches!(fact, RuntimeClientEvent::MessageCommitted { message, .. }
-            if matches!(
-                message,
-                MessageBlock::User(user)
-                    if matches!(
-                        &user.kind,
-                        crate::message::types::InboundKind::Context(
-                            crate::message::types::ContextKind::AgentStatus(_)
-                        )
-                    )
-            ))
-        })
-        .expect("canonical status commit event");
+    let view = receive_until(&subscription, |view| !view.snapshot.statuses.is_empty()).await;
+    let status_event = &view.snapshot.statuses[0];
     assert!(
-        committed_index < status_index,
-        "canonical Agent Status publication precedes structured observation"
-    );
-    let status_event = facts
-        .iter()
-        .find_map(|fact| match fact {
-            RuntimeClientEvent::AgentStatusComposed { status, .. } => Some(status),
-            _ => None,
-        })
-        .expect("status event");
-    receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
+        view.snapshot
+            .messages
             .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
+            .any(|message| Some(message.id()) == status_event.status_message_id.as_ref())
+    );
+    if !settled(&view) {
+        receive_until(&subscription, settled).await;
+    }
     let requests = adapter.requests();
     assert_eq!(requests.len(), 1);
     let model_rendered = requests[0]
@@ -6497,7 +6168,7 @@ async fn shutdown_is_not_detach_and_reaches_quiescence() {
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
     let subscription = attachment
-        .subscribe_events(RuntimeClientCursor::new(0))
+        .subscribe_view(RuntimeClientCursor::new(0))
         .expect("subscribe");
     attachment
         .handle_request_async(RuntimeClientRequest::SubmitInbound {
@@ -6505,14 +6176,7 @@ async fn shutdown_is_not_detach_and_reaches_quiescence() {
             content: submit_content("go"),
         })
         .await;
-    receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptStarted { .. }))
-    })
-    .await;
+    receive_until(&subscription, running).await;
 
     release_tx
         .send(true)
@@ -6527,31 +6191,14 @@ async fn shutdown_is_not_detach_and_reaches_quiescence() {
         Some(RuntimeClientResult::ShutdownCompleted)
     ));
 
-    let first_shutdown_events = receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::RuntimeShutdown))
-    })
-    .await;
+    receive_until(&subscription, |view| view.snapshot.shutting_down).await;
     let (after_shutdown, _) = fixture
         .host
         .checkpoint()
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
         .expect("snapshot after native shutdown publication");
     assert!(after_shutdown.shutting_down);
-    assert_eq!(
-        first_shutdown_events
-            .iter()
-            .filter(|event| event
-                .event
-                .facts()
-                .iter()
-                .any(|fact| matches!(fact, RuntimeClientEvent::RuntimeShutdown)))
-            .count(),
-        1
-    );
+    let first_cursor = fixture.host.checkpoint().unwrap().cursor;
     let repeated = attachment
         .handle_request_async(RuntimeClientRequest::Shutdown {
             id: crate::runtime_client::RequestId::new(5),
@@ -6561,24 +6208,8 @@ async fn shutdown_is_not_detach_and_reaches_quiescence() {
         repeated.result,
         Some(RuntimeClientResult::ShutdownCompleted)
     ));
-    let mut duplicate_shutdown = false;
-    loop {
-        match subscription.try_next() {
-            EventDelivery::Event(event) => {
-                duplicate_shutdown |= event
-                    .event
-                    .facts()
-                    .iter()
-                    .any(|fact| matches!(fact, RuntimeClientEvent::RuntimeShutdown));
-            }
-            EventDelivery::Pending => break,
-            delivery => panic!("subscription remains open after repeat: {delivery:?}"),
-        }
-    }
-    assert!(
-        !duplicate_shutdown,
-        "repeated shutdown publishes no duplicate fact"
-    );
+    fixture.host.projection_settled().await;
+    assert_eq!(fixture.host.checkpoint().unwrap().cursor, first_cursor);
     let snapshot_response = attachment.handle_request(RuntimeClientRequest::CheckpointGet {
         id: crate::runtime_client::RequestId::new(4),
     });
@@ -6667,7 +6298,7 @@ async fn human_and_runtime_inbound_share_one_admission_path() {
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
     let subscription = attachment
-        .subscribe_events(RuntimeClientCursor::new(0))
+        .subscribe_view(RuntimeClientCursor::new(0))
         .expect("subscribe");
 
     fixture
@@ -6688,14 +6319,7 @@ async fn human_and_runtime_inbound_share_one_admission_path() {
         .await;
 
     admission_gate.release();
-    receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
+    receive_until(&subscription, settled).await;
 
     let requests = adapter.requests();
     assert_eq!(requests.len(), 1, "one admission, one attempt");
@@ -6900,7 +6524,7 @@ async fn safe_boundary_keeps_sibling_tool_results_together() {
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
     let subscription = attachment
-        .subscribe_events(RuntimeClientCursor::new(0))
+        .subscribe_view(RuntimeClientCursor::new(0))
         .expect("subscribe");
 
     attachment
@@ -6924,14 +6548,7 @@ async fn safe_boundary_keeps_sibling_tool_results_together() {
 
     a_release.send_replace(true);
     b_release.send_replace(true);
-    receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
+    receive_until(&subscription, settled).await;
     let requests = adapter.requests();
     assert_eq!(requests.len(), 2, "tool turn + drained-inbound turn");
     let roles: Vec<&str> = requests[1]
@@ -6983,7 +6600,7 @@ async fn model_update_freezes_at_admission() {
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
     let subscription_b = attachment_b
-        .subscribe_events(RuntimeClientCursor::new(0))
+        .subscribe_view(RuntimeClientCursor::new(0))
         .expect("subscribe");
     attachment_b
         .handle_request_async(RuntimeClientRequest::SubmitInbound {
@@ -6991,14 +6608,7 @@ async fn model_update_freezes_at_admission() {
             content: submit_content("first"),
         })
         .await;
-    receive_until(&subscription_b, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptStarted { .. }))
-    })
-    .await;
+    receive_until(&subscription_b, running).await;
 
     let mut updated = fixture_b.runtime.model_config();
     updated.request_params.insert(
@@ -7011,14 +6621,7 @@ async fn model_update_freezes_at_admission() {
         .expect("active selection commits");
 
     release_b_tx.send(true).expect("release");
-    receive_until(&subscription_b, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
+    receive_until(&subscription_b, settled).await;
     let requests = adapter_b.requests();
     assert!(
         requests[0].request_params().get("frozen_probe").is_none(),
@@ -7031,14 +6634,7 @@ async fn model_update_freezes_at_admission() {
             content: submit_content("second"),
         })
         .await;
-    receive_until(&subscription_b, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
+    receive_until(&subscription_b, settled).await;
     let requests = adapter_b.requests();
     assert_eq!(requests.len(), 2);
     assert_eq!(
@@ -7148,7 +6744,6 @@ async fn host_fixture_probe_with_native_tools(
     let host = RuntimeClientHost::with_probe(
         RuntimeClientHostConfig {
             runtime: runtime.clone(),
-            replay_limit: None,
         },
         (*probe).clone(),
     )
@@ -7272,7 +6867,6 @@ async fn interactive_pre_activation_bind_runs_a_real_turn() {
 
     let host = RuntimeClientHost::new(RuntimeClientHostConfig {
         runtime: fixture.runtime.clone(),
-        replay_limit: None,
     })
     .expect("a host binds before activation");
     fixture.runtime.activate();
@@ -7285,7 +6879,7 @@ async fn interactive_pre_activation_bind_runs_a_real_turn() {
         .checkpoint()
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
         .expect("snapshot");
-    let subscription = attachment.subscribe_events(cursor).expect("subscribe");
+    let subscription = attachment.subscribe_view(cursor).expect("subscribe");
     attachment
         .handle_request_async(RuntimeClientRequest::SubmitInbound {
             id: crate::runtime_client::RequestId::new(1),
@@ -7294,26 +6888,7 @@ async fn interactive_pre_activation_bind_runs_a_real_turn() {
         .await
         .result
         .expect("accepted");
-    let events = receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| event
-                .event
-                .facts()
-                .iter()
-                .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. })))
-            .count(),
-        1,
-        "exactly one terminal settlement"
-    );
+    receive_until(&subscription, settled).await;
     assert_eq!(adapter.requests().len(), 1, "the real provider path ran");
 }
 
@@ -7364,7 +6939,6 @@ async fn late_host_bind_after_activation_is_rejected_typed() {
 
     let rejected = RuntimeClientHost::new(RuntimeClientHostConfig {
         runtime: fixture.runtime.clone(),
-        replay_limit: None,
     });
     match rejected {
         Err(HostConstructionError::RuntimeAlreadyActivated { conversation_id }) => {
@@ -7427,7 +7001,6 @@ async fn attachments_remain_dynamic_after_activation() {
     .await;
     let host = RuntimeClientHost::new(RuntimeClientHostConfig {
         runtime: fixture.runtime.clone(),
-        replay_limit: None,
     })
     .expect("host binds before activation");
     fixture.runtime.activate();
@@ -7439,7 +7012,7 @@ async fn attachments_remain_dynamic_after_activation() {
         .checkpoint()
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
         .expect("snapshot");
-    let subscription = first.subscribe_events(cursor).expect("subscribe");
+    let subscription = first.subscribe_view(cursor).expect("subscribe");
     first
         .handle_request_async(RuntimeClientRequest::SubmitInbound {
             id: crate::runtime_client::RequestId::new(1),
@@ -7448,10 +7021,7 @@ async fn attachments_remain_dynamic_after_activation() {
         .await
         .result
         .expect("accepted");
-    receive_until(&subscription, |event| {
-        complete_transition(&event.event).facts().iter().any(|fact| matches!(fact, RuntimeClientEvent::BlockContentAdvanced { kind, .. } if kind == "text"))
-    })
-    .await;
+    receive_until(&subscription, streaming).await;
     first.detach();
 
     // The detached attempt still settles canonically.
@@ -7477,7 +7047,7 @@ async fn attachments_remain_dynamic_after_activation() {
         ),
         "the detach never altered semantic execution"
     );
-    let subscription = second.subscribe_events(cursor).expect("subscribe");
+    let subscription = second.subscribe_view(cursor).expect("subscribe");
     second
         .handle_request_async(RuntimeClientRequest::SubmitInbound {
             id: crate::runtime_client::RequestId::new(2),
@@ -7486,12 +7056,10 @@ async fn attachments_remain_dynamic_after_activation() {
         .await
         .result
         .expect("accepted");
-    receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
+    receive_until(&subscription, |view| {
+        super::tests::settled(view)
+            && view.snapshot.attempt.as_ref().unwrap().attempt_id
+                != snapshot.attempt.as_ref().unwrap().attempt_id
     })
     .await;
     assert_eq!(adapter.requests().len(), 2, "the reattached turn ran");
@@ -7976,7 +7544,6 @@ async fn host_bind_racing_activation_has_one_clean_linearization() {
     }
     let host = RuntimeClientHost::new(RuntimeClientHostConfig {
         runtime: fixture.runtime.clone(),
-        replay_limit: None,
     })
     .expect("the host binds before the lifecycle transition");
     assert!(
@@ -8006,24 +7573,13 @@ async fn host_bind_racing_activation_has_one_clean_linearization() {
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
     let subscription = attachment
-        .subscribe_events(RuntimeClientCursor::new(0))
+        .subscribe_view(RuntimeClientCursor::new(0))
         .expect("subscribe from the bootstrap cursor");
     host.submit_inbound(submit_content("first transition"))
         .await
         .expect("accepted");
-    let events = receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
-    assert_eq!(
-        events[0].cursor,
-        RuntimeClientCursor::new(1),
-        "the first cursor is a real post-activation transition"
-    );
+    let view = receive_until(&subscription, settled).await;
+    assert!(view.cursor.get() > 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -8081,7 +7637,6 @@ async fn model_set_while_inactive_is_rejected_and_consumes_nothing() {
         runtime_only_fixture(vec![one_turn_stop()], ToolRegistry::new(), None).await;
     let host = RuntimeClientHost::new(RuntimeClientHostConfig {
         runtime: fixture.runtime.clone(),
-        replay_limit: None,
     })
     .expect("host construction");
 
@@ -8111,10 +7666,10 @@ async fn model_set_while_inactive_is_rejected_and_consumes_nothing() {
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
     let subscription = attachment
-        .subscribe_events(RuntimeClientCursor::new(0))
+        .subscribe_view(RuntimeClientCursor::new(0))
         .expect("subscribe");
     assert!(
-        matches!(subscription.try_next(), EventDelivery::Pending),
+        matches!(subscription.try_next(), ViewDelivery::Pending),
         "the rejected update published no event"
     );
 
@@ -8123,31 +7678,19 @@ async fn model_set_while_inactive_is_rejected_and_consumes_nothing() {
         .runtime
         .model_set(marked_model_config(&fixture.runtime, "early"))
         .expect("the update succeeds after activation");
-    let events = receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::SessionModelChanged { .. }))
+    let view = receive_until(&subscription, |view| {
+        view.snapshot
+            .model
+            .as_ref()
+            .unwrap()
+            .configured
+            .request_params
+            .get("early")
+            .is_some()
     })
     .await;
-    assert_eq!(
-        events[0].cursor,
-        RuntimeClientCursor::new(1),
-        "the first cursor belongs to the real post-activation transition"
-    );
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| event
-                .event
-                .facts()
-                .iter()
-                .any(|fact| matches!(fact, RuntimeClientEvent::SessionModelChanged { .. })))
-            .count(),
-        1,
-        "the post-activation update is delivered exactly once"
-    );
+    assert_eq!(view.cursor.get(), 1);
+    assert!(matches!(subscription.try_next(), ViewDelivery::Pending));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -8156,7 +7699,6 @@ async fn shutdown_while_inactive_is_rejected_and_consumes_nothing() {
         runtime_only_fixture(vec![one_turn_stop()], ToolRegistry::new(), None).await;
     let host = RuntimeClientHost::new(RuntimeClientHostConfig {
         runtime: fixture.runtime.clone(),
-        replay_limit: None,
     })
     .expect("host construction");
 
@@ -8178,10 +7720,10 @@ async fn shutdown_while_inactive_is_rejected_and_consumes_nothing() {
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
     let subscription = attachment
-        .subscribe_events(RuntimeClientCursor::new(0))
+        .subscribe_view(RuntimeClientCursor::new(0))
         .expect("subscribe");
     assert!(
-        matches!(subscription.try_next(), EventDelivery::Pending),
+        matches!(subscription.try_next(), ViewDelivery::Pending),
         "the refused shutdown published no event"
     );
 
@@ -8191,26 +7733,8 @@ async fn shutdown_while_inactive_is_rejected_and_consumes_nothing() {
         .shutdown()
         .await
         .expect("accepted after activation");
-    let events = receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::RuntimeShutdown))
-    })
-    .await;
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| event
-                .event
-                .facts()
-                .iter()
-                .any(|fact| matches!(fact, RuntimeClientEvent::RuntimeShutdown)))
-            .count(),
-        1,
-        "the post-activation shutdown publishes exactly one event"
-    );
+    let view = receive_until(&subscription, |view| view.snapshot.shutting_down).await;
+    assert_eq!(view.cursor.get(), 1);
     assert_eq!(
         fixture.runtime.submit_inbound(submit_content("late")).await,
         Err(InboundAdmissionError::Shutdown)
@@ -8223,7 +7747,6 @@ async fn post_activation_model_transition_is_delivered_exactly_once() {
         runtime_only_fixture(vec![one_turn_stop()], ToolRegistry::new(), None).await;
     let host = RuntimeClientHost::new(RuntimeClientHostConfig {
         runtime: fixture.runtime.clone(),
-        replay_limit: None,
     })
     .expect("host construction");
     fixture.runtime.activate();
@@ -8232,7 +7755,7 @@ async fn post_activation_model_transition_is_delivered_exactly_once() {
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
     let subscription = attachment
-        .subscribe_events(RuntimeClientCursor::new(0))
+        .subscribe_view(RuntimeClientCursor::new(0))
         .expect("subscribe from the bootstrap cursor");
 
     fixture
@@ -8240,7 +7763,7 @@ async fn post_activation_model_transition_is_delivered_exactly_once() {
         .model_set(marked_model_config(&fixture.runtime, "after-cut"))
         .expect("model transition after the cut");
 
-    let (snapshot, _cursor) = host
+    let (snapshot, expected_cursor) = host
         .checkpoint()
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
         .expect("snapshot");
@@ -8255,27 +7778,9 @@ async fn post_activation_model_transition_is_delivered_exactly_once() {
         Some(&serde_json::json!("changed")),
         "the post-cut transition must be visible in the projection"
     );
-    let mut session_model_events = 0;
-    receive_until(&subscription, |event| {
-        if event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::SessionModelChanged { .. }))
-        {
-            session_model_events += 1;
-        }
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::SessionModelChanged { .. }))
-    })
-    .await;
-    assert_eq!(
-        session_model_events, 1,
-        "the post-cut transition is delivered exactly once"
-    );
+    let view = receive_until(&subscription, |view| view.snapshot.model == snapshot.model).await;
+    assert_eq!(view.cursor, expected_cursor);
+    assert!(matches!(subscription.try_next(), ViewDelivery::Pending));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -8285,7 +7790,6 @@ async fn client_binding_rollback_preserves_a_competing_claim_and_allows_retry() 
     let bind = || {
         RuntimeClientHost::new(RuntimeClientHostConfig {
             runtime: runtime.clone(),
-            replay_limit: None,
         })
     };
 
@@ -8322,7 +7826,6 @@ async fn failed_host_construction_releases_the_client_binding() {
 
     let rejected = RuntimeClientHost::new(RuntimeClientHostConfig {
         runtime: fixture.runtime.clone(),
-        replay_limit: None,
     });
     match rejected {
         Err(HostConstructionError::ObservationBridgeAlreadyInstalled { conversation_id }) => {

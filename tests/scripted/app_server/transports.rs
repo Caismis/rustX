@@ -779,12 +779,12 @@ async fn adapter_disconnect_preserves_active_execution_and_replacement_authority
             assert!(matches!(stale, Response::Failure(_)));
             f.gates[0].release();
             loop {
-                if let NotificationMethod::Event { event, .. } =
+                if let NotificationMethod::View { view, .. } =
                     direct.next_notification().await.notification
-                    && event.facts().iter().any(|fact| {
+                    && view.snapshot.attempt.as_ref().is_some_and(|attempt| {
                         matches!(
-                            fact,
-                            crate::runtime_client::event::RuntimeClientEvent::AttemptSettled { .. }
+                            attempt.phase,
+                            crate::runtime_client::snapshot::RuntimeClientAttemptPhase::Settled { .. }
                         )
                     })
                 {
@@ -1514,7 +1514,7 @@ async fn pending_application_observation_does_not_block_attachment_notifications
         replenish_observation(&native);
         loop {
             if matches!(connection.next_notification().await.notification,
-                NotificationMethod::Event { target: observed, .. } if observed == target)
+                NotificationMethod::View { target: observed, .. } if observed == target)
             {
                 break;
             }
@@ -2612,10 +2612,10 @@ async fn t16_pending_receipt_supersession_and_stale_queue_progression() {
         .unwrap() else {
             panic!("new receipt")
         };
-        let (registration, _) = slot.following().unwrap();
+        let registration = slot.following().unwrap().0;
         let cursor = checkpoint.cursor;
-        let queued = registration.clone().event(cursor);
-        let (resync, _) = registration.clone().recovery();
+        let queued = slot.following().unwrap().0.view(cursor);
+        let resync = slot.following().unwrap().0.recovery();
         assert!(matches!(
             queued.hand_off("ordinary", |_| panic!(
                 "RecoveryRequired fenced queued record"
@@ -2638,16 +2638,13 @@ async fn t16_pending_receipt_supersession_and_stale_queue_progression() {
         let stale = transport::Outbound::notification((
             Notification {
                 jsonrpc: JsonRpcVersion::V2,
-                notification: NotificationMethod::Event {
+                notification: NotificationMethod::View {
                     registration_id: registration.id.clone(),
                     target: target.clone(),
-                    cursor,
-                    event: std::sync::Arc::new(
-                        crate::runtime_client::RuntimeClientEvent::TraceChanged,
-                    ),
+                    view: std::sync::Arc::from(checkpoint),
                 },
             },
-            Some(registration.event(cursor)),
+            Some(registration.view(cursor)),
         ))
         .unwrap();
         socket.send(stale).await.unwrap();
@@ -2697,8 +2694,8 @@ async fn t16_physical_acceptance_wins_before_replacement_no_lock_cycle() {
         )
         .await;
         let slot = connection.registration_for_test(&target);
-        let (registration, _) = slot.following().unwrap();
-        let guard = registration.event(checkpoint.cursor);
+        let registration = slot.following().unwrap().0;
+        let guard = registration.view(checkpoint.cursor);
         let mut blocked = slot.install_wait_probe();
         // Parallel process fixtures must not inherit this pipe and postpone EOF.
         let (read, write) = std::io::pipe().unwrap();
@@ -3237,21 +3234,30 @@ async fn t16_pending_physical_pipe_replacement_advances_without_readiness() {
         super::protocol::initialize(&connection).await;
         let target = super::protocol::attach(&connection, &f, 0).await;
         let slot = connection.registration_for_test(&target);
-        let (registration, _) = slot.following().unwrap();
-        let cursor = crate::runtime_client::types::RuntimeClientCursor::new(0);
+        let registration = slot.following().unwrap().0;
+        let MethodResult::Checkpoint { checkpoint } = super::protocol::call(
+            &connection,
+            382,
+            Method::SessionCheckpoint {
+                target: target.clone(),
+                trace_records: vec![],
+            },
+        )
+        .await
+        else {
+            panic!("checkpoint");
+        };
+        let cursor = checkpoint.cursor;
         let mut outbound = transport::Outbound::notification((
             Notification {
                 jsonrpc: JsonRpcVersion::V2,
-                notification: NotificationMethod::Event {
+                notification: NotificationMethod::View {
                     registration_id: registration.id.clone(),
                     target: target.clone(),
-                    cursor,
-                    event: std::sync::Arc::new(
-                        crate::runtime_client::RuntimeClientEvent::TraceChanged,
-                    ),
+                    view: std::sync::Arc::new(*checkpoint.clone()),
                 },
             },
-            Some(registration.event(cursor)),
+            Some(registration.view(cursor)),
         ))
         .unwrap();
         // Parallel process fixtures must not inherit this pipe and postpone EOF.
@@ -3286,18 +3292,7 @@ async fn t16_pending_physical_pipe_replacement_advances_without_readiness() {
                 .unwrap();
         });
         entered_rx.await.unwrap();
-        let MethodResult::Checkpoint { checkpoint } = super::protocol::call(
-            &connection,
-            382,
-            Method::SessionCheckpoint {
-                target: target.clone(),
-                trace_records: vec![],
-            },
-        )
-        .await
-        else {
-            panic!("checkpoint");
-        };
+
         super::protocol::call(
             &connection,
             383,
@@ -3352,7 +3347,7 @@ async fn t17_partial_event_disconnect_replays_from_locally_applied_cursor() {
             },
         )
         .await;
-        let mut applied = checkpoint.cursor;
+        let applied = checkpoint.cursor;
         super::protocol::call(
             &connection,
             703,
@@ -3368,16 +3363,16 @@ async fn t17_partial_event_disconnect_replays_from_locally_applied_cursor() {
         f.gates[0].wait_entered().await;
         let candidate = loop {
             let candidate = connection.next_notification_candidate().await;
-            if matches!(&candidate.0.notification, NotificationMethod::Event { .. }) {
+            if matches!(&candidate.0.notification, NotificationMethod::View { .. }) {
                 break candidate;
             }
         };
-        let NotificationMethod::Event { cursor, event, .. } = &candidate.0.notification else {
+        let NotificationMethod::View { view, .. } = &candidate.0.notification else {
             unreachable!()
         };
-        let delivered_cursor = *cursor;
-        let delivered_event = event.clone();
-        assert_eq!(delivered_cursor.get(), applied.get() + 1);
+        let delivered_cursor = view.cursor;
+        let delivered = view.clone();
+        assert!(delivered_cursor > applied);
         let mut outbound = transport::Outbound::notification(candidate).unwrap();
         // Parallel process fixtures must not inherit this pipe and postpone EOF.
         let (read, write) = std::io::pipe().unwrap();
@@ -3443,26 +3438,25 @@ async fn t17_partial_event_disconnect_replays_from_locally_applied_cursor() {
         .await;
         let recovered = loop {
             let notification = replacement.next_notification().await;
-            if matches!(&notification.notification, NotificationMethod::Event { .. }) {
+            if matches!(&notification.notification, NotificationMethod::View { .. }) {
                 break notification;
             }
         };
         let record = serde_json::to_string(&recovered).unwrap();
         let parsed: Notification = serde_json::from_str(&record).unwrap();
-        let NotificationMethod::Event { cursor, event, .. } = parsed.notification else {
+        let NotificationMethod::View { view, .. } = parsed.notification else {
             unreachable!()
         };
-        assert_eq!(cursor.get(), applied.get() + 1);
-        assert_eq!(cursor, delivered_cursor);
-        assert_eq!(event, delivered_event);
-        let crate::runtime_client::RuntimeClientEvent::ProjectionTransition { metadata, .. } =
-            &*event
-        else {
-            panic!("complete native fold transition");
-        };
-        assert_eq!(metadata.read_cut.revision, cursor.get());
-        applied = cursor;
-        assert_eq!(applied, delivered_cursor);
+        assert!(view.cursor >= delivered_cursor);
+        assert!(view.read_cut.through >= delivered.read_cut.through);
+        assert_eq!(
+            view.read_cut.conversation_id,
+            delivered.read_cut.conversation_id
+        );
+        if view.cursor == delivered_cursor {
+            assert_eq!(view, delivered);
+        }
+        assert!(view.snapshot.attempt.is_some());
         f.gates[0].release();
         replacement.close();
         f.close().await;
@@ -3588,16 +3582,16 @@ async fn await_effective_read_execution(
     target: &AttachmentTarget,
 ) {
     loop {
-        if let NotificationMethod::Event {
+        if let NotificationMethod::View {
             target: delivered,
-            event,
+            view,
             ..
         } = client.next_notification().await.notification
             && &delivered == target
-            && event.facts().iter().any(|fact| {
+            && view.snapshot.attempt.as_ref().is_some_and(|attempt| {
                 matches!(
-                    fact,
-                    crate::runtime_client::RuntimeClientEvent::AttemptSettled { .. }
+                    attempt.phase,
+                    crate::runtime_client::snapshot::RuntimeClientAttemptPhase::Settled { .. }
                 )
             })
         {

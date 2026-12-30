@@ -1,5 +1,5 @@
 import { committedFields } from './trace-fields';
-import type { CheckpointReadCut, RuntimeClientAgent, TraceToolLocator } from '../../../protocol/app-server/v108';
+import type { ViewSources, RuntimeClientAgent, TraceToolLocator } from '../../../protocol/app-server/v108';
 import type { AppServerClient } from './app-server';
 import type { Observation } from './session-lifecycle/port';
 import {
@@ -13,7 +13,7 @@ import {
   completeTraceDetail,
   markTraceDetailOffline,
   fillTraceGap,
-  prependTrace,
+  readTraceWindow,
   refreshTrace,
   replaceTrace,
   selectTrace,
@@ -50,7 +50,7 @@ export class AgentTraceReader {
 
   private get agentId() { return this.scope.agent_id; }
 
-  private validateCut(cut: CheckpointReadCut) {
+  private validateCut(cut: ViewSources) {
     const activation = this.scope.activation_id;
     if (!this.current() || cut.conversation_id !== this.scope.child_conversation_id || (cut.activation_id ?? null) !== activation) {
       throw new TraceScopeReplacedError('Child Trace field scope was replaced.');
@@ -190,13 +190,7 @@ export class AgentTraceReader {
         await this.refresh();
         return;
       }
-      let next = cache;
-      const visited = new Set<string>();
-      const added: TraceCache['page']['records'] = [];
-      do {
-        const before = next.page.next_cursor!;
-        if (visited.has(before)) throw new Error('Native child Trace history did not advance.');
-        visited.add(before);
+      const install = await readTraceWindow(cache, initial, async before => {
         const result = await this.client.request(
           { method: 'agent/trace', params: { target: this.proof.target, agent_id: this.agentId, before, limit: TRACE_PAGE_SIZE } },
           'trace',
@@ -205,13 +199,12 @@ export class AgentTraceReader {
         );
         if (!current()) return;
         this.pageCut(result.page);
-        if (result.page.next_cursor != null && result.page.next_cursor === before) throw new Error('Native child Trace history did not advance.');
-        added.push(...result.page.records); next = prependTrace(next, result.page);
-      } while (next.page.next_cursor != null && !traceWindowReady(initial ? next.page.records : added));
+        return result.page;
+      });
       if (current()) {
         const live = this.cache;
         this.paging = undefined;
-        this.publish(prependTrace(live, next.page));
+        this.publish(install(live));
         await this.refresh();
       }
     } catch (cause) {

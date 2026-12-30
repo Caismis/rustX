@@ -838,7 +838,6 @@ impl LocalConversationCore {
         let host = RuntimeClientHost::new_for_activation(
             RuntimeClientHostConfig {
                 runtime: self.runtime.clone(),
-                replay_limit: None,
             },
             activation,
         )?;

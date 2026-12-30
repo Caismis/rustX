@@ -96,14 +96,9 @@ impl RuntimeClientHost {
     /// Returns [`HostConstructionError::Durable`] when the durable
     /// conversation cannot provide a coherent current Surface, transcript,
     /// request-model, or Event Journal bootstrap.
-    pub fn new_durable(
-        store: Arc<dyn ConversationStore>,
-        replay_limit: Option<usize>,
-    ) -> Result<Self, HostConstructionError> {
-        let replay_limit =
-            replay_limit.unwrap_or(super::super::projection::RUNTIME_CLIENT_REPLAY_LIMIT_DEFAULT);
+    pub fn new_durable(store: Arc<dyn ConversationStore>) -> Result<Self, HostConstructionError> {
         let conversation_id = store.conversation_id().clone();
-        let mut projection = durable_projection(store.as_ref(), replay_limit)?;
+        let mut projection = durable_projection(store.as_ref())?;
         projection.initialize_publication_view();
 
         let pending = Arc::new(PendingObservations::new());
@@ -156,14 +151,11 @@ impl RuntimeClientHost {
         config: RuntimeClientHostConfig,
         activation: Option<crate::runtime::identity::SubagentId>,
     ) -> Result<Self, HostConstructionError> {
-        let replay_limit = config
-            .replay_limit
-            .unwrap_or(super::super::projection::RUNTIME_CLIENT_REPLAY_LIMIT_DEFAULT);
         let store = config.runtime.tool_runtime().durable_store();
         let pending = Arc::new(PendingObservations::new());
         let seed = install_bootstrap_bridge(&config.runtime, &pending)?;
 
-        let mut projection = bootstrap_live_projection(&seed, store.as_ref(), replay_limit);
+        let mut projection = bootstrap_live_projection(&seed, store.as_ref());
         projection.set_effective_plugins(super::super::settings::EffectivePlugins::project(
             &config.runtime.native_extensions(),
         ));

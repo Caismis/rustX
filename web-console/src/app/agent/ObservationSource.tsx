@@ -1,10 +1,10 @@
 import { createContext, useContext, useCallback, useRef, type ReactNode } from 'react';
-import type { AttachmentTarget, CheckpointReadCut, ObservationReadCut, ContentRef, ContentBinding, MessageBlock, RuntimeClientTranscriptPage } from '../../../../protocol/app-server/v108';
+import type { AttachmentTarget, ViewSources, ObservationReadCut, ContentRef, ContentBinding, MessageBlock, RuntimeClientTranscriptPage } from '../../../../protocol/app-server/v108';
 import { messageSource, sameContentRef } from '../../../../protocol/app-server/content-identity';
 import { committedFields } from '../../client/trace-fields';
 import type { AppServerClient } from '../../client/app-server';
 
-type Source = { collections?: import('../../../../protocol/app-server/v108').CollectionFrontier[]; client: AppServerClient; cut: () => CheckpointReadCut | undefined; owned: () => boolean; epoch?: number; historyFrozen?: boolean; content?: ContentBinding[]; messages?: MessageBlock[]; transcript?: RuntimeClientTranscriptPage; history?: RuntimeClientTranscriptPage } & (
+type Source = { collections?: import('../../../../protocol/app-server/v108').CollectionFrontier[]; client: AppServerClient; cut: () => ViewSources | undefined; owned: () => boolean; epoch?: number; historyFrozen?: boolean; content?: ContentBinding[]; messages?: MessageBlock[]; transcript?: RuntimeClientTranscriptPage; history?: RuntimeClientTranscriptPage } & (
   { target: AttachmentTarget; agentId?: string; nodeId?: string | null } | { sessionId: string; nodeId?: string | null; historyCut?: ObservationReadCut }
 );
 export function observationSourceIdentity(source?: Source) {
@@ -18,9 +18,9 @@ export function committedSource(source: Source, history?: ObservationReadCut, se
   if (agent && (!selected?.activation_id || entry && entry.read.conversation_id !== selected.conversation_id)) {
     throw Error('Original child history owner is unavailable.');
   }
-  const cut: CheckpointReadCut | undefined = entry ? {
+  const cut: ViewSources | undefined = entry ? {
     conversation_id: entry.read.conversation_id, activation_id: agent ? selected?.activation_id : null,
-    revision: '0', through: entry.read.journal, source_cut: entry, domain_revisions: {}, collection_cuts: {},
+    through: entry.read.journal, source_cut: entry, domain_revisions: {}, collection_cuts: {},
   } : selected;
   if (!cut || !source.owned() || 'target' in source && !agent && cut.conversation_id !== source.target.conversation_id) {
     throw Error('Original observation source is unavailable.');

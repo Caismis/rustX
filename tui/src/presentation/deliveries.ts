@@ -1,7 +1,7 @@
 import { deliveryHead } from "../../../protocol/app-server/delivery-observation.ts";
 import type {
   CanonicalContentLocator,
-  CheckpointReadCut,
+  ViewSources,
   RuntimeClientDeliveryHead,
   RuntimeClientDeliveryItem,
   RuntimeClientTranscriptCursor,
@@ -19,7 +19,7 @@ export interface DeliveryRecord {
   /** Total deliveries of that result, for an `i/n` identity. */
   count: number | string;
   file?: SessionFileReference;
-  metadata?:{item:RuntimeClientDeliveryItem;cut:CheckpointReadCut};
+  metadata?:{item:RuntimeClientDeliveryItem;cut:ViewSources};
 }
 
 /**
@@ -39,8 +39,8 @@ export interface DeliveryPage {
   records: DeliveryRecord[];
   /** The exclusive cursor for the next older transcript page. */
   next?: RuntimeClientTranscriptCursor;
-  cut?:CheckpointReadCut;
-  collections?:{head:RuntimeClientDeliveryHead;cut:CheckpointReadCut}[];
+  cut?:ViewSources;
+  collections?:{head:RuntimeClientDeliveryHead;cut:ViewSources}[];
 }
 
 /**

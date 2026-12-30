@@ -122,7 +122,9 @@ export class FilePreviewCoordinator {
     let retained = this.contents.get(occurrenceId);
     if (retained && !samePreviewSource(retained.source, source)) { this.forget(occurrenceId); retained = undefined; }
     if (!retained) {
-      retained = { source, owner: this.contentOwner(source) }; this.contents.set(occurrenceId, retained);
+      retained = { source, owner: this.contentOwner(source) };
+      this.cache.resume(source, retained.owner);
+      this.contents.set(occurrenceId, retained);
     }
     this.cache.release(retained.owner); retained.owner.activate();
     const lease = new FilePreviewLease(this, occurrenceId, source, retained.owner); this.views.add(lease); return lease;
@@ -262,12 +264,16 @@ export class FilePreviewCoordinator {
       return { ...result.preview, version: result.digest };
     }));
   }
-  dispose() {
+  dispose(suspend = false) {
     if (this.disposed) return;
     this.disposed = true;
     this.subscriptions.forEach(stop => stop());
     for (const view of this.views) view.dispose();
-    for (const id of this.contents.keys()) this.forget(id);
+    for (const [id, { source, owner }] of this.contents) {
+      if (suspend) this.cache.suspend(source, owner);
+      else this.forget(id);
+    }
+    this.contents.clear();
     this.downloadLease?.dispose(); this.artifacts.dispose();
   }
 }

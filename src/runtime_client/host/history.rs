@@ -281,11 +281,6 @@ impl ClientInner {
             let message=match header.display{Some(crate::message::types::MessageBlock::User(user))=>Some(user),None=>None,_=>return Err(RuntimeClientError::ReadCutExpired)};
             Ok(crate::local_runtime::session::observation::SessionUserMessageBoundaryObservation{surface_revision:boundary.surface_revision,locator,message,block_count:header.block_count,content:header.content,collections:header.collections})
         }).collect::<Result<Vec<_>,RuntimeClientError>>()?;
-        self.state
-            .lock()
-            .expect("native projection lock")
-            .projection
-            .validate_checkpoint_cut(&cut)?;
         Ok((
             page.through,
             boundaries,

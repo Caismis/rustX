@@ -1,11 +1,9 @@
-use super::prepared_capture;
 use super::shared_snapshot;
 use super::{
     Arc, AttemptId, ContentBlockIndex, ForegroundSettlement, ForegroundToolState, InFlightBlock,
-    MessageId, RuntimeClientEvent, RuntimeClientProjection, RuntimeClientTranscriptCursor,
-    TextKind, ToolCallId, ToolExecutionResult, append_inline_prefix, arguments_of, block_index_of,
-    canonical_header_position, canonical_locator_position, foreground_slot_for_event,
-    inline_prefix, retain_tool_execution,
+    MessageId, RuntimeClientProjection, TextKind, ToolCallId, ToolExecutionResult,
+    append_inline_prefix, arguments_of, block_index_of, canonical_header_position,
+    canonical_locator_position, foreground_slot_for_event, inline_prefix, retain_tool_execution,
 };
 
 impl RuntimeClientProjection {
@@ -13,27 +11,27 @@ impl RuntimeClientProjection {
         &mut self,
         attempt_id: Option<&AttemptId>,
         receipt: crate::durable::TranscriptCommitReceipt,
-    ) -> Vec<RuntimeClientEvent> {
+    ) -> bool {
         if receipt.ordinal.checked_add(1) != Some(receipt.observation.count) {
-            return Vec::new();
+            return false;
         }
         let batch = receipt.observation;
         self.native_canonical_highwater = self
             .native_canonical_highwater
             .max(batch.read_cut.ledger_through);
-        let mut events = Vec::new();
+        let mut changed = false;
         for header in &batch.head {
             if canonical_header_position(header).is_some_and(|position| {
                 position >= batch.first_position && position <= batch.last_position
             }) {
                 if batch.read_cut.ledger_through > self.canonical_observed_through {
-                    self.install_canonical_tool_proposals(attempt_id, header, &mut events);
+                    self.install_canonical_tool_proposals(attempt_id, header, &mut changed);
                 }
-                self.rebind_canonical_foreground(header, &mut events);
+                self.rebind_canonical_foreground(header, &mut changed);
             }
         }
         if batch.read_cut.ledger_through <= self.canonical_observed_through {
-            return events;
+            return changed;
         }
         self.canonical_observed_through = batch.read_cut.ledger_through;
         self.source_state.source_layout_failure = batch.source_unavailable;
@@ -43,32 +41,19 @@ impl RuntimeClientProjection {
         }
         self.record_native_cut(batch.read_cut.clone());
         for header in &batch.head {
-            let cursor = header.transcript_cursor;
             let owns_header = canonical_header_position(header).is_some_and(|position| {
                 position >= batch.first_position && position <= batch.last_position
             });
-            events.extend(self.fold_canonical_header(
-                attempt_id.cloned(),
-                header.clone(),
-                cursor,
-                owns_header,
-            ));
+            changed |= self.fold_canonical_header(header.clone(), owns_header);
         }
         if let Some(todos) = &batch.todos
             && self.snapshot.todos.is_some()
         {
             self.install_todo_head(todos);
-            events.push(RuntimeClientEvent::ReadDomainsUpdated {
-                projection_head: self.snapshot.context.projection_head.clone(),
-                transcript: Box::new(self.snapshot.transcript.owned()),
-                trace: None,
-                occupancy: self.snapshot.context.occupancy.clone(),
-                todos: self.snapshot.todos.owned(),
-            });
+            changed = true;
         }
-        events
+        changed
     }
-
     pub(super) fn retain_descriptor_execution(
         &self,
         descriptor: &mut crate::observation::transcript::RuntimeClientMessageDescriptor,
@@ -101,17 +86,11 @@ impl RuntimeClientProjection {
             .iter()
             .any(|current| current.as_ref() == descriptor)
             && match &header.display {
-                Some(message) => {
-                    self.snapshot
-                        .messages
-                        .iter()
-                        .any(|current| current == message)
-                        && self
-                            .head_bindings
-                            .get(message.id())
-                            .map(prepared_capture::PreparedBindingHead::values)
-                            == Some(header.content.as_slice())
-                }
+                Some(message) => self
+                    .snapshot
+                    .messages
+                    .iter()
+                    .any(|current| current == message),
                 None => !self
                     .snapshot
                     .messages
@@ -149,41 +128,27 @@ impl RuntimeClientProjection {
             self.snapshot
                 .messages
                 .retain(|message| message.id() != identity);
-            self.head_bindings.remove(identity);
         }
         evicted
     }
 
     pub(super) fn fold_canonical_header(
         &mut self,
-        attempt_id: Option<AttemptId>,
         header: crate::durable::observation::MessageHeader,
-        transcript_cursor: Option<crate::durable::TranscriptCursor>,
         owns_header: bool,
-    ) -> Vec<RuntimeClientEvent> {
-        let mut events = Vec::new();
+    ) -> bool {
         let Some(mut descriptor) =
             crate::observation::transcript::RuntimeClientMessageDescriptor::from_header(&header)
         else {
-            return events;
+            return false;
         };
         self.retain_descriptor_execution(&mut descriptor);
         if !owns_header && self.canonical_header_unchanged(&header, &descriptor) {
-            return events;
+            return false;
         }
         let descriptor = Arc::new(descriptor);
-        let evicted_message_id = self.install_canonical_descriptor(Arc::clone(&descriptor));
-        let transcript_cursor = transcript_cursor.map(RuntimeClientTranscriptCursor::from);
-        events.push(RuntimeClientEvent::MessageDescriptorCommitted {
-            attempt_id: attempt_id.clone(),
-            descriptor,
-            head: self.snapshot.message_descriptors.owned(),
-            transcript_cursor,
-            evicted_message_id: evicted_message_id.clone(),
-        });
+        self.install_canonical_descriptor(descriptor);
         if let Some(message) = header.display {
-            self.head_bindings
-                .insert(message.id().clone(), header.content.into());
             if let Some(existing) = self
                 .snapshot
                 .messages
@@ -210,22 +175,15 @@ impl RuntimeClientProjection {
             self.snapshot
                 .messages
                 .sort_by_key(|message| order.get(message.id()).copied().unwrap_or(u64::MAX));
-            events.push(RuntimeClientEvent::MessageCommitted {
-                attempt_id,
-                message,
-                transcript_cursor,
-                evicted_message_id,
-            });
         }
-        events
+        true
     }
-
     pub(super) fn rebind_canonical_foreground(
         &mut self,
         header: &crate::durable::observation::MessageHeader,
-        events: &mut Vec<RuntimeClientEvent>,
+        changed: &mut bool,
     ) {
-        if header.kind == "assistant" {
+        if header.role == "assistant" {
             if let Some(locator) = header.locator.clone() {
                 self.canonical_foreground =
                     Some(crate::observation::cut::CanonicalForegroundReadCut {
@@ -249,8 +207,7 @@ impl RuntimeClientProjection {
                     if slot.occurrence.locator == locator {
                         continue;
                     }
-                    let previous_locator =
-                        std::mem::replace(&mut slot.occurrence.locator, locator.clone());
+                    slot.occurrence.locator.clone_from(&locator);
                     slot.metadata_ref = header
                         .content
                         .iter()
@@ -275,15 +232,7 @@ impl RuntimeClientProjection {
                                 .map(Arc::as_ref)
                                 .cloned()
                         });
-                    events.push(RuntimeClientEvent::ToolOccurrenceRebound {
-                        attempt_id: attempt
-                            .attempt_id
-                            .clone()
-                            .expect("live frame has a native attempt identity"),
-                        previous_locator,
-                        occurrence: slot.occurrence.clone(),
-                        metadata_ref: slot.metadata_ref.clone(),
-                    });
+                    *changed = true;
                 }
                 if attempt
                     .in_flight
@@ -292,6 +241,7 @@ impl RuntimeClientProjection {
                 {
                     attempt.in_flight = shared_snapshot::CowDomain::default();
                     self.publication_start = None;
+                    *changed = true;
                     self.live_frontiers.clear();
                 }
             }

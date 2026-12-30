@@ -15,7 +15,7 @@ import { createRoot } from 'react-dom/client';
 import type {
   AttachmentTarget,
   CheckpointPage,
-  CheckpointReadCut,
+  ViewSources,
   CheckpointValueChunk,
   ContentChunk,
   ContentRef,
@@ -89,9 +89,9 @@ const runId: WorkflowRunId = {
   invocation: '1',
 };
 
-const cut: CheckpointReadCut = {
+const cut: ViewSources = {
   conversation_id: 'conversation-A',
-  revision: '1',
+
   through: '1',
   domain_revisions: {},
   collection_cuts: {},
@@ -218,7 +218,7 @@ server.handlers.set('conversation/workflowRunSnapshotChunk', () => {
 
 const traceDomain = 'trace.records.1.workflow.nodes';
 const valueReads: string[] = [];
-let currentTraceCut: CheckpointReadCut = cut;
+let currentTraceCut: ViewSources = cut;
 
 const traceNodesTotal = pagedParams ? 70 : 3;
 let liveTraceNodes: WorkflowTraceNode[] = pagedParams
@@ -242,7 +242,7 @@ function currentTraceRoot(): TraceRecord {
     fields: [],
     collections: [{
       domain: traceDomain,
-      revision: currentTraceCut.revision,
+      revision: currentTraceCut.through,
       total: String(liveTraceNodes.length),
       loaded: '0',
       next_offset: '0',
@@ -257,7 +257,7 @@ function currentTraceRoot(): TraceRecord {
 server.handlers.set('session/traceLocateWorkflow', request => {
   if (request.method !== 'session/traceLocateWorkflow') throw Error('Unexpected locator method');
   if (JSON.stringify(request.params.run_id) !== JSON.stringify(runId)) throw Error('Foreign run lookup');
-  if (frontierRefreshFailOnce && currentTraceCut.revision === '2' && frontierLocateAttempt === 0) {
+  if (frontierRefreshFailOnce && currentTraceCut.through === '2' && frontierLocateAttempt === 0) {
     frontierLocateAttempt += 1;
     throw new RpcFailure({ code: -32000, message: 'Injected frontier refresh failure' });
   }
@@ -284,7 +284,7 @@ server.handlers.set('session/tracePage', request => {
   const next = offset + slice.length;
   const page: CheckpointPage = {
     domain,
-    cursor: currentTraceCut.revision,
+
     read_cut: currentTraceCut,
     total: String(traceNodesTotal),
     collections: [],
@@ -365,7 +365,7 @@ server.handlers.set('session/traceContentRead', request => {
   return { type: 'content_chunk' as const, chunk };
 });
 
-function makeTraceCache(currentCut: CheckpointReadCut, epoch: number): TraceCache {
+function makeTraceCache(currentCut: ViewSources, epoch: number): TraceCache {
   const root = currentTraceRoot();
   return {
     epoch,
@@ -404,7 +404,7 @@ const authorEditor = createActor(workflowEditorMachine, { input: { port: authorP
 
 function App() {
   const [runs, setRuns] = useState<WorkflowRunView[]>([initialRun]);
-  const [traceCut, setTraceCut] = useState<CheckpointReadCut>(cut);
+  const [traceCut, setTraceCut] = useState<ViewSources>(cut);
   const [traceCacheState, setTraceCacheState] = useState<TraceCache>(() => makeTraceCache(cut, 1));
   const [ownerCurrent, setOwnerCurrent] = useState(true);
   const [theme, setTheme] = useState<'light' | 'dark'>(params.get('theme') === 'dark' ? 'dark' : 'light');
@@ -425,7 +425,7 @@ function App() {
             makeInstance(pagedParams ? 69 : 2, { type: 'settled', outcome: 'completed' }),
           ],
         };
-        const nextCut: CheckpointReadCut = { ...cut, revision: '2', through: '2' };
+        const nextCut: ViewSources = { ...cut, through: '2' };
         currentTraceCut = nextCut;
         liveTraceNodes = liveTraceNodes.map(node => ({ ...node, state: { type: 'settled', outcome: 'completed' }, timing: { ...node.timing, ended_at: '2026-11-14T00:00:01Z' } }));
         setRuns([updatedRun]);

@@ -219,7 +219,7 @@ retains its 512 KiB budget and is never used by Save.
 Ctrl+Up/Down selects a Subagent, Enter opens its read-only transcript, `i` opens
 status details, and Esc returns to Main with the exact parent draft preserved.
 The popup shares transcript rendering and keeps a single 32-entry page; PageUp
-reads older and Home resumes observation from its locally Applied Child cursor.
+reads older history and Home requests the latest Child view.
 Native `agent/observe` supplies the exact live or DurableOnly source; explicit
 history pages use `agent/transcript` through the current parent AttachmentTarget.
 Parent attachment epochs and selected Child conversation/Activation/view
@@ -262,18 +262,15 @@ creation omits the override and the native default owner decides. Attachment rea
 that established state. TUI startup does not issue an initialization `setModel`;
 later explicit model changes remain supported. See [archived #419](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-419/ownership.md).
 
-## Incremental projection (App Server v35)
+## Current views
 
-The existing terminal presentation reducer consumes every native event and the new
-`read_domains_updated` cut (decorated transcript, statistics, Todo, occupancy).
-Ordinary settlement no longer rereads Session snapshots. Snapshot acquisition and
-subscription repair are coalesced by attachment epoch; a numeric cursor gap stops
-incremental continuation. Replay joins the new snapshot cursor, with at most three
-reacquisitions if the native replay ring moves during recovery. Read failures remain
-visible and never replay mutations. Exact Tool assembly uses native `arguments_json`.
-The terminal-specific normalized model and rendering remain unchanged; sharing the
-Web raw DTO fold would require a second state representation, so no speculative
-TUI rewrite or generic package was introduced.
+The terminal installs a bounded checkpoint and subscribes after its version.
+Each subsequent view replaces native state. The presentation layer preserves
+loaded history, the reading anchor and local drafts. It fetches missing
+transcript ranges by their native continuation. Live text loads by stream
+identity and byte range. When the corresponding message commits, the durable
+row replaces the live row. A failed observation can be reopened without
+repeating any command. Exact Tool assembly uses native `arguments_json`.
 
 ## Image Tool and Bash presentation (#412)
 

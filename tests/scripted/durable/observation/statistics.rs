@@ -369,7 +369,7 @@ fn t08_t14_t19_giant_attempt_clock_keeps_counts_times_and_original_journal_ident
 
 pub(super) fn statistics_read_attempt_identity(
     store: &SqliteConversationStore,
-    cut: &crate::durable::observation::cut::CheckpointReadCut,
+    cut: &crate::durable::observation::cut::ViewSources,
     source: &crate::durable::observation::tool::JournalFieldRef,
 ) -> String {
     use base64::Engine;

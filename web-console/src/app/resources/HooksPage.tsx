@@ -66,7 +66,7 @@ export function HooksPage({ client, session }: Props) {
   const toolIds = useMemo(
     () => [
       ...new Set(
-        [...(capabilities?.available_tools ?? []), ...(capabilities?.configured_tools ?? []), ...(capabilities?.tools ?? [])].map(
+        [...(capabilities?.available_tools ?? []), ...(capabilities?.tools ?? [])].map(
           (tool) => tool.id,
         ),
       ),

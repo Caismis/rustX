@@ -14,7 +14,7 @@
 //!
 //! ```text
 //! input  : one RuntimeClientRequest JSON object per LF-delimited record
-//! output : one RuntimeClientResponse OR RuntimeClientProtocolEvent
+//! output : one RuntimeClientResponse OR RuntimeClientCheckpoint
 //!          per LF-delimited record
 //! ```
 //!
@@ -57,7 +57,7 @@
 //! one stdio JSONL session
 //!         |
 //!         +-- bounded frame reader
-//!         +-- active EventSubscription view
+//!         +-- active ViewSubscription view
 //!         +-- request/event mux (biased: input first)
 //!         +-- one JSON serializer / write path
 //!         |
@@ -89,8 +89,8 @@ use serde::Serialize;
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader};
 
 use super::super::endpoint::RuntimeClientEndpoint;
-use super::super::host::EventDelivery;
-use crate::runtime_client::types::{RuntimeClientCursor, RuntimeClientRequest};
+use super::super::host::ViewDelivery;
+use crate::runtime_client::types::RuntimeClientRequest;
 
 /// The maximum size in bytes of one JSONL protocol record.
 ///
@@ -214,16 +214,6 @@ pub enum StdioTransportError {
         /// The transport record limit in bytes.
         limit: usize,
     },
-    /// The active subscription fell behind the bounded replay ring while
-    /// the transport was stalled. The Runtime Client protocol has no uncorrelated
-    /// stream-error record, so the session terminates and the client
-    /// repairs from an authoritative snapshot after reconnecting.
-    SubscriptionLagged {
-        /// The cursor the subscription consumed through.
-        after_cursor: RuntimeClientCursor,
-        /// The oldest cursor the runtime can still serve.
-        earliest_serviceable: RuntimeClientCursor,
-    },
     /// The Runtime Client observation stream is exhausted; nothing further
     /// will ever be published.
     SubscriptionExhausted,
@@ -244,14 +234,6 @@ impl core::fmt::Display for StdioTransportError {
             Self::OutboundRecordTooLarge { limit } => write!(
                 f,
                 "an outbound record exceeded the {limit}-byte record limit"
-            ),
-            Self::SubscriptionLagged {
-                after_cursor,
-                earliest_serviceable,
-            } => write!(
-                f,
-                "the transport subscription fell behind retention after cursor {after_cursor} \
-                 (earliest serviceable {earliest_serviceable})"
             ),
             Self::SubscriptionUnavailable { message } => {
                 write!(f, "native observation source unavailable: {message}")
@@ -311,7 +293,7 @@ where
 #[allow(clippy::large_enum_variant)]
 enum SessionStep {
     Input(Option<Vec<u8>>),
-    Delivery(EventDelivery),
+    Delivery(ViewDelivery),
 }
 
 async fn serve<R, W>(
@@ -328,7 +310,7 @@ where
     let mut output = RecordWriter::new(writer, limit);
     loop {
         // A clone of the *currently* active subscription, re-read every
-        // iteration: `subscribe_events` installs it, a later re-subscription
+        // iteration: `subscribe_view` installs it, a later re-subscription
         // replaces it, and detach removes it. The clone is a registration
         // handle plus a wakeup — it owns no event buffer — and no lock is
         // held while it is polled.
@@ -354,27 +336,18 @@ where
                     return Ok(end);
                 }
             }
-            SessionStep::Delivery(EventDelivery::Event(event)) => {
-                if let Some(end) = output.write_record(&event).await? {
+            SessionStep::Delivery(ViewDelivery::View(view)) => {
+                if let Some(end) = output.write_record(&view).await? {
                     return Ok(end);
                 }
             }
-            SessionStep::Delivery(EventDelivery::ResyncRequired {
-                after_cursor,
-                earliest_serviceable,
-            }) => {
-                return Err(StdioTransportError::SubscriptionLagged {
-                    after_cursor,
-                    earliest_serviceable,
-                });
-            }
-            SessionStep::Delivery(EventDelivery::Unavailable { message }) => {
+            SessionStep::Delivery(ViewDelivery::Unavailable { message }) => {
                 return Err(StdioTransportError::SubscriptionUnavailable { message });
             }
-            SessionStep::Delivery(EventDelivery::Exhausted) => {
+            SessionStep::Delivery(ViewDelivery::Exhausted) => {
                 return Err(StdioTransportError::SubscriptionExhausted);
             }
-            SessionStep::Delivery(EventDelivery::Closed | EventDelivery::Pending) => {
+            SessionStep::Delivery(ViewDelivery::Closed | ViewDelivery::Pending) => {
                 drop(subscription);
                 if endpoint.subscription().is_some() {
                     return Err(StdioTransportError::SubscriptionClosed);

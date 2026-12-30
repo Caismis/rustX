@@ -9,7 +9,7 @@ use crate::runtime_client::RuntimeClientError;
 
 pub fn occupancy_origin_read_model(
     store: &SqliteConversationStore,
-    cut: &crate::durable::observation::cut::CheckpointReadCut,
+    cut: &crate::durable::observation::cut::ViewSources,
     domain: &str,
 ) -> String {
     use base64::Engine as _;

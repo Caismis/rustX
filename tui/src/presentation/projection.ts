@@ -3,61 +3,19 @@ import { messageDescriptors } from './message-descriptors.ts';
 import { contentRefKey } from '../../../protocol/app-server/content-identity.ts';
 import { displayInteraction } from './interaction-display.ts';
 import type { ContentBinding } from '../../../protocol/app-server/v108.ts';
-import { expandRuntimeEvent, foldRuntimeEvent, checkpointSnapshot, contentBindings, observationCheckpoint, refineToolSlots, statusIdentity, transitionFacts } from '../../../protocol/app-server/projection.ts';
-/**
- * The presentation reducer.
- *
- * Two pure entry points define the whole state model:
- *
- * ```text
- * replaceFromSnapshot(snapshot, cursor)   -> state      (authoritative repair)
- * reduce(state, protocolEvent)            -> nextState  (incremental fold)
- * ```
- *
- * Both are total functions over runtime facts. There is no third path that
- * invents state, and no event is ever synthesized locally to "fill a gap":
- * when the incremental stream can no longer be trusted, the caller replaces
- * from a fresh snapshot rather than replaying what the UI thinks happened.
- *
- * # Why this is not a second runtime state machine
- *
- * Every field is copied from a runtime-published value. The reducer decides
- * *where a fact goes in the render tree*, never *what the fact is*: it starts
- * no execution, admits nothing, drains nothing, settles nothing, and can
- * produce no state the runtime did not publish. Discard it at any moment and
- * one bounded checkpoint rebuilds it exactly.
- *
- * Identity is always runtime-provided — `attempt_id`, `message_id`,
- * `block_index`, `tool_call_id`, `execution_id`. Nothing is identified by its
- * position on screen.
- */
+import { contentBindings, observationCheckpoint, statusIdentity } from '../../../protocol/app-server/projection.ts';
 
 import type {
   AgentStatusView,
   RuntimeClientCursor,
-  RuntimeClientEvent,
+
   RuntimeClientSnapshot,
   RuntimeClientTranscriptEntry,
   RuntimeClientTranscriptPage,
   SessionModelView,
 } from "../protocol/app-server.ts";
 import { EXACT_ZERO, compareExact } from "../protocol/app-server.ts";
-import {
-  isHiddenContextMessage,
-  validateTranscriptCursorContract,
-} from "./wire-contract.ts";
 
-/**
- * One routed observation, exactly as `session/event` carries it.
- *
- * The attachment target is not part of the fold: routing and stale fencing
- * happen above this layer, so the reducer only ever sees an observation that
- * already belongs to this projection.
- */
-export interface ProjectedEvent {
-  cursor: RuntimeClientCursor;
-  event: RuntimeClientEvent;
-}
 import { sanitizeTodos } from "./todos.ts";
 import type {
   PresentationState,
@@ -83,7 +41,7 @@ export function emptyPresentationState(
     agents: [],
     statuses: [],
     context: { compaction_in_progress: false, compaction_count: 0 },
-    capabilities: { configured_tools: [], revision: EXACT_ZERO, tools: [], skills: [] },
+    capabilities: { revision: EXACT_ZERO, tools: [], skills: [] },
     resources: emptyResources(),
     sessionModel,
     modelStatus: null,
@@ -114,26 +72,39 @@ function emptyResources(): PresentationState["resources"] {
   };
 }
 
-/**
- * Replaces the whole projection from an authoritative snapshot.
- *
- * This is the only repair path. It derives the complete semantic projection
- * from the authoritative snapshot; there is no client-owned submission row
- * to preserve. TUI inspection and transient feedback surfaces live outside
- * this runtime-derived projection, so an authoritative repair cannot
- * reconstruct or carry them accidentally.
- */
+
 const historyBindings = new WeakMap<PresentationState,ContentBinding[]>();
 const nativeSnapshots = new WeakMap<PresentationState, RuntimeClientSnapshot>();
 export function replaceFromSnapshot(snapshot: RuntimeClientSnapshot, cursor: RuntimeClientCursor, previous?: PresentationState): PresentationState {
-  const state = presentSnapshot(snapshot, cursor);
+  let state = presentSnapshot(snapshot, cursor);
+  if (previous?.conversationId === snapshot.conversation_id) {
+    state = {...state, ...mergeNativeTranscript(previous, state)};
+    preserveHistoryBindings(previous, state);
+  }
   reconcileCompactionNotices(previous, state);
   nativeSnapshots.set(state, snapshot);
   return state;
 }
+export function withLiveText(state: PresentationState, blockIndex: number, text: string): PresentationState {
+  const transcript = state.transcript.map(entry => {
+    if (entry.kind !== "streaming") return entry;
+    const blocks = entry.blocks.map(block => {
+      if (block.blockIndex !== blockIndex || block.kind === "tool_call" || block.text.length >= text.length) return block;
+      return {...block, text};
+    });
+    return {...entry, blocks};
+  });
+  const next = {...state, transcript};
+  const snapshot = nativeSnapshots.get(state);
+  if (snapshot) nativeSnapshots.set(next, snapshot);
+  const bindings = historyBindings.get(state);
+  if (bindings) historyBindings.set(next, bindings);
+  return next;
+}
+
 export function presentationCheckpoint(state: PresentationState) {
   const snapshot = nativeSnapshots.get(state);
-  return snapshot ? observationCheckpoint(snapshot, state.cursor) : undefined;
+  return snapshot && observationCheckpoint(snapshot);
 }
 export function deferredContent(state: PresentationState) {
   const snapshot = nativeSnapshots.get(state);
@@ -157,24 +128,6 @@ export function deferredContent(state: PresentationState) {
   }
   return [...bindings.values()].filter(binding=>binding.deferred);
 }
-/**
- * Folds one routed observation into the next state.
- *
- * The shared native fold (`protocol/app-server/projection.ts`) is the single
- * authority for every fact it owns, and it evaluates each event — a whole
- * `projection_transition` batch included — exactly once. Everything the
- * terminal shows of those facts is read back from the folded native snapshot
- * by {@link nativeFields}; nothing here re-derives or overwrites them.
- *
- * What remains local is the terminal's display adaptation of the transcript
- * ({@link adaptTranscript}): the loaded history window joined with durable
- * pages read earlier, rows appended at their durable cursors, and the one
- * streaming row. It reads the folded snapshot where the runtime owns the
- * answer and never feeds anything back into it.
- *
- * Pure: the input state is never mutated, so a caller may keep the previous
- * value (for a diff, a test assertion, or an undo of a render).
- */
 function settledSummaryNotices(context: PresentationState['context']): string[] {
   return (context.compaction_operations ?? [])
     .filter(({status}) => status.phase === 'failed' && status.waiting_attempt_id != null)
@@ -208,175 +161,34 @@ function reconcileCompactionNotices(previous: PresentationState | undefined, nex
   else delete next.dismissedCompactionNotices;
 }
 
-export function reduce(state: PresentationState, protocolEvent: ProjectedEvent): PresentationState {
-  const { cursor } = protocolEvent;
-  let { event } = protocolEvent;
-  if (event.type === 'checkpoint_advanced') {
-    return replaceFromSnapshot(checkpointSnapshot(event.checkpoint), cursor, state);
-  }
-  const native = nativeSnapshots.get(state);
-  if (!native) throw new Error('No authoritative checkpoint for Runtime Client observation.');
-  event = expandRuntimeEvent(native, event);
-  const projected = foldRuntimeEvent(native, event);
-  const fields = nativeFields(projected);
-  let view: TranscriptView = transcriptView(state);
-  for (const fact of transitionFacts(event)) {
-    view = adaptTranscript(view, fact, projected);
-  }
-  const next: PresentationState = { ...view, ...fields, cursor };
-  reconcileCompactionNotices(state, next);
-  nativeSnapshots.set(next, projected);
-  preserveHistoryBindings(state, next);
-  return next;
-}
 
 type TranscriptView = Pick<PresentationState, 'transcript' | 'transcriptNextCursor' | 'statistics' | 'deferredTranscriptEntries'>;
 
-function transcriptView(state: TranscriptView): TranscriptView {
-  return {
-    transcript: state.transcript,
-    transcriptNextCursor: state.transcriptNextCursor,
-    statistics: state.statistics,
-    deferredTranscriptEntries: state.deferredTranscriptEntries,
-  };
-}
 
 function snapshotTranscript(snapshot: RuntimeClientSnapshot): TranscriptView {
+  const history = (snapshot.transcript.entries ?? []).map(transcriptEntryFromWire);
+  const through = snapshot.transcript.source_cut?.read.transcript;
+  if (through != null) {
+    for (const descriptor of snapshot.message_descriptors ?? []) {
+      const cursor = descriptor.transcript_cursor;
+      if (descriptor.role !== 'assistant' || cursor == null || compareExact(cursor, through) <= 0) continue;
+      const message = snapshot.messages.find(item => item.id === descriptor.identity);
+      if (message) history.push(transcriptEntryFromWire({
+        cursor,
+        item: { type: 'message', message },
+        response_pending: true,
+        tool_calls: descriptor.tool_calls,
+      }));
+    }
+  }
   return {
-    transcript: orderTranscript([...(snapshot.transcript.entries ?? []).map(transcriptEntryFromWire), ...streamingRows(snapshot)]),
+    transcript: orderTranscript([...history, ...streamingRows(snapshot)]),
     statistics: snapshot.transcript.statistics,
     transcriptNextCursor: snapshot.transcript.next_cursor ?? undefined,
     deferredTranscriptEntries: boundedDeferred(snapshot.transcript.deferred_entries ?? []),
   };
 }
 
-function withNativeStreaming(view: TranscriptView, projected: RuntimeClientSnapshot): TranscriptView {
-  return { ...view, transcript: [...view.transcript.filter(isDurableTranscriptEntry), ...streamingRows(projected)] };
-}
-
-function adaptTranscript(view: TranscriptView, event: RuntimeClientEvent, projected: RuntimeClientSnapshot): TranscriptView {
-  switch (event.type) {
-    case 'projection_delta':
-    case 'read_domains_patched':
-    case 'message_descriptor_patched':
-    case 'checkpoint_patched': throw new Error('Unexpanded native projection delta.');
-    case 'checkpoint_advanced':
-      return snapshotTranscript(event.checkpoint.snapshot);
-    case 'projection_transition':
-      return event.events.reduce((current, item) => adaptTranscript(current, item, projected), view);
-    case 'read_domains_updated':
-      return mergeNativeTranscript(view, {
-        ...view,
-        transcript: orderTranscript([...(event.transcript.entries ?? []).map(transcriptEntryFromWire), ...view.transcript.filter(entry => entry.kind === 'streaming')]),
-        transcriptNextCursor: event.transcript.next_cursor ?? undefined,
-        statistics: event.transcript.statistics,
-      });
-    case 'block_content_advanced':
-      return mergeNativeTranscript(view, snapshotTranscript(projected));
-    case 'assistant_message_started':
-    case 'tool_call_started':
-    case 'tool_call_assembled':
-      return withNativeStreaming(view, projected);
-    case 'tool_execution_started':
-    case 'tool_execution_progress':
-    case 'tool_execution_settled':
-    case 'tool_result_committed':
-    case 'tool_occurrence_rebound':
-      return { ...view, transcript: view.transcript.map(row => row.kind === 'committed' && row.toolCalls ? { ...row, toolCalls: refineToolSlots(row.toolCalls, event) } : row) };
-    case 'attempt_settled':
-      return { ...view, transcript: dropStreaming(view.transcript, event.attempt_id) };
-    case 'interaction_audit_requested':
-      return { ...view, transcript: appendTranscriptEntry(view.transcript, {
-        kind: 'interaction_requested',
-        key: `interaction-requested:${event.audit.event_id}`,
-        cursor: event.transcript_cursor,
-        eventId: event.audit.event_id,
-        timestamp: event.audit.timestamp,
-        attemptId: event.audit.attempt_id,
-        turnId: event.audit.turn_id,
-        interactionId: event.audit.interaction_id,
-        subject: event.audit.subject,
-      }) };
-    case 'interaction_audit_settled':
-      return { ...view, transcript: appendTranscriptEntry(view.transcript, {
-        kind: 'interaction_settled',
-        key: `interaction-settled:${event.audit.event_id}`,
-        cursor: event.transcript_cursor,
-        eventId: event.audit.event_id,
-        timestamp: event.audit.timestamp,
-        attemptId: event.audit.attempt_id,
-        turnId: event.audit.turn_id,
-        interactionId: event.audit.interaction_id,
-        settlement: event.audit.settlement,
-      }) };
-    case 'configuration_applied':
-      return { ...view, transcript: appendTranscriptEntry(view.transcript, {
-        kind: 'configuration_applied',
-        key: `configuration:${event.item.event_id}`,
-        cursor: event.transcript_cursor,
-        change: event.item.change,
-      }) };
-    case 'assistant_message_discarded':
-      return { ...view, transcript: view.transcript.filter(row => row.kind !== 'streaming'
-        || row.attemptId !== event.attempt_id || row.messageId !== event.message_id) };
-    case 'message_committed': {
-      const transcriptCursor = validateTranscriptCursorContract(event.message, event.transcript_cursor);
-      if (isHiddenContextMessage(event.message)) return view;
-      if (transcriptCursor === undefined) throw new Error('visible message_committed event is missing its durable transcript cursor');
-      const messageId = messageIdOf(event.message);
-      const committingAttempt = event.attempt_id ?? undefined;
-      const transcript = event.message.role === 'assistant' && committingAttempt !== undefined
-        ? dropStreaming(view.transcript, committingAttempt) : view.transcript;
-      // Canonical content and execution-terminal Journal facts are independent:
-      // ToolResultCommitted carries C evidence; only ToolExecutionSettled
-      // changes the foreground execution phase.
-      return { ...view, transcript: appendTranscriptEntry(transcript, {
-        kind: 'committed',
-        key: `committed:${messageId}`,
-        messageId,
-        cursor: transcriptCursor,
-        attemptId: committingAttempt,
-        message: event.message,
-        nativeFactsPending: event.message.role === 'assistant',
-      }) };
-    }
-    case 'inbound_enqueued':
-    case 'pending_inbound_changed':
-    case 'inbound_drained':
-    case 'trace_changed':
-    case 'goal_changed':
-    case 'workflows_updated':
-    case 'attempt_started':
-    case 'attempt_turn_updated':
-    case 'attempt_usage_updated':
-    case 'message_descriptor_committed':
-    case 'pending_head_changed':
-    case 'interaction_pending':
-    case 'interaction_settled':
-    case 'interaction_removed':
-    case 'context_compaction_operation_updated':
-    case 'context_compaction_started':
-    case 'context_compaction_progressed':
-    case 'context_compaction_cancelled':
-    case 'context_compaction_skipped':
-    case 'context_compaction_failed':
-    case 'context_compacted':
-    case 'agent_status_composed':
-    case 'job_updated':
-    case 'agent_updated':
-    case 'collection_changed':
-    case 'capability_updated':
-    case 'resource_generation_updated':
-    case 'session_model_changed':
-    case 'runtime_shutdown':
-    case 'runtime_durability_failed':
-      return view;
-    default: {
-      const exhaustiveEvent: never = event;
-      throw new Error(`unreachable Runtime Client event: ${String(exhaustiveEvent)}`);
-    }
-  }
-}
 
 function presentSnapshot(
   snapshot: RuntimeClientSnapshot,
@@ -490,8 +302,7 @@ function mergeNativeTranscript(state: TranscriptView, fresh: TranscriptView): Tr
   }
   return {
     ...fresh,
-    transcript: boundedHistory(orderTranscript([...older, ...fresh.transcript])),
-    transcriptNextCursor: state.transcriptNextCursor,
+    ...boundedHistory([...older, ...fresh.transcript], state.transcriptNextCursor, 'newest'),
   };
 }
 
@@ -500,16 +311,40 @@ function boundedDeferred(rows: import('../../../protocol/app-server/v108.ts').Ch
  for(const row of [...unique.values()].reverse()){const size=new TextEncoder().encode(JSON.stringify(row)).length;if(kept.length===512||bytes+size>4*1024*1024)break;bytes+=size;kept.push(row);}
  return kept.reverse();
 }
-const HISTORY_CACHE_BYTES=8*1024*1024,HISTORY_CACHE_ITEMS=512;
-function boundedHistory(entries: TranscriptEntry[], oldest=false): TranscriptEntry[] {
- const kept:TranscriptEntry[]=[];let bytes=0;
- for(const entry of oldest?entries:[...entries].reverse()) {
-   const size=new TextEncoder().encode(JSON.stringify(entry)).length;
-   if(kept.length===HISTORY_CACHE_ITEMS||bytes+size>HISTORY_CACHE_BYTES)break;
-   bytes+=size;kept.push(entry);
- }
- return oldest?kept:kept.reverse();
+const HISTORY_CACHE_BYTES = 8 * 1024 * 1024;
+const HISTORY_CACHE_ITEMS = 512;
+const historyBytes = new WeakMap<DurableTranscriptEntry, number>();
+const historyEncoder = new TextEncoder();
+
+function boundedHistory(
+  entries: TranscriptEntry[],
+  before: TranscriptView['transcriptNextCursor'],
+  keep: 'oldest' | 'newest',
+) {
+  const streaming = entries.filter(entry => entry.kind === 'streaming');
+  const durable = entries.filter(isDurableTranscriptEntry);
+  const retained: DurableTranscriptEntry[] = [];
+  let bytes = 0;
+  if (keep === 'newest') durable.reverse();
+  for (const entry of durable) {
+    if (retained.length === HISTORY_CACHE_ITEMS) break;
+    let size = historyBytes.get(entry);
+    if (size == null) {
+      size = historyEncoder.encode(JSON.stringify(entry)).length;
+      historyBytes.set(entry, size);
+    }
+    if (bytes + size > HISTORY_CACHE_BYTES) break;
+    bytes += size;
+    retained.push(entry);
+  }
+  if (keep === 'newest') retained.reverse();
+  const evictedOlder = keep === 'newest' && retained.length < durable.length;
+  return {
+    transcript: [...retained, ...streaming],
+    transcriptNextCursor: evictedOlder ? retained[0]?.cursor : before,
+  };
 }
+
 function preserveHistoryBindings(previous:PresentationState,next:PresentationState,incoming:ContentBinding[] = []) {
  const ids=new Set(next.transcript.filter(isDurableTranscriptEntry).map(entry=>entry.kind==='committed'?entry.message.id:undefined));
  const merged=new Map<string,ContentBinding>();
@@ -527,7 +362,11 @@ export function mergeTranscriptPage(
 ): PresentationState {
   const older = (page.entries ?? []).map(transcriptEntryFromWire);
   const merged = deduplicateTranscript([...state.transcript, ...older]);
-  const next={ ...state,deferredTranscriptEntries:boundedDeferred([...state.deferredTranscriptEntries,...page.deferred_entries??[]]),transcript:boundedHistory(orderTranscript(merged),true),transcriptNextCursor:page.next_cursor??undefined };
+  const next = {
+    ...state,
+    deferredTranscriptEntries: boundedDeferred([...state.deferredTranscriptEntries, ...page.deferred_entries ?? []]),
+    ...boundedHistory(orderTranscript(merged), page.next_cursor ?? undefined, 'oldest'),
+  };
   const native=nativeSnapshots.get(state);if(native)nativeSnapshots.set(next,native);preserveHistoryBindings(state,next,[...page.content??[],...(page.deferred_entries??[]).flatMap(row=>row.content)]);
   return next;
 }
@@ -588,25 +427,6 @@ function transcriptEntryFromWire(
   }
 }
 
-function appendTranscriptEntry(
-  transcript: TranscriptEntry[],
-  entry: TranscriptEntry,
-): TranscriptEntry[] {
-  const existing = transcript.find((candidate) => candidate.key === entry.key);
-  if (existing !== undefined) {
-    if (
-      existing.kind !== "streaming" &&
-      entry.kind !== "streaming" &&
-      existing.cursor !== entry.cursor
-    ) {
-      throw new Error(
-        `transcript fact ${entry.key} changed durable cursor from ${existing.cursor} to ${entry.cursor}`,
-      );
-    }
-    return transcript;
-  }
-  return orderTranscript([...transcript, entry]);
-}
 
 type DurableTranscriptEntry = Exclude<TranscriptEntry, StreamingMessage>;
 
@@ -666,14 +486,6 @@ function messageIdOf(message: {
   return message.id ?? "";
 }
 
-function dropStreaming(
-  transcript: TranscriptEntry[],
-  attemptId: string,
-): TranscriptEntry[] {
-  return transcript.filter(
-    (entry) => entry.kind !== "streaming" || entry.attemptId !== attemptId,
-  );
-}
 
 /** Durable read-only history while runtime preparation is pending. */
 export function historyPresentation(conversationId: string, page: import('../protocol/app-server.ts').RuntimeClientTranscriptPage): PresentationState {

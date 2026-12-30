@@ -45,7 +45,7 @@ server.handlers.set('session/checkpoint', () => {
 server.handlers.set('job/status', () => domainReceipt('jobs.refresh-job', [nextJob]));
 server.handlers.set('conversation/checkpointPage', request => {
   if (request.method !== 'conversation/checkpointPage') throw Error('Expected Workflow read');
-  return { type: 'checkpoint_page', page: { read_cut: request.params.cut, cursor: request.params.cut.revision, domain: 'workflows.runs', total: '1', next_offset: null, collections: [], items: [{ offset: '0', identity: 'run', value: nextRun as never, content: [], deferred: false }] } };
+  return { type: 'checkpoint_page', page: { read_cut: request.params.cut, domain: 'workflows.runs', total: '1', next_offset: null, collections: [], items: [{ offset: '0', identity: 'run', value: nextRun as never, content: [], deferred: false }] } };
 });
 server.handlers.set('conversation/checkpointValueRead', request => {
   if (request.method !== 'conversation/checkpointValueRead') throw Error('Expected content read');
@@ -72,7 +72,7 @@ Object.assign(window, { refreshAudit: {
     const check = checkpoint(next, '1');
     check.read_cut.domain_revisions.pending_interactions = '2';
     check.collections = [{ domain: 'workflows.runs', revision: '2', total: '1', loaded: '1', next_offset: null }, { domain: 'workflows.runs.@0.instances', revision: '2', total: String(nextRun.instances.length), loaded: '1', next_offset: '1' }];
-    server.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: server.target('A'), cursor: '1', event: { type: 'checkpoint_advanced', transition: 'refresh-audit', checkpoint: check } } });
+      server.socket.view(server.target('A'),check);
   },
   pending: () => server.requests.length - refreshStart,
   finish: () => {

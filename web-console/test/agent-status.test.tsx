@@ -1,5 +1,5 @@
 import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
-import { checkpointSnapshot, foldRuntimeEvent, statusIdentity } from '../../protocol/app-server/projection';
+import { checkpointSnapshot, statusIdentity } from '../../protocol/app-server/projection';
 import { translator } from '../src/locale/translation';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -305,9 +305,7 @@ describe('cold attach, live folding and resync converge on one placement', () =>
     expect(server.client.getSnapshot().views.A.snapshot?.statuses).toHaveLength(3);
   });
 
-
 });
-
 
 it('background Agent Status translates every lifecycle label while preserving exact native Tool identity', () => {
   const tool = 'native.Tool /路径  exact';
@@ -338,9 +336,9 @@ it('T14 giant status and inbound identities fold and place by their exact native
   expect(statusesAt(placement,{cursor:'1'})).toEqual([one,two]);
   expect(statusesAt(placement,{cursor:'3'})).toEqual([]);
   const initial = checkpointSnapshot(checkpoint({...snapshot(),statuses:[one]}));
-  const folded = foldRuntimeEvent(initial,{type:'agent_status_composed',attempt_id:two.attempt_id,turn:two.turn,status:two,evicted_status_message_id:null,evicted_status_locator:one.source_locator});
-  expect(folded.statuses).toEqual([two]);
-  expect(foldRuntimeEvent(folded,{type:'agent_status_composed',attempt_id:two.attempt_id,turn:two.turn,status:two})).toEqual(folded);
+  const current = checkpointSnapshot(checkpoint({...snapshot(),statuses:[two]}, '37'));
+  expect(current.statuses).toEqual([two]);
+  expect(initial.statuses).toEqual([one]);
 });
 
 it('Goal status is model context, with no raw JSON or empty Current context disclosure in chat', () => {

@@ -44,7 +44,7 @@ impl TraceCursor {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TracePage {
-    pub read_cut: Option<crate::observation::cut::CheckpointReadCut>,
+    pub read_cut: Option<crate::observation::cut::ViewSources>,
     /// Current-cut repairs for explicitly requested loaded identities.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub updates: Vec<TraceLifecycle>,
@@ -52,7 +52,7 @@ pub struct TracePage {
     /// Cuts owned by records that belong to an ancestor segment. A record not
     /// named here resolves through `read_cut`.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub record_cuts: std::collections::BTreeMap<String, crate::observation::cut::CheckpointReadCut>,
+    pub record_cuts: std::collections::BTreeMap<String, crate::observation::cut::ViewSources>,
     pub next_cursor: Option<TraceCursor>,
 }
 

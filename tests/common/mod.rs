@@ -1546,7 +1546,10 @@ pub fn native_catalog_page(
                         frontier.domain == format!("model_catalog.models.{}.profiles", item.offset)
                     })
                     .expect("advertised native profile collection");
-                assert_eq!(frontier.revision, page.read_cut.revision);
+                assert_eq!(
+                    frontier.revision,
+                    page.read_cut.domain_revision("model_catalog.models")
+                );
                 assert_eq!(frontier.total, header.profile_count);
                 assert_eq!(frontier.next_offset, Some(0));
             }

@@ -2,7 +2,7 @@ import { Trajectory } from '../src/app/trajectory/Trajectory';
 import {traceRefreshed} from './fixture';
 import {act,cleanup,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {afterEach,expect,it,vi} from 'vitest';
-import type {CheckpointPage,CheckpointReadCut,TraceInspectionHead,TraceInspectionMessage,TraceRecord,ContentRef,ForegroundToolExecution,SessionMessageVersion} from '../../protocol/app-server/v108';
+import type {CheckpointPage,ViewSources,TraceInspectionHead,TraceInspectionMessage,TraceRecord,ContentRef,ForegroundToolExecution,SessionMessageVersion} from '../../protocol/app-server/v108';
 import {TrajectoryInspector,type TrajectoryInspectorProps} from '../src/app/trajectory/TrajectoryInspector';
 import {readTraceCollection} from '../src/client/trace-content';
 import {traceTool} from './trace-fixture';
@@ -16,11 +16,11 @@ const cut=()=>({...checkpoint(snapshot()).read_cut,revision:'9',through:'300'});
 function row(index:number):TraceInspectionMessage{return {locator:{type:'by_ledger_position',position:index+1},identity:`message-${index}`,preview:{text:`ORIGINAL_PREVIEW_${index}`,truncated:true},source:'human',ordinary_input:index%2===0,context_kind:null,attachments:[],fields:[],collections:[]};}
 
 const record=(kind:TraceRecord['kind']='user')=>({...traceTool(295),kind,tool:null,state:'completed' as const});
-function head(original:CheckpointReadCut,kind:TraceRecord['kind']='user',total=19):CheckpointPage {
+function head(original:ViewSources,kind:TraceRecord['kind']='user',total=19):CheckpointPage {
  const native=record(kind),value:TraceInspectionHead={id:native.id,kind,record:native,content:{type:'messages',page:{domain:'trace.records.295.detail.messages',total:String(total),items:Array.from({length:Math.min(8,total)},(_,index)=>row(index)),next_offset:total>8?8:null}}};
- return {read_cut:original,cursor:original.revision,domain:'trace.records.295.detail',total:'1',next_offset:null,collections:[],items:[{offset:'0',identity:native.id,key:null,deferred:true,body_complete:false,content:[],value:JSON.parse(JSON.stringify(value))}]};
+ return {read_cut:original,domain:'trace.records.295.detail',total:'1',next_offset:null,collections:[],items:[{offset:'0',identity:native.id,key:null,deferred:true,body_complete:false,content:[],value:JSON.parse(JSON.stringify(value))}]};
 }
-function messagePage(original:CheckpointReadCut,offset:number):CheckpointPage {return {read_cut:original,cursor:original.revision,domain:'trace.records.295.detail.messages',total:'19',next_offset:offset===8?'16':null,collections:[],items:Array.from({length:offset===8?8:3},(_,index)=>({offset:String(offset+index),identity:`ledger:${offset+index+1}`,key:null,value:JSON.parse(JSON.stringify(row(offset+index))),deferred:true,body_complete:false,content:[]}))};}
+function messagePage(original:ViewSources,offset:number):CheckpointPage {return {read_cut:original,domain:'trace.records.295.detail.messages',total:'19',next_offset:offset===8?'16':null,collections:[],items:Array.from({length:offset===8?8:3},(_,index)=>({offset:String(offset+index),identity:`ledger:${offset+index+1}`,key:null,value:JSON.parse(JSON.stringify(row(offset+index))),deferred:true,body_complete:false,content:[]}))};}
 function props(native:TraceRecord):TrajectoryInspectorProps{return {item:{type:'RecordRow',record:native,display_key:'row',owner_record_id:native.id,facet:'overview',label:'Message',preview:''},facet:'rendered',onFacet:vi.fn(),onLoadDetail:vi.fn(),onClose:vi.fn(),records:[native],executions:new Map(),requestNumbers:new Map(),completeHistory:true,onOpen:vi.fn()};}
 function direct(original=cut()) {let active=true;const value=vi.fn(),content=vi.fn(),page=vi.fn(async(_cut,_domain,offset)=>messagePage(original,offset));const source:TraceFieldReader={value,content,page};return {reader:bindTraceDetailReader(source,head(original),()=>active),page,value,content,retire:()=>{active=false;}};}
 function advertise(page:CheckpointPage,domain:string,total='33') {
@@ -39,7 +39,7 @@ it('compaction preserves its native operation lifecycle without exposing raw ide
 });
 it('replaces a large Trace message page only on demand and can reopen the head', async()=>{
  const original=cut(),detail=head(original,'user',192);
- const page=vi.fn(async (_cut:CheckpointReadCut,_domain:string,offset:number)=>({...messagePage(original,offset),total:'192',next_offset:'16'}));
+ const page=vi.fn(async (_cut:ViewSources,_domain:string,offset:number)=>({...messagePage(original,offset),total:'192',next_offset:'16'}));
  const reader=bindTraceDetailReader({value:vi.fn(),content:vi.fn(),page},detail,()=>true);
  render(<TrajectoryInspector {...props(record())} detailPage={detail} detailReader={reader}/>);
  fireEvent.click(await screen.findByText('Load more'));
@@ -85,7 +85,7 @@ it.each([true, false])('switches an adopted input outside the first trace page (
 });
 it.each(['cursor','cut','offset','total','empty'] as const)('rejects changed %s on a native message continuation',async fault=>{
  const original=cut(),reader=direct(original),response=messagePage(original,8);
- if(fault==='cursor')response.cursor='10';if(fault==='cut')response.read_cut={...original,revision:'10'};if(fault==='offset')response.items[0].offset='9';if(fault==='total')response.total='20';if(fault==='empty')response.items=[];
+ if(fault==='cursor')response.read_cut.through='10';if(fault==='cut')response.read_cut={...original,through: '10'};if(fault==='offset')response.items[0].offset='9';if(fault==='total')response.total='20';if(fault==='empty')response.items=[];
  reader.page.mockResolvedValue(response);render(<TrajectoryInspector {...props(record())} detailPage={head(original)} detailReader={reader.reader}/>);await screen.findByRole('alert');expect(screen.queryByText('ORIGINAL_PREVIEW_8')).toBeNull();
 });
 async function selected(kind:'root'|'child'|'historical',total=1) {
@@ -105,7 +105,7 @@ it.each(['root','child','historical'] as const)('%s automatically renders origin
  const reference:ContentRef={conversation_id:original.conversation_id,source:{type:'canonical_message_block',component:'payload',locator:{type:'by_ledger_position',position:1},block_index:0},representation:'raw_json_utf8',content_revision:1,readable_end:bytes.length};
  const metadataRef:ContentRef={...reference,source:{...messageSource(reference.source)!,component:'block_metadata'},representation:'canonical_json_v1',readable_end:metadata.length};
  const pageMethod=kind==='child'?'conversation/checkpointPage':'session/tracePage',method=kind==='child'?'conversation/contentRead':'session/traceContentRead';
- server.handlers.set(pageMethod,()=>({type:'checkpoint_page',page:{read_cut:original,cursor:original.revision,domain,total:'1',next_offset:null,collections:[],items:[{offset:'0',identity:'tool_call',key:null,value:null,content:[{path:['value','arguments'],source_path:null,content_ref:reference,deferred:true},{path:['value'],source_path:null,content_ref:metadataRef,deferred:true}],deferred:true,body_complete:null}]}}));
+ server.handlers.set(pageMethod,()=>({type:'checkpoint_page',page:{read_cut:original,domain,total:'1',next_offset:null,collections:[],items:[{offset:'0',identity:'tool_call',key:null,value:null,content:[{path:['value','arguments'],source_path:null,content_ref:reference,deferred:true},{path:['value'],source_path:null,content_ref:metadataRef,deferred:true}],deferred:true,body_complete:null}]}}));
  server.handlers.set(method,request=>{if(request.method!=='session/traceContentRead'&&request.method!=='conversation/contentRead')throw Error('content');const payload=messageSource(request.params.content_ref.source)?.component==='block_metadata'?new TextEncoder().encode(metadata):bytes,start=request.params.offset,end=Math.min(start+request.params.max_bytes,payload.length);return {type:'content_chunk',chunk:{content_ref:request.params.content_ref,offset:start,data_base64:btoa(String.fromCharCode(...payload.slice(start,end))),end_offset:end,readable_end:payload.length,next_offset:end<payload.length?end:null,complete:end===payload.length}};});
  render(<TrajectoryInspector {...props(native)} detailPage={entry.page} detailReader={entry.reader}/>);
  await waitFor(()=>expect(document.body.textContent).toContain('18446744073709551615'));expect(document.body.textContent).toContain('native-tool');expect(document.body.textContent).not.toContain('18446744073709552000');
@@ -129,19 +129,19 @@ it('Source retains original generated provenance without exposing content read c
 function nativeForeground(block:number):ForegroundToolExecution{return {occurrence:{locator:{type:'by_ledger_position',position:1},block_index:block},message_id:'message-0',block_index:block,call_id:`original-call-${block}`,tool_id:'original-tool',name:`native-tool-${block}`,assembly_complete:true,committed_result_deferred:false,state:{type:'assembled',arguments:"{}"}};}
 it('Tool index pages keep sparse native coordinates at the source boundary',async()=>{
  const original=cut(),reader=direct(original),domain='messages.ledger:1.tools';
- reader.page.mockImplementation(async(_cut,_domain,offset)=>{const block=offset===0?2:offset,next=block===2?'7':block===7?'11':null;return {read_cut:original,cursor:original.revision,domain,total:'3',next_offset:next,collections:[],items:[{offset:String(block),identity:`ledger:1:${block}`,key:null,value:JSON.parse(JSON.stringify(nativeForeground(block))),content:[],deferred:false,body_complete:null}]};});
+ reader.page.mockImplementation(async(_cut,_domain,offset)=>{const block=offset===0?2:offset,next=block===2?'7':block===7?'11':null;return {read_cut:original,domain,total:'3',next_offset:next,collections:[],items:[{offset:String(block),identity:`ledger:1:${block}`,key:null,value:JSON.parse(JSON.stringify(nativeForeground(block))),content:[],deferred:false,body_complete:null}]};});
  const items=await readTraceCollection(reader.reader,original,{domain,total:'3'},()=>true);expect(items.map(item=>item.offset)).toEqual(['2','7','11']);
  expect(reader.page.mock.calls.map(args=>args.slice(0,3))).toEqual([[original,domain,0],[original,domain,7],[original,domain,11]]);expect(reader.value).not.toHaveBeenCalled();expect(reader.content).not.toHaveBeenCalled();
 });
 it.each(['next','duplicate','unsafe','empty'] as const)('rejects malformed sparse Tool %s coordinates',async fault=>{
  const original=cut(),reader=direct(original),domain='messages.ledger:1.tools';
- const item={offset:'2',identity:'ledger:1:2',key:null,value:JSON.parse(JSON.stringify(nativeForeground(2))),content:[],deferred:false,body_complete:null},response:CheckpointPage={read_cut:original,cursor:original.revision,domain,total:'1',next_offset:null,collections:[],items:[item]};
+ const item={offset:'2',identity:'ledger:1:2',key:null,value:JSON.parse(JSON.stringify(nativeForeground(2))),content:[],deferred:false,body_complete:null},response:CheckpointPage={read_cut:original,domain,total:'1',next_offset:null,collections:[],items:[item]};
  if(fault==='next')response.next_offset='2';if(fault==='duplicate'){response.total='2';response.items.push({...item});}if(fault==='unsafe')response.items[0].offset='9007199254740992';if(fault==='empty')response.items=[];
  reader.page.mockResolvedValue(response);await expect(readTraceCollection(reader.reader,original,{domain,total:response.total},()=>true)).rejects.toThrow();expect(reader.value).not.toHaveBeenCalled();
 });
 it('a complete small canonical block preserves its original opaque JSON formatting automatically',async()=>{
  const original=cut(),reader=direct(original),domain='messages.ledger:1.blocks',initial=head(original,'user',1),raw=' {"n":1.0000,"integer":18446744073709551615} ',bytes=new TextEncoder().encode(raw),reference:ContentRef={conversation_id:original.conversation_id,source:{type:'canonical_message_block',component:'payload',locator:{type:'by_ledger_position',position:1},block_index:0},representation:'raw_json_utf8',content_revision:1,readable_end:bytes.length};advertise(initial,domain,'1');
- reader.page.mockResolvedValue({read_cut:original,cursor:original.revision,domain,total:'1',next_offset:null,collections:[],items:[{offset:'0',identity:'tool_call',key:null,value:{id:'original-call',tool_id:'original-tool',name:'native-tool',arguments: {n:1}},content:[{path:['value','arguments'],source_path:null,content_ref:reference,deferred:false}],deferred:false,body_complete:null}]});
+ reader.page.mockResolvedValue({read_cut:original,domain,total:'1',next_offset:null,collections:[],items:[{offset:'0',identity:'tool_call',key:null,value:{id:'original-call',tool_id:'original-tool',name:'native-tool',arguments: {n:1}},content:[{path:['value','arguments'],source_path:null,content_ref:reference,deferred:false}],deferred:false,body_complete:null}]});
  reader.content.mockResolvedValue({content_ref:reference,offset:0,data_base64:btoa(raw),end_offset:bytes.length,readable_end:bytes.length,next_offset:null,complete:true});render(<TrajectoryInspector {...props(record())} detailPage={initial} detailReader={reader.reader}/>);await waitFor(()=>expect(document.body.textContent).toContain('18446744073709551615'));expect(document.body.textContent).toContain('1.0000');expect(reader.content.mock.calls[0].slice(0,3)).toEqual([original,reference,0]);expect(reader.value).not.toHaveBeenCalled();
 });
 

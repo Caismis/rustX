@@ -42,17 +42,17 @@ class ConsumerWitnessTests(unittest.TestCase):
         value['observer_explicit_run_ends']=[7,7]
         with self.assertRaises(AssertionError):validate_pi_versions(value,'cancel')
 
-    def test_rust_explicit_settlements_are_not_deduplicated_checkpoint_sightings(self):
+    def test_rust_settlements_match_original_attempts(self):
         value={'observer_validation':{'oracle_version':2,'completed_attempts':1,
-               'checkpoint_terminal_sightings':3,'explicit_settlements':[
+               'checkpoint_terminal_sightings':3,'settlements':[
                    {'attempt_id':'native','outcome':{'type':'cancelled'}}]},
                'live_requests':[{'snapshot':{'identity':{'attempt_id':'native'}}}]}
         validate_rust_settlements(value,'cancel')
-        changed=copy.deepcopy(value);changed['observer_validation']['explicit_settlements']*=2
+        changed=copy.deepcopy(value);changed['observer_validation']['settlements']*=2
         with self.assertRaises(AssertionError):validate_rust_settlements(changed,'cancel')
-        changed=copy.deepcopy(value);changed['observer_validation']['explicit_settlements'][0]['attempt_id']='foreign'
+        changed=copy.deepcopy(value);changed['observer_validation']['settlements'][0]['attempt_id']='foreign'
         with self.assertRaises(AssertionError):validate_rust_settlements(changed,'cancel')
-        changed=copy.deepcopy(value);changed['observer_validation']['explicit_settlements'][0]['outcome']['type']='completed'
+        changed=copy.deepcopy(value);changed['observer_validation']['settlements'][0]['outcome']['type']='completed'
         with self.assertRaises(AssertionError):validate_rust_settlements(changed,'cancel')
 
 

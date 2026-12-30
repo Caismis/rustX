@@ -20,7 +20,7 @@ pub(crate) struct SessionStatisticsReading {
     pub(crate) conversation_id: crate::runtime::identity::ConversationId,
     pub(crate) statistics: crate::observation::statistics::ConversationStatistics,
     pub(crate) occupancy: Option<crate::observation::occupancy::RuntimeClientContextOccupancy>,
-    pub(crate) read_cut: crate::observation::cut::CheckpointReadCut,
+    pub(crate) read_cut: crate::observation::cut::ViewSources,
 }
 
 /// Retained allocation admission. Different Conversations may be held together.

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { deliveryIdentity, pageDeliveries } from "../src/presentation/deliveries.ts";
-import { mergeTranscriptPage, reduce, replaceFromSnapshot } from "../src/presentation/projection.ts";
+import { mergeTranscriptPage, replaceFromSnapshot } from "../src/presentation/projection.ts";
 import type { RuntimeClientTranscriptEntry, SessionFileReference, ToolInvocationId } from "../src/protocol/app-server.ts";
 import { harness } from "./support/app-server-harness.ts";
 import { snapshot, userMessage } from "./support/fixtures.ts";
@@ -40,9 +40,8 @@ it("shows each committed Workflow visit in transcript order on live refresh, rep
   const first = delivery(11, 0).entry, second = delivery(19, 1).entry;
   const between: RuntimeClientTranscriptEntry = { cursor: "2", item: { type: "message", message: userMessage("m", "between visits") } };
   const transcript = { entries: [first, between, second] };
-  const live = reduce(replaceFromSnapshot(snapshot({ transcript: { entries: [first] } }), "0"), {
-    cursor: "1", event: { type: "read_domains_updated", transcript, trace: { records: [] }, occupancy: null, todos: null },
-  });
+  const firstView = replaceFromSnapshot(snapshot({transcript:{entries:[first]}}),"0");
+  const live = replaceFromSnapshot(snapshot({transcript}),"1",firstView);
   const cold = replaceFromSnapshot(snapshot({ transcript }), "1");
   const text = transcriptString(live);
   assert.match(text, /workflow report · loop\/body\/present · 4:0 · delivery 11.*out\/report.txt.*between visits.*4:1 · delivery 19.*out\/report.txt/s);
@@ -62,7 +61,7 @@ it("/files keeps same-path Workflow snapshots separate and reads each original l
     const pending = h.session.deliveryPage();
     const [request] = await h.transport.log.awaitMethod("session/tracePage");
     h.transport.respond(request!.id, { type: "checkpoint_page", page: {
-      cursor: "0", read_cut: h.session.checkpoint!.read_cut, domain: "transcript.entries", total: "2",
+      read_cut: h.session.checkpoint!.read_cut, domain: "transcript.entries", total: "2",
       items: deliveries.map(({ entry }, i) => ({ offset: String(i), identity: entry.cursor, value: entry, content: [], deferred: false })),
       next_offset: null, collections: [],
     } });

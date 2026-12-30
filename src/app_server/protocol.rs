@@ -978,7 +978,7 @@ pub enum Method {
     SessionTracePage {
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
-        cut: crate::observation::cut::CheckpointReadCut,
+        cut: crate::observation::cut::ViewSources,
         domain: String,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         offset: u64,
@@ -989,7 +989,7 @@ pub enum Method {
     SessionTraceValueRead {
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
-        cut: crate::observation::cut::CheckpointReadCut,
+        cut: crate::observation::cut::ViewSources,
         domain: String,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         item_offset: u64,
@@ -1004,7 +1004,7 @@ pub enum Method {
     SessionTraceContentRead {
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
-        cut: crate::observation::cut::CheckpointReadCut,
+        cut: crate::observation::cut::ViewSources,
         content_ref: crate::observation::content::ContentRef,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         offset: u64,
@@ -1015,14 +1015,14 @@ pub enum Method {
     SessionWorkflowRunSnapshotHeader {
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
-        cut: crate::observation::cut::CheckpointReadCut,
+        cut: crate::observation::cut::ViewSources,
         run_id: crate::runtime::workflow::WorkflowRunId,
     },
     #[serde(rename = "session/workflowRunSnapshotChunk")]
     SessionWorkflowRunSnapshotChunk {
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
-        cut: crate::observation::cut::CheckpointReadCut,
+        cut: crate::observation::cut::ViewSources,
         run_id: crate::runtime::workflow::WorkflowRunId,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         offset: u64,
@@ -1033,7 +1033,7 @@ pub enum Method {
     SessionWorkflowTraceNode {
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
-        cut: crate::observation::cut::CheckpointReadCut,
+        cut: crate::observation::cut::ViewSources,
         instance: crate::runtime::workflow::WorkflowNodeInstance,
     },
     #[serde(rename = "session/historyContentRead")]
@@ -1235,7 +1235,7 @@ pub enum Method {
     ConversationCheckpointValueRead {
         target: AttachmentTarget,
         agent_id: Option<crate::runtime::identity::AgentId>,
-        cut: crate::observation::cut::CheckpointReadCut,
+        cut: crate::observation::cut::ViewSources,
         domain: String,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         item_offset: u64,
@@ -1251,7 +1251,7 @@ pub enum Method {
         target: AttachmentTarget,
         #[serde(default)]
         agent_id: Option<crate::runtime::identity::AgentId>,
-        cut: crate::observation::cut::CheckpointReadCut,
+        cut: crate::observation::cut::ViewSources,
         domain: String,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         offset: u64,
@@ -1263,7 +1263,7 @@ pub enum Method {
         #[serde(default)]
         agent_id: Option<crate::runtime::identity::AgentId>,
         #[serde(default)]
-        cut: Option<crate::observation::cut::CheckpointReadCut>,
+        cut: Option<crate::observation::cut::ViewSources>,
         run_id: crate::runtime::workflow::WorkflowRunId,
     },
     #[serde(rename = "conversation/workflowRunSnapshotChunk")]
@@ -1272,7 +1272,7 @@ pub enum Method {
         #[serde(default)]
         agent_id: Option<crate::runtime::identity::AgentId>,
         #[serde(default)]
-        cut: Option<crate::observation::cut::CheckpointReadCut>,
+        cut: Option<crate::observation::cut::ViewSources>,
         run_id: crate::runtime::workflow::WorkflowRunId,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         offset: u64,
@@ -1284,7 +1284,7 @@ pub enum Method {
         target: AttachmentTarget,
         #[serde(default)]
         agent_id: Option<crate::runtime::identity::AgentId>,
-        cut: crate::observation::cut::CheckpointReadCut,
+        cut: crate::observation::cut::ViewSources,
         instance: crate::runtime::workflow::WorkflowNodeInstance,
     },
     #[serde(rename = "session/checkpoint")]
@@ -1984,7 +1984,6 @@ pub enum ErrorData {
     HostUploadRejected {
         reason: super::host_upload::HostUploadRefusal,
     },
-    ResyncRequired,
     PeerUncertain,
     FleetTaskRejected,
     OperationFailed,
@@ -2294,7 +2293,7 @@ pub enum MethodResult {
     },
     SessionStatistics {
         conversation_id: ConversationId,
-        read_cut: crate::observation::cut::CheckpointReadCut,
+        read_cut: crate::observation::cut::ViewSources,
         statistics: crate::observation::statistics::ConversationStatistics,
         occupancy: Option<crate::observation::occupancy::RuntimeClientContextOccupancy>,
     },
@@ -2661,12 +2660,11 @@ pub enum NotificationMethod {
         /// is the newer, and two at one sequence agree.
         sequence: u64,
     },
-    #[serde(rename = "session/event")]
-    Event {
+    #[serde(rename = "session/view")]
+    View {
         registration_id: String,
         target: AttachmentTarget,
-        cursor: RuntimeClientCursor,
-        event: std::sync::Arc<crate::runtime_client::event::RuntimeClientEvent>,
+        view: std::sync::Arc<crate::runtime_client::checkpoint::RuntimeClientCheckpoint>,
     },
     /// Source preparation failed. This registration is fenced without consuming a Cursor;
     /// recovery requires an explicit checkpoint/subscription after the source is serviceable.
@@ -2676,16 +2674,6 @@ pub enum NotificationMethod {
         target: AttachmentTarget,
         #[schemars(length(max = 512))]
         message: String,
-    },
-    #[serde(rename = "session/resyncRequired")]
-    ResyncRequired {
-        registration_id: String,
-        target: AttachmentTarget,
-        reason: ResyncReason,
-        checkpoint_required: bool,
-        failed_at_cursor: Option<RuntimeClientCursor>,
-        after_cursor: RuntimeClientCursor,
-        earliest_serviceable: RuntimeClientCursor,
     },
     #[serde(rename = "session/closed")]
     Closed { target: AttachmentTarget },
@@ -2790,13 +2778,6 @@ pub enum AttachmentKind {
 #[serde(rename_all = "snake_case")]
 pub enum ObservationSource {
     Live,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ResyncReason {
-    ReplayUnavailable,
-    RecordTooLarge,
 }
 
 /// Authority governing a Workspace catalog read for a Session.

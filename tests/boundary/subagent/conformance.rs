@@ -339,7 +339,6 @@ async fn child_fixture_scoped_at_with_mode(
     .expect("child runtime composition");
     let config = rustx::runtime_client::RuntimeClientHostConfig {
         runtime: runtime.clone(),
-        replay_limit: None,
     };
     let host = match activation {
         Some(activation) => {
@@ -700,7 +699,6 @@ async fn compose_parent_runtime_plane(
     let host = with_host.then(|| {
         let config = rustx::runtime_client::RuntimeClientHostConfig {
             runtime: runtime.clone(),
-            replay_limit: None,
         };
         match activation {
             Some(activation) => {
@@ -1040,42 +1038,35 @@ async fn await_snapshot(
 
 async fn await_root_interaction(
     attachment: &crate::runtime_client::RuntimeAttachment,
-    subscription: &rustx::runtime_client::EventSubscription,
+    subscription: &rustx::runtime_client::ViewSubscription,
     predicate: impl Fn(&rustx::runtime::RoutedInteraction) -> bool,
     description: &str,
 ) -> rustx::runtime::RoutedInteraction {
     tokio::time::timeout(LIVENESS, async {
         loop {
             match subscription.next().await {
-                rustx::runtime_client::EventDelivery::Event(event) => {
-                    for fact in event.event.facts() {
-                        if let rustx::runtime_client::RuntimeClientEvent::InteractionPending {
-                            interaction,
-                        } = fact
-                        {
-                            let routed = rustx::runtime::RoutedInteraction {
-                                interaction: interaction.interaction.clone(),
-                                source: interaction.source.clone(),
-                                request: interaction_read::body(attachment, interaction).await,
-                            };
-                            if predicate(&routed) {
-                                return routed;
-                            }
+                rustx::runtime_client::ViewDelivery::View(view) => {
+                    for interaction in &view.snapshot.pending_interactions {
+                        let routed = rustx::runtime::RoutedInteraction {
+                            interaction: interaction.interaction.clone(),
+                            source: interaction.source.clone(),
+                            request: interaction_read::body(attachment, interaction).await,
+                        };
+                        if predicate(&routed) {
+                            return routed;
                         }
                     }
                 }
-                rustx::runtime_client::EventDelivery::Unavailable { message } => {
+                rustx::runtime_client::ViewDelivery::Unavailable { message } => {
                     panic!("observation source unavailable: {message}")
                 }
-                rustx::runtime_client::EventDelivery::ResyncRequired { .. } => {
-                    panic!("{description}: root subscription requires an unexpected resync")
-                }
-                rustx::runtime_client::EventDelivery::Closed
-                | rustx::runtime_client::EventDelivery::Exhausted => {
+
+                rustx::runtime_client::ViewDelivery::Closed
+                | rustx::runtime_client::ViewDelivery::Exhausted => {
                     panic!("{description}: root interaction subscription closed")
                 }
-                rustx::runtime_client::EventDelivery::Pending => {
-                    unreachable!("EventSubscription::next never returns Pending")
+                rustx::runtime_client::ViewDelivery::Pending => {
+                    unreachable!("ViewSubscription::next never returns Pending")
                 }
             }
         }
@@ -1085,42 +1076,33 @@ async fn await_root_interaction(
 }
 
 async fn await_root_interaction_removed(
-    subscription: &rustx::runtime_client::EventSubscription,
+    subscription: &rustx::runtime_client::ViewSubscription,
     target: &rustx::runtime::InteractionRef,
     description: &str,
 ) {
     tokio::time::timeout(LIVENESS, async {
         loop {
             match subscription.next().await {
-                rustx::runtime_client::EventDelivery::Event(event) => {
-                    for fact in event.event.facts() {
-                        if let rustx::runtime_client::RuntimeClientEvent::PendingHeadChanged {
-                            owner,
-                            cut,
-                            head,
-                        } = fact
-                            && owner == "pending_children"
-                            && cut.total == head.len() as u64
-                            && head
-                                .iter()
-                                .all(|interaction| &interaction.interaction != target)
-                        {
-                            return;
-                        }
+                rustx::runtime_client::ViewDelivery::View(view) => {
+                    let pending = &view.snapshot.pending_interactions;
+                    if view.collections.iter().any(|frontier| {
+                        frontier.domain == "pending_interactions"
+                            && frontier.total == pending.len() as u64
+                    }) && pending.iter().all(|header| &header.interaction != target)
+                    {
+                        return;
                     }
                 }
-                rustx::runtime_client::EventDelivery::Unavailable { message } => {
+                rustx::runtime_client::ViewDelivery::Unavailable { message } => {
                     panic!("observation source unavailable: {message}")
                 }
-                rustx::runtime_client::EventDelivery::ResyncRequired { .. } => {
-                    panic!("{description}: root subscription requires an unexpected resync")
-                }
-                rustx::runtime_client::EventDelivery::Closed
-                | rustx::runtime_client::EventDelivery::Exhausted => {
+
+                rustx::runtime_client::ViewDelivery::Closed
+                | rustx::runtime_client::ViewDelivery::Exhausted => {
                     panic!("{description}: root interaction subscription closed")
                 }
-                rustx::runtime_client::EventDelivery::Pending => {
-                    unreachable!("EventSubscription::next never returns Pending")
+                rustx::runtime_client::ViewDelivery::Pending => {
+                    unreachable!("ViewSubscription::next never returns Pending")
                 }
             }
         }
@@ -2259,7 +2241,7 @@ async fn child_questionnaire_routes_through_root_without_parent_mediation() {
         other => panic!("root attach result: {other:?}"),
     };
     let subscription = attachment
-        .subscribe_events(cursor)
+        .subscribe_view(cursor)
         .expect("root event subscription");
     let question = "Which deployment target should the child use?";
     let child = child_fixture_with_activation(
@@ -2449,7 +2431,7 @@ async fn child_approval_allow_routes_to_child_and_runs_exact_invocation() {
         other => panic!("root attach result: {other:?}"),
     };
     let subscription = attachment
-        .subscribe_events(cursor)
+        .subscribe_view(cursor)
         .expect("root event subscription");
     let (tools, mut calls, _started) = child_approval_tools();
     let invocation_arguments = serde_json::json!({"target": "staging"});
@@ -2644,7 +2626,7 @@ async fn child_approval_deny_routes_to_child_and_never_starts_executor() {
         other => panic!("root attach result: {other:?}"),
     };
     let subscription = attachment
-        .subscribe_events(cursor)
+        .subscribe_view(cursor)
         .expect("root event subscription");
     let (tools, calls, started) = child_approval_tools();
     let child_conversation = ConversationId::new("conv_0a5b2055-9982-791e-881a-f4c2e2986d6e");
@@ -2760,7 +2742,7 @@ async fn routed_interaction_survives_root_detach_and_reconnect() {
         other => panic!("first attach result: {other:?}"),
     };
     let subscription = first
-        .subscribe_events(cursor)
+        .subscribe_view(cursor)
         .expect("first root event subscription");
     let child_conversation = ConversationId::new("conv_d2131d77-33c4-7cbe-840c-36beb1bcf1b9");
     let child = child_fixture_with_activation(
@@ -2897,7 +2879,7 @@ async fn mixed_child_interactions_route_by_full_identity_without_cross_talk() {
         other => panic!("root attach result: {other:?}"),
     };
     let subscription = attachment
-        .subscribe_events(cursor)
+        .subscribe_view(cursor)
         .expect("root event subscription");
 
     let child_one_conversation = ConversationId::new("conv_b8eb123a-65ed-7bcc-8b0f-803645aaddd6");
@@ -2953,35 +2935,33 @@ async fn mixed_child_interactions_route_by_full_identity_without_cross_talk() {
         let mut interactions = Vec::new();
         while interactions.len() < 2 {
             match subscription.next().await {
-                rustx::runtime_client::EventDelivery::Event(event) => {
-                    for fact in event.event.facts() {
-                    if let rustx::runtime_client::RuntimeClientEvent::InteractionPending {
-                        interaction,
-                    } = fact
-                        && matches!(
+                rustx::runtime_client::ViewDelivery::View(view) => {
+                    interactions.clear();
+                    for interaction in &view.snapshot.pending_interactions {
+                        if matches!(
                             &interaction.source,
                             rustx::runtime::InteractionSource::Subagent { subagent_id, .. }
                                 if subagent_id.as_str() == first.accepted.subagent_id.as_str()
                                     || subagent_id.as_str() == second.accepted.subagent_id.as_str()
-                        )
-                    {
-                        assert!(interactions.iter().all(|known: &crate::observation::interaction::RuntimeClientInteractionHeader| known.interaction != interaction.interaction));
-                        interactions.push(*interaction.clone());
-                    }
+                        ) {
+                            assert!(interactions.iter().all(
+                                |known: &crate::observation::interaction::RuntimeClientInteractionHeader|
+                                    known.interaction != interaction.interaction
+                            ));
+                            interactions.push(interaction.clone());
+                        }
                     }
                 }
-                rustx::runtime_client::EventDelivery::Unavailable { message } => {
+                rustx::runtime_client::ViewDelivery::Unavailable { message } => {
                     panic!("observation source unavailable: {message}")
                 }
-                rustx::runtime_client::EventDelivery::ResyncRequired { .. } => {
-                    panic!("mixed interactions require an unexpected resync")
-                }
-                rustx::runtime_client::EventDelivery::Closed
-                | rustx::runtime_client::EventDelivery::Exhausted => {
+
+                rustx::runtime_client::ViewDelivery::Closed
+                | rustx::runtime_client::ViewDelivery::Exhausted => {
                     panic!("mixed interaction subscription closed")
                 }
-                rustx::runtime_client::EventDelivery::Pending => {
-                    unreachable!("EventSubscription::next never returns Pending")
+                rustx::runtime_client::ViewDelivery::Pending => {
+                    unreachable!("ViewSubscription::next never returns Pending")
                 }
             }
         }
@@ -3183,7 +3163,7 @@ async fn child_death_removes_only_its_routed_interactions() {
         other => panic!("root attach result: {other:?}"),
     };
     let subscription = attachment
-        .subscribe_events(cursor)
+        .subscribe_view(cursor)
         .expect("root event subscription");
 
     let first_conversation = ConversationId::new("conv_cfff5913-af5d-77ab-8a73-c378115262b9");
@@ -3229,35 +3209,33 @@ async fn child_death_removes_only_its_routed_interactions() {
         let mut interactions = Vec::new();
         while interactions.len() < 2 {
             match subscription.next().await {
-                rustx::runtime_client::EventDelivery::Event(event) => {
-                    for fact in event.event.facts() {
-                    if let rustx::runtime_client::RuntimeClientEvent::InteractionPending {
-                        interaction,
-                    } = fact
-                        && matches!(
+                rustx::runtime_client::ViewDelivery::View(view) => {
+                    interactions.clear();
+                    for interaction in &view.snapshot.pending_interactions {
+                        if matches!(
                             &interaction.source,
                             rustx::runtime::InteractionSource::Subagent { subagent_id, .. }
                                 if subagent_id.as_str() == first_wired.accepted.subagent_id.as_str()
                                     || subagent_id.as_str() == second_wired.accepted.subagent_id.as_str()
-                        )
-                    {
-                        assert!(interactions.iter().all(|known: &crate::observation::interaction::RuntimeClientInteractionHeader| known.interaction != interaction.interaction));
-                        interactions.push(*interaction.clone());
-                    }
+                        ) {
+                            assert!(interactions.iter().all(
+                                |known: &crate::observation::interaction::RuntimeClientInteractionHeader|
+                                    known.interaction != interaction.interaction
+                            ));
+                            interactions.push(interaction.clone());
+                        }
                     }
                 }
-                rustx::runtime_client::EventDelivery::Unavailable { message } => {
+                rustx::runtime_client::ViewDelivery::Unavailable { message } => {
                     panic!("observation source unavailable: {message}")
                 }
-                rustx::runtime_client::EventDelivery::ResyncRequired { .. } => {
-                    panic!("child-death interactions require an unexpected resync")
-                }
-                rustx::runtime_client::EventDelivery::Closed
-                | rustx::runtime_client::EventDelivery::Exhausted => {
+
+                rustx::runtime_client::ViewDelivery::Closed
+                | rustx::runtime_client::ViewDelivery::Exhausted => {
                     panic!("child-death interaction subscription closed")
                 }
-                rustx::runtime_client::EventDelivery::Pending => {
-                    unreachable!("EventSubscription::next never returns Pending")
+                rustx::runtime_client::ViewDelivery::Pending => {
+                    unreachable!("ViewSubscription::next never returns Pending")
                 }
             }
         }
@@ -4614,36 +4592,22 @@ async fn a_stalled_parent_projection_coalesces_activity_and_converges() {
         .expect("parent runtime drains");
 }
 
-async fn await_child_publication_fact<T>(
-    subscription: &rustx::runtime_client::EventSubscription,
+async fn await_child_view<T>(
+    subscription: &rustx::runtime_client::ViewSubscription,
     conversation: &ConversationId,
     activation: &SubagentId,
     description: &str,
-    predicate: impl Fn(&rustx::runtime_client::RuntimeClientEvent) -> Option<T>,
+    predicate: impl Fn(&rustx::runtime_client::checkpoint::RuntimeClientCheckpoint) -> Option<T>,
 ) -> T {
     tokio::time::timeout(LIVENESS, async {
         loop {
-            let rustx::runtime_client::EventDelivery::Event(record) = subscription.next().await
+            let rustx::runtime_client::ViewDelivery::View(record) = subscription.next().await
             else {
                 panic!("{description}: Child publication stopped or requires repair");
             };
-            let (actual_conversation, actual_activation) = match record.event.as_ref() {
-                rustx::runtime_client::RuntimeClientEvent::ProjectionTransition {
-                    metadata,
-                    ..
-                } => (
-                    &metadata.read_cut.conversation_id,
-                    metadata.read_cut.activation_id.as_ref(),
-                ),
-                rustx::runtime_client::RuntimeClientEvent::ProjectionDelta { metadata, .. } => (
-                    &metadata.read_cut.conversation_id,
-                    metadata.read_cut.activation_id.as_ref(),
-                ),
-                _ => panic!("complete native Child transition"),
-            };
-            assert_eq!(actual_conversation, conversation);
-            assert_eq!(actual_activation, Some(activation));
-            if let Some(value) = record.event.facts().iter().find_map(&predicate) {
+            assert_eq!(&record.read_cut.conversation_id, conversation);
+            assert_eq!(record.read_cut.activation_id.as_ref(), Some(activation));
+            if let Some(value) = predicate(&record) {
                 return value;
             }
         }
@@ -4745,22 +4709,26 @@ async fn foreground_tool_progress_projects_live_and_returns_to_neutral() {
         .host
         .attach_read_only(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("read-only Child publication observer");
-    let progress_events = progress_observer
-        .subscribe_events(rustx::runtime_client::RuntimeClientCursor::new(0))
+    let progress_views = progress_observer
+        .subscribe_view(rustx::runtime_client::RuntimeClientCursor::new(0))
         .expect("Child native publication subscription");
-    let (progress_attempt, progress_occurrence) = await_child_publication_fact(
-        &progress_events,
+    let (progress_attempt, progress_occurrence) = await_child_view(
+        &progress_views,
         &child_conversation_id,
         &subagent_id,
         "the Child publishes its actual Started occurrence",
-        |fact| match fact {
-            rustx::runtime_client::RuntimeClientEvent::ToolExecutionStarted {
-                attempt_id,
-                occurrence: Some(occurrence),
-                tool_call_id: Some(call),
-                ..
-            } if call.as_str() == "call-phased" => Some((attempt_id.clone(), occurrence.clone())),
-            _ => None,
+        |view| {
+            let attempt = view.snapshot.attempt.as_ref()?;
+            let slot = attempt.foreground.iter().find(|slot| {
+                slot.call_id
+                    .as_ref()
+                    .is_some_and(|id| id.as_str() == "call-phased")
+                    && matches!(
+                        slot.state,
+                        rustx::observation::tool::ForegroundToolState::Running { .. }
+                    )
+            })?;
+            Some((attempt.attempt_id.clone()?, slot.occurrence.clone()))
         },
     )
     .await;
@@ -4785,25 +4753,23 @@ async fn foreground_tool_progress_projects_live_and_returns_to_neutral() {
     )
     .await;
     assert_eq!(phase_one.state, SubagentState::Running);
-    await_child_publication_fact(
-        &progress_events,
+    await_child_view(
+        &progress_views,
         &child_conversation_id,
         &subagent_id,
         "the Child publishes phase 1 at its exact occurrence",
-        |fact| match fact {
-            rustx::runtime_client::RuntimeClientEvent::ToolExecutionProgress {
-                attempt_id,
-                occurrence: Some(occurrence),
-                progress,
-                execution_id: None,
-                ..
-            } if *attempt_id == progress_attempt
-                && *occurrence == progress_occurrence
-                && progress.message.as_deref() == Some("phase 1") =>
-            {
-                Some(())
-            }
-            _ => None,
+        |view| {
+            let attempt = view.snapshot.attempt.as_ref()?;
+            (attempt.attempt_id.as_ref() == Some(&progress_attempt)
+                && attempt.foreground.iter().any(|slot| {
+                    slot.occurrence == progress_occurrence
+                        && matches!(&slot.state,
+                            rustx::observation::tool::ForegroundToolState::Running {
+                                progress: Some(progress), ..
+                            } if progress.message.as_deref() == Some("phase 1")
+                        )
+                }))
+            .then_some(())
         },
     )
     .await;

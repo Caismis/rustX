@@ -1,14 +1,12 @@
-import { contentAdvance, utf8Length } from './support/fixtures.ts';
-
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { reduce, replaceFromSnapshot } from "../src/presentation/projection.ts";
+import { replaceFromSnapshot } from "../src/presentation/projection.ts";
 import { correlateTools } from "../src/presentation/tools.ts";
 import { renderTranscript } from "../src/ui/components/transcript.ts";
 import {
   assistantBlocks,
-  attemptModel,
+
   attemptView,
   foreground,
   snapshot,
@@ -17,7 +15,7 @@ import {
   toolMessage,
   toolResult,
   userMessage,
-  nextCursor,
+
 } from "./support/fixtures.ts";
 import { blockText, prefs, stateOf, transcriptString } from "./support/render.ts";
 
@@ -477,104 +475,39 @@ describe("tool-result chronology", () => {
 });
 
 describe("lifecycle progression", () => {
+  const args = '{"command":"cargo test"}';
+  function toolView(
+    execution: Parameters<typeof foreground>[3],
+    version: string,
+    previous?: ReturnType<typeof replaceFromSnapshot>,
+  ) {
+    const call = foreground("call-1", "tool-bash", "bash", execution);
+    return replaceFromSnapshot(snapshot({attempt:attemptView({
+      foreground:[call],in_flight:{message_id:"m1",blocks:[{
+        type:"tool_call",block_index:0,call_id:call.call_id,tool_id:call.tool_id,name:call.name,arguments:args,
+      }]},
+    })}),version,previous);
+  }
+
   function driveToRunning() {
-    let state = replaceFromSnapshot(snapshot(), runtimeCursor(0));
-    const events = [
-      {
-        type: "attempt_started" as const,
-        attempt_id: "a1",
-        execution_settings: null,
-        model: attemptModel("alpha/model-a"),
-      },
-      {
-        type: "assistant_message_started" as const,
-        attempt_id: "a1",
-        message_id: "m1",
-        request_id: "r1",
-      },
-      {
-        type: "tool_call_started" as const, position: 0, foreground_position: 0,
-        attempt_id: "a1",
-        message_id: "m1",
-        block_index: 0,
-        call: { id: "call-1", tool_id: "tool-bash", name: "bash" },
-      },
-      contentAdvance({attempt_id:"a1",message_id:"m1",block_index:0,kind:'tool_call_arguments',delta:'{"command":'}, 0, 1),
-      contentAdvance({attempt_id:"a1",message_id:"m1",block_index:0,kind:'tool_call_arguments',delta:'"cargo test"}'}, utf8Length(['{"command":'].join('')), 2),
-      {
-        type: "tool_call_assembled" as const, position:0,foreground_position:0,
-        arguments_json: '{"command":"cargo test"}',
-        attempt_id: "a1",
-        message_id: "m1",
-        block_index: 0,
-        call: {
-          id: "call-1",
-          tool_id: "tool-bash",
-          name: "bash",
-          arguments: { command: "cargo test" },
-        },
-      },
-      {
-        type: "tool_execution_started" as const,
-        attempt_id: "a1",
-        tool_call_id: "call-1", occurrence:{locator:{type:"by_message_id" as const,message_id:"m1"},block_index:0},
-        tool_id: "tool-bash",
-      },
-    ];
-    for (const event of events) {
-      state = reduce(state, {
-        cursor: nextCursor(state.cursor),
-        event,
-      });
-    }
-    return state;
+    const assembled=toolView({type:"assembled",arguments:args},"2");
+    return toolView({type:"running",arguments:args},"37",assembled);
   }
 
   it("moves assembled -> running -> settled as the same entity", () => {
-    let state = replaceFromSnapshot(snapshot(), runtimeCursor(0));
-    const push = (event: Parameters<typeof reduce>[1]["event"]) => {
-      state = reduce(state, {
-        cursor: nextCursor(state.cursor),
-        event,
-      });
-    };
-
-    push({
-      type: "attempt_started", execution_settings: null,
-      attempt_id: "a1",
-      model: attemptModel("alpha/model-a"),
-    });
-    push({ type: "assistant_message_started", attempt_id: "a1", message_id: "m1", request_id: "r1" });
-    push({
-      type: "tool_call_started", position: 0, foreground_position: 0,
-      attempt_id: "a1",
-      message_id: "m1",
-      block_index: 0,
-      call: { id: "call-1", tool_id: "tool-bash", name: "bash" },
-    });
+    let state = toolView({type:"assembled",arguments:args},"2");
     assert.equal(
       correlateTools(state).byCallId.get("call-1")?.lifecycle.type,
       "assembled",
     );
 
-    push({
-      type: "tool_execution_started",
-      attempt_id: "a1",
-      tool_call_id: "call-1", occurrence:{locator:{type:"by_message_id" as const,message_id:"m1"},block_index:0},
-      tool_id: "tool-bash",
-    });
+    state = toolView({type:"running",arguments:args},"4",state);
     assert.equal(
       correlateTools(state).byCallId.get("call-1")?.lifecycle.type,
       "running",
     );
 
-    push({
-      type: "tool_execution_progress",
-      attempt_id: "a1",
-      tool_call_id: "call-1", occurrence:{locator:{type:"by_message_id" as const,message_id:"m1"},block_index:0},
-      tool_id: "tool-bash",
-      progress: { message: "compiling", completed: 3, total: 9 },
-    });
+    state = toolView({type:"running",arguments:args,progress:{message:"compiling",completed:3,total:9}},"5",state);
     const progressing = correlateTools(state).byCallId.get("call-1");
     assert.equal(progressing?.lifecycle.type, "running");
     assert.deepEqual(
@@ -585,13 +518,7 @@ describe("lifecycle progression", () => {
     );
     assert.equal(correlateTools(state).byCallId.size, 1);
 
-    push({
-      type: "tool_execution_settled",
-      attempt_id: "a1",
-      tool_call_id: "call-1", occurrence:{locator:{type:"by_message_id" as const,message_id:"m1"},block_index:0},
-      tool_id: "tool-bash",
-      result: toolResult(),
-    });
+    state = toolView({type:"settled",arguments:args,result:toolResult()},"29",state);
     assert.equal(
       correlateTools(state).byCallId.get("call-1")?.lifecycle.type,
       "settled",
@@ -607,7 +534,7 @@ describe("lifecycle progression", () => {
     assert.equal(slot?.state.arguments, '{"command":"cargo test"}');
   });
 
-  it("folds incrementally to the same state a fresh snapshot rebuilds", () => {
+  it("shows the same running card after replacement and on a fresh attachment", () => {
     const incremental = driveToRunning();
     const resynced = replaceFromSnapshot(
       snapshot({
@@ -691,7 +618,6 @@ it('T14 canonical Tool content never fabricates execution settlement',()=>{
  assert.match(transcriptString(state),/Result committed · execution assembled/);
 });
 
-
 it('T14 deferred native C metadata proves commitment without J settlement', () => {
   const execution = foreground('call', 'tool-present', 'present', {type:'assembled',arguments:"{}"});
   execution.result_metadata_ref = {
@@ -710,7 +636,6 @@ it('T14 deferred native C metadata proves commitment without J settlement', () =
   assert.match(transcriptString(state), /Result committed · execution assembled/);
   assert.match(transcriptString(state), /Canonical result content deferred/);
 });
-
 
 it('T14 canonical descriptor Tool receipts survive an unrefreshed transcript cache', () => {
   const execution = foreground('call', 'tool-present', 'present', {type:'settled',arguments:"{}",result:toolResult()});

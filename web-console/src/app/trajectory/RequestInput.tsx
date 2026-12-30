@@ -1,7 +1,7 @@
 import { useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { requestInputMessage, retainedAfterSummary } from '../../../../protocol/app-server/request-input';
-import { checkpointReadCutKey } from '../../../../protocol/app-server/content-identity';
-import type { CheckpointPage, CheckpointPageItem, CheckpointReadCut, TraceContentBlock, TraceRecord, TraceRequestDetail, TraceRequestMessage, TraceRequestSummary } from '../../../../protocol/app-server/v108';
+import { traceSourceKey } from '../../../../protocol/app-server/content-identity';
+import type { CheckpointPage, CheckpointPageItem, ViewSources, TraceContentBlock, TraceRecord, TraceRequestDetail, TraceRequestMessage, TraceRequestSummary } from '../../../../protocol/app-server/v108';
 import { PagedOriginal } from '../../client/content-text';
 import { OriginalViewer } from '../agent/OriginalViewer';
 import { readRequestField, readTracePage, readTraceValue } from '../../client/trace-content';
@@ -12,7 +12,7 @@ import { parseJson } from '../../../../protocol/app-server/json';
 import { TraceErrorNotice } from './TraceErrorNotice';
 import { trajectoryCss as css } from './trajectoryCss';
 
-function inputSource(cut: CheckpointReadCut, root: string, reader: TraceFieldReader) {
+function inputSource(cut: ViewSources, root: string, reader: TraceFieldReader) {
   const pages = new Map<string, Promise<CheckpointPage>>();
   const values = new Map<string, Promise<unknown>>();
   function once<T>(cache: Map<string, Promise<T>>, key: string, read: () => Promise<T>) {
@@ -42,9 +42,9 @@ function inputSource(cut: CheckpointReadCut, root: string, reader: TraceFieldRea
 }
 type Source = ReturnType<typeof inputSource>;
 const sources = new WeakMap<TraceFieldReader, Source>();
-function selectedSource(cut: CheckpointReadCut, root: string, reader: TraceFieldReader) {
+function selectedSource(cut: ViewSources, root: string, reader: TraceFieldReader) {
   const previous = sources.get(reader);
-  if (previous?.root === root && checkpointReadCutKey(previous.cut) === checkpointReadCutKey(cut)) return previous;
+  if (previous?.root === root && traceSourceKey(previous.cut) === traceSourceKey(cut)) return previous;
   const source = inputSource(cut, root, reader);
   sources.set(reader, source);
   return source;
@@ -226,7 +226,7 @@ function Messages({ first, total, source, request, onForceRetry }: { first: Inpu
 }
 
 interface InputProps {
-  record: TraceRecord; cut?: CheckpointReadCut; reader?: TraceFieldReader; inline?: TraceRequestDetail; error?: string; errorKind?: TraceReadErrorKind; offline?: boolean; retry: () => void;
+  record: TraceRecord; cut?: ViewSources; reader?: TraceFieldReader; inline?: TraceRequestDetail; error?: string; errorKind?: TraceReadErrorKind; offline?: boolean; retry: () => void;
 }
 
 export function RequestInput(props: InputProps) {
@@ -234,7 +234,7 @@ export function RequestInput(props: InputProps) {
   const [rebindEpoch, setRebindEpoch] = useState(0);
   const needsRebind = useRef(false);
   const pinnedCut = useRef<string | undefined>(undefined);
-  const cutKey = props.cut ? checkpointReadCutKey(props.cut) : undefined;
+  const cutKey = props.cut ? traceSourceKey(props.cut) : undefined;
   const scopeKey = props.reader ? traceReaderScope(props.reader) : undefined;
   const identityKey = `${props.record.id}:${scopeKey ?? ''}`;
   const lastIdentity = useRef(identityKey);

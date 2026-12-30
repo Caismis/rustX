@@ -338,14 +338,14 @@ async fn retained_client_and_identity_cannot_keep_unloaded_allocation_alive() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stale_attachment_subscription_and_endpoint_do_not_own_residency() {
     Box::pin(bounded(async {
-        use crate::runtime_client::host::EventDelivery;
+        use crate::runtime_client::host::ViewDelivery;
         use crate::runtime_client::{RequestId, RuntimeClientError, RuntimeClientRequest};
         let f = Fixture::with_session_count(None, 1).await;
         let identity = f.load(0).await.unwrap().unwrap();
         let client = identity.client();
         let attachment = client.attach().unwrap().0;
         let checkpoint = attachment.checkpoint().unwrap();
-        let subscription = attachment.subscribe_events(checkpoint.cursor).unwrap();
+        let subscription = attachment.subscribe_view(checkpoint.cursor).unwrap();
         let (endpoint, weak_host) = {
             let resident = identity.resident.upgrade().unwrap();
             let composition = resident.composition.lock().unwrap();
@@ -369,7 +369,7 @@ async fn stale_attachment_subscription_and_endpoint_do_not_own_residency() {
             ),
             "native destructive preflight proves allocation access was released"
         );
-        assert_eq!(subscription.next().await, EventDelivery::Closed);
+        assert_eq!(subscription.next().await, ViewDelivery::Closed);
         assert_eq!(
             attachment
                 .handle_request(RuntimeClientRequest::CheckpointGet {
@@ -384,7 +384,7 @@ async fn stale_attachment_subscription_and_endpoint_do_not_own_residency() {
             client.validate(),
             Err(RuntimeManagerError::StaleIncarnation)
         );
-        assert_eq!(subscription.try_next(), EventDelivery::Closed);
+        assert_eq!(subscription.try_next(), ViewDelivery::Closed);
         assert_eq!(
             endpoint
                 .handle_request(RuntimeClientRequest::Initialize {

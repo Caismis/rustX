@@ -100,8 +100,8 @@ async fn transient_full_queue_preserves_admitted_control_and_other_conversation_
         let after = runtime.settlement_ordinal_for_test();
         call(&direct, 2, turn(target.clone(), "request-A")).await;
         fixture.gates[0].wait_entered().await;
-        for _ in 0..64 {
-            super::replenish_observation(&runtime);
+        for _ in 0..transport::OUTBOUND_MESSAGES {
+            connection.environment_barrier_for_test();
         }
         let (input, incoming) = mpsc::channel::<String>(2);
         let incoming = futures_util::stream::unfold(incoming, |mut incoming| async move {
@@ -115,11 +115,9 @@ async fn transient_full_queue_preserves_admitted_control_and_other_conversation_
             connection.clone(),
             incoming,
             move |mut outgoing| async move {
-                let mut first = outgoing.next().await.expect("native queue head");
                 outgoing.wait_full().await;
                 saturated.send(()).unwrap();
                 released.await.unwrap();
-                accept_record(&mut first, &reply_send).await?;
                 while let Some(mut outbound) = outgoing.next().await {
                     accept_record(&mut outbound, &reply_send).await?;
                 }

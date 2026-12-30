@@ -72,7 +72,13 @@ for (const width of [1440, 390]) for (const origin of ['session', 'workflows'] a
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     await expect.poll(() => wire.responses.filter(row => row.method === 'session/submissionIntent').length).toBe(1);
     expect(wire.requests.find(row => row.method === 'session/submissionIntent')!.params).toEqual({ session_id: target.id, node_id: target.active_node });
-    expect(wire.responses.filter(row => row.method === 'thread/resume')).toHaveLength(1);
+    const resumed = wire.responses.filter(row => row.method === 'thread/resume').map(row => row.result.target);
+    expect(resumed.map(owner => owner.conversation_id)).toEqual(origin === 'workflows'
+      ? [source.active_conversation_id, source.active_conversation_id] : [source.active_conversation_id]);
+    if (origin === 'workflows') {
+      expect(wire.requests.filter(row => row.method === 'session/detach').map(row => row.params.target)).toEqual([sourceTarget]);
+      expect(sameTarget(resumed[1], sourceTarget)).toBe(false);
+    }
     expect(wire.requests.filter(row => row.method === 'turn/start')).toHaveLength(0);
     expect(wire.requests.filter(row => row.method === 'session/uploadPrepare')).toHaveLength(1);
     expect((await fixture.control('requests')).requests).toHaveLength(0);

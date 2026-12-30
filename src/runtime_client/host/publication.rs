@@ -8,11 +8,9 @@ use super::sources::observation_headers;
 use super::sources::observation_terminal_positions;
 use super::sources::prepare_display_sources;
 use super::sources::source_value;
-use super::sources::weighted_sources;
 use super::{
     Arc, ClientState, ConversationObservation, ConversationStore, Mutex, MutexGuard,
-    NativePublicationProjection, PendingObservations, PublicationGate, Publishing,
-    RuntimeClientProjection,
+    NativePublicationProjection, PendingObservations, PublicationGate, RuntimeClientProjection,
 };
 use crate::durable::observation::NativeObservationBatch;
 
@@ -61,7 +59,7 @@ impl PublicationGate {
     }
 
     #[cfg(test)]
-    pub(super) fn settlement_lock<'a>(&self, boundary: &'a Mutex<()>) -> MutexGuard<'a, ()> {
+    pub(super) fn settlement_lock<'a, T>(&self, boundary: &'a Mutex<T>) -> MutexGuard<'a, T> {
         match boundary.try_lock() {
             Ok(guard) => guard,
             Err(std::sync::TryLockError::WouldBlock) => {
@@ -80,50 +78,16 @@ impl PublicationGate {
     }
 
     pub(super) fn generation(&self) -> u64 {
-        self.progress
-            .0
-            .lock()
-            .expect("native publication progress")
-            .generation
+        *self.progress.0.lock().expect("native publication progress")
     }
-    pub(super) fn publishing(&self) -> Publishing<'_> {
-        self.progress
-            .0
-            .lock()
-            .expect("native publication progress")
-            .publishing = true;
-        Publishing(self)
-    }
-    pub(super) fn completed(&self) {
-        let mut progress = self.progress.0.lock().expect("native publication progress");
-        progress.generation = progress.generation.saturating_add(1);
-        progress.publishing = false;
+    fn completed(&self) {
+        let mut generation = self.progress.0.lock().expect("native publication progress");
+        *generation = generation.saturating_add(1);
         self.progress.1.notify_all();
-    }
-    pub(super) fn wait_installed(&self, deadline: std::time::Instant) -> bool {
-        let mut progress = self.progress.0.lock().expect("native publication progress");
-        #[cfg(test)]
-        if progress.publishing
-            && let Some(hook) = self.repair_settle_hook.lock().unwrap().take()
-        {
-            hook();
-        }
-        while progress.publishing {
-            let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
-                return false;
-            };
-            progress = self
-                .progress
-                .1
-                .wait_timeout(progress, remaining)
-                .expect("native publication progress wait")
-                .0;
-        }
-        true
     }
     pub(super) fn wait_after(&self, generation: u64, deadline: std::time::Instant) {
         let mut current = self.progress.0.lock().expect("native publication progress");
-        while current.generation == generation {
+        while *current == generation {
             let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
                 break;
             };
@@ -139,46 +103,27 @@ impl PublicationGate {
         }
     }
 }
-impl Drop for Publishing<'_> {
-    fn drop(&mut self) {
-        self.0.completed();
-    }
-}
 pub(super) fn commit_display<T>(
     state: &Mutex<ClientState>,
     publication: &PublicationGate,
     fold: impl FnOnce(&mut RuntimeClientProjection) -> T,
 ) -> T {
-    let _publication = publication
-        .order
-        .lock()
-        .expect("native display publication gate");
-    let _publishing = publication.publishing();
+    #[cfg(test)]
+    if let Some(hook) = publication.before_publish.lock().unwrap().take() {
+        hook();
+    }
     #[cfg(test)]
     publication.publication_stage("fold");
-    let (draft, installed) = {
-        let mut state = state.lock().expect("native display capture");
-        state.projection.begin_publication();
-        let installed = fold(&mut state.projection);
-        (state.projection.finish_publication(), installed)
-    };
-    if let Some(draft) = draft {
-        #[cfg(test)]
-        publication.publication_stage("encode");
-        #[cfg(test)]
-        if let Some(hook) = publication.encoding_hook.lock().unwrap().take() {
-            hook();
-        }
-        let encoded = draft.encode();
-        #[cfg(test)]
-        publication.publication_stage("install");
-        let mut state = state.lock().expect("native display install");
-        match encoded {
-            Ok(encoded) => state.projection.install_publication(encoded),
-            Err(error) => state.projection.publication_failed(&error),
-        }
-        drop(state);
+    let mut state = state.lock().expect("native display capture");
+    state.projection.begin_publication();
+    let installed = fold(&mut state.projection);
+    #[cfg(test)]
+    if let Some(hook) = publication.before_install.lock().unwrap().take() {
+        hook();
     }
+    state.projection.finish_publication();
+    drop(state);
+    publication.completed();
     #[cfg(test)]
     publication.publication_stage("idle");
     installed
@@ -208,7 +153,7 @@ pub(super) fn prepared_lock<'a>(
             hook();
         }
     }
-    apply_prepared_observations(state, publication, observations, store, false, true);
+    apply_prepared_observations(state, publication, observations, store);
     #[cfg(test)]
     publication.preparation_stage("workflow");
     if let Some(workflows) = workflows
@@ -233,8 +178,6 @@ pub(super) fn prepared_lock<'a>(
                 publication,
                 vec![ConversationObservation::Workflow(cuts)],
                 store,
-                false,
-                true,
             );
         }
     }
@@ -295,8 +238,6 @@ pub(super) fn apply_prepared_observations(
     publication_gate: &PublicationGate,
     observations: Vec<ConversationObservation>,
     store: &dyn ConversationStore,
-    publication: bool,
-    complete: bool,
 ) {
     for mut observation in observations {
         #[cfg(test)]
@@ -315,7 +256,6 @@ pub(super) fn apply_prepared_observations(
         #[cfg(test)]
         publication_gate.preparation_stage("publish");
         commit_display(state, publication_gate, |projection| {
-            let sources = weighted_sources(sources);
             projection.prepare_publication_content(publication_content);
             projection.install_content_metadata(references);
             #[cfg(test)]
@@ -325,9 +265,7 @@ pub(super) fn apply_prepared_observations(
             for (sequence, failure, source) in journal {
                 projection.prepare_journal_fact(sequence, failure, source);
             }
-            projection.publication_commit_scope(publication, complete);
             projection.apply(observation);
-            projection.publication_commit_scope(false, complete);
             projection.install_domain_sources(sources);
         });
     }
@@ -342,7 +280,6 @@ impl NativePublicationProjection {
         let Some(inner) = self.inner.upgrade() else {
             return;
         };
-        let complete = true;
         #[cfg(test)]
         let mut hook = matches!(&observation, ConversationObservation::Publication { .. })
             .then(|| inner.publication_commit_hook.lock().unwrap().take())
@@ -358,9 +295,7 @@ impl NativePublicationProjection {
             if let Some(receipt) = receipt {
                 projection.prepare_publication_frontier(receipt);
             }
-            projection.publication_commit_scope(true, complete);
             projection.apply(observation);
-            projection.publication_commit_scope(false, complete);
         });
         #[cfg(test)]
         if let Some(hook) = &mut hook {
@@ -426,12 +361,11 @@ impl crate::runtime::observation::PublicationProjectionCommit for NativePublicat
                 _ => None,
             })
             .collect::<Vec<_>>();
-        let sources = weighted_sources(observation_domain_sources(&observation));
+        let sources = observation_domain_sources(&observation);
         Some(commit_display(
             &inner.state,
             &inner.publication_gate,
             |projection| {
-                projection.publication_commit_scope(true, true);
                 projection.apply(observation);
                 for batch in audit_batches {
                     if let Some(batch) = batch {
@@ -443,7 +377,6 @@ impl crate::runtime::observation::PublicationProjectionCommit for NativePublicat
                     }
                 }
                 projection.install_domain_sources(sources);
-                projection.publication_commit_scope(false, true);
                 projection.native_receipt_installation()
             },
         ))
@@ -456,10 +389,8 @@ impl crate::runtime::observation::PublicationProjectionCommit for NativePublicat
         let Some(inner) = self.inner.upgrade() else {
             return crate::runtime::observation::NativeReceiptInstallation::Unavailable;
         };
-        let sources = weighted_sources(observation_domain_sources(observation));
-        let complete = batch.is_some();
+        let sources = observation_domain_sources(observation);
         commit_display(&inner.state, &inner.publication_gate, |projection| {
-            projection.publication_commit_scope(true, complete);
             projection.apply(observation.clone());
             if let Some(batch) = batch {
                 projection.apply_native_batch(batch);
@@ -469,7 +400,6 @@ impl crate::runtime::observation::PublicationProjectionCommit for NativePublicat
                 );
             }
             projection.install_domain_sources(sources);
-            projection.publication_commit_scope(false, complete);
             projection.native_receipt_installation()
         })
     }
@@ -480,14 +410,10 @@ impl crate::runtime::observation::PublicationProjectionCommit for NativePublicat
         let Some(inner) = self.inner.upgrade() else {
             return crate::runtime::observation::NativeReceiptInstallation::Unavailable;
         };
-        let sources = weighted_sources(vec![(
-            "goal".into(),
-            Arc::new(super::super::domain::DomainSource::Goal(source_value(
-                receipt.view.clone(),
-            ))),
-        )]);
+        let sources = vec![Arc::new(super::super::domain::DomainSource::Goal(
+            source_value(receipt.view.clone()),
+        ))];
         commit_display(&inner.state, &inner.publication_gate, |projection| {
-            projection.publication_commit_scope(true, true);
             projection.apply(ConversationObservation::GoalChanged(receipt.view.clone()));
             if let Some(pending) = &receipt.pending {
                 projection.apply_pending_receipt(Some(pending));
@@ -500,7 +426,6 @@ impl crate::runtime::observation::PublicationProjectionCommit for NativePublicat
                 );
             }
             projection.install_domain_sources(sources);
-            projection.publication_commit_scope(false, receipt.native.is_some());
             projection.native_receipt_installation()
         })
     }
@@ -513,9 +438,7 @@ impl crate::runtime::observation::PublicationProjectionCommit for NativePublicat
             return;
         };
         commit_display(&inner.state, &inner.publication_gate, |projection| {
-            projection.publication_commit_scope(true, true);
             projection.apply_pending_receipt(receipt);
-            projection.publication_commit_scope(false, true);
         });
     }
     fn native_manual_compaction(
@@ -539,11 +462,8 @@ impl crate::runtime::observation::PublicationProjectionCommit for NativePublicat
         let Some(inner) = self.inner.upgrade() else {
             return crate::runtime::observation::NativeReceiptInstallation::Unavailable;
         };
-        let complete = true;
         commit_display(&inner.state, &inner.publication_gate, |projection| {
-            projection.publication_commit_scope(true, complete);
             projection.apply_native_batch(batch);
-            projection.publication_commit_scope(false, complete);
             projection.native_receipt_installation()
         })
     }

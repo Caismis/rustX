@@ -601,9 +601,10 @@ pub(super) async fn dispatch_runtime(
                 || {
                     route
                         .attachment
-                        .subscribe_events(after_cursor)
+                        .subscribe_view(after_cursor)
                         .map_err(client_error)
                 },
+                #[cfg(test)]
                 after_cursor,
             )?;
             changed.notify_one();
@@ -898,7 +899,7 @@ async fn resolve_runtime_run_snapshot(
     authority: &Arc<crate::runtime_client::host::ClientInner>,
     workflow_documents: &Arc<crate::app_server::workflow_documents::WorkflowDocuments>,
     agent_id: Option<crate::runtime::identity::AgentId>,
-    cut: Option<crate::observation::cut::CheckpointReadCut>,
+    cut: Option<crate::observation::cut::ViewSources>,
     run_id: crate::runtime::workflow::WorkflowRunId,
 ) -> Result<
     Option<(

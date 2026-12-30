@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { useReadSnapshot } from '../useReadSnapshot';
 import type { TraceContextPresentation, TraceRecord } from '../../../../protocol/app-server/v108';
-import { canonicalLocatorKey, checkpointReadCutKey } from '../../../../protocol/app-server/content-identity';
+import { canonicalLocatorKey, traceSourceKey, viewSourcesKey } from '../../../../protocol/app-server/content-identity';
 import { validateCanonicalInspectionPage } from '../../../../protocol/app-server/trace-inspection';
 import { isComposedTraceId, TRACE_DETAIL_LIMIT, traceReaderIdentity, traceReaderScope, type TraceCache, type TraceFieldReader } from '../../client/trace';
 import { classifyTraceError, rawTraceErrorDetail, type TraceReadErrorKind } from '../../client/trace-errors';
@@ -18,7 +18,7 @@ export function useTraceContexts(cache: TraceCache, owner?: string) {
       cache.epoch,
       reader && traceReaderScope(reader),
       target.id,
-      targetCut ? checkpointReadCutKey(targetCut) : undefined,
+      targetCut ? traceSourceKey(targetCut) : undefined,
       target.request?.context_domain,
       target.request?.context_total,
     ]);
@@ -79,7 +79,7 @@ export function useTraceContexts(cache: TraceCache, owner?: string) {
       while (offset != null) {
         const page = await reader.page(cut, request.context_domain, offset, current);
         if (!current()) return rows;
-        if (!Array.isArray(page.items) || page.items.length > 32 || page.domain !== request.context_domain || page.cursor !== cut.revision || checkpointReadCutKey(page.read_cut) !== checkpointReadCutKey(cut)) {
+        if (!Array.isArray(page.items) || page.items.length > 32 || page.domain !== request.context_domain || viewSourcesKey(page.read_cut) !== viewSourcesKey(cut)) {
           throw Error('Original Context page changed.');
         }
         validateCanonicalInspectionPage(page, offset, request.context_total, true);

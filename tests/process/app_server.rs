@@ -1238,8 +1238,8 @@ async fn http_mcp_output(case: HttpMcpOutput) {
         let attempt = start_turn(&client, &target, "overflow through a machine Workspace").await;
         loop {
             match client.next_notification().await.notification {
-                NotificationMethod::Event { target: owner, event, .. } if owner == target => {
-                    let outcome = event.facts().iter().find_map(|fact| settlement_outcome(fact, &attempt));
+                NotificationMethod::View { target: owner, view, .. } if owner == target => {
+                    let outcome = settlement_outcome(&view, &attempt);
                     if let Some(outcome) = outcome {
                         assert!(matches!(outcome, RuntimeClientOutcome::Completed { .. }), "{outcome:?}");
                         break;
@@ -1247,8 +1247,7 @@ async fn http_mcp_output(case: HttpMcpOutput) {
                 }
                 NotificationMethod::ObservationUnavailable { target: owner, message, .. }
                     if owner == target => panic!("HTTP MCP settlement source is unavailable: {message}"),
-                NotificationMethod::ResyncRequired { target: owner, reason, .. }
-                    if owner == target => panic!("HTTP MCP settlement subscription requires recovery: {reason:?}"),
+
                 _ => {}
             }
         }
@@ -5562,11 +5561,11 @@ async fn app_server_concurrent_sessions_finish_across_external_disconnect() {
             ) {
                 continue;
             }
-            let NotificationMethod::Event { target, event, .. } = notification else {
+            let NotificationMethod::View { target, view, .. } = notification else {
                 panic!("unexpected invalidation")
             };
             assert!(target == a || target == b);
-            let rendered = serde_json::to_string(&event).unwrap();
+            let rendered = serde_json::to_string(&view).unwrap();
             assert!(!rendered.contains(if target == a {
                 "B answered"
             } else {
@@ -5576,28 +5575,15 @@ async fn app_server_concurrent_sessions_finish_across_external_disconnect() {
                 .as_str()
                 .expect("B's authoritative settled attempt identity");
             if target == b
-                && event.facts().iter().any(|fact| {
-                    use rustx::runtime_client::{
-                        event::RuntimeClientEvent, snapshot::RuntimeClientAttemptPhase,
-                    };
-                    match fact {
-                        RuntimeClientEvent::AttemptSettled { attempt_id, .. } => {
-                            attempt_id.as_str() == expected_attempt
-                        }
-                        RuntimeClientEvent::CheckpointAdvanced { checkpoint, .. } => {
-                            checkpoint.snapshot.attempt.as_ref().is_some_and(|attempt| {
-                                attempt
-                                    .attempt_id
-                                    .as_ref()
-                                    .is_some_and(|id| id.as_str() == expected_attempt)
-                                    && matches!(
-                                        attempt.phase,
-                                        RuntimeClientAttemptPhase::Settled { .. }
-                                    )
-                            })
-                        }
-                        _ => false,
-                    }
+                && view.snapshot.attempt.as_ref().is_some_and(|attempt| {
+                    attempt
+                        .attempt_id
+                        .as_ref()
+                        .is_some_and(|id| id.as_str() == expected_attempt)
+                        && matches!(
+                            attempt.phase,
+                            rustx::runtime_client::RuntimeClientAttemptPhase::Settled { .. }
+                        )
                 })
             {
                 break;

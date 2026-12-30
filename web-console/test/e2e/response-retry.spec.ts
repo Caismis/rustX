@@ -4,9 +4,8 @@ import { routeWorkspaceHost } from './workspace-host';
 import { choose, connectRemote, openEmptySession } from './shell-actions';
 import { wireProbe } from './wire-probe';
 import { attemptOwnerKey } from '../../../protocol/app-server/attempt-identity';
-import { sameTarget } from '../../../protocol/app-server/attachment-identity';
-import { transitionFacts } from '../../../protocol/app-server/projection';
-import type { CompletedResponseView, RuntimeClientEvent } from '../../../protocol/app-server/v108';
+
+import type { CompletedResponseView } from '../../../protocol/app-server/v108';
 
 for (const [width, zh] of [[1440, false], [390, true]] as const) {
   test(`message Retry removes the old reply immediately and keeps a resident reading surface ${width}`, async ({ page }) => {
@@ -21,15 +20,11 @@ for (const [width, zh] of [[1440, false], [390, true]] as const) {
       const target = await wire.attachedTarget(sessionId);
       let attemptId: string | undefined, response: CompletedResponseView | undefined;
       await expect.poll(() => {
-        const events = wire.notifications.flatMap(row => {
-          if (row.method !== 'session/event' || !sameTarget(row.params.target, target)) return [];
-          const event = row.params.event as RuntimeClientEvent;
-          return transitionFacts(event);
-        }).reverse();
-        const attempt = events.find(event => event.type === 'attempt_settled' && event.attempt_id !== previousAttempt);
-        if (attempt?.type !== 'attempt_settled') return false;
+        const snapshot = wire.projection(target);
+        const attempt = snapshot?.attempt;
+        if (!snapshot || !attempt?.attempt_id || attempt.phase.type !== 'settled' || attempt.attempt_id === previousAttempt) return false;
         attemptId = attempt.attempt_id;
-        response = wire.projection(target)?.transcript.entries?.find(entry =>
+        response = snapshot.transcript.entries?.find(entry =>
             entry.completed_response?.origin.conversation_id === target.conversation_id
             && entry.completed_response?.origin.attempt_id === attemptId)?.completed_response ?? undefined;
         return !!response;

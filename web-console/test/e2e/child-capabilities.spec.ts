@@ -5,7 +5,6 @@ import { startDogfood } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
 import { connectRemote, createBoundSession, openExistingSession } from './shell-actions';
 import { wireProbe } from './wire-probe';
-import { transitionFacts } from '../../../protocol/app-server/projection';
 
 test('native child live cuts, independent title, active and file-only resume uploads, file and image preview', async ({ page }, info) => {
   page.setDefaultTimeout(15_000);
@@ -139,10 +138,8 @@ test('native child live cuts, independent title, active and file-only resume upl
     await fixture.release(`child-first-${parentGate}`); await fixture.release(`child-second-${parentGate}`);
     await expect(page.getByText('Parent and child remain independent.', { exact: true })).toBeVisible();
     const parentTarget=wire.requests.find(request=>request.method==='turn/start')!.params.target;
-    const rootFacts=()=>wire.notifications.filter(note=>note.method==='session/event'
-      &&JSON.stringify(note.params.target)===JSON.stringify(parentTarget)).flatMap(note=>transitionFacts(note.params.event));
-    const parentAttempt=rootFacts().find(fact=>fact.type==='attempt_started');
-    if(!parentAttempt||parentAttempt.type!=='attempt_started')throw new Error('Original Parent Attempt was not observed.');
+    const parentAttempt = wire.projection(parentTarget)?.attempt;
+    if (!parentAttempt?.attempt_id) throw new Error('Original Parent Attempt was not observed.');
     await expect.poll(()=>{
       return wire.projection(parentTarget)?.transcript.entries?.some(entry=>{
         const process=entry.turn_process;
@@ -177,16 +174,12 @@ test('native child live cuts, independent title, active and file-only resume upl
       deferred: (page.deferred_entries ?? []).map((row: any) => ({ cursor: row.cursor, key: row.key?.slice(0, 40) })) } : undefined;
     console.error('observe-responses', JSON.stringify(wire.responses.filter(row => row.method === 'agent/observe').map(row => ({
       type: row.result?.type, cursor: row.result?.cursor, source: row.result?.source,
-      transcript: summarizePage(row.result?.checkpoint?.snapshot?.transcript),
-      events: (row.result?.events ?? []).map((record: any) => ({ cursor: record.cursor, type: record.event?.type })), resync: row.result?.reason,
+      transcript: summarizePage(row.result?.checkpoint?.snapshot?.transcript), reason: row.result?.reason,
     }))));
     const notificationTypes = wire.notifications.reduce((counts: Record<string, number>, note) => {
       counts[note.method] = (counts[note.method] ?? 0) + 1; return counts; }, {});
     console.error('notifications', JSON.stringify(notificationTypes));
-    console.error('child-events', JSON.stringify(wire.notifications.filter(note => note.method !== 'session/event').map(note => ({
-      method: note.method, cursor: note.params?.cursor,
-      types: (note.params?.events ?? []).map((record: any) => ({ cursor: record.cursor, type: record.event?.type })),
-    }))));
+
     console.error('transcript-reads', JSON.stringify(wire.responses.filter(row => row.method === 'agent/transcript').map(row => ({
       target_cursor: row.result?.window?.target_cursor, entries: (row.result?.window?.page?.entries ?? []).map(summarizeEntry),
     }))));

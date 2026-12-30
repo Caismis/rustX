@@ -218,7 +218,7 @@ impl Drop for ParkedProjection<'_> {
     }
 }
 
-async fn completed_turn(fixture: &HostFixture, subscription: &EventSubscription) {
+async fn completed_turn(fixture: &HostFixture, subscription: &ViewSubscription) {
     fixture
         .runtime
         .submit_inbound(submit_content(
@@ -226,13 +226,7 @@ async fn completed_turn(fixture: &HostFixture, subscription: &EventSubscription)
         ))
         .await
         .unwrap();
-    receive_until(subscription, |event| {
-        matches!(
-            event.event.as_ref(),
-            RuntimeClientEvent::AttemptSettled { .. }
-        )
-    })
-    .await;
+    receive_until(subscription, settled).await;
     tokio::time::timeout(STREAM_LIVENESS_GUARD, async {
         loop {
             let released = fixture.runtime.settlement_signal().notified();
@@ -282,7 +276,7 @@ async fn committed_compaction_head_is_atomic_with_context_while_domain_reads_are
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .unwrap();
     let initial = fixture.host.checkpoint().unwrap();
-    let subscription = attachment.subscribe_events(initial.cursor).unwrap();
+    let subscription = attachment.subscribe_view(initial.cursor).unwrap();
     completed_turn(&fixture, &subscription).await;
     let first = fixture.runtime.compact_context(None, None).await.unwrap();
     fixture.host.projection_settled().await;
@@ -293,7 +287,7 @@ async fn committed_compaction_head_is_atomic_with_context_while_domain_reads_are
 
     fixture.host.inner.park_projection_worker();
     let parked = ParkedProjection(&fixture.host.inner);
-    let subscription = attachment.subscribe_events(before.cursor).unwrap();
+    let subscription = attachment.subscribe_view(before.cursor).unwrap();
     let second = fixture.runtime.compact_context(None, None).await.unwrap();
     let after = fixture.host.checkpoint().unwrap();
     assert_eq!(committed_view(&second).generation, 2);
@@ -308,7 +302,7 @@ async fn committed_compaction_head_is_atomic_with_context_while_domain_reads_are
             .observation_projection_head(native.read.journal)
             .unwrap()
     );
-    assert_compacted_replay(&subscription, before.cursor, &after, &second).await;
+    assert_compacted_view(&subscription, before.cursor, &after, &second).await;
     let original = store.read_events(None, 128).unwrap().events;
     let completions: Vec<_> = original
         .iter()
@@ -327,37 +321,16 @@ async fn committed_compaction_head_is_atomic_with_context_while_domain_reads_are
     fixture.host.inner.drain_projection().await.unwrap();
 }
 
-async fn assert_compacted_replay(
-    subscription: &EventSubscription,
+async fn assert_compacted_view(
+    subscription: &ViewSubscription,
     before: RuntimeClientCursor,
     after: &crate::runtime_client::checkpoint::RuntimeClientCheckpoint,
     outcome: &crate::runtime::conversation_runtime::ManualCompactionOutcome,
 ) {
-    let mut cursor = before;
-    let mut completed = 0;
-    while cursor < after.cursor {
-        let EventDelivery::Event(record) = subscription.next().await else {
-            panic!("the original complete transition remains replayable");
-        };
-        assert_eq!(record.cursor.get(), cursor.get() + 1);
-        cursor = record.cursor;
-        let RuntimeClientEvent::ProjectionTransition { metadata, .. } =
-            complete_transition(&record.event)
-        else {
-            panic!("one complete publication record");
-        };
-        assert_eq!(metadata.read_cut.revision, record.cursor.get());
-        for fact in record.event.facts() {
-            if let RuntimeClientEvent::ContextCompacted { context, .. } = fact {
-                completed += 1;
-                assert_compaction_head(context, outcome);
-                assert_eq!(metadata.read_cut.through, after.read_cut.through);
-                assert_eq!(metadata.read_cut.source_cut, after.read_cut.source_cut);
-            }
-        }
-    }
-    assert_eq!(cursor, after.cursor);
-    assert_eq!(completed, 1);
+    let current = receive_until(subscription, |view| view.cursor >= after.cursor).await;
+    assert!(current.cursor > before);
+    assert_compaction_head(&current.snapshot.context, outcome);
+    assert_eq!(current.read_cut.source_cut, after.read_cut.source_cut);
 }
 
 fn pause_compaction_response(
@@ -466,7 +439,7 @@ async fn manual_compaction_receipt_survives_unavailable_published_context() {
         .attach_read_only(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .unwrap();
     let before = fixture.host.checkpoint().unwrap();
-    let subscription = observer.subscribe_events(before.cursor).unwrap();
+    let subscription = observer.subscribe_view(before.cursor).unwrap();
     completed_turn(&fixture, &subscription).await;
     let published = fixture.host.checkpoint().unwrap().snapshot.context;
     assert!(published.latest_compaction.is_none());
@@ -530,7 +503,7 @@ async fn manual_compaction_wire_receipt_keeps_a_after_a_valid_successor_b_commit
         .attach_read_only(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .unwrap();
     let initial = fixture.host.checkpoint().unwrap();
-    let subscription = observer.subscribe_events(initial.cursor).unwrap();
+    let subscription = observer.subscribe_view(initial.cursor).unwrap();
     completed_turn(&fixture, &subscription).await;
     let endpoint = Arc::new(crate::runtime_client::endpoint::RuntimeClientEndpoint::new(
         &fixture.host,
@@ -610,7 +583,7 @@ async fn manual_compaction_lost_stdio_response_reconciles_without_replaying_oper
         .attach_read_only(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .unwrap();
     let before = fixture.host.checkpoint().unwrap();
-    let subscription = observer.subscribe_events(before.cursor).unwrap();
+    let subscription = observer.subscribe_view(before.cursor).unwrap();
     completed_turn(&fixture, &subscription).await;
     let endpoint = crate::runtime_client::endpoint::RuntimeClientEndpoint::new(&fixture.host);
     assert!(

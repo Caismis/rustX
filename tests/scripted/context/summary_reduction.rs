@@ -13,7 +13,7 @@ use rustx::model::session::{AuxiliaryModelPolicy, SessionModelConfig, SessionMod
 use rustx::model::{ModelAdapter, ModelEvent, ModelFinishReason, ModelProtocol, RequestParams};
 use rustx::runtime::identity::{ConversationId, MessageId};
 use rustx::runtime_client::types::{RequestId, RuntimeClientRequest};
-use rustx::runtime_client::{EventDelivery, RUNTIME_CLIENT_PROTOCOL_VERSION, RuntimeClientEvent};
+use rustx::runtime_client::{RUNTIME_CLIENT_PROTOCOL_VERSION, ViewDelivery};
 use support::fake::{FakeModel, FakeStep};
 use support::model::{FixtureModel, ScriptedAdapterFactory, fixture_registry};
 use support::runtime_client_fixture::RuntimeClientFixture;
@@ -176,7 +176,7 @@ async fn smaller_primary_reduces_summary_only_history_and_preserves_fresh_input(
     assert_eq!(store.projection_timeline(start, 64).unwrap().len(), 1);
     host.model_set(config("fixture/small")).unwrap();
     let subscription = attachment
-        .subscribe_events(host.checkpoint().unwrap().cursor)
+        .subscribe_view(host.checkpoint().unwrap().cursor)
         .unwrap();
     let response = attachment
         .handle_request_async(RuntimeClientRequest::SubmitInbound {
@@ -189,14 +189,14 @@ async fn smaller_primary_reduces_summary_only_history_and_preserves_fresh_input(
     assert!(response.error.is_none(), "{response:?}");
     let outcome = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
-            let EventDelivery::Event(event) = subscription.next().await else {
+            let ViewDelivery::View(event) = subscription.next().await else {
                 panic!("subscription closed")
             };
-            if let Some(outcome) = event.event.facts().iter().find_map(|fact| match fact {
-                RuntimeClientEvent::AttemptSettled { outcome, .. } => Some(outcome.clone()),
-                _ => None,
-            }) {
-                break outcome;
+            if let Some(attempt) = &event.snapshot.attempt
+                && let rustx::runtime_client::RuntimeClientAttemptPhase::Settled { outcome } =
+                    &attempt.phase
+            {
+                break outcome.clone();
             }
         }
     })

@@ -290,6 +290,7 @@ export class AppServerClient {
     method: M,
     params: MethodParams<M>,
     expect: T | readonly T[],
+    acknowledged?: (result: ResultOf<T>) => void,
   ): Promise<ResultOf<T>> {
     if ('target' in params && 'session_id' in params.target && this.#deletingSessions.has(params.target.session_id) && method !== 'session/detach') {
       throw new Error('Session deletion has disabled controls. Verify its outcome before continuing.');
@@ -297,7 +298,7 @@ export class AppServerClient {
     while (method === 'session/detach' && !this.#closed && this.#occupied('control') >= REQUEST_CAPACITY.control) {
       await this.#waitForCapacity('control');
     }
-    const result = await this.#request(method, params, expect);
+    const result = await this.#request(method, params, expect, undefined, value => acknowledged?.(value as ResultOf<T>));
     return result as ResultOf<T>;
   }
 
@@ -365,7 +366,7 @@ export class AppServerClient {
     return this.#transport.close();
   }
 
-  #request(method: MethodName, params: unknown, expect: ResultType | readonly ResultType[], signal?: AbortSignal): Promise<MethodResult> {
+  #request(method: MethodName, params: unknown, expect: ResultType | readonly ResultType[], signal?: AbortSignal, acknowledged?: (result: MethodResult) => void): Promise<MethodResult> {
     if (this.#closed !== undefined) {
       return Promise.reject(this.#closed);
     }
@@ -400,7 +401,12 @@ export class AppServerClient {
         ...(input ? {input} : {}),
         expect,
         effect: requestEffect({ method, params } as Request1),
-        resolve: (result) => { release(); if(input)this.inputReceipts.release(this.#authorityId,input.conversationId,input.inputId); resolve(result); },
+        resolve: result => {
+          release();
+          if (input) this.inputReceipts.release(this.#authorityId, input.conversationId, input.inputId);
+          try { acknowledged?.(result); resolve(result); }
+          catch (error) { reject(error); }
+        },
         reject: (error) => { release(); if(input&&!(error instanceof UncertainOutcomeError)&&!(error instanceof AppServerRequestError&&error.kind==='outcome_unknown'))this.inputReceipts.release(this.#authorityId,input.conversationId,input.inputId); reject(error); },
       });
       signal?.addEventListener("abort", cancel, { once: true });
@@ -565,12 +571,6 @@ function first<V>(entries: Map<string, V>): V | undefined {
   return undefined;
 }
 
-/** Whether the server asked for an authoritative projection repair. */
-export function isResyncRequired(error: unknown): boolean {
-  return (
-    error instanceof AppServerRequestError && error.kind === "resync_required"
-  );
-}
 
 /** Whether two targets address the same attachment in every identity domain. */
 export type { AttachmentTarget };

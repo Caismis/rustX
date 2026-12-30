@@ -113,7 +113,6 @@ it('native Tool renderers explicitly distinguish Jobs and durable Agents', () =>
   }
 });
 
-
 it.each(['agent/wait', 'agent/interrupt'] as const)('a completed %s response cannot replace a newer resumed Agent projection', async method => {
   const server = new Server(); servers.push(server); await server.attached('A');
   const s = snapshot(); const agent = agentFixture(); s.agents = [agent]; server.snapshots.set('A', s);
@@ -163,7 +162,6 @@ it('selected child transcript refreshes canonical final content at settlement an
   expect(ui.getByText(report)).toBeTruthy();
   expect(ui.getByText(report)).toBeTruthy();
 });
-
 
 it('native Stopping refusal preserves the draft and never falls back to a resume request', async () => {
   const server = new Server(); servers.push(server); await server.attached('A');
@@ -480,17 +478,21 @@ it('T11/T17 hides cancel the child wait and reopening resumes its locally Applie
   expect(cancelled.params).toEqual({request_id:oldWait.id});
   await act(async () => { ui.rerender(card(true)); });
   expect(server.requests.filter(row=>row.request.method==='agent/observe')).toHaveLength(2);
-  await act(async () => server.socket.success(oldWait,{type:'agent_observe',observation:{type:'events',after:cursor,cursor:{...cursor,cursor:'11'},events:[{cursor:'11',event:{type:'message_committed',message:{role:'assistant',id:'obsolete-view-message',content:[{type:'text',text:'Late hidden view content'}]}}}]}}));
+  const next = checkpoint({...snapshot(),conversation_id:agent.child_conversation_id},'11');
+  next.read_cut.activation_id = agent.activation_id;
+  const observation = {...cursor,type:'checkpoint' as const, source:'live' as const, cursor:{...cursor,cursor:'11'}, checkpoint:next};
+  const late = {...next,snapshot:{...next.snapshot,messages:[{role:'assistant' as const,id:'obsolete-view-message',content:[{type:'text' as const,text:'Late hidden view content'}]}]}};
+  await act(async () => server.socket.success(oldWait,{type:'agent_observe',observation:{...observation,checkpoint:late}}));
   expect(ui.queryByText('Late hidden view content')).toBeNull();
   const resumed = await server.waitFor('agent/observe',3);
   expect(resumed.params).toMatchObject({after:cursor});
-  await act(async () => server.socket.success(resumed,{type:'agent_observe',observation:{type:'events',after:cursor,cursor:{...cursor,cursor:'11'},events:[{cursor:'11',event:{type:'projection_transition',events:[{type:'trace_changed'}],metadata:{collections:[],content:[],read_cut:{...checkpoint({...snapshot(),conversation_id:agent.child_conversation_id},'11').read_cut,activation_id:agent.activation_id}}}}]}}));
+  await act(async () => server.socket.success(resumed,{type:'agent_observe',observation}));
   const following = await server.waitFor('agent/observe',4);
   expect(following.params).toMatchObject({after:{...cursor,cursor:'11'}});
   expect(server.requests.some(row=>['agent/interrupt','conversation/cancel','job/cancel'].includes(row.request.method))).toBe(false);
 });
 
-it('T14/T17 actual Child watch rejects a stale inner revision and resumes only from explicit native repair', async () => {
+it('T14/T17 actual Child watch rejects a mismatched view version and resumes only from explicit native repair', async () => {
   const { checkpoint } = await import('./fixture');
   const server = new Server(); servers.push(server); await server.attached('A'); server.held.add('agent/observe');
   const agent = agentFixture(), identity = { agent_id: agent.agent_id, conversation_id: agent.child_conversation_id, activation_id: agent.activation_id };
@@ -499,14 +501,16 @@ it('T14/T17 actual Child watch rejects a stale inner revision and resumes only f
   const first = await server.waitFor('agent/observe', 1);
   await act(async () => server.socket.success(first, { type: 'agent_observe', observation: { type: 'checkpoint', ...identity, source: 'live', cursor: { ...identity, cursor: '10' }, checkpoint: scoped('10') } }));
   const waiting = await server.waitFor('agent/observe', 2);
-  await act(async () => server.socket.success(waiting, { type: 'agent_observe', observation: { type: 'events', after: { ...identity, cursor: '10' }, cursor: { ...identity, cursor: '11' }, events: [{ cursor: '11', event: { type: 'projection_transition', events: [{ type: 'message_committed', message: { role: 'assistant', id: 'refused-child-row', content: [{ type: 'text', text: 'stale inner cut must not render' }] } }], metadata: { read_cut: scoped('10').read_cut, collections: [], content: [] } } }] } }));
-  expect(ui.queryByText('stale inner cut must not render')).toBeNull(); expect(ui.getByRole('alert').textContent).toContain('Child event cut evidence mismatch');
+  const stale = scoped('10');
+  stale.snapshot.messages.push({ role: 'assistant', id: 'refused-child-row', content: [{ type: 'text', text: 'stale inner cut must not render' }] });
+  await act(async () => server.socket.success(waiting, {type:'agent_observe', observation:{type:'checkpoint', ...identity, source:'live',cursor:{...identity,cursor:'11'}, checkpoint:stale}}));
+  expect(ui.queryByText('stale inner cut must not render')).toBeNull(); expect(ui.getByRole('alert').textContent).toContain('Child checkpoint cursor mismatch');
   expect(server.requests.filter(row => row.request.method === 'agent/observe')).toHaveLength(2);
   await act(async () => { fireEvent.click(ui.getByRole('button', { name: 'Transcript' })); });
   const repair = await server.waitFor('agent/observe', 3); expect(repair.params).toMatchObject({ after: null });
   await act(async () => server.socket.success(repair, { type: 'agent_observe', observation: { type: 'checkpoint', ...identity, source: 'live', cursor: { ...identity, cursor: '11' }, checkpoint: scoped('11') } }));
   const following = await server.waitFor('agent/observe', 4); expect(following.params).toMatchObject({ after: { ...identity, cursor: '11' } });
-  await act(async () => server.socket.success(following, { type: 'agent_observe', observation: { type: 'events', after: { ...identity, cursor: '11' }, cursor: { ...identity, cursor: '12' }, events: [{ cursor: '12', event: { type: 'projection_transition', events: [], metadata: { read_cut: scoped('12').read_cut, collections: [], content: [] } } }] } }));
+  await act(async () => server.socket.success(following, {type:'agent_observe', observation:{type:'checkpoint', ...identity, source:'live',cursor:{...identity,cursor:'12'}, checkpoint:scoped('12')}}));
   expect((await server.waitFor('agent/observe', 5)).params).toMatchObject({ after: { ...identity, cursor: '12' } });
   expect(ui.queryByRole('alert')).toBeNull(); expect(server.requests.some(row => ['agent/interrupt', 'conversation/cancel', 'job/cancel'].includes(row.request.method))).toBe(false);
 });
@@ -638,10 +642,7 @@ it('restarts expired Job reads at the head and keeps terminal rows across late o
   const job: RuntimeClientJob = { handle: '1011', job_id: 'exec-one', tool_id: 'tool-bash', tool_name: 'bash', state: 'running' };
   server.snapshots.set('A', { ...snapshot(), jobs: [job] });
   const expired = new RpcFailure({ code: -32000, message: 'Read cut expired', data: { kind: 'read_cut_expired' } });
-  server.handlers.set('session/checkpoint', () => {
-    server.handlers.delete('session/checkpoint');
-    throw expired;
-  });
+
   await server.attached('A');
   const cursors: (string | null | undefined)[] = [];
   server.handlers.set('job/list', request => {
@@ -661,6 +662,6 @@ it('restarts expired Job reads at the head and keeps terminal rows across late o
   expect(state()).toBe('succeeded');
   await click('Live preview');
   expect(state()).toBe('succeeded');
-  expect(server.requests.filter(row => row.request.method === 'session/checkpoint')).toHaveLength(2);
+  expect(server.requests.filter(row => row.request.method === 'session/checkpoint')).toHaveLength(1);
   expect(server.requests.filter(row => row.request.method === 'job/cancel')).toHaveLength(0);
 });

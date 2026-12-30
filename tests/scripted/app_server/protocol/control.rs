@@ -207,8 +207,17 @@ async fn headless_interactions_broadcast_survive_disconnect_and_select_one_respo
                 assert_eq!(super::status::read(&rival,&initial.conversation_id).await.status,waiting,"claiming the transport reply does not settle the native wait");
                 gate.release();
                 loop {
-                    if let NotificationMethod::Event {event,..} = rival.next_notification().await.notification
-                        && event.facts().iter().any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled {..})) {break;}
+                    if let NotificationMethod::View { view, .. } =
+                        rival.next_notification().await.notification
+                        && view.snapshot.attempt.as_ref().is_some_and(|attempt| {
+                            matches!(
+                                attempt.phase,
+                                crate::runtime_client::snapshot::RuntimeClientAttemptPhase::Settled { .. }
+                            )
+                        })
+                    {
+                        break;
+                    }
                 }
                 assert_eq!(coordinator.pending_count(),0);
                 assert!(runtime.with_pending_interaction_header(&interaction, |_| ()).is_none());

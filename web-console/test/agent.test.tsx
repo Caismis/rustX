@@ -104,7 +104,7 @@ it('selects profile 33 from the same catalog cut without retaining the first pag
  catalog[0].profiles = Array.from({ length: 32 }, (_, index) => ({ id: `profile-${index + 1}` }));
  const receipt = domainReceipt('model_catalog.models', catalog);
  const domain = 'model_catalog.models.0.profiles';
- receipt.page.collections = [{ domain, revision: receipt.page.read_cut.revision, total: '33', loaded: '0', next_offset: '0' }];
+ receipt.page.collections = [{ domain, revision: receipt.page.read_cut.through, total: '33', loaded: '0', next_offset: '0' }];
  server.handlers.set('session/models', () => receipt);
  server.handlers.set('conversation/checkpointPage', request => {
    expect(request.params).toMatchObject({ cut: receipt.page.read_cut, domain, offset: 32 });
@@ -488,7 +488,6 @@ it('replayed image reads use the saved image and keep extra result text', () => 
  expect(ui.getByText('Extra result text')).toBeTruthy();
  expect(ui.container.textContent).not.toMatch(/artifact_1|Read static PNG image/);
 });
-
 
 it('keeps the trace inspector reachable for an image read with a deferred result', async () => {
   const occurrence = { locator: { type: 'by_message_id' as const, message_id: 'assistant' }, block_index: 0 };

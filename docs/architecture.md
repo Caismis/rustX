@@ -4871,7 +4871,7 @@ canonical runtime state / internal RuntimeEvent
  deterministic Runtime Client projection
                 |
                 v
- RuntimeClientEvent / RuntimeClientSnapshot
+ RuntimeClientCheckpoint / RuntimeClientSnapshot
                 |
                 v
        App Server protocol v87
@@ -4881,7 +4881,7 @@ The governing invariant is that all authoritative execution and
 conversation state originates from rustX Runtime; external clients observe
 deterministic projections and never become a second authority. The
 internal `RuntimeEvent` vocabulary is an execution-fact vocabulary, **not**
-the wire contract: `RuntimeClientEvent` and `RuntimeClientSnapshot` are
+the wire contract. `RuntimeClientCheckpoint` and `RuntimeClientSnapshot` are
 explicit runtime-owned projection types. Their public wire contract is versioned
 by `APP_SERVER_PROTOCOL_VERSION`, independently of journal, manifest, crate and
 the internal Runtime Client envelope version. Snapshot/cursor/attachment authority
@@ -5054,9 +5054,9 @@ runtime/inbound.rs            ConversationInboundMailbox: inbound ordering
                               and finite batching authority, with the
                               shared admission wake handle
 runtime_client/types.rs        protocol version, cursor, attachment/request
-                               ids, the typed request/response/event
+                               ids, the typed request/response/view
                                envelope, method results, typed errors
-runtime_client/event.rs        RuntimeClientEvent (external vocabulary)
+runtime_client/event.rs        RuntimeClientOutcome (attempt settlement)
 runtime_client/snapshot.rs     RuntimeClientSnapshot read model
 observation/                   native bounded observation contracts:
                                bounded value encoding, content locators,
@@ -5110,7 +5110,7 @@ runtime observation fan-out
         +--> bounded local observation subscribers
                 (existing bounded activity surfaces only)
 
-RuntimeClientProjection (translation, fold, cursor, replay, subscribers)
+RuntimeClientProjection (fold, current view, version, subscribers)
         |
         v
 RuntimeClientHost (attachment / control adapter)
@@ -5121,7 +5121,7 @@ RuntimeClientEndpoint -> AppServerConnection -> stdio JSONL / WebSocket -> clien
 
 The runtime never emits Runtime Client projection types: the observation
 vocabulary carries runtime-owned source types, and the projection owns the
-translation into `RuntimeClientEvent`/`RuntimeClientSnapshot`.
+translation into `RuntimeClientCheckpoint` and `RuntimeClientSnapshot`.
 
 A conversation runs the exact same admission/execution path with zero
 Runtime Client attachments: the coordinator is the semantic owner, and the
@@ -5412,8 +5412,7 @@ transcript or execution-history authority.
   installs every seeded fact — canonical history, session model,
   capability snapshot, and pending inbound — as snapshot state through
   `RuntimeClientProjection::bootstrap`. Nothing is routed through
-  `apply`, so bootstrap publishes no `RuntimeClientEvent` and allocates
-  no `RuntimeClientCursor`: `{ snapshot, cursor 0 }` is the state at `R`,
+  `apply`. The initial view at `R` has cursor zero,
   and the first cursor belongs to a real post-activation transition (the
   background seed is provably empty by the ownership-transfer invariant).
   The bootstrap cut `R` **precedes** the activation transition: the
@@ -5667,23 +5666,12 @@ transcript or execution-history authority.
   `ConversationRole` makes Root vs SubagentChild explicit at construction,
   and child physical settlement is reachable only through
   `runtime.child_control()` on child-role runtimes.
-- **Checkpoint/cursor invariant.** `checkpoint_get` returns a bounded checkpoint
-  at cursor C with one native read cut, finite display heads, collection
-  frontiers and deferred content evidence. A subscription after C observes
-  every subsequently published display transition or fails explicitly with
-  `resync_required`. Loading deferred bytes does not advance Applied.   This holds
-  across typed delta reconstruction: clients compare read evidence by its exact
-  native fields and map entries, independent of JSON property ordering.
-  Scope, cursor, frontier, domain revisions and collection generations remain
-  part of that identity; equivalent wire ordering cannot invalidate a range.
-  The cursor invariant holds
-  by construction (one boundary), not by luck. At bootstrap the same
-  invariant holds at cursor 0: the seed is installed as snapshot state,
-  never replayed through `apply`, so no pre-existing runtime fact
-  allocates a cursor or publishes an event — and, by the ownership-transfer
-  invariant, no background execution can even exist at bootstrap (the
-  registry is pristine at construction and refuses dispatch commits while
-  its mailbox is bound inactive).
+- **Current view.** `checkpoint_get` captures the latest published state at
+  version C. A seed shares immutable heads and deferred content references
+  across subscribers. `ViewSources` identifies the relevant branch, durable
+  positions and local collection versions for subsequent reads. The
+  projection never runs the Agent Loop to serve a read. Bootstrap installs
+  version zero at the runtime ownership boundary.
 - **RuntimeEvent mapping policy.** Every internal event is classified
   PROJECT / FOLD INTO CLIENT STATE ONLY / INTERNAL in the projection
   owner: attempt lifecycle/settlement, streaming output, tool-call
@@ -5693,34 +5681,16 @@ transcript or execution-history authority.
   attempt attribution and update the shared context read model. Internal
   `RuntimeEvent` evolution therefore cannot silently break the Runtime Client
   protocol.
-- **Streaming repair.** The snapshot carries an in-flight Assistant output
-  view (accumulated blocks) and foreground tool views keyed by the
-  logical tool-call identity, so a client repairing after `resync`
-  reconstructs every client-visible effect without duplicated or missing
-  semantic output. Parallel physical completion never corrupts logical
-  identities.
-- **The client replay ring is a projection cache, not durability.** A finite
-  in-memory ring (`RUNTIME_CLIENT_REPLAY_LIMIT_DEFAULT = 4096`,
-  configurable) holds recent projected events; expired or ahead-of-stream
-  cursors fail with `resync_required`. Reconnect/bootstrap rebuilds the
-  projection from the ConversationStore's current head and paged Event
-  Journal when historical inspection is requested. The ring never supplies
-  recovery facts and is not the Event Journal.
-- **Cursor-driven subscriptions (no second backlog).** A subscription is
-  a consumed `RuntimeClientCursor` into that one ring plus an
-  edge-triggered, payload-free wakeup. Publication pushes into the ring,
-  evicts beyond the retention limit, and wakes subscribers; a consumer
-  pulls the next retained entry after its cursor, one per poll. A stalled
-  consumer therefore costs one cursor rather than a queue, total retained
-  memory stays bounded by `replay_limit` no matter how far behind any
-  consumer is, and the publisher never blocks on a slow consumer. A
-  consumer that falls behind retention receives the explicit
-  `EventDelivery::ResyncRequired` — a stable, terminal verdict — instead
-  of a silently non-contiguous stream, so cursor contiguity within a
-  subscription is guaranteed. `EventDelivery` distinguishes `Event`,
-  `Pending`, `Closed`, `ResyncRequired`, and `Exhausted`, which is what
-  lets Issue #38 implement deterministic bounded transport backpressure
-  with no unbounded queue hidden underneath it.
+- **Stream handoff.** Live text fragments advance a readable prefix within
+  one publication stream. A retry gets a new identity. Both completed and
+  interrupted Assistant messages retire the matching live occurrence when
+  committed. Durable history remains available independently of viewers.
+- **Subscription.** Registering after C and selecting the latest seed use
+  the same lock as publication. Every subscriber owns one consumed version
+  and a wakeup. A slow writer can hold one delivery while the projection
+  advances. Its next poll captures the latest version. Each view is usable
+  on its own. The [wire contract](app-server-protocol.md#current-views)
+  defines registration, source failure and physical acceptance.
 - **Explicit projection failure.** Cursor allocation uses a checked add:
   overflow sets an exhausted flag rather than wrapping, publication
   stops, and every read (`checkpoint_get`, `capability_get`, `initialize`,
@@ -5859,31 +5829,14 @@ transcript or execution-history authority.
   a `PostToolBatch` status after an unrelated inbound turn that merely
   happened to be accepted first.
 
-  **Retention has exactly one owner.** The window bound
-  (`AGENT_STATUS_WINDOW`) is Runtime Client projection policy and is not part
-  of the wire contract. `agent_status_composed` therefore describes the whole
-  transition: the admitted composition and, when the window was full, the
-  `evicted_status_message_id` that admission pushed out. A client removes that
-  identity and applies the identity-keyed admission — nothing more. This is
-  what makes folding every event through cursor `C` and replacing state from
-  the authoritative snapshot at `C` produce the same window past the bound as
-  well as below it; two retention owners would be two policies, and a client
-  that trimmed on its own would keep compositions a later snapshot repair
-  silently dropped. A replayed observation admits nothing and so evicts
-  nothing, which keeps replay idempotent in a full window.
-- **Protocol envelope.** A transport-neutral JSON-RPC-style envelope:
-  `request(id, method + typed params)`, `response(id, result | error)`,
-  and `event(cursor + typed payload)` with no request ids on
-  notifications. Every Runtime Client method is client-initiated
-  (`initialize`, `submit_inbound`, `cancel_current_attempt`,
-  `checkpoint_get`, `subscribe_events`, `capability_get`,
-  `background_status`, `background_cancel`, `detach`, `shutdown`).
-  Typed errors distinguish `unsupported_protocol_version`,
-  `attachment_in_use`, `not_attached`, `invalid_request`,
-  `no_current_attempt`, `unknown_background_execution`,
-  `resync_required`, `runtime_shutdown`, `invalid_state`,
-  `projection_exhausted`, and `runtime_failure` — provider SDK errors and
-  internal synchronization failures are never exposed.
+  The native projection applies `AGENT_STATUS_WINDOW` once and includes
+  the resulting window in every view. Client installation replaces the
+  complete status window.
+- **Protocol envelope.** The internal client sends typed requests with
+  attachment-scoped IDs. Each response carries the ID and either a typed
+  result or an error. `subscribe_view` enables unsolicited current views.
+  A Child inspection can use `observe_view` for a single bounded wait.
+  Provider SDK errors and synchronization failures stay internal.
 - **Shutdown vs detach.** `shutdown` starts the one runtime drain, cancels
   the current attempt and conversation-owned work, and resolves only after
   quiescence. It is not detach. Detach and transport loss leave semantic
@@ -5952,23 +5905,10 @@ The following describes that internal framing adapter.
   framing error, applies nothing, and writes no protocol record. An
   oversized record is session-fatal immediately: no further buffering, no
   discard/recovery state machine, and never a partially applied request.
-- **Zero outbound backlog.** The transport queues no protocol records. At
-  most one outbound record is being serialized and written at a time, and
-  the next input record or event is selected only after that write
-  completed. The projection's bounded replay ring stays the one retained
-  Runtime Client event backlog: there is no second transport history and
-  no reconnect log.
-- **A slow consumer stalls the transport, not the runtime.** A blocked
-  output parks the transport's current write and stops it consuming
-  input. Attempt execution, event publication, mailbox activity,
-  background execution, and capability state continue under their own
-  owners, and no projection lock is held across any transport await.
-- **Active-subscription lag closes the transport.** After a stall the
-  subscription may fall behind the bounded replay ring. The Runtime Client protocol has
-  no uncorrelated stream-error record, so the session ends with a typed
-  local `SubscriptionLagged` error carrying the cursor information and
-  the client repairs from an authoritative snapshot after reconnecting.
-  The semantic `subscribe_events` → `resync_required` path is unchanged.
+- **One write at a time.** A blocked JSONL write parks that transport.
+  Publication and execution continue without waiting for the writer.
+  When the write finishes, the next poll can skip to the latest view.
+  Source unavailability or exhaustion ends the subscription explicitly.
 - **EOF and broken pipe detach only.** Clean EOF at a record boundary and
   an output `BrokenPipe` are normal session ends; a partial record at EOF
   is a typed truncation error. All of them drop the endpoint and detach,

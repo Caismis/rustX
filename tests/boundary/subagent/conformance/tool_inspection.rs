@@ -72,7 +72,7 @@ async fn selected_tool_head(
 async fn assert_child_definition(
     host: &crate::runtime_client::RuntimeClientHost,
     agent: &AgentId,
-    cut: &crate::observation::cut::CheckpointReadCut,
+    cut: &crate::observation::cut::ViewSources,
     head: &TraceInspectionHead,
 ) {
     let TraceInspectionContent::Tool {

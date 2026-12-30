@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { CheckpointReadCut, RuntimeClientDeliveryHead } from '../../../../protocol/app-server/v108';
+import type { ViewSources, RuntimeClientDeliveryHead } from '../../../../protocol/app-server/v108';
 import { deliveryHead, deliveryItemKey, deliveryPage, readDeliveryMetadata } from '../../../../protocol/app-server/delivery-observation';
 import { latestTurnDeliveries, type DeliveryBatch } from '../../bindings/present';
 import { committedSource, observationSourceIdentity, useObservationSource } from './ObservationSource';
@@ -21,14 +21,14 @@ function NativeTurnDeliveries({ batches, conversationId }: { batches: readonly D
   const identity = JSON.stringify([observationSourceIdentity(source), history, batches, conversationId]);
   const currentIdentity = useRef(identity); currentIdentity.current = identity;
   const generation = useRef(0), active = !!source?.owned();
-  const [state, setState] = useState<{ identity: string; batches: LoadedBatch[]; cut?: CheckpointReadCut; pending?: boolean; error?: string }>();
+  const [state, setState] = useState<{ identity: string; batches: LoadedBatch[]; cut?: ViewSources; pending?: boolean; error?: string }>();
   useEffect(() => {
     setState(previous => previous?.identity === identity && previous.pending ? { ...previous, pending: false } : previous);
     return () => { generation.current++; };
   }, [identity, source?.client, active]);
   const loaded = state?.identity === identity ? state : undefined, shown: readonly LoadedBatch[] = loaded?.batches ?? batches;
   const sourceCid = source && 'target' in source ? source.cut()?.conversation_id : source && 'historyCut' in source ? source.historyCut?.read.conversation_id : source?.cut()?.conversation_id;
-  const page = async (head: RuntimeClientDeliveryHead, offset: number, cut: CheckpointReadCut | undefined, current: () => boolean) => {
+  const page = async (head: RuntimeClientDeliveryHead, offset: number, cut: ViewSources | undefined, current: () => boolean) => {
     if (!source) throw new Error('Native delivery source is unavailable.');
     const { reader, cut: selected } = committedSource(source, history, cut);
     const page = await reader.page(selected, head.domain, offset, current, 8);

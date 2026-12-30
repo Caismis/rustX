@@ -60,6 +60,21 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         attempt_id_source: None,
     };
     let status_target = target.clone();
+    let mut view = crate::runtime_client::projection::RuntimeClientProjection::new(
+        target.conversation_id.clone(),
+        Vec::new(),
+        crate::observation::capability_source::CapabilityView {
+            revision: crate::runtime::identity::CapabilityRevision::new(0),
+            tools: Vec::new(),
+            available_tools: Vec::new(),
+            skills: Vec::new(),
+            sources: Vec::new(),
+        },
+        None,
+    )
+    .checkpoint_candidate()
+    .expect("empty view");
+    view.cursor = crate::runtime_client::RuntimeClientCursor::new(9_007_199_254_740_993);
     let mut fixtures = vec![
         ProtocolMessage::ServerMessage(super::protocol::ServerMessage::Request(super::protocol::ServerRequest {
             jsonrpc: JsonRpcVersion::V2,
@@ -307,15 +322,10 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         })),
         ProtocolMessage::Notification(Notification {
             jsonrpc: JsonRpcVersion::V2,
-            notification: NotificationMethod::Event {
+            notification: NotificationMethod::View {
                 registration_id: "registration_fixture".into(),
                 target: target.clone(),
-                cursor: crate::runtime_client::RuntimeClientCursor::new(9_007_199_254_740_993),
-                event: std::sync::Arc::new(crate::runtime_client::RuntimeClientEvent::AttemptStarted {
-                    attempt_id: crate::runtime::identity::AttemptId::new("attempt-fixture"),
-                    model: None,
-                    execution_settings: None,
-                }),
+                view: std::sync::Arc::new(view.clone()),
             },
         }),
         ProtocolMessage::Notification(Notification {
@@ -703,13 +713,13 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         MethodResult::DomainPage {
             page: crate::runtime_client::checkpoint::CheckpointPage {
                 collections: Vec::new(),
-                cursor: crate::runtime_client::types::RuntimeClientCursor::new(EXACT),
-                read_cut: crate::observation::cut::CheckpointReadCut {
+
+                read_cut: crate::observation::cut::ViewSources {
                     canonical_foreground: None,
                     collection_cuts: crate::observation::metadata::MetadataFragment::default(),
                     conversation_id: target.conversation_id.clone(),
                     activation_id: None,
-                    revision: EXACT,
+                    live: None,
                     through: EXACT,
                     source_cut: None,
                     domain_revisions: crate::observation::metadata::MetadataFragment::default(),
@@ -818,39 +828,32 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
             }),
         },
     })));
+    view.snapshot.workflows = crate::runtime::workflow::read_model::WorkflowSnapshot {
+        revision: crate::runtime::workflow::read_model::WorkflowRevision(EXACT),
+        runs: vec![crate::runtime::workflow::read_model::WorkflowRunView {
+            deadline: None,
+            id: run.clone(),
+            workflow_id: crate::runtime::WorkflowId::parse("workflow-fixture")
+                .expect("workflow fixture"),
+            program_digest: "digest-fixture".into(),
+            resource_revision: crate::runtime::identity::RuntimeResourceRevision::new(EXACT),
+            tool_call_id: Some(crate::runtime::identity::ToolCallId::new("call-fixture")),
+            state: crate::runtime::workflow::read_model::WorkflowState::Running,
+            instances: Vec::new(),
+            omitted_instances: 0,
+            steps_consumed: 1,
+            steps_max: 10,
+            agents_consumed: 0,
+            model_calls_consumed: 0,
+        }],
+        omitted_runs: 0,
+    };
     fixtures.push(ProtocolMessage::Notification(Notification {
         jsonrpc: JsonRpcVersion::V2,
-        notification: NotificationMethod::Event {
+        notification: NotificationMethod::View {
             registration_id: "registration_fixture".into(),
             target,
-            cursor: crate::runtime_client::RuntimeClientCursor::new(EXACT),
-            event: std::sync::Arc::new(
-                crate::runtime_client::RuntimeClientEvent::WorkflowsUpdated {
-                    workflows: crate::runtime::workflow::read_model::WorkflowSnapshot {
-                        revision: crate::runtime::workflow::read_model::WorkflowRevision(EXACT),
-                        runs: vec![crate::runtime::workflow::read_model::WorkflowRunView {
-                            deadline: None,
-                            id: run.clone(),
-                            workflow_id: crate::runtime::WorkflowId::parse("workflow-fixture")
-                                .expect("workflow fixture"),
-                            program_digest: "digest-fixture".into(),
-                            resource_revision:
-                                crate::runtime::identity::RuntimeResourceRevision::new(EXACT),
-                            tool_call_id: Some(crate::runtime::identity::ToolCallId::new(
-                                "call-fixture",
-                            )),
-                            state: crate::runtime::workflow::read_model::WorkflowState::Running,
-                            instances: Vec::new(),
-                            omitted_instances: 0,
-                            steps_consumed: 1,
-                            steps_max: 10,
-                            agents_consumed: 0,
-                            model_calls_consumed: 0,
-                        }],
-                        omitted_runs: 0,
-                    },
-                },
-            ),
+            view: std::sync::Arc::new(view),
         },
     }));
     for data in [
@@ -1505,13 +1508,14 @@ fn workflow_fixtures(fixtures: &mut Vec<ProtocolMessage>) {
         "workflow-trace-unavailable",
         MethodResult::TraceWorkflowLocation { location: None },
     ));
-    let snapshot_cut = crate::observation::cut::CheckpointReadCut {
+    let snapshot_cut = crate::observation::cut::ViewSources {
         canonical_foreground: None,
         collection_cuts: crate::observation::metadata::MetadataFragment::default(),
         domain_revisions: crate::observation::metadata::MetadataFragment::default(),
         conversation_id: attachment_target.conversation_id.clone(),
         activation_id: None,
-        revision: 12,
+
+        live: None,
         through: 12,
         source_cut: None,
     };

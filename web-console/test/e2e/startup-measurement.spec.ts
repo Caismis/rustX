@@ -26,7 +26,8 @@ for (let sample = 1; sample <= 3; sample++) test(`startup phase measurement ${sa
             const response = JSON.parse(event.data), method = this.methods.get(response.id);
             if (method === 'thread/start') { mark('T3'); evidence.identities.created = response.result?.session; }
             if (method === 'thread/resume') { evidence.identities.attached = response.result?.target; mark('T6'); if (response.result?.snapshot?.model) mark('T7'); }
-            if (response.method === 'session/event' && (response.params.event.type === 'block_content_advanced' || response.params.event.type === 'projection_transition' && response.params.event.events.some((event: {type:string}) => event.type === 'block_content_advanced'))) mark('T10');
+            if (response.method === 'session/view' && response.params.view.content.some((binding: {content_ref:{source:{type:string};readable_end:number}}) =>
+              binding.content_ref.source.type === 'live_publication_prefix' && binding.content_ref.readable_end > 0)) mark('T10');
             const trace = response.result?.snapshot?.trace?.records;
             if (trace) evidence.providerTimings = trace.filter((r: any) => r.request?.generation).map((r: any) => ({ request_id: r.request.request_id, generation: r.request.generation }));
             if (method === 'turn/start') mark('T9');

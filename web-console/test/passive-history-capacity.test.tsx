@@ -340,16 +340,14 @@ it('defers Trace across attach, native publication and reconnect until the first
   const ui = await act(async () => render(conversation('chat')));
   const published = checkpoint(snapshot(), '1');
   await act(async () => {
-    server.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: {
-      target: server.target('A'), cursor: '1', event: {
-        type: 'projection_transition', events: [{ type: 'trace_changed' }],
-        metadata: { read_cut: published.read_cut, content: published.content, collections: published.collections },
-      },
-    } });
+    server.socket.view(server.target('A'), published);
   });
   expect(server.client.getSnapshot().views.A.cursor).toBe('1');
+  const rejoined = checkpoint(snapshot(), '2');
+  rejoined.snapshot.trace = { records: [], next_cursor: null };
+  server.handlers.set('session/checkpoint', () => ({ type: 'checkpoint', checkpoint: rejoined }));
   await act(async () => { await server.connect(); await server.client.attach('A'); });
-  expect(server.client.getSnapshot().views.A).toMatchObject({ cursor: '1', observationState: 'following' });
+  expect(server.client.getSnapshot().views.A).toMatchObject({ cursor: '2', observationState: 'following' });
   const reads = () => server.requests.filter(row => row.request.method.startsWith('session/trace'));
   expect(reads()).toHaveLength(0);
   const page = { read_cut: published.read_cut, records: [traceRecord(11, { has_detail: false })], next_cursor: null };

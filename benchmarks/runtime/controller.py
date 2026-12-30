@@ -85,15 +85,14 @@ def validate_sample(result, sample, case, log_text):
         assert [c['messages'] for c in sample['captures']] == sample['reopenedRequests']
     if mode != 'native-workflow':
         if 'measurement_version' in sample:
-            late=sample['late_snapshot']; checkpoint=late['checkpoint']; replay=late['replay']
+            late=sample['late_snapshot']; checkpoint=late['checkpoint']
             expected_messages=copy.deepcopy(sample['canonical'])
             for message in expected_messages:
                 if message['role']=='tool':
                     message['result']['duration_ms']=str(message['result']['duration_ms'])
             assert late['messages']==expected_messages, 'late snapshot lost or changed ordered messages'
             assert checkpoint['read_cut']['source_cut']['ledger_through']==len(sample['canonical'])
-            assert replay['kind'] in ('contiguous','resync_required')
-            assert replay.get('through',replay.get('snapshot'))==checkpoint['cursor']
+            assert late['observed_cursor']==checkpoint['cursor']
             if mode=='live-subscriber':
                 validate_rust_settlements(sample, case)
                 observed=sample['observer_validation']

@@ -1,5 +1,3 @@
-//! Exact read cuts, frontiers and content bindings that identify one bounded
-//! native observation. A cut is immutable once captured.
 use super::metadata::{MetadataFragment, ReadCutMap};
 use crate::observation::content::ContentRef;
 use serde::{Deserialize, Serialize};
@@ -15,11 +13,18 @@ pub struct CanonicalForegroundReadCut {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct CheckpointReadCut {
+pub struct PublicationFrontier {
+    pub stream_id: rustx_types::runtime::identity::PublicationStreamId,
+    pub revision: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ViewSources {
     pub canonical_foreground: Option<CanonicalForegroundReadCut>,
     pub conversation_id: rustx_types::runtime::identity::ConversationId,
     pub activation_id: Option<rustx_types::runtime::identity::SubagentId>,
-    pub revision: u64,
+    pub live: Option<PublicationFrontier>,
     pub through: u64,
     /// Immutable durable descriptor frontier captured with this display cut.
     pub source_cut: Option<crate::observation::ObservationReadCut>,
@@ -32,14 +37,29 @@ pub struct CheckpointReadCut {
         MetadataFragment<ReadCutMap<rustx_types::runtime::identity::ObservationCollectionCut>>,
 }
 
-impl CheckpointReadCut {
+impl ViewSources {
+    #[must_use]
+    pub fn domain_owner(domain: &str) -> &str {
+        match domain.split_once('.') {
+            Some(("attempt", "model")) => "attempt.model",
+            Some(("attempt", "foreground")) => "attempt.foreground",
+            Some(("attempt", suffix)) if suffix.starts_with("model.") => "attempt.model",
+            Some((owner, _)) => owner,
+            None => domain,
+        }
+    }
+    #[must_use]
+    pub fn domain_revision(&self, domain: &str) -> u64 {
+        self.domain_revisions.domain_revision(domain)
+    }
+
     #[must_use]
     pub fn history(source: crate::observation::ObservationReadCut) -> Self {
         Self {
             canonical_foreground: None,
             conversation_id: source.read.conversation_id.clone(),
             activation_id: None,
-            revision: 0,
+            live: None,
             through: source.read.journal,
             source_cut: Some(source),
             domain_revisions: MetadataFragment::default(),

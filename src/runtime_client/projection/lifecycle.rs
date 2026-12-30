@@ -7,14 +7,13 @@ use super::ForegroundToolExecution;
 #[cfg(test)]
 use super::ForegroundToolState;
 #[cfg(test)]
-use super::in_flight::inline_label;
-use super::prepared_capture;
+use super::in_flight::inline_prefix;
 use super::{
     ApprovalMode, Arc, CapabilityView, ContentMetadata, ConversationId, DomainSources,
-    ForegroundResultContent, HashMap, InboundDiagnostics, MessageBlock, NativePublicationState,
+    ForegroundResultContent, InboundDiagnostics, MessageBlock, NativePublicationState,
     ObservationSourceState, PreparedDurableToolReading, RuntimeClientAttempt,
     RuntimeClientContextView, RuntimeClientCursor, RuntimeClientProjection, RuntimeClientSnapshot,
-    SessionModelView, VecDeque, agent_view, background_view, inbound_item_view, upsert_background,
+    SessionModelView, agent_view, background_view, inbound_item_view, upsert_background,
 };
 use crate::observation::head::RuntimeClientCompactionView;
 
@@ -64,15 +63,11 @@ impl RuntimeClientProjection {
         initial_messages: Vec<MessageBlock>,
         initial_capabilities: CapabilityView,
         initial_model: Option<SessionModelView>,
-        replay_limit: usize,
     ) -> Self {
         Self {
-            #[cfg(test)]
-            encoding_profile: None,
             activation_id: None,
-            staged_publication: None,
+            batch: super::PublicationBatch::default(),
             published_seed: None,
-            published_sources: None,
             seen_activations: std::collections::HashSet::new(),
             journal_through: 0,
             native_canonical_highwater: 0,
@@ -80,8 +75,6 @@ impl RuntimeClientProjection {
             publication_state: NativePublicationState::default(),
             read_through: 0,
             source_cut: None,
-            head_bindings: imbl::OrdMap::new(),
-            transcript_bindings: prepared_capture::PreparedBindingHead::default(),
             transcript_head: crate::observation::transcript::PreparedTranscriptHead::default(),
             foreground_content: Vec::new(),
             #[cfg(test)]
@@ -90,12 +83,10 @@ impl RuntimeClientProjection {
             publication_start: None,
             content_metadata: ContentMetadata::new(),
             prepared_publication_content: Vec::new(),
-            batch_events: None,
             #[cfg(test)]
             prepared_terminals: std::collections::BTreeMap::new(),
             #[cfg(test)]
             prepared_pending: None,
-            deferred_events: (Vec::new(), 0, false),
             canonical_foreground: None,
             native_tool_occurrences: std::collections::BTreeMap::new(),
             live_revision: 0,
@@ -116,9 +107,7 @@ impl RuntimeClientProjection {
             read_revision: 0,
             latest_read_revision: Arc::default(),
             domain_revisions: crate::observation::metadata::MetadataFragment::default(),
-            auxiliary_audit_total: None,
             domain_sources: DomainSources::new(),
-            domain_source_bytes: 0,
             source_frontiers: imbl::OrdMap::default(),
             collection_cuts: crate::observation::metadata::MetadataFragment::default(),
             pending_heads: std::collections::BTreeMap::new(),
@@ -138,13 +127,6 @@ impl RuntimeClientProjection {
                 initial_model,
             )
             .into(),
-            replay: VecDeque::new(),
-            replay_cut_cursors: HashMap::new(),
-            live_page_revisions: HashMap::new(),
-            initial_read_cut: None,
-            replay_sizes: VecDeque::new(),
-            replay_bytes: 0,
-            replay_limit,
             subscribers: Vec::new(),
             next_subscriber_id: 1,
             #[cfg(test)]
@@ -168,7 +150,17 @@ impl RuntimeClientProjection {
     }
 
     pub(crate) fn set_auxiliary_audit_total(&mut self, total: u64) {
-        self.auxiliary_audit_total = Some(total);
+        let domain = crate::runtime_client::auxiliary::DOMAIN;
+        self.source_frontiers.insert(
+            domain.into(),
+            crate::observation::cut::CollectionFrontier {
+                domain: domain.into(),
+                revision: 0,
+                total,
+                loaded: 0,
+                next_offset: (total > 0).then_some(0),
+            },
+        );
     }
 
     pub(crate) fn set_effective_plugins(
@@ -216,7 +208,6 @@ impl RuntimeClientProjection {
             (crate::observation::transcript::transcript_page_view(seed.transcript.clone())
                 .expect("runtime bootstrap transcript is valid"))
             .into();
-        self.transcript_bindings = self.snapshot.transcript.content.clone().into();
         self.transcript_head = crate::observation::transcript::PreparedTranscriptHead::from_entries(
             &self.snapshot.conversation_id,
             &self.snapshot.transcript.entries,
@@ -391,7 +382,7 @@ impl RuntimeClientProjection {
                 metadata_ref: None,
                 assembly_complete: true,
                 tool_id: crate::observation::tool::inline_tool_id(&call.tool_id),
-                name: inline_label(&call.name),
+                name: inline_prefix(&call.name),
                 state: ForegroundToolState::Assembled {
                     arguments: String::new(),
                 },
@@ -418,17 +409,8 @@ impl RuntimeClientProjection {
     }
 
     pub(crate) fn initialize_publication_view(&mut self) {
-        self.retire_initial_read_cut();
         let cut = self.working_read_cut();
         self.snapshot.trace.stamp_cut(&cut);
-        let seed = Arc::new(self.capture_working_seed());
-        if self.cursor.get() == 0 && self.replay.is_empty() {
-            self.initial_read_cut = Some(seed.read_cut.clone());
-            self.replay_cut_cursors
-                .insert(seed.read_cut.revision, self.cursor);
-            self.replay_bytes += crate::observation::bounded::CHECKPOINT_TARGET_BYTES;
-        }
-        self.published_seed = Some(seed);
-        self.published_sources = Some(self.domain_sources.clone());
+        self.published_seed = Some(Arc::new(self.capture_working_seed()));
     }
 }

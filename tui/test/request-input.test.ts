@@ -45,7 +45,7 @@ it('opens the exact boundary cut without choosing a newer same-second request or
   const adoption = { checkpoint_id: 'cp', summary_ordinal: 0 };
   const records = [record(7, 'request', { ...initial, compaction_adoption: adoption }),
     record(8, 'request', { ...initial, request_id: 'newer' })];
-  const page = { records, read_cut: { ...cut, revision: '14', through: '14' }, record_cuts: { 'trace:7': cut } };
+  const page = { records, read_cut: { ...cut, through: '14' }, record_cuts: { 'trace:7': cut } };
   const [boundary] = inputBoundaries(records, requestSelections(page));
   assert.equal(boundary?.selection?.request.request_id, 'req-1');
   const outcome = await h.dispatcher.submit(`/context input ${boundary!.id}`);
@@ -61,7 +61,7 @@ it('opens the exact boundary cut without choosing a newer same-second request or
   assert.deepEqual(params.cut, cut);
   assert.equal(h.transport.log.count('session/trace'), 0);
   const contents = ['private summary', 'previous tool', 'fresh input'];
-  h.transport.respond(read.id, { type: 'checkpoint_page', page: { domain: params.domain, read_cut: cut, cursor: cut.revision, total: '3', items:
+  h.transport.respond(read.id, { type: 'checkpoint_page', page: { domain: params.domain, read_cut: cut, total: '3', items:
     contents.map((text, ordinal) => item('messages.' + ordinal, ordinal, {
       role: ordinal === 1 ? 'tool' : 'user', provenance: { type: 'request_only' }, compaction_summary: ordinal === 0,
       ...(ordinal === 0 ? { retained_count: 1 } : {}),
@@ -119,7 +119,7 @@ it('selects same-second requests by Trace identity across pages without requests
   const { domain } = paramsOf(messages, 'session/tracePage');
   assert.equal(domain, 'trace.records.7.detail.request.messages');
   h.transport.respond(messages.id, { type: 'checkpoint_page', page: {
-    domain, read_cut: cut, cursor: cut.revision, total: '0', items: [], next_offset: null,
+    domain, read_cut: cut, total: '0', items: [], next_offset: null,
   } });
   await setImmediate();
   assert.match(screen(), /System/);
@@ -149,7 +149,7 @@ it('keeps duplicate input ordinals and roles in order, fetches missing pages on 
   const message = (ordinal: number, role: TraceRequestMessage['role']): TraceRequestMessage => ({ role, message_id: 'same',
     provenance: { type: 'request_only' }, request_occurrence: { request_id: 'req-6', item_index: ordinal },
     blocks: [{ type: 'text', text: { text: 'same value', truncated: false } }], truncated: false });
-  const page = { domain: params.domain, read_cut: cut, cursor: cut.revision, total: '4', next_offset: '3',
+  const page = { domain: params.domain, read_cut: cut, total: '4', next_offset: '3',
     items: [item('messages.0', 0, message(0, 'user')), item('messages.1', 1, message(1, 'user')), item('messages.2', 2, message(2, 'tool'))] };
   h.transport.respond(read.id, { type: 'checkpoint_page', page });
   await setImmediate();
@@ -184,7 +184,7 @@ it('keeps readable input positions beside an unavailable occurrence and a deferr
   const messages = await nextRequest(h, 'session/tracePage');
   const domain = paramsOf(messages, 'session/tracePage').domain;
   const readable: TraceRequestMessage = { role: 'user', blocks: [{ type: 'text', text: { text: 'Still readable', truncated: false } }], provenance: { type: 'request_only' }, truncated: false };
-  h.transport.respond(messages.id, { type: 'checkpoint_page', page: { domain, read_cut: cut, cursor: '12', total: '3', items: [
+  h.transport.respond(messages.id, { type: 'checkpoint_page', page: { domain, read_cut: cut, total: '3', items: [
     { ...item('messages.0', 0, undefined), deferred: true },
     item('messages.1', 1, { ...readable, request_occurrence: { request_id: 'foreign', item_index: 1 } }),
     item('messages.2', 2, readable),
@@ -205,12 +205,12 @@ it('keeps split JSON escapes and UTF-8 characters readable across keyboard range
   });
   const messages = await nextRequest(h, 'session/tracePage');
   const domain = paramsOf(messages, 'session/tracePage').domain;
-  h.transport.respond(messages.id, { type: 'checkpoint_page', page: { domain, read_cut: cut, cursor: '12', items: [], total: '0' } });
+  h.transport.respond(messages.id, { type: 'checkpoint_page', page: { domain, read_cut: cut, items: [], total: '0' } });
   await setImmediate();
   screen(); view.handleInput('\r');
   const fields = await nextRequest(h, 'session/tracePage', 1);
   const system = paramsOf(fields, 'session/tracePage').domain;
-  h.transport.respond(fields.id, { type: 'checkpoint_page', page: { domain: system, read_cut: cut, cursor: '12', items: [item('effective_system_prompt.text', 0, 'preview')], total: '1' } });
+  h.transport.respond(fields.id, { type: 'checkpoint_page', page: { domain: system, read_cut: cut, items: [item('effective_system_prompt.text', 0, 'preview')], total: '1' } });
   const json = Buffer.from(JSON.stringify('prefix\n汉字\nlast'));
   const splits = [0, json.indexOf(92) + 1, json.indexOf(Buffer.from('汉')) + 2, json.length];
   for (let i = 0; i < splits.length - 1; i++) {

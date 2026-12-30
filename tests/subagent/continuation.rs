@@ -860,7 +860,7 @@ async fn child_turn_window(
 }
 
 struct ColdTraceEvidence {
-    cut: rustx::observation::cut::CheckpointReadCut,
+    cut: rustx::observation::cut::ViewSources,
     domain: String,
     item_offset: u64,
     path: Vec<String>,
@@ -886,7 +886,7 @@ async fn cold_trace_evidence(
     let cut = page.read_cut.expect("standalone cold Trace read evidence");
     assert_eq!(cut.conversation_id, agent.child_conversation_id);
     assert_eq!(cut.activation_id.as_ref(), Some(&agent.activation_id));
-    assert_eq!(cut.revision, 0);
+    assert!(cut.live.is_none());
     assert_eq!(cut.source_cut.as_ref().unwrap().read.journal, cut.through);
     let terminal = page
         .records
@@ -973,7 +973,7 @@ async fn assert_trace_cut_rejected(
     process: &mut Parent,
     agent: &rustx::runtime_client::snapshot::RuntimeClientAgent,
     evidence: &ColdTraceEvidence,
-    cut: &rustx::observation::cut::CheckpointReadCut,
+    cut: &rustx::observation::cut::ViewSources,
 ) {
     let result = process
         .call(Method::ConversationCheckpointValueRead {

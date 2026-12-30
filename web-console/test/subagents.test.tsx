@@ -475,7 +475,7 @@ it('replays a deferred parent task with its original attribution and complete co
     const { domain, offset, agent_id } = request.params;
     expect([domain, agent_id]).toEqual(['messages.ledger:17.blocks', agent.agent_id]);
     const items = texts.slice(offset, offset + 32).map((text, i) => ({ offset: String(offset + i), identity: 'text', value: { type: 'text', text }, content: [], deferred: false }));
-    return { type: 'checkpoint_page', page: { read_cut: cut, cursor: cut.revision, domain, total: '33', items, next_offset: offset ? null : '32', collections: [] } };
+    return { type: 'checkpoint_page', page: { read_cut: cut, domain, total: '33', items, next_offset: offset ? null : '32', collections: [] } };
   });
   const copy = vi.fn();
   const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
@@ -571,7 +571,7 @@ it('T11/T18 off-head header reads fence a closed view and retain physical occupa
   await act(async()=>fireEvent.click(ui.getByText('Reopen view')));
   expect(server.requests.filter(row=>row.request.method==='agent/status')).toHaveLength(1);
   const cut=server.client.getSnapshot().views.A.checkpoint!.read_cut;
-  const page=(header:RuntimeClientAgent)=>({type:'domain_page' as const,page:{cursor:'0',read_cut:{...cut,domain_revisions:{...cut.domain_revisions,agents:'0'}},domain:'agents',total:'1',items:[{offset:'0',identity:'older',value:header,content:[],deferred:false}],next_offset:null}});
+  const page=(header:RuntimeClientAgent)=>({type:'domain_page' as const,page:{read_cut:{...cut,domain_revisions:{...cut.domain_revisions,agents:'0'}},domain:'agents',total:'1',items:[{offset:'0',identity:'older',value:header,content:[],deferred:false}],next_offset:null}});
   await act(async()=>server.socket.success(first,page({...initial,title:'Late obsolete title'})));
   expect(ui.getByTestId('header').textContent).toBe('Reopened view:activation-new');
   const second=await server.waitFor('agent/status',2);

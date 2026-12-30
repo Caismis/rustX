@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import { decodeProtocolMessage } from "../src/protocol/decoder.ts";
-import { AppServerRequestError, isResyncRequired } from '../src/app-server/client.ts';
+import { AppServerRequestError } from '../src/app-server/client.ts';
 
 import {
   compareExact,
@@ -45,7 +45,7 @@ it('typed InvalidRange is a source range failure rather than a resync',()=>{
   assert.equal(describeRpcError(error),'the requested range is outside the retained source');
   const failure=new AppServerRequestError('conversation/contentRead',error);
   assert.equal(failure.kind,'invalid_range');
-  assert.equal(isResyncRequired(failure),false);
+
 });
 
 it('typed SteerUnavailable formats clearly without triggering resync', () => {
@@ -53,7 +53,7 @@ it('typed SteerUnavailable formats clearly without triggering resync', () => {
   assert.equal(describeRpcError(error), 'the expected Turn is no longer active or steerable');
   const failure = new AppServerRequestError('turn/steer', error);
   assert.equal(failure.kind, 'steer_unavailable');
-  assert.equal(isResyncRequired(failure), false);
+
 });
 
 describe("Rust-produced App Server fixtures", () => {

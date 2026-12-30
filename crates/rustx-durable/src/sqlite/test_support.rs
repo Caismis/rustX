@@ -1466,13 +1466,14 @@ pub fn occupancy_origin_native(
 
 pub fn occupancy_origin_cut(
     store: &SqliteConversationStore,
-) -> crate::observation::cut::CheckpointReadCut {
+) -> crate::observation::cut::ViewSources {
     let source = store.observation_read_cut().unwrap();
-    crate::observation::cut::CheckpointReadCut {
+    crate::observation::cut::ViewSources {
         canonical_foreground: None,
         conversation_id: store.conversation_id().clone(),
         activation_id: None,
-        revision: source.read.journal,
+
+        live: None,
         through: source.read.journal,
         source_cut: Some(source),
         domain_revisions: crate::observation::metadata::MetadataFragment::default(),

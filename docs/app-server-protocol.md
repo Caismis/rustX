@@ -1,6 +1,6 @@
 # App Server protocol v108
 
-Version 108 removes model-authored approval metadata. Tool arguments retain every field declared by the tool. Approval identifies the prepared call and includes the runtime decision reason. Upgrade the Server, Web Console and TUI together.
+Version 108 replaces display patches with current views and removes model-authored approval metadata. Tool arguments retain every field declared by the tool. Approval identifies the prepared call and includes the runtime decision reason. Upgrade the Server, Web Console and TUI together.
 
 Version 107 adds read-only cross-session message search with branch-aware navigation. Upgrade the server and both clients together.
 
@@ -133,11 +133,6 @@ terminal states (`cancelled` and `skipped`), matched to their Started fact by
 operation ID. Both retain their actual end time after cold reads; neither
 supplies a successful checkpoint or projected Summary detail.
 
-Version 80 publishes cursor-relative typed projection edits. Runtime Client is
-v80. Metadata, bounded transcript rows and checkpoint fields reuse the exact
-previously published literals; unchanged fields are omitted. Earlier envelopes
-are rejected without a compatibility reader.
-
 Version 77 adds the optional LobeHub `icon` slug to Provider source views and
 writes. It is saved in the authored Provider, redacted with its other public
 fields, and excluded from the inference catalog. Selecting the default icon
@@ -189,64 +184,52 @@ with the plugin registration for Tool declarations. Explicit `mcp/probe` or
 `mcp/catalog` diagnostics use the registration and probe revision.
 See the [v108 wire types](../protocol/app-server/v108.ts).
 
-## Cursor-relative projection edits
+## Current views
 
-`session/event` retains one native cursor for each atomic transition. A
-`projection_delta` names `metadata.base_cursor`, the immediately preceding
-cursor; `metadata.read_cut.revision` is the new cursor. Conversation and
-activation remain explicit. Apply every edit against the immutable literals
-held before the transition, then run the existing scope, source and cursor
-validation and fold the reconstructed transition. Advance Applied only after
-the entire transition succeeds. A missing base or invalid index requires the
-existing checkpoint/subscription recovery.
+`session/view { target, registration_id, view }` delivers one self-contained
+`RuntimeClientCheckpoint`. The projection assigns its version (`cursor`) under
+the same lock that installs the published state. The version belongs to one
+runtime incarnation. It can skip any number of intermediate publications.
+An older or duplicate version cannot replace the installed view. Check the
+target and registration before comparing versions.
 
-The metadata `content` and `collections` edits are absent when unchanged.
-`ListDelta` contains ordered `slots`, new `values` and optional `patches`.
-An ordinary slot selects the base list followed by `values`; a slot with bit
-`0x80000000` set selects `patches[slot & 0x7fffffff]`. Each patch names its base
-row and carries only changed typed fields. Stable native identities select rows;
-indices do not address loaded history or mutable presentation caches. Read-cut
-maps carry removed keys and changed values. `Changed { value: null }` explicitly
-clears a nullable field; an absent edit preserves it.
+The projection retains one immutable seed. A subscriber captures the newest
+seed newer than its consumed version and advances only to that version under
+the projection lock. Registration reads the same state. Work committed between
+the initial checkpoint and registration is therefore visible on the first poll.
+A publication during an outstanding send leaves the next poll ready even when
+the Session goes quiet. The writer holds a single delivery per registration.
+Materialization and encoding run outside the projection lock. The first
+view can ship immediately. After accepting a view, the writer waits 33 ms
+before taking another from that registration, about 30 display updates per
+second. The deadline stays fixed across arrivals and cancelled polls. Only
+display delivery waits. Commands, status changes and auxiliary output have
+independent paths. App Server bounds each write to ten seconds.
 
-`read_domains_patched` edits the last transmitted transcript page, including its
-entry, binding, frontier and deferred-item lists. `message_descriptor_patched`
-edits the last transmitted descriptor head; its new descriptor also follows
-the base head in the index space. `checkpoint_patched` edits the last complete
-checkpoint snapshot, using the latest transmitted transcript and descriptor
-head for those two fields. It reconstructs the same complete checkpoint and
-retains the original replacement semantics. Tool facts may refine a rendered
-row without changing any of these literal bases.
+A view targets 786,432 bytes. It includes finite transcript, execution and
+interaction heads, content references and collection cursors. Each message
+descriptor and transcript page carries its own bindings. Clients look up
+those references at their source instead of expecting another copy in
+the top-level content array. `ViewSources`
+groups the evidence for individual reads. Committed data uses branch scope
+and durable provenance. Mutable collections use their own versions. A display
+version grants neither read access nor the right to mutate an execution.
 
-A subscription initializes its own domains. The first transition needing an
-uninitialized domain carries the original complete carrier, then subsequent
-records share the delta stream. Reconnect/replay and independent Child event
-batches establish their own bases. Complete carriers and checkpoints belong to
-the current v108/v101 vocabulary; no older protocol is decoded. When editing
-overhead exceeds the finite frame budget, an admitted complete carrier is still
-valid. Transcript and descriptor display limits remain 32 and 8 rows; native
-display events remain bounded to 786432 encoded bytes. The native replay ring
-retains its 4096-record/16-MiB limits, charging retained complete carrier evidence
-as well as edit bytes. Subscribers retain cursors and initialization bits, with
-no additional unbounded event queue or content dictionary.
+Live text has a short inline prefix. For the same publication stream the
+client reads only the newly advertised range. Replacement or truncation
+discards the old range. The committed Assistant message takes over the live
+occurrence by identity, including interrupted output. Fill gaps from the
+durable transcript using the native continuation until the ranges overlap
+or history ends. Empty integer intervals do not establish coverage.
 
 ## Bounded observation and acceptance
 
-A native Replay gap and an unavailable observation source are distinct. Healthy
-Replay eviction permits `session/resyncRequired` and a fresh checkpoint. A source
-failure instead emits bounded `session/observationUnavailable { target,
-registration_id, message }` without a cursor. Admission and checkpoint validation
-reject the unavailable source; a retained historical cut is not evidence of live
-serviceability. The exact registration fences its unaccepted events at the
-transport acceptance boundary. Clients preserve their last Applied Cursor and
-loaded state, enter SourceUnavailable, and stop automatic checkpoint recovery.
-An explicit checkpoint request may wake one retry of the failed derived read on
-the existing Projection worker. Concurrent requests at the same fence share that
-physical read and retain the checkpoint deadline. Only its successful current-cut
-installation restores serviceability; another failure stops with typed unavailable.
-After source repair, explicit refresh can obtain a serviceable checkpoint and new
-subscription. Neither transition repeats a mutation or settles execution.
-
+When a source cannot supply a coherent view, the server fences ordinary
+delivery and sends `session/observationUnavailable { target, registration_id,
+message }`. The client keeps its last applied state and can request a fresh
+checkpoint. The projection worker can rebuild the view from storage.
+Clients enable controls after installing the fresh view and subscribing
+to updates. Recovery never retries a command or decides its outcome.
 
 App Server v108 and Runtime Client v101 implement separate attachment, observation
 and execution lifetimes. `thread/resume` returns only `attached { target,
@@ -284,14 +267,23 @@ CanonicalMessageBlock, DurableTranscriptAudit or LivePublicationPrefix, and gran
 no authorization. Runtime/registry and durable/publication owners validate all
 source, identity, revision and readable-frontier evidence.
 
-`session/subscribe` returns `subscribed { target, registration_id, after_cursor }`.
-Its connection-local registration is PendingReceipt until the serialized receipt
-is physically accepted, then Following. Events and Resync carry the exact
-registration ID. RecoveryRequired fences every queued but unaccepted ordinary
-event, permits its exact Resync, and requires a new checkpoint/subscription.
-Resync includes a finite reason, `checkpoint_required` and optional
-`failed_at_cursor`; it does not assert what the client applied. A predecessor's
-Resync cannot invalidate a successor. Replay remains the native cursor history.
+`session/subscribe` returns `subscribed { target, registration_id,
+after_cursor, journal_through }`. The connection holds delivery until it
+accepts this receipt. The client installs the registration while handling
+the receipt. It drops unrecognized deliveries immediately. Replacement
+retires the old registration, including any unaccepted view. A future
+version fails admission without disturbing a valid registration.
+
+Each new attachment starts with an authorized checkpoint, even when the
+Runtime incarnation survives a disconnect. Web and TUI keep controls disabled
+until the new subscription receipt. A cached history preview carries no
+interaction or execution authority.
+
+Canonical messages can appear before the corresponding history page advances.
+The descriptor carries the native `transcript_cursor` for a committed occurrence
+when one exists. A client can display that message until the page covers its
+position. The page then supplies its process membership and response actions.
+A settled Attempt and the matching transcript can arrive in successive views.
 
 The final registration check, already encoded candidate selection, physical
 acceptance attempt and acceptance-state commit hold the same registration mutex.
@@ -314,9 +306,8 @@ replacement wakes a Pending writer so a stale queue head advances. Superseded
 unaccepted receipts select a pre-encoded bounded `subscription_superseded` error
 under the original RPC ID. After Stdio accepts the first positive write it finishes
 that exact record and newline, even if registration is subsequently replaced.
-WebSocket Flush is not a second semantic acceptance. The client's Applied Cursor
-advances only after complete parsing and contiguous fold; TransportAccepted is
-not an application ACK.
+The client advances its applied version after validating and installing
+the complete view. Transport acceptance only records the physical send.
 
 Request IDs are String or JavaScript-safe Integer, and their serialized JSON fits
 256 bytes. Validation precedes method/domain/capacity admission; invalid envelope
@@ -626,7 +617,7 @@ one client connection → AppServerConnection (initialize once)
                                  └→ Session B: host → ConversationRuntime
 ```
 
-The host's projection, attachment admission, replay ring and native controls
+The host's projection, attachment admission, subscriptions and native controls
 are reused. Clients do not initialize or wrap an inner Runtime Client protocol.
 The TUI consumes these generated DTOs through one typed App Server client, with
 stdio and WebSocket adapters. See [TUI architecture](tui-app-server.md).
@@ -1228,16 +1219,10 @@ Unload joins the projection worker after native execution shutdown, so a final
 in-flight observation fold cannot outlive successful resource release.
 Removing/destroying a projection subscription wakes parked receivers.
 
-Resume admits an independent writable attachment and returns a bounded identity receipt. Checkpoint
-captures one published native cut independently, without materializing content
-under the Projection lock. Subscribe installs a native replay subscription and
-connection registration together; its receipt must be TransportAccepted before
-ordinary events for that registration. Events concurrent with the checkpoint
-remain in the bounded native Replay ring. Cursors are monotonic within one
-incarnation; a replay gap is reported as `session/resyncRequired`. Clients load a
-new bounded checkpoint and subscribe after its cursor to recover.
-Invalid re-subscription leaves the prior registration intact. Transcript cursors
-are a separate durable paging domain, not event cursors.
+Resume admits an independent writable attachment and returns a bounded
+identity receipt. See [current views](#current-views) for the handoff from
+checkpoint to subscription. Durable transcript cursors remain independent
+of display versions.
 
 ### `session/summaryInvalidated`
 
@@ -2194,7 +2179,6 @@ commit frontier outside the lock to commit and resume exactly that admission.
 ConfigurationApplication.units.*   preparing → ready → applied | failed | uncertain
                                    (ready = prepared, waiting for the safe boundary)
 RuntimeEvent::ConfigurationApplied one Journal fact per effective change
-RuntimeClientEvent                 configuration_applied { item, transcript_cursor }
 RuntimeClientTranscriptItem        configuration_applied { event_id, timestamp, change, instructions, catalog }
 TraceRecord.kind = configuration   with TraceRecord.configuration = change,
                                    TraceRecord.configuration_instructions = instructions,
@@ -2439,23 +2423,22 @@ Unknown Session/capacity use their existing failures. No raw storage/provider
 error is projected. See [Session archive safety and errors](session-archive.md).
 
 
-## Read-only native Agent observation (v52)
+## Read-only native Agent observation
 
 `agent/observe { target, agent_id, after? }` returns `agent_observe { observation }`.
-The three observation classes are `checkpoint`, `events`, and `resync_required`.
-A Live checkpoint identifies the exact Agent, child Conversation, Activation and
-native cursor. Further requests read that Child's native Replay and wait at most
-ten seconds for new events. A DurableOnly checkpoint has no followable cursor;
-retained history does not establish an execution outcome. Activation replacement
-rejects old cursors. Unavailable source, capacity, read-cut expiry and content
-retention are typed read failures, not fabricated execution failure or Resync.
+A live `checkpoint` identifies the exact Agent, Child conversation, activation
+and view version. A follow-up waits up to ten seconds for a newer checkpoint
+and returns `unchanged` on timeout. A replacement activation requires a fresh
+observation (`resync_required`). A DurableOnly checkpoint has no followable
+cursor. Unavailable sources, read expiry and capacity failures have typed
+errors. Only native settlement establishes an execution outcome.
 
 `agent/observeCancel { request_id }` cancels only this connection's exact admitted
 observation. Admission installs request ownership, capacity and `(Target, AgentId)`
 occupancy before the future is polled. Cancellation before first poll starts no
 Child connection. The existing Agent, Tool and activation owners remain intact.
 The Child inspection handshake carries read-only identity/capabilities; explicit
-bounded checkpoint/event/content/page requests follow. It carries no snapshot.
+bounded checkpoint, view, content and page requests follow. It carries no snapshot.
 One absolute fifteen-second budget covers Child observation setup and reads.
 
 The Web Console applies its response deadline (30 seconds by default) to
@@ -2467,8 +2450,8 @@ can use the last two slots.
 
 Frozen Child canonical message pages keep the `source_cut` supplied by
 `agent/transcript`, independently of subsequent live checkpoints. Their
-`CheckpointReadCut` carries the exact Child conversation and activation, revision
-zero, `through = source_cut.read.journal`, empty domain/collection revisions and
+`ViewSources` carries the exact Child conversation and activation,
+`through = source_cut.read.journal`, empty domain and collection revisions and
 no live-publication or foreground selector. The Registry resolves the owned
 Child store for those pages and immutable canonical content bytes even while the
 Child is active. Append-only source growth preserves reconstructible history;
@@ -2667,12 +2650,15 @@ bounded further reading for deferred bodies and retain the captured Journal
 evidence on frozen history pages. A current typed header may refine a live cached
 row only for the exact canonical occurrence.
 
-## Image admission vocabulary (#425)
+## Tool directory and process identity
 
-App Server v29 combined the v28 Harness semantic ledger with required
-`CapabilityView.configured_tools` and image/Bash Tool presentation. The required
-field changes the complete mandatory vocabulary, so v28 is rejected. Rust DTOs
-remain the sole schema authority; only the v108 generated pair is retained.
+The v108 capability view lists active tools in registry order and available
+tools in catalog order. A display carries each tool's identity, name,
+description, origin and execution policies. `resources/read` returns the
+same bounded header and collection frontiers. For tools, `loaded` counts
+summaries. Read the full definitions including schemas from offset zero
+with `conversation/checkpointPage`. Use `conversation/checkpointValueRead`
+for deferred fields.
 
 ### Native process identity for reconnecting presentation
 

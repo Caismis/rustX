@@ -234,7 +234,7 @@ Block, and Loop exhaustion retains its existing ordinary exit meaning.
 Historical and live read-only run inspection retrieves the run's frozen
 `WorkflowRunDefinitionSnapshot` via authorized `conversation/workflowRunSnapshotHeader|Chunk`
 or cold `session/workflowRunSnapshotHeader|Chunk` RPCs (keyed by exact `WorkflowRunId`
-and validated against the caller's `CheckpointReadCut`), preserving the admitted
+and validated against the caller's authorized branch and Journal prefix), preserving the admitted
 `editor` layout (`has_source_presentation`) even after layout-only or structural edits
 on disk and returning `null` without live synthesis when unavailable or deleted.
 

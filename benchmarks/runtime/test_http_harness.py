@@ -72,21 +72,23 @@ class ObserverModeTests(unittest.TestCase):
             phases.insert(phases.index('after_turns')+1,'after_late_snapshot')
             value['lifecycle']=[{'phase':name,'elapsed_us':i*1000,'process':process(i*10)} for i,name in enumerate(phases)]
             value['canonical']=[]
-            value['late_snapshot']={'messages':[],'checkpoint':{'cursor':1,'read_cut':{'source_cut':{'ledger_through':0}}},'replay':{'kind':'contiguous','through':1}}
-            value['observer_validation']={'oracle_version':2,'explicit_settlements':[],'checkpoint_terminal_sightings':1,'completed_attempts':1,'text':[],'tool_results':[]}
+            value['late_snapshot']={'messages':[],'checkpoint':{'cursor':1,'read_cut':{'source_cut':{'ledger_through':0}}},'observed_cursor':1}
+            for kind in ['live_requests','reopened_requests']:
+                value[kind][0]['snapshot']={'identity':{'attempt_id':'original'}}
+            value['observer_validation']={'oracle_version':2,'settlements':[{'attempt_id':'original','outcome':{'type':'cancelled'}}],'checkpoint_terminal_sightings':1,'completed_attempts':1,'text':[],'tool_results':[]}
             check()
-            for key in ['messages','checkpoint','replay']:
+            for key in ['messages','checkpoint','observed_cursor']:
                 saved=value['late_snapshot'].pop(key)
                 with self.assertRaises((KeyError,AssertionError)): check()
                 value['late_snapshot'][key]=saved
             value['late_snapshot']['messages']=[{'changed':True}]
             with self.assertRaises(AssertionError): check()
             value['late_snapshot']['messages']=[]
-            value['late_snapshot']['replay']['through']=2
+            value['late_snapshot']['observed_cursor']=2
             with self.assertRaises(AssertionError): check()
-            value['late_snapshot']['replay']['through']=1
+            value['late_snapshot']['observed_cursor']=1
             if mode=='live-subscriber':
-                value['live_requests'][0]['snapshot']={'provisional_message_id':'partial-owner'}
+                value['live_requests'][0]['snapshot']['provisional_message_id']='partial-owner'
                 value['reopened_requests']=copy.deepcopy(value['live_requests'])
                 value['observer_validation']['text']=[{'message_id':'partial-owner','block_index':'ContentBlockIndex(0)','text':'partial'}]
                 check()

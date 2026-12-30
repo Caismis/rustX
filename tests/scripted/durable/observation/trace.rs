@@ -344,7 +344,7 @@ pub(super) fn trace_arguments_reference(
 }
 pub(super) fn trace_original_journal_field_bytes(
     store: &SqliteConversationStore,
-    cut: &crate::durable::observation::cut::CheckpointReadCut,
+    cut: &crate::durable::observation::cut::ViewSources,
     domain: &str,
     path: &[String],
 ) -> Vec<u8> {
@@ -370,7 +370,7 @@ pub(super) fn trace_original_journal_field_bytes(
 }
 pub(super) fn trace_assert_headless_fields(
     store: &SqliteConversationStore,
-    cut: &crate::durable::observation::cut::CheckpointReadCut,
+    cut: &crate::durable::observation::cut::ViewSources,
     fact: &crate::durable::observation::TraceFactHeader,
     snapshot: &RequestSnapshot,
     first: u64,
@@ -464,8 +464,7 @@ fn t08_t12_t14_t19_headless_request_keeps_real_giant_owner_fields_without_native
         .started
         .sequence;
     let native = store.observation_read_cut().unwrap();
-    let cut =
-        crate::observation::cut::CheckpointReadCut::history(store.observation_read_cut().unwrap());
+    let cut = crate::observation::cut::ViewSources::history(store.observation_read_cut().unwrap());
     let query = |kinds| TraceFactQuery {
         scope: TraceFactScope::All,
         kinds,
@@ -827,7 +826,7 @@ fn t08_t14_t15_t19_trace_headers_are_bounded_and_scalar_ranges_read_frozen_value
     assert!(rows <= 4);
     assert!(bytes <= 4 * 16_384);
     let client_cut =
-        crate::observation::cut::CheckpointReadCut::history(store.observation_read_cut().unwrap());
+        crate::observation::cut::ViewSources::history(store.observation_read_cut().unwrap());
     let chunk = crate::runtime_client::trace_observation::history_value_read(
         &store,
         &client_cut,

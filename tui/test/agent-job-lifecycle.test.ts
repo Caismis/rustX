@@ -1,10 +1,10 @@
-import { registrationId } from "./support/app-server-peer.ts";
+import { checkpoint } from './support/fixtures.ts';
 import { domainReceipt } from './support/fixtures.ts';
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { describeRpcError } from "../src/protocol/app-server.ts";
 import { METHOD_POLICY } from "../../protocol/app-server/method-policy.ts";
-import { reduce, replaceFromSnapshot } from "../src/presentation/projection.ts";
+import { replaceFromSnapshot } from "../src/presentation/projection.ts";
 import { cycleSubagentSelection, hasSubagentSelection } from "../src/ui/subagent-navigation.ts";
 import { renderSubagentDetail } from "../src/ui/components/activity.ts";
 import { backgroundExecution, runtimeCursor, snapshot, subagent } from "./support/fixtures.ts";
@@ -22,7 +22,7 @@ test("one selected Agent survives active, stopping, inactive, resume and reconne
     { ...first, activation_id: "activation-b", current_activation: "activation-b" },
   ];
   for (const [index, agent] of stages.entries()) {
-    state = reduce(state, { cursor: runtimeCursor(index + 2), event: { type: "agent_updated", position:0, agent } });
+    state = replaceFromSnapshot(snapshot({agents:[agent]}),runtimeCursor(index + 2),state);
     assert.equal(state.agents.length, 1);
     assert.equal(hasSubagentSelection(state.agents, selected), true);
     assert.equal(state.agents[0]?.child_conversation_id, first.child_conversation_id);
@@ -38,7 +38,7 @@ test("one finite Job projects active to terminal and reconstructs terminal on re
   const job = backgroundExecution("exec_c8536561-1a50-7edc-a396-b3a459465efb", "running");
   let state = replaceFromSnapshot(snapshot({ jobs: [job] }), runtimeCursor(1));
   const terminal = { ...job, state: "succeeded" as const };
-  state = reduce(state, { cursor: runtimeCursor(2), event: { type: "job_updated", position:0, job: terminal } });
+  state = replaceFromSnapshot(snapshot({jobs:[terminal]}),runtimeCursor(2),state);
   assert.deepEqual(state.jobs, [terminal]);
   assert.deepEqual(replaceFromSnapshot(snapshot({ jobs: [terminal] }), runtimeCursor(2)).jobs, state.jobs);
 });
@@ -77,7 +77,7 @@ test("wait-agent retains the returned captured activation while an Agent has res
   const waiting = h.session.waitAgent("agent-child");
   const request = await nextRequest(h, "agent/wait");
   const resumed = subagent("worker", "frozen", "active", { activation_id: "activation-b", current_activation: "activation-b" });
-  h.session.applyNotification({ jsonrpc: "2.0", method: "session/event", params: { registration_id: registrationId(h.target), target: h.target, cursor: "1", event: { type: "agent_updated", position: 0, agent: resumed } } });
+  h.transport.emit(h.target,checkpoint(snapshot({agents:[resumed]}),'1'));
   h.transport.respond(request.id, { type: "agent_wait", agent_id: "agent-child", activation_id: "activation-a", outcome: "succeeded" });
   const settled = await waiting;
   assert.equal(settled.activation_id, "activation-a");
@@ -118,7 +118,6 @@ for (const [command, method] of [["/job-status", "job/status"], ["/job-wait", "j
   });
 }
 
-
 test("Stopping rejection is transient and leaves resume admission to the owner", () => {
   assert.match(describeRpcError({ code: -32000, message: "Agent is stopping or admitting an activation; retry after settlement", data: { kind: "agent_stopping", agent_id: "agent-child" } }), /retry after it becomes inactive/);
 });
@@ -132,7 +131,7 @@ for (const outcome of ["cancelled", "succeeded"] as const) {
     const interrupting = h.session.interruptAgent(first.agent_id);
     const request = await nextRequest(h, "agent/interrupt");
     const resumed = { ...first, activation_id: "activation-b", current_activation: "activation-b" };
-    h.session.applyNotification({ jsonrpc: "2.0", method: "session/event", params: { registration_id: registrationId(h.target), target: h.target, cursor: "1", event: { type: "agent_updated", position: 0, agent: resumed } } });
+    h.transport.emit(h.target,checkpoint(snapshot({agents:[resumed]}),'1'));
     h.transport.respond(request.id, { type: "agent_interruption_accepted", agent_id: first.agent_id, activation_id: "activation-a" });
     h.transport.respond(wait.id, { type: "agent_wait", agent_id: first.agent_id, activation_id: "activation-a", outcome });
     const result = await interrupting;
@@ -169,7 +168,7 @@ for (const command of ["/wait-agent", "/interrupt-agent"] as const) {
 for (const [ownerState, activationState] of [["admitting", "stopping"], ["unavailable", "interrupted"]] as const) {
   test(`live ${ownerState} Agent state agrees with a fresh snapshot despite ${activationState} activation`, () => {
     const owner = subagent("worker", "frozen", ownerState, { activation_state: activationState });
-    const live = reduce(replaceFromSnapshot(snapshot(), runtimeCursor(0)), { cursor: runtimeCursor(1), event: { type: "agent_updated", position:0, agent: owner } });
+    const live = replaceFromSnapshot(snapshot({agents:[owner]}),runtimeCursor(1),replaceFromSnapshot(snapshot(),runtimeCursor(0)));
     const fresh = replaceFromSnapshot(snapshot({ agents: [owner] }), runtimeCursor(1));
     assert.deepEqual(live.agents, fresh.agents);
     assert.equal(live.agents[0]?.state, ownerState);

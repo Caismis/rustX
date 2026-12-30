@@ -5,7 +5,7 @@ import { Server, snapshot, checkpoint } from './fixture';
 import { AgentTraceReader } from '../src/client/agent-trace';
 import { traceRecord, requestDetail } from './trace-fixture';
 const scope=(agent_id='child')=>({agent_id,child_conversation_id:`conversation-${agent_id}`,activation_id:`activation-${agent_id}`,state:'active' as const});
-const childCut=(agent_id='child')=>({conversation_id:`conversation-${agent_id}`,activation_id:`activation-${agent_id}`,revision:'1',through:'1',domain_revisions:{},collection_cuts:{}});
+const childCut=(agent_id='child')=>({conversation_id:`conversation-${agent_id}`,activation_id:`activation-${agent_id}`,through:'1',domain_revisions:{},collection_cuts:{}});
 let server: Server;
 afterEach(() => server?.client.disconnect());
 async function setup() {

@@ -235,7 +235,7 @@ async fn closing_inspection_case(settle: bool, following: bool, trace_detail: bo
         };
         assert_eq!(page.read_cut.conversation_id, conversation);
         assert_eq!(page.read_cut.activation_id.as_ref(), Some(&activation));
-        assert_eq!(page.read_cut.revision, 0, "detail uses the retained source");
+        assert!(page.read_cut.source_cut.is_some());
         assert_eq!(page.items.len(), 1);
         assert_eq!(page.items[0].identity, record_id);
         if settle {
@@ -291,7 +291,7 @@ async fn closing_inspection_case(settle: bool, following: bool, trace_detail: bo
             stream.read_line(&mut line).await.unwrap();
             let request: RuntimeClientRequest = serde_json::from_str(&line).unwrap();
             assert!(if following {
-                matches!(request, RuntimeClientRequest::ObserveEvents { .. })
+                matches!(request, RuntimeClientRequest::ObserveView { .. })
             } else {
                 matches!(request, RuntimeClientRequest::CheckpointGet { .. })
             });
@@ -317,7 +317,7 @@ async fn closing_inspection_case(settle: bool, following: bool, trace_detail: bo
         };
         assert_eq!(page.read_cut.conversation_id, conversation);
         assert_eq!(page.read_cut.activation_id.as_ref(), Some(&activation));
-        assert_eq!(page.read_cut.revision, 0, "detail uses the retained source");
+        assert!(page.read_cut.source_cut.is_some());
         assert_eq!(page.items.len(), 1);
         assert_eq!(page.items[0].identity, record_id);
     } else if settle {
@@ -397,7 +397,7 @@ async fn live_inspection_close_while_active_does_not_invent_retained_source_or_e
 }
 
 struct RetainedTraceField {
-    cut: crate::observation::cut::CheckpointReadCut,
+    cut: crate::observation::cut::ViewSources,
     domain: String,
     item_offset: u64,
     path: Vec<String>,
@@ -470,7 +470,7 @@ async fn assert_deferred_durable_trace(
     assert_eq!(cut.conversation_id, checkpoint.snapshot.conversation_id);
     assert_eq!(cut.activation_id, checkpoint.read_cut.activation_id);
     assert!(cut.activation_id.is_some());
-    assert_eq!(cut.revision, 0);
+
     assert_eq!(cut.through, cut.source_cut.as_ref().unwrap().read.journal);
     let field = original_terminal_field(&trace);
     let chunk = host
@@ -1385,25 +1385,19 @@ async fn assert_child_source_failure_and_repair(
     assert_eq!(repaired_cursor.cursor.get(), before.cursor.get() + 1);
     assert_eq!(repaired.read_cut.source_cut, checkpoint.read_cut.source_cut);
     assert_eq!(repaired.read_cut.activation_id.as_ref(), Some(activation));
-    let AgentObservation::Events {
-        after,
-        cursor,
-        events,
+    let AgentObservation::Checkpoint {
+        cursor: Some(cursor),
+        checkpoint: current,
+        ..
     } = observe(attachment, agent, Some(before.clone())).await
     else {
-        panic!("same activation resumes retained native events")
+        panic!("repaired current child view")
     };
-    assert_eq!(after, before);
-    assert_eq!(cursor.activation_id, before.activation_id);
-    assert_eq!(cursor.conversation_id, before.conversation_id);
-    assert_eq!(cursor.cursor.get(), before.cursor.get() + 1);
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].cursor, cursor.cursor);
-    assert!(events[0].event.facts().iter().any(|fact| matches!(
-        fact,
-        crate::runtime_client::event::RuntimeClientEvent::ReadDomainsUpdated { .. }
-            | crate::runtime_client::event::RuntimeClientEvent::ReadDomainsPatched { .. }
-    )));
+    assert_eq!(cursor, repaired_cursor);
+    assert_eq!(current, repaired);
+    assert!(
+        matches!(observe(attachment,agent,Some(cursor.clone())).await,AgentObservation::Unchanged{cursor:observed} if observed==cursor)
+    );
     assert_eq!(child.store.observation_read_cut().unwrap(), native);
     assert_eq!(child.model.requests().len(), 1);
     assert_eq!(checkpoint.read_cut.activation_id.as_ref(), Some(activation));
@@ -1518,7 +1512,7 @@ async fn t20_real_unix_shutdown_retires_the_exact_pending_observe_before_its_dea
     let Some(RuntimeClientResult::Initialized { attachment_id, .. }) = initialized.result else {
         panic!("the exact read-only endpoint was admitted");
     };
-    let request = RuntimeClientRequest::ObserveEvents {
+    let request = RuntimeClientRequest::ObserveView {
         id: crate::runtime_client::RequestId::new(2),
         after_cursor: before.cursor,
     };
@@ -1537,7 +1531,7 @@ async fn t20_real_unix_shutdown_retires_the_exact_pending_observe_before_its_dea
         }
     })
     .await
-    .expect("the actual ObserveEvents subscription is installed");
+    .expect("the actual ObserveView subscription is installed");
     assert_eq!(*workset.borrow(), 1);
     tokio::time::timeout(std::time::Duration::from_secs(5), inspection.shutdown())
         .await
@@ -1566,7 +1560,7 @@ async fn t20_real_unix_shutdown_retires_the_exact_pending_observe_before_its_dea
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn frozen_child_message_continuation_survives_live_admission_and_binds_registry_owner() {
     use crate::durable::reading::ConversationWindowAt;
-    use crate::observation::cut::CheckpointReadCut;
+    use crate::observation::cut::ViewSources;
     use crate::runtime_client::RuntimeClientError;
     use base64::Engine as _;
 
@@ -1618,10 +1612,11 @@ async fn frozen_child_message_continuation_survives_live_admission_and_binds_reg
         .agent_transcript_window(agent, &ConversationWindowAt::Latest, 32)
         .unwrap();
     let source = original.page.source_cut.clone().unwrap();
-    let cut = CheckpointReadCut {
+    let cut = ViewSources {
         conversation_id: conversation.clone(),
         activation_id: Some(wired.accepted.subagent_id.clone()),
-        revision: 0,
+
+        live: None,
         through: source.read.journal,
         source_cut: Some(source.clone()),
         canonical_foreground: None,
@@ -1702,15 +1697,15 @@ async fn frozen_child_message_continuation_survives_live_admission_and_binds_reg
     }
     assert_eq!(String::from_utf8(bytes).unwrap(), suffix);
     for foreign in [
-        CheckpointReadCut {
+        ViewSources {
             activation_id: Some(SubagentId::new("foreign-activation")),
             ..cut.clone()
         },
-        CheckpointReadCut {
+        ViewSources {
             conversation_id: parent.runtime.conversation_id().clone(),
             ..cut.clone()
         },
-        CheckpointReadCut {
+        ViewSources {
             through: cut.through + 1,
             ..cut.clone()
         },

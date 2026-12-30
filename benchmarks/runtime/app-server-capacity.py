@@ -68,14 +68,6 @@ def retained_files(root):
     return result
 
 
-def events(event):
-    if event['type'] in ('projection_transition', 'projection_delta'):
-        for nested in event['events']:
-            yield from events(nested)
-    else:
-        yield event
-
-
 class ObservationFailure(AssertionError):
     pass
 
@@ -83,12 +75,12 @@ class ObservationFailure(AssertionError):
 class Client:
     def __init__(self, ws, path, cost):
         self.cost = cost
-        self.first_output = {}
-        self.output_ready = collections.defaultdict(asyncio.Event)
         self.ws, self.path = ws, path
         self.sequence = 0
         self.pending = {}
-        self.settled = collections.defaultdict(asyncio.Queue)
+        self.subscriptions = {}
+        self.progress = {}
+        self.changed = collections.defaultdict(asyncio.Event)
         self.ordinary = asyncio.Semaphore(6)
         self.metadata = asyncio.Semaphore(2)
         self.control = asyncio.Semaphore(2)
@@ -108,6 +100,45 @@ class Client:
         assert initialized['type'] == 'initialized', initialized
         return self
 
+    def observe(self, params):
+        target, view = params['target'], params['view']
+        thread = target['conversation_id']
+        registration = self.subscriptions.get(thread)
+        if not registration or registration['target'] != target or registration['registration_id'] != params['registration_id']:
+            return
+        if int(view['cursor']) <= int(registration['after_cursor']):
+            return
+        registration['after_cursor'] = view['cursor']
+        snapshot = view['snapshot']
+        attempt = snapshot.get('attempt')
+        if not attempt:
+            return
+        identity = attempt['attempt_id']
+        progress = self.progress.get(thread)
+        if not progress or progress['attempt_id'] != identity:
+            progress = self.progress[thread] = {'attempt_id': identity}
+        now = time.monotonic_ns()
+        flight = attempt.get('in_flight') or {}
+        if any(block.get('text') for block in flight.get('blocks', [])) or any(
+                (entry.get('turn_process') or {}).get('attempt_id') == identity
+                and entry['item'].get('message', {}).get('role') == 'assistant'
+                for entry in snapshot['transcript'].get('entries', [])):
+            progress.setdefault('output', now)
+        phase = attempt['phase']
+        if phase['type'] == 'settled':
+            progress.setdefault('outcome', phase['outcome'])
+            progress.setdefault('settled', now)
+        self.changed[thread].set()
+
+    async def wait_for_turn(self, thread, identity, field, timeout):
+        async with asyncio.timeout(timeout):
+            while True:
+                progress = self.progress.get(thread)
+                if progress and progress['attempt_id'] == identity and field in progress:
+                    return progress
+                self.changed[thread].clear()
+                await self.changed[thread].wait()
+
     async def read(self):
         try:
             with self.path.open('w') as log:
@@ -117,6 +148,9 @@ class Client:
                         future, method, start, sent = self.pending.pop(value['id'])
                         self.cost.call(method, self.path.stem, start, sent, len(raw.encode()), value.get('error'))
                         log.write(json.dumps({'id': value['id'], 'method': method, 'ok': 'error' not in value}) + '\n')
+                        if method == 'session/subscribe' and 'result' in value:
+                            receipt = value['result']
+                            self.subscriptions[receipt['target']['conversation_id']] = receipt.copy()
                         future.set_result(value)
                     else:
                         method = value['method']
@@ -125,17 +159,9 @@ class Client:
                         self.cost.notifications['bytes'] += len(raw.encode())
                         if method == 'thread/status/changed':
                             self.cost.status(self.path.stem, value['params'], time.monotonic_ns())
-                        elif method == 'session/event':
-                            params = value['params']
-                            conversation = params['target']['conversation_id']
-                            for event in events(params['event']):
-                                if (event['type'] == 'block_content_advanced'
-                                        or event['type'] == 'message_committed' and event['message']['role'] == 'assistant'):
-                                    self.first_output.setdefault(conversation, time.monotonic_ns())
-                                    self.output_ready[conversation].set()
-                                elif event['type'] == 'attempt_settled':
-                                    self.settled[conversation].put_nowait(event)
-                        elif method in ['session/observationUnavailable', 'session/resyncRequired']:
+                        elif method == 'session/view':
+                            self.observe(value['params'])
+                        elif method == 'session/observationUnavailable':
                             if not self.pending:
                                 self.cost.call(method, self.path.stem, time.monotonic_ns(), 0, 0,
                                                {'data': {'kind': 'observation_failure'}})
@@ -285,6 +311,8 @@ async def main(a):
         'idle_seconds': a.idle_seconds,
         'history_checkpoints': a.history_checkpoints,
         'session_names': 'Explicit fixture names; automatic title generation is not part of this workload.',
+        'output': 'First nonempty live block or published transcript entry for the accepted attempt. '
+                  'The transcript can follow settlement when the server coalesces in-flight views.',
         'retirement': 'Observe native idle after terminal delivery before starting another turn; CPU windows include these reads.',
         'scope': 'Actual native App Server over authenticated WebSocket. '
         'Single-process samples, not a production capacity/P99 guarantee. '
@@ -424,7 +452,6 @@ shutdown_deadline_seconds = 30
             target = targets[index]
             turn = turn_counts[index]
             turn_counts[index] += 1
-            owners[index].output_ready[target['conversation_id']].clear()
             began = time.monotonic_ns()
             acknowledgement = await owners[index].call('turn/start', {'target': target,
                 'inputId': f'capacity-{index}-{turn}', 'content': [
@@ -432,9 +459,11 @@ shutdown_deadline_seconds = 30
             accepted = time.monotonic_ns()
             if accepted_turn is not None:
                 accepted_turn.set_result(acknowledgement['turnId'])
-            terminal = await asyncio.wait_for(owners[index].settled[target['conversation_id']].get(), 60)
+            thread, attempt = target['conversation_id'], acknowledgement['turnId']
+            progress = await owners[index].wait_for_turn(thread, attempt, 'settled', 60)
+            terminal = {'attempt_id': progress['attempt_id'], 'outcome': progress['outcome']}
             assert terminal['outcome']['type'] == expected, terminal
-            finished = time.monotonic_ns()
+            finished = progress['settled']
             checks = 0
             deadline = time.monotonic() + 30
             while True:
@@ -448,8 +477,8 @@ shutdown_deadline_seconds = 30
                         break
                 assert time.monotonic() < deadline, status
                 await asyncio.sleep(0)
-            first = owners[index].first_output.pop(target['conversation_id'], None)
-            assert first and began <= first <= finished
+            first = (await owners[index].wait_for_turn(thread, attempt, 'output', 60))['output']
+            assert began <= first and began <= finished
             return {'first_output_us': (first - began) / 1000,
                     'session': index, 'turn': turn, 'accepted_us': (accepted - began) / 1000,
                     'settled_us': (finished - began) / 1000,
@@ -485,7 +514,8 @@ shutdown_deadline_seconds = 30
         routing = [dict(target) for target in targets]
         write(out / 'routing.json', routing)
         if a.hold_read:
-            held_cut = (await client.call('session/checkpoint', {'target': targets[0], 'trace_records': []}))['checkpoint']['read_cut']
+            start_view = (await client.call('session/checkpoint', {'target': targets[0], 'trace_records': []}))['checkpoint']
+            held_cut = start_view['read_cut']
             params = {'target': targets[0], 'cut': held_cut, 'domain': 'pending_interactions', 'offset': 0, 'limit': 1}
             initial = await client.call('conversation/checkpointPage', params)
             assert not initial['page']['items']
@@ -499,19 +529,20 @@ shutdown_deadline_seconds = 30
             if seed + 1 in [1, a.history, *a.history_checkpoints]:
                 await sample(f'seeded_history_{seed + 1}')
         if a.hold_read:
-            latest = (await client.call('session/checkpoint', {'target': targets[0], 'trace_records': []}))['checkpoint']['read_cut']
+            end_view = (await client.call('session/checkpoint', {'target': targets[0], 'trace_records': []}))['checkpoint']
+            latest = end_view['read_cut']
             cost.phase = 'unchanged_pending_after_append'
             assert held_cut['collection_cuts']['pending_primary'] == latest['collection_cuts']['pending_primary']
             assert held_cut['collection_cuts']['pending_children'] == latest['collection_cuts']['pending_children']
             held = await client.call('conversation/checkpointPage', params, measure_expiry=True)
             fresh = await client.call('conversation/checkpointPage', {**params, 'cut': latest})
             assert not fresh['page']['items']
-            assert held is None or held['page']['items'] == initial['page']['items']
             cost.phase = 'history_suffix'
             write(out / 'held-history.json', await resume_history())
             write(out / 'held-read.json', {'method': 'conversation/checkpointPage', 'domain': 'pending_interactions',
-                'source': 'live', 'starting_revision': held_cut['revision'], 'ending_revision': latest['revision'],
+                'source': 'live', 'starting_view': start_view['cursor'], 'ending_view': end_view['cursor'],
                 'same_generation': True, 'expired': held is None})
+            assert held is not None and held['page']['items'] == initial['page']['items']
         if a.read_samples:
             for repeat in range(a.read_samples):
                 cost.phase = 'initial_reads' if repeat == 0 else 'repeat_reads'
@@ -654,10 +685,10 @@ shutdown_deadline_seconds = 30
             accepted_turn = asyncio.get_running_loop().create_future()
             cancel = asyncio.create_task(turn(0, 'cancelled', accepted_turn))
             await gate('cancel')
-            await asyncio.wait_for(owners[0].output_ready[targets[0]['conversation_id']].wait(), 15)
+            attempt = await asyncio.wait_for(accepted_turn, 30)
+            await owners[0].wait_for_turn(targets[0]['conversation_id'], attempt, 'output', 15)
             began = time.monotonic_ns()
-            await client.call('turn/interrupt', {'target': targets[0],
-                'turnId': await asyncio.wait_for(accepted_turn, 30)})
+            await client.call('turn/interrupt', {'target': targets[0], 'turnId': attempt})
             cancelled = await cancel
             await control('observations/await?kind=client_disconnected&count=1&timeoutMs=30000')
             await control('gates/cancel/release', True)

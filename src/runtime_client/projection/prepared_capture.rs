@@ -136,114 +136,6 @@ impl PreparedCaptures {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BindingPrefix {
-    Message(usize),
-    Transcript,
-}
-type BindingFragments = checkpoint::metadata_fragment::BindingFragments;
-struct BindingHead {
-    values: checkpoint::MetadataFragment<Vec<crate::observation::cut::ContentBinding>>,
-    budget: OnceLock<Option<usize>>,
-    prefixed: std::sync::Mutex<Option<(BindingPrefix, BindingFragments)>>,
-}
-#[derive(Clone)]
-pub(super) struct PreparedBindingHead(Arc<BindingHead>);
-impl Default for PreparedBindingHead {
-    fn default() -> Self {
-        Vec::new().into()
-    }
-}
-impl From<Vec<crate::observation::cut::ContentBinding>> for PreparedBindingHead {
-    fn from(values: Vec<crate::observation::cut::ContentBinding>) -> Self {
-        Self::from(checkpoint::MetadataFragment::from(values))
-    }
-}
-impl From<checkpoint::MetadataFragment<Vec<crate::observation::cut::ContentBinding>>>
-    for PreparedBindingHead
-{
-    fn from(
-        values: checkpoint::MetadataFragment<Vec<crate::observation::cut::ContentBinding>>,
-    ) -> Self {
-        Self(Arc::new(BindingHead {
-            values,
-            budget: OnceLock::new(),
-            prefixed: std::sync::Mutex::new(None),
-        }))
-    }
-}
-impl PreparedBindingHead {
-    pub(super) fn values(&self) -> &[crate::observation::cut::ContentBinding] {
-        &self.0.values
-    }
-    pub(super) fn budget(&self) -> Option<usize> {
-        *self.0.budget.get_or_init(|| {
-            crate::observation::preflight::required_safe_integer_budget(
-                &self.0.values,
-                crate::observation::bounded::CHECKPOINT_TARGET_BYTES,
-            )
-        })
-    }
-    pub(super) fn message(&self, index: usize) -> BindingFragments {
-        self.prefixed(BindingPrefix::Message(index))
-    }
-    pub(super) fn transcript(&self) -> BindingFragments {
-        self.prefixed(BindingPrefix::Transcript)
-    }
-    fn prefixed(&self, prefix: BindingPrefix) -> BindingFragments {
-        let mut current = self
-            .0
-            .prefixed
-            .lock()
-            .expect("immutable binding prefix cache");
-        if let Some((old, values)) = &*current
-            && *old == prefix
-        {
-            return Arc::clone(values);
-        }
-        #[cfg(test)]
-        BINDING_WORK.with(|work| work.set(work.get() + 1));
-        let values = Arc::new(
-            self.0
-                .values
-                .iter()
-                .map(|value| {
-                    let path = match prefix {
-                        BindingPrefix::Message(index) => {
-                            let skip = usize::from(
-                                value.path.first().is_some_and(|field| field == "display"),
-                            );
-                            ["messages".to_owned(), index.to_string()]
-                                .into_iter()
-                                .chain(value.path[skip..].iter().cloned())
-                                .collect()
-                        }
-                        BindingPrefix::Transcript => std::iter::once("transcript".into())
-                            .chain(value.path.iter().cloned())
-                            .collect(),
-                    };
-                    crate::observation::cut::ContentBinding {
-                        source_path: value.source_path.clone(),
-                        path,
-                        content_ref: Arc::clone(&value.content_ref),
-                        deferred: value.deferred,
-                    }
-                    .into()
-                })
-                .collect(),
-        );
-        *current = Some((prefix, Arc::clone(&values)));
-        values
-    }
-}
-
-#[cfg(test)]
-thread_local! { static BINDING_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
-#[cfg(test)]
-pub(super) fn take_binding_work() -> usize {
-    BINDING_WORK.with(|work| work.replace(0))
-}
-
 #[derive(Clone, Default)]
 pub(super) struct PreparedAttemptBindings(
     Arc<
@@ -347,34 +239,15 @@ impl FitBudget {
     pub(super) fn finish(self) -> Option<usize> {
         self.0
     }
-
-    pub(super) fn transition(events: Option<usize>, metadata: Option<usize>) -> Option<usize> {
-        let mut budget = Self::new();
-        budget.value("type", &"projection_transition");
-        budget.field("events", events);
-        budget.field("metadata", metadata);
-        budget.finish()
-    }
-
-    #[cfg(test)]
-    pub(super) fn replacement(checkpoint: Option<usize>, metadata: Option<usize>) -> Option<usize> {
-        let mut event = Self::new();
-        event.value("type", &"checkpoint_advanced");
-        event.value("transition", &"projection_transition");
-        event.field("checkpoint", checkpoint);
-        let events = event.finish().and_then(|budget| budget.checked_add(4));
-        Self::transition(events, metadata)
-    }
 }
 
 pub(super) struct CapturedCheckpoint<S> {
     pub(super) snapshot: S,
     pub(super) metadata: checkpoint::ProjectionMetadata,
     pub(super) cursor: crate::runtime_client::RuntimeClientCursor,
+    #[cfg(test)]
     pub(super) evicted: bool,
     pub(super) fit_budget: Option<usize>,
-    pub(super) metadata_budget: Option<usize>,
-    pub(super) prepared_metadata: checkpoint::metadata_fragment::PreparedMetadata,
 }
 
 impl<S: FnOnce() -> crate::runtime_client::RuntimeClientSnapshot> CapturedCheckpoint<S> {

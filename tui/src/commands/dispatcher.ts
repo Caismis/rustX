@@ -47,8 +47,8 @@ export interface DispatcherContext {
 const NO_CURRENT_WORKSPACE = 'No Session is focused, so there is no current Workspace. Name one with /settings workspace "<path>" repairs.';
 
 export class CommandDispatcher {
-  readonly #occupancyCuts = new WeakMap<AppServerSession, {domain:string;cut:import('../../../protocol/app-server/v108.ts').CheckpointReadCut}>();
-  readonly #attemptCuts=new WeakMap<AppServerSession,{identity:string;cut:import('../../../protocol/app-server/v108.ts').CheckpointReadCut}>();
+  readonly #occupancyCuts = new WeakMap<AppServerSession, {domain:string;cut:import('../../../protocol/app-server/v108.ts').ViewSources}>();
+  readonly #attemptCuts=new WeakMap<AppServerSession,{identity:string;cut:import('../../../protocol/app-server/v108.ts').ViewSources}>();
   #inspectionView = {};
   #livePage?: { page: import('../../../protocol/app-server/v108.ts').CheckpointPage; view: object; offset: number };
   readonly #observationPages = new WeakMap<AppServerSession, import('../../../protocol/app-server/v108.ts').CheckpointPage>();

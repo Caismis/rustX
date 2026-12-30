@@ -151,7 +151,7 @@ async function reconnectInputSurface(t: TestContext, initial = snapshot()) {
     const install = async () => {
       next.transport.respond(pending.id, { type: 'attached', target, configuration_revision: '0', attachment_kind: 'writable', observation_source: 'live' });
       await followAttachment(next.transport, target, initial, '0');
-      next.transport.notify(notification('session/resyncRequired', { target, after_cursor: '0', earliest_serviceable: '1' }));
+      next.transport.notify(notification('session/observationUnavailable', { target, message:'Source interrupted during selection' }));
       const repair = await next.transport.nextPending('session/checkpoint');
       await tick();
       const finish = async () => {
@@ -428,7 +428,7 @@ for (const tail of ['queued tail after selected file', '']) for (const order of 
     const target = { session_id: SESSION_A, conversation_id: initial.conversation_id, attachment_id: 'structured-queue-reconnect', runtime_incarnation: '2' };
     s.next.transport.respond(s.pending.id, { type: 'attached', target, configuration_revision: '0', attachment_kind: 'writable', observation_source: 'live' });
     await followAttachment(s.next.transport, target, initial, '0');
-    s.next.transport.notify(notification('session/resyncRequired', { target, after_cursor: '0', earliest_serviceable: '1' }));
+    s.next.transport.notify(notification('session/observationUnavailable', { target, message:'Source interrupted during selection' }));
     const repair = await s.next.transport.nextPending('session/checkpoint');
     await tick();
     assert.equal(s.next.transport.answered.has(s.pending.id), true);
@@ -1587,7 +1587,7 @@ async function heldReceiptReturn(t: TestContext, captured: boolean, laterReplace
   const target = { ...original, attachment_id: 'prepared-before-final-repair', runtime_incarnation: '3' };
   s.next.transport.respond(attach.id, { type: 'attached', target, configuration_revision: '0', attachment_kind: 'writable', observation_source: 'live' });
   await followAttachment(s.next.transport, target, snapshot(), '0');
-  s.next.transport.notify(notification('session/resyncRequired', { target, after_cursor: '0', earliest_serviceable: '1' }));
+  s.next.transport.notify(notification('session/observationUnavailable', { target, message:'Source interrupted during selection' }));
   const repair = await s.next.transport.nextPending('session/checkpoint');
   await tick();
   assert.equal(s.next.transport.log.count('turn/start'), 0);
@@ -1687,7 +1687,7 @@ for (const { boundary, withdrawal } of [
     let selected = target;
     s.next.transport.respond(attach.id, { type: 'attached', target, configuration_revision: '0', attachment_kind: 'writable', observation_source: 'live' });
     await followAttachment(s.next.transport, target, snapshot(), '0');
-    s.next.transport.notify(notification('session/resyncRequired', { target, after_cursor: '0', earliest_serviceable: '1' }));
+    s.next.transport.notify(notification('session/observationUnavailable', { target, message:'Source interrupted during selection' }));
     const repair = await s.next.transport.nextPending('session/checkpoint');
     await tick();
     if (boundary === 'held final repair') await withdraw(repair.id);

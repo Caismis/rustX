@@ -54,7 +54,7 @@ import type { MethodResult, ErrorData } from './v108.js';
 const skillPause = { kind: 'skill_paused', name: 'check', paused: true } satisfies Extract<Request1, { method: 'configuration/sourceWrite' }>['params']['mutation'];
 const restoreGuidance = { kind: 'workspace_guidance', document: null } satisfies Extract<Request1, { method: 'configuration/sourceWrite' }>['params']['mutation'];
 void skillPause; void restoreGuidance;
-const jobs = { type: 'checkpoint_page', page:{domain:'jobs',items:[],read_cut:{conversation_id:'conversation',revision:'0',through:'0',domain_revisions:{},collection_cuts:{}},cursor:'0',total:'0',collections:[],next_offset:null} } satisfies MethodResult;
+const jobs = { type: 'checkpoint_page', page:{domain:'jobs',items:[],read_cut:{conversation_id:'conversation',through:'0',domain_revisions:{},collection_cuts:{}},total:'0',collections:[],next_offset:null} } satisfies MethodResult;
 // @ts-expect-error A bounded list cannot silently omit its discovery metadata.
 const dishonestJobs: MethodResult = { type:'checkpoint_page',page:{domain:'jobs',items:[]} };
 const failedJob = { kind: 'job_publication_abandoned', job_id: 'job-a' } satisfies ErrorData;
@@ -106,7 +106,7 @@ const exactDuration: typeof tool.result.duration_ms = '18446744073709551615';
 const roundedDuration: typeof tool.result.duration_ms = 18446744073709551615;
 void exactDuration; void roundedDuration;
 
-const traceHead: Extract<import('./v108.js').RuntimeClientEvent,{type:'read_domains_updated'}>['trace'] = {records:[],next_cursor:null};
+const traceHead: import('./v108.js').RuntimeClientSnapshot['trace'] = {records:[],next_cursor:null};
 void traceHead;
 
 const deferredObservedAttempt:import('./v108.js').RuntimeClientAttempt={attempt_id:null,attempt_id_source:{type:'journal',domain:'journal.1',field:{sequence:1,path:['attempt_id'],encoded_bytes:9000}},phase:{type:'incomplete'},turn:0,foreground:[],model:null,execution_settings:null};
@@ -121,7 +121,7 @@ const incompleteWorkflowOutput: import('./v108.js').WorkflowOutputDeclaration = 
 void incompleteWorkflowOutput;
 
 const repairedTrace = {type:'trace',refreshed:1,page:{records:[],next_cursor:null,
- read_cut:{conversation_id:'original',revision:'1',through:'1',domain_revisions:{},collection_cuts:{}}}} satisfies MethodResult;
+ read_cut:{conversation_id:'original',through:'1',domain_revisions:{},collection_cuts:{}}}} satisfies MethodResult;
 // @ts-expect-error Missing anchors cannot make prefix progress implicit.
 const missingTraceProgress:MethodResult={type:'trace',page:repairedTrace.page};
 void repairedTrace;void missingTraceProgress;

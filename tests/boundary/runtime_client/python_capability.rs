@@ -144,11 +144,10 @@ async fn capability_projection_covers_native_python_and_skills() {
 
 fn complete_capabilities(
     attachment: &rustx::runtime_client::RuntimeAttachment,
-    cut: &rustx::observation::cut::CheckpointReadCut,
+    cut: &rustx::observation::cut::ViewSources,
 ) -> rustx::observation::capability_source::CapabilityView {
     rustx::observation::capability_source::CapabilityView {
         revision: capability_value(attachment, cut, "capabilities", 0, &["revision".into()]),
-        configured_tools: capability_rows(attachment, cut, "capabilities.configured_tools"),
         tools: capability_rows(attachment, cut, "capabilities.tools"),
         available_tools: capability_rows(attachment, cut, "capabilities.available_tools"),
         skills: capability_rows(attachment, cut, "capabilities.skills"),
@@ -158,7 +157,7 @@ fn complete_capabilities(
 
 fn capability_rows<T: serde::de::DeserializeOwned + schemars::JsonSchema>(
     attachment: &rustx::runtime_client::RuntimeAttachment,
-    cut: &rustx::observation::cut::CheckpointReadCut,
+    cut: &rustx::observation::cut::ViewSources,
     domain: &str,
 ) -> Vec<T> {
     let mut offset = 0;
@@ -203,7 +202,7 @@ fn capability_rows<T: serde::de::DeserializeOwned + schemars::JsonSchema>(
 
 fn capability_value<T: serde::de::DeserializeOwned + schemars::JsonSchema>(
     attachment: &rustx::runtime_client::RuntimeAttachment,
-    cut: &rustx::observation::cut::CheckpointReadCut,
+    cut: &rustx::observation::cut::ViewSources,
     domain: &str,
     item_offset: u64,
     path: &[String],

@@ -1,4 +1,4 @@
-import type { CanonicalContentLocator, CheckpointReadCut, ContentRef, ContentSource, EntryReadCut, ObservationReadCut } from './v108.ts';
+import type { CanonicalContentLocator, ViewSources, ContentRef, ContentSource, EntryReadCut, ObservationReadCut } from './v108.ts';
 
 /** Closed native identities are independent of JSON object property order. */
 export function canonicalLocatorKey(locator: CanonicalContentLocator): string {
@@ -61,10 +61,15 @@ export function observationReadCutKey(cut: ObservationReadCut): string {
     cut.ledger_through, cut.transcript_total, cut.surface_revision, cut.inherited_through]);
 }
 
+export function traceSourceKey(cut: ViewSources): string {
+  return JSON.stringify([cut.conversation_id, cut.activation_id ?? null, cut.through,
+    cut.source_cut ? observationReadCutKey(cut.source_cut) : null]);
+}
+
 /** Closed read evidence normalizes optional native selectors and map ordering. */
-export function checkpointReadCutKey(cut: CheckpointReadCut): string {
+export function viewSourcesKey(cut: ViewSources): string {
   const foreground = cut.canonical_foreground;
-  return JSON.stringify([cut.conversation_id, cut.activation_id ?? null, cut.revision, cut.through,
+  return JSON.stringify([cut.conversation_id, cut.activation_id ?? null, cut.live ? [cut.live.stream_id, cut.live.revision] : null, cut.through,
     cut.source_cut ? observationReadCutKey(cut.source_cut) : null,
     foreground ? [canonicalLocatorKey(foreground.locator), foreground.total] : null,
     Object.keys(cut.domain_revisions).sort().map(key => [key, cut.domain_revisions[key]]),

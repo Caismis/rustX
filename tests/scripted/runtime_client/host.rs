@@ -8,10 +8,7 @@ use rustx::message::types::{ContentBlockIndex, MessageBlock, UserContentBlock};
 use rustx::model::event::ModelEvent;
 use rustx::model::finish::ModelFinishReason;
 use rustx::runtime::identity::ToolId;
-use rustx::runtime_client::{
-    RuntimeClientEvent, RuntimeClientHost, RuntimeClientProtocolEvent, RuntimeClientRequest,
-    RuntimeClientResult,
-};
+use rustx::runtime_client::{RuntimeClientHost, RuntimeClientRequest, RuntimeClientResult};
 use rustx::tools::executor::ToolRegistry;
 use rustx::tools::types::{ToolExecutionPolicy, ToolOrigin, ToolReplayPolicy};
 use support::audit::assert_permission_reminder;
@@ -39,41 +36,17 @@ async fn host(
     model: FakeModel,
     tools: ToolRegistry,
     status_engine: AgentStatusEngine,
-    replay_limit: Option<usize>,
 ) -> (Arc<FakeModel>, RuntimeClientHost) {
     support::runtime_client_fixture::RuntimeClientFixture::builder(conversation)
         .model(model)
         .tools(tools)
         .status_engine(status_engine)
-        .replay_limit(replay_limit)
         .build()
         .await
         .into_parts()
 }
 
-const STREAM_LIVENESS_GUARD: std::time::Duration = std::time::Duration::from_mins(2);
-
-async fn receive_until(
-    subscription: &rustx::runtime_client::EventSubscription,
-    mut predicate: impl FnMut(&RuntimeClientProtocolEvent) -> bool,
-) -> Vec<RuntimeClientProtocolEvent> {
-    tokio::time::timeout(STREAM_LIVENESS_GUARD, async {
-        let mut seen = Vec::new();
-        loop {
-            let delivery = subscription.next().await;
-            let rustx::runtime_client::EventDelivery::Event(event) = delivery else {
-                panic!("subscription must stay open and contiguous, got {delivery:?}");
-            };
-            let matched = predicate(&event);
-            seen.push(event);
-            if matched {
-                return seen;
-            }
-        }
-    })
-    .await
-    .expect("the observation stream must not stall")
-}
+use super::{current_view, is_settled};
 
 fn scripted(id: &str, tool_id: &str, name: &str, arguments: serde_json::Value) -> ScriptedCall {
     ScriptedCall {
@@ -126,14 +99,13 @@ async fn foreground_tools_project_with_stable_identities() {
         model,
         tools,
         status_engine(),
-        None,
     )
     .await;
     let (attachment, _) = host
         .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
     let subscription = attachment
-        .subscribe_events(rustx::runtime_client::RuntimeClientCursor::new(0))
+        .subscribe_view(rustx::runtime_client::RuntimeClientCursor::new(0))
         .expect("subscribe");
 
     let controller = tokio::spawn(async move {
@@ -153,44 +125,20 @@ async fn foreground_tools_project_with_stable_identities() {
             content: text("run tools"),
         })
         .await;
-    let events = receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
+    let view = current_view(&subscription, is_settled).await;
     controller.await.expect("controller");
 
-    let settled_calls: Vec<&str> = events
+    let mut committed: Vec<_> = view
+        .snapshot
+        .messages
         .iter()
-        .flat_map(|event| event.event.facts())
-        .filter_map(|event| match event {
-            RuntimeClientEvent::ToolExecutionSettled { tool_call_id, .. } => Some(
-                tool_call_id
-                    .as_ref()
-                    .expect("small fixture call ID")
-                    .as_str(),
-            ),
+        .filter_map(|message| match message {
+            MessageBlock::Tool(tool) => Some(tool.tool_call_id.as_str()),
             _ => None,
         })
         .collect();
-    assert_eq!(settled_calls, vec!["call-b", "call-a"]);
-    let started_calls: Vec<&str> = events
-        .iter()
-        .flat_map(|event| event.event.facts())
-        .filter_map(|event| match event {
-            RuntimeClientEvent::ToolExecutionStarted { tool_call_id, .. } => Some(
-                tool_call_id
-                    .as_ref()
-                    .expect("small fixture call ID")
-                    .as_str(),
-            ),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(started_calls, vec!["call-a", "call-b"]);
+    committed.sort_unstable();
+    assert_eq!(committed, ["call-a", "call-b"]);
 
     let (snapshot, _) = host
         .checkpoint()
@@ -257,14 +205,13 @@ async fn streaming_repair_from_a_mid_stream_snapshot() {
         model,
         ToolRegistry::new(),
         status_engine(),
-        None,
     )
     .await;
     let (attachment, _) = host
         .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
     let subscription = attachment
-        .subscribe_events(rustx::runtime_client::RuntimeClientCursor::new(0))
+        .subscribe_view(rustx::runtime_client::RuntimeClientCursor::new(0))
         .expect("subscribe");
     attachment
         .handle_request_async(RuntimeClientRequest::SubmitInbound {
@@ -272,8 +219,12 @@ async fn streaming_repair_from_a_mid_stream_snapshot() {
             content: text("go"),
         })
         .await;
-    receive_until(&subscription, |event| {
-        event.event.facts().iter().any(|fact| matches!(fact, RuntimeClientEvent::BlockContentAdvanced { kind, .. } if kind == "text"))
+    current_view(&subscription, |view| {
+        view.snapshot
+            .attempt
+            .as_ref()
+            .and_then(|a| a.in_flight.as_ref())
+            .is_some_and(|flight| !flight.blocks.is_empty())
     })
     .await;
 
@@ -295,38 +246,22 @@ async fn streaming_repair_from_a_mid_stream_snapshot() {
     );
 
     release_tx.send(true).expect("release");
-    let resumed = receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
-    let deltas: Vec<String> = resumed
-        .iter()
-        .flat_map(|event| event.event.facts())
-        .filter_map(|event| match event {
-            RuntimeClientEvent::BlockContentAdvanced {
-                kind,
-                inline_delta: Some(delta),
-                ..
-            } if kind == "text" => Some(delta.clone()),
-            _ => None,
-        })
-        .collect();
+    let resumed = current_view(&subscription, is_settled).await;
     assert!(
-        deltas.is_empty(),
-        "the final tail uses the canonical notification"
+        resumed
+            .snapshot
+            .attempt
+            .as_ref()
+            .unwrap()
+            .in_flight
+            .is_none()
     );
     let committed: Vec<_> = resumed
+        .snapshot
+        .messages
         .iter()
-        .flat_map(|event| event.event.facts())
-        .filter_map(|fact| match fact {
-            RuntimeClientEvent::MessageCommitted {
-                message: MessageBlock::Assistant(assistant),
-                ..
-            } => Some(assistant),
+        .filter_map(|message| match message {
+            MessageBlock::Assistant(assistant) => Some(assistant),
             _ => None,
         })
         .collect();
@@ -375,7 +310,7 @@ async fn streaming_repair_from_a_mid_stream_snapshot() {
 
 #[allow(clippy::too_many_lines)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn stalled_subscriber_resyncs_explicitly_and_never_buffers() {
+async fn stalled_subscriber_converges_at_a_quiet_boundary() {
     let (release, release_rx) = support::fake::model_release();
     let model = FakeModel::new(vec![vec![
         FakeStep::ParkUntilReleased(release_rx),
@@ -394,7 +329,6 @@ async fn stalled_subscriber_resyncs_explicitly_and_never_buffers() {
         model,
         ToolRegistry::new(),
         status_engine(),
-        Some(2),
     )
     .await;
     let mut parked = model_handle.parked();
@@ -402,7 +336,7 @@ async fn stalled_subscriber_resyncs_explicitly_and_never_buffers() {
         .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
     let stalled = attachment
-        .subscribe_events(rustx::runtime_client::RuntimeClientCursor::new(0))
+        .subscribe_view(rustx::runtime_client::RuntimeClientCursor::new(0))
         .expect("subscribe");
     attachment
         .handle_request_async(RuntimeClientRequest::SubmitInbound {
@@ -415,36 +349,14 @@ async fn stalled_subscriber_resyncs_explicitly_and_never_buffers() {
         .await
         .expect("model parks before the release");
 
-    let delivery = stalled.try_next();
-    let rustx::runtime_client::EventDelivery::ResyncRequired {
-        after_cursor,
-        earliest_serviceable,
-    } = delivery
-    else {
-        panic!("a subscriber behind the retention must resync, got {delivery:?}");
+    host.projection_settled().await;
+    let rustx::runtime_client::ViewDelivery::View(view) = stalled.try_next() else {
+        panic!("latest view")
     };
-    assert_eq!(after_cursor.get(), 0);
-    assert!(earliest_serviceable.get() > 0);
-    assert_eq!(
-        stalled.try_next(),
-        rustx::runtime_client::EventDelivery::ResyncRequired {
-            after_cursor,
-            earliest_serviceable,
-        },
-        "the lag verdict is stable, never a partial catch-up"
-    );
-
-    let error = attachment
-        .subscribe_events(rustx::runtime_client::RuntimeClientCursor::new(0))
-        .expect_err("evicted cursor is unserviceable");
     assert!(matches!(
-        error,
-        rustx::runtime_client::RuntimeClientError::ResyncRequired {
-            after_cursor,
-            ..
-        } if after_cursor.get() == 0
+        stalled.try_next(),
+        rustx::runtime_client::ViewDelivery::Pending
     ));
-
     let (snapshot, cursor) = host
         .checkpoint()
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
@@ -455,57 +367,22 @@ async fn stalled_subscriber_resyncs_explicitly_and_never_buffers() {
         "the inbound message, Agent Status and permission reminder committed"
     );
     let reminder_id = assert_permission_reminder(&snapshot.messages).id.clone();
-    let mut resumed = attachment
-        .subscribe_events(cursor)
-        .expect("the snapshot cursor is always serviceable");
+    assert_eq!(view.cursor, cursor);
+    assert_eq!(view.snapshot.messages, snapshot.messages);
+    let resumed = attachment
+        .subscribe_view(rustx::runtime_client::RuntimeClientCursor::new(0))
+        .unwrap();
+    assert!(matches!(
+        stalled.try_next(),
+        rustx::runtime_client::ViewDelivery::Closed
+    ));
+    assert_eq!(
+        *current_view(&resumed, |next| next.cursor >= cursor).await,
+        *view
+    );
     release.send_replace(true);
-
-    let mut expected = cursor.get();
-    let mut repairs = 0_u32;
-    loop {
-        let delivery = tokio::time::timeout(STREAM_LIVENESS_GUARD, resumed.next())
-            .await
-            .expect("the stream must not stall");
-        match delivery {
-            rustx::runtime_client::EventDelivery::Event(event) => {
-                expected += 1;
-                assert_eq!(
-                    event.cursor.get(),
-                    expected,
-                    "a subscription observes strictly contiguous cursors"
-                );
-                if event
-                    .event
-                    .facts()
-                    .iter()
-                    .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-                {
-                    break;
-                }
-            }
-            rustx::runtime_client::EventDelivery::ResyncRequired { .. } => {
-                repairs += 1;
-                assert!(repairs < 32, "repairing must converge");
-                let (repaired, repaired_cursor) = host
-                    .checkpoint()
-                    .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
-                    .expect("snapshot");
-                if repaired.attempt.as_ref().is_some_and(|attempt| {
-                    matches!(
-                        attempt.phase,
-                        rustx::runtime_client::RuntimeClientAttemptPhase::Settled { .. }
-                    )
-                }) {
-                    break;
-                }
-                expected = repaired_cursor.get();
-                resumed = attachment
-                    .subscribe_events(repaired_cursor)
-                    .expect("the snapshot cursor is always serviceable");
-            }
-            other => panic!("the subscription stays open, got {other:?}"),
-        }
-    }
+    let terminal = current_view(&resumed, is_settled).await;
+    assert!(terminal.cursor > cursor);
 
     let (final_snapshot, _) = host
         .checkpoint()
@@ -530,14 +407,13 @@ async fn agent_status_shares_one_composition() {
         model,
         ToolRegistry::new(),
         status_engine(),
-        None,
     )
     .await;
     let (attachment, _) = host
         .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
     let subscription = attachment
-        .subscribe_events(rustx::runtime_client::RuntimeClientCursor::new(0))
+        .subscribe_view(rustx::runtime_client::RuntimeClientCursor::new(0))
         .expect("subscribe");
     attachment
         .handle_request_async(RuntimeClientRequest::SubmitInbound {
@@ -545,51 +421,10 @@ async fn agent_status_shares_one_composition() {
             content: text("go"),
         })
         .await;
-    let mut events = receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AgentStatusComposed { .. }))
-    })
-    .await;
-    let terminal_events = receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
-    events.extend(terminal_events);
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| event
-                .event
-                .facts()
-                .iter()
-                .any(|fact| matches!(fact, RuntimeClientEvent::AgentStatusComposed { .. })))
-            .count(),
-        1,
-        "ContextContributionEmitted remains an internal fact; one composition is the only client status event"
-    );
-    let (status_view, evicted_status_message_id) = events
-        .iter()
-        .flat_map(|event| event.event.facts())
-        .find_map(|event| match event {
-            RuntimeClientEvent::AgentStatusComposed {
-                status,
-                evicted_status_message_id,
-                ..
-            } => Some((status, evicted_status_message_id)),
-            _ => None,
-        })
-        .expect("status event");
-    assert!(
-        evicted_status_message_id.is_none(),
-        "the first composition of a conversation evicts nothing"
-    );
+    let view = current_view(&subscription, is_settled).await;
+    let [status_view] = view.snapshot.statuses.as_slice() else {
+        panic!("one composition")
+    };
     let requests = model_handle.requests();
     assert_eq!(requests.len(), 1);
     let model_rendered = requests[0]
@@ -620,18 +455,7 @@ async fn agent_status_shares_one_composition() {
         status_view.sections.first(),
         Some(rustx::observation::status::RuntimeClientStatusSection::Temporal { .. })
     ));
-    let composed_wire = serde_json::to_value(
-        events
-            .iter()
-            .flat_map(|event| event.event.facts())
-            .find(|fact| matches!(fact, RuntimeClientEvent::AgentStatusComposed { .. }))
-            .expect("status fact in the complete transition"),
-    )
-    .expect("the composition event serializes");
-    assert!(
-        composed_wire.get("evicted_status_message_id").is_none(),
-        "an admission that evicted nothing carries no eviction field"
-    );
+
     let status_wire = serde_json::to_value(status_view).expect("status view serializes");
     assert!(
         status_wire.get("target_message_id").is_none(),
@@ -767,7 +591,7 @@ async fn agent_status_shares_one_composition() {
     );
     assert_eq!(
         snapshot.statuses.as_slice(),
-        std::slice::from_ref(status_view.as_ref()),
+        std::slice::from_ref(status_view),
         "the snapshot window and the live event describe one composition"
     );
 }
@@ -788,14 +612,13 @@ async fn disabled_time_and_background_with_no_actionable_todos_emit_no_status() 
         model,
         ToolRegistry::new(),
         engine,
-        None,
     )
     .await;
     let (attachment, _) = host
         .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
     let subscription = attachment
-        .subscribe_events(rustx::runtime_client::RuntimeClientCursor::new(0))
+        .subscribe_view(rustx::runtime_client::RuntimeClientCursor::new(0))
         .expect("subscribe");
     attachment
         .handle_request_async(RuntimeClientRequest::SubmitInbound {
@@ -803,21 +626,11 @@ async fn disabled_time_and_background_with_no_actionable_todos_emit_no_status() 
             content: text("go"),
         })
         .await;
-    let events = receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
-    assert!(events.iter().all(|event| {
-        !event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AgentStatusComposed { .. }))
-    }));
+    let view = current_view(&subscription, is_settled).await;
+    assert_eq!(
+        view.snapshot.statuses,
+        [] as [crate::observation::status::AgentStatusView; 0]
+    );
     let requests = model_handle.requests();
     assert_eq!(requests.len(), 1);
     assert!(!requests[0].messages.iter().any(|message| {
@@ -871,14 +684,13 @@ async fn agent_status_is_composed_exactly_once_per_request() {
         model,
         tools,
         status_engine,
-        None,
     )
     .await;
     let (attachment, _) = host
         .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
     let subscription = attachment
-        .subscribe_events(rustx::runtime_client::RuntimeClientCursor::new(0))
+        .subscribe_view(rustx::runtime_client::RuntimeClientCursor::new(0))
         .expect("subscribe");
     attachment
         .handle_request_async(RuntimeClientRequest::SubmitInbound {
@@ -886,14 +698,7 @@ async fn agent_status_is_composed_exactly_once_per_request() {
             content: text("go"),
         })
         .await;
-    let events = receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
+    let view = current_view(&subscription, is_settled).await;
 
     let captures = seam.capture_count(AgentStatusModuleId::Time);
     let evaluations = seam.evaluate_count(AgentStatusModuleId::Time);
@@ -938,18 +743,11 @@ async fn agent_status_is_composed_exactly_once_per_request() {
         "each captured generation is evaluated once, never a second time"
     );
 
-    let status_events: Vec<_> = events
-        .iter()
-        .flat_map(|event| event.event.facts())
-        .filter_map(|event| match event {
-            RuntimeClientEvent::AgentStatusComposed { status, .. } => Some(status),
-            _ => None,
-        })
-        .collect();
+    let status_events = &view.snapshot.statuses;
     assert_eq!(
         status_events.len(),
         with_status.len(),
-        "one Runtime Client status event per composition"
+        "one status per composition"
     );
     for (client, (_, model)) in status_events.iter().zip(with_status.iter()) {
         assert_eq!(
@@ -982,40 +780,23 @@ async fn agent_status_is_composed_exactly_once_per_request() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn capability_projection_carries_builtin_tools_and_revision() {
     let mut tools = ToolRegistry::new();
-    tools
-        .register(
-            rustx::tools::types::ToolDefinition {
-                output_schema: None,
-                id: ToolId::new("tool-ls"),
-                name: "ls".to_owned(),
-                description: "list files".to_owned(),
-                input_schema: serde_json::json!({"type": "object"}).into(),
-                execution_policy: ToolExecutionPolicy::ForegroundOnly,
-                replay_policy: ToolReplayPolicy::Never,
-                origin: ToolOrigin::Builtin,
-            },
-            Arc::new(support::fake::FakeTool::new(
-                rustx::tools::types::ToolDefinition {
-                    output_schema: None,
-                    id: ToolId::new("tool-ls"),
-                    name: "ls".to_owned(),
-                    description: "list files".to_owned(),
-                    input_schema: serde_json::json!({"type": "object"}).into(),
-                    execution_policy: ToolExecutionPolicy::ForegroundOnly,
-                    replay_policy: ToolReplayPolicy::Never,
-                    origin: ToolOrigin::Builtin,
-                },
-                success_result("listed"),
-            )),
-        )
-        .expect("register");
+    let definition = rustx::tools::types::ToolDefinition {
+        output_schema: None,
+        id: ToolId::new("tool-ls"),
+        name: "ls".to_owned(),
+        description: "list files".to_owned(),
+        input_schema: serde_json::json!({"type": "object"}).into(),
+        execution_policy: ToolExecutionPolicy::ForegroundOnly,
+        replay_policy: ToolReplayPolicy::Never,
+        origin: ToolOrigin::Builtin,
+    };
+    FakeTool::new(definition.clone(), success_result("listed")).register(&mut tools);
     let model = FakeModel::new(Vec::new());
     let (_, host) = host(
         "conv_47c7c667-7657-7a48-aa3b-c9f889124fae",
         model,
         tools,
         status_engine(),
-        None,
     )
     .await;
     let (attachment, _) = host
@@ -1024,10 +805,37 @@ async fn capability_projection_carries_builtin_tools_and_revision() {
     let response = attachment.handle_request(RuntimeClientRequest::CapabilityGet {
         id: rustx::runtime_client::RequestId::new(1),
     });
+    let result = response.result.expect("successful native domain read");
+    let RuntimeClientResult::DomainPage { page } = &result else {
+        panic!("capability header")
+    };
+    assert_eq!(page.items[0].body_complete, Some(false));
+    let frontier = page
+        .collections
+        .iter()
+        .find(|row| row.domain == "capabilities.tools")
+        .unwrap();
+    assert_eq!(frontier.next_offset, Some(0));
+    let response = attachment.handle_request(RuntimeClientRequest::CheckpointPageGet {
+        id: rustx::runtime_client::RequestId::new(2),
+        cut: page.read_cut.clone(),
+        domain: frontier.domain.clone(),
+        offset: 0,
+        limit: 1,
+    });
+    let RuntimeClientResult::CheckpointPage { page } = response.result.unwrap() else {
+        panic!("original tool page")
+    };
+    let original: rustx::observation::capability_source::RuntimeClientTool =
+        rustx::observation::bounded::decode_domain_value(page.items[0].value.clone().unwrap())
+            .unwrap();
+    assert_eq!(
+        original.input_schema.as_deref(),
+        Some(definition.input_schema.as_ref())
+    );
     let capabilities: rustx::observation::capability_source::CapabilityView =
-        super::super::common::native_domain_single(
-            response.result.expect("successful native domain read"),
-        );
+        common::native_domain_single(result);
+    assert!(capabilities.tools[0].input_schema.is_none());
     assert_eq!(capabilities.revision.get(), 1);
     assert_eq!(capabilities.tools.len(), 1);
     assert_eq!(capabilities.tools[0].id, ToolId::new("tool-ls"));

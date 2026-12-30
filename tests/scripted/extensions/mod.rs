@@ -111,7 +111,6 @@ async fn goal351_create_while_idle_admits_one_continuation_and_drain_preserves_a
     let host = rustx::runtime_client::RuntimeClientHost::new(
         rustx::runtime_client::RuntimeClientHostConfig {
             runtime: composed.runtime.clone(),
-            replay_limit: None,
         },
     )
     .unwrap();
@@ -119,7 +118,7 @@ async fn goal351_create_while_idle_admits_one_continuation_and_drain_preserves_a
         .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .unwrap();
     let subscription = attachment
-        .subscribe_events(
+        .subscribe_view(
             host.checkpoint()
                 .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
                 .unwrap()
@@ -150,9 +149,9 @@ async fn goal351_create_while_idle_admits_one_continuation_and_drain_preserves_a
     assert_eq!(model.requests().len(), 1);
     let view = composed.runtime.goal_view().unwrap().unwrap();
     assert_eq!(view.current.as_ref().unwrap().autonomous_rounds_consumed, 1);
-    let (created_event, created_cursor) = goal_event(&subscription).await;
+    let (created_event, created_cursor) = goal_view(&subscription).await;
     assert_eq!(created_event.current.unwrap().autonomous_rounds_consumed, 0);
-    let (admitted_event, admitted_cursor) = goal_event(&subscription).await;
+    let (admitted_event, admitted_cursor) = goal_view(&subscription).await;
     assert!(admitted_cursor > created_cursor);
     assert_eq!(admitted_event, goal_display(&view));
     assert_eq!(
@@ -176,7 +175,7 @@ async fn goal351_create_while_idle_admits_one_continuation_and_drain_preserves_a
         rustx::goal::GoalPhase::Active
     );
     assert!(
-        tokio::time::timeout(Duration::from_millis(50), goal_event(&subscription))
+        tokio::time::timeout(Duration::from_millis(50), goal_view(&subscription))
             .await
             .is_err()
     );
@@ -432,7 +431,6 @@ async fn goal_recovery_requires_resume_after_opening_a_disabled_profile() {
         let host = rustx::runtime_client::RuntimeClientHost::new(
             rustx::runtime_client::RuntimeClientHostConfig {
                 runtime: composed.runtime.clone(),
-                replay_limit: None,
             },
         )
         .unwrap();
@@ -2713,8 +2711,8 @@ fn goal_display(view: &rustx::goal::GoalView) -> rustx::observation::goal::Runti
     rustx::observation::goal::RuntimeClientGoalView::from_native(view.current.as_ref())
 }
 
-async fn goal_event(
-    subscription: &rustx::runtime_client::EventSubscription,
+async fn goal_view(
+    subscription: &rustx::runtime_client::ViewSubscription,
 ) -> (
     rustx::observation::goal::RuntimeClientGoalView,
     rustx::runtime_client::RuntimeClientCursor,
@@ -2722,17 +2720,9 @@ async fn goal_event(
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             match subscription.next().await {
-                rustx::runtime_client::EventDelivery::Event(event) => {
-                    if let Some(view) = event.event.facts().iter().find_map(|fact| {
-                        if let rustx::runtime_client::RuntimeClientEvent::GoalChanged { view } =
-                            fact
-                        {
-                            Some(view.clone())
-                        } else {
-                            None
-                        }
-                    }) {
-                        return (view, event.cursor);
+                rustx::runtime_client::ViewDelivery::View(current) => {
+                    if let Some(view) = &current.snapshot.goal {
+                        return (view.clone(), current.cursor);
                     }
                 }
                 other => panic!("Goal stream ended: {other:?}"),
@@ -2885,7 +2875,6 @@ async fn goal351_runtime_client_projection_same_cursor_controls_and_replay() {
     let host = rustx::runtime_client::RuntimeClientHost::new(
         rustx::runtime_client::RuntimeClientHostConfig {
             runtime: composed.runtime.clone(),
-            replay_limit: None,
         },
     )
     .unwrap();
@@ -2923,7 +2912,7 @@ async fn goal351_runtime_client_projection_same_cursor_controls_and_replay() {
         initial.snapshot.goal,
         Some(goal_display(&rustx::goal::GoalView { current: None }))
     );
-    let subscription = attachment.subscribe_events(initial.cursor).unwrap();
+    let subscription = attachment.subscribe_view(initial.cursor).unwrap();
     let mut expected_reference = None;
     let mut first_reference = None;
     let mut last_cursor = initial.cursor;
@@ -2966,7 +2955,7 @@ async fn goal351_runtime_client_projection_same_cursor_controls_and_replay() {
         );
         assert_eq!(checkpoint.snapshot.goal, Some(expected.clone()));
         assert_eq!(
-            goal_event(&subscription).await,
+            goal_view(&subscription).await,
             (expected.clone(), checkpoint.cursor)
         );
         let (read_attachment, _) = host
@@ -3012,9 +3001,9 @@ async fn goal351_runtime_client_projection_same_cursor_controls_and_replay() {
         projected.current.as_ref().unwrap().activation,
         rustx::goal::GoalActivation::Armed
     );
-    let replay = attachment.subscribe_events(initial.cursor).unwrap();
+    let replay = attachment.subscribe_view(initial.cursor).unwrap();
     for expected in published {
-        assert_eq!(goal_event(&replay).await, expected);
+        assert_eq!(goal_view(&replay).await, expected);
     }
     inner.unpark_projection_worker();
     composed.runtime.shutdown().await.unwrap();
@@ -3049,7 +3038,6 @@ async fn goal84_runtime_client_subscriber_sees_model_create_block_and_complete()
         let host = rustx::runtime_client::RuntimeClientHost::new(
             rustx::runtime_client::RuntimeClientHostConfig {
                 runtime: composed.runtime.clone(),
-                replay_limit: None,
             },
         )
         .unwrap();
@@ -3057,7 +3045,7 @@ async fn goal84_runtime_client_subscriber_sees_model_create_block_and_complete()
             .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
             .unwrap();
         let subscription = attachment
-            .subscribe_events(
+            .subscribe_view(
                 host.checkpoint()
                     .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
                     .unwrap()
@@ -3070,13 +3058,13 @@ async fn goal84_runtime_client_subscriber_sees_model_create_block_and_complete()
             .submit_inbound(inbound("unused", "Keep working until deployment succeeds").content)
             .await
             .unwrap();
-        let (created, cursor1) = goal_event(&subscription).await;
+        let (created, cursor1) = goal_view(&subscription).await;
         let created = created.current.unwrap();
         assert_eq!(created.phase, rustx::goal::GoalPhase::Active);
         assert!(
             matches!(created.origin,rustx::observation::goal::RuntimeClientGoalOrigin::HumanAttempt{message_id:Some(message_id),..} if message_id==accepted.message_id)
         );
-        let (updated, cursor2) = goal_event(&subscription).await;
+        let (updated, cursor2) = goal_view(&subscription).await;
         assert!(cursor2 > cursor1);
         assert_eq!(
             updated.current.as_ref().unwrap().phase,
@@ -3699,7 +3687,6 @@ async fn goal351_trace_still_identifies_the_exact_native_goal_tools() {
     let host = rustx::runtime_client::RuntimeClientHost::new(
         rustx::runtime_client::RuntimeClientHostConfig {
             runtime: composed.runtime.clone(),
-            replay_limit: None,
         },
     )
     .unwrap();

@@ -13,7 +13,7 @@ fn fixture() -> (
 ) {
     let store = Arc::new(SqliteConversationStore::in_memory(ConversationId::generate()).unwrap());
     store.initialize(&[]).unwrap();
-    let host = RuntimeClientHost::new_durable(store.clone(), None).unwrap();
+    let host = RuntimeClientHost::new_durable(store.clone()).unwrap();
     let endpoint = RuntimeClientEndpoint::new_read_only(&host);
     (store, host, endpoint)
 }
@@ -35,7 +35,7 @@ fn initialize(endpoint: &RuntimeClientEndpoint, id: u64) -> super::super::Attach
 }
 
 fn observe_request(id: u64, cursor: RuntimeClientCursor) -> RuntimeClientRequest {
-    RuntimeClientRequest::ObserveEvents {
+    RuntimeClientRequest::ObserveView {
         id: RequestId::new(id),
         after_cursor: cursor,
     }
@@ -114,11 +114,11 @@ async fn retirement_fences_a_previously_cloned_attachment_at_native_subscribe_ad
         "{response:?}"
     );
     assert!(matches!(
-        host.inner.observe_events(&identity, before.cursor).await,
+        host.inner.observe_view(&identity, before.cursor).await,
         Err(RuntimeClientError::NotAttached)
     ));
     assert!(matches!(
-        host.inner.subscribe_events(&identity, before.cursor),
+        host.inner.subscribe_view(&identity, before.cursor),
         Err(RuntimeClientError::NotAttached)
     ));
     let response = endpoint.handle_request(RuntimeClientRequest::Initialize {
@@ -160,7 +160,7 @@ fn ordinary_detach_reinitializes_but_permanent_retirement_and_weak_owner_cannot(
     assert!(!retirement.is_alive(), "the retirement handle is weak");
     retirement.retire();
     assert!(matches!(
-        host.inner.subscribe_events(&second, before.cursor),
+        host.inner.subscribe_view(&second, before.cursor),
         Err(RuntimeClientError::NotAttached)
     ));
     assert_eq!(host.checkpoint().unwrap(), before);

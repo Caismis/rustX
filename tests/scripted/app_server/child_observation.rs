@@ -183,54 +183,36 @@ async fn t02_t03_large_child_observation_keeps_parent_websocket_and_other_sessio
             native_before.3,
             "the activation remains the original owner"
         );
-        let mut consumed = start;
-        let mut saw_checkpoint_cursor = consumed.cursor == end.cursor;
-        let mut applied_cut = first.read_cut.clone();
-        while consumed.cursor < end.cursor {
-            let AgentObservation::Events {
-                after,
-                cursor,
-                events,
-            } = observed(&client, 201, &target, &child.agent, Some(consumed.clone())).await
-            else {
-                panic!("continuous native Child events")
-            };
-            assert_eq!(after, consumed);
-            assert!(!events.is_empty() && events.len() <= 32);
-            assert!(cursor.cursor > consumed.cursor);
-            for event in &events {
-                assert_eq!(event.cursor.get(), consumed.cursor.get() + 1);
-                let delta_cut;
-                let cut = match event.event.as_ref() {
-                    RuntimeClientEvent::ProjectionTransition { metadata, .. } => &metadata.read_cut,
-                    RuntimeClientEvent::ProjectionDelta { metadata, .. } => {
-                        assert_eq!(metadata.base_cursor, consumed.cursor);
-                        delta_cut = metadata
-                            .read_cut
-                            .apply(&applied_cut)
-                            .expect("same Child cut base");
-                        &delta_cut
-                    }
-                    RuntimeClientEvent::CheckpointAdvanced { checkpoint, .. } => {
-                        &checkpoint.read_cut
-                    }
-                    _ => panic!("one complete native observation transition owns each Cursor"),
-                };
-                assert_eq!(cut.conversation_id, consumed.conversation_id);
-                assert_eq!(cut.activation_id.as_ref(), Some(&consumed.activation_id));
-                applied_cut = cut.clone();
-                saw_checkpoint_cursor |= event.cursor == end.cursor;
-                consumed.cursor = event.cursor;
-            }
-            assert_eq!(consumed, cursor);
-        }
-        assert!(saw_checkpoint_cursor);
+        assert!(end.cursor > start.cursor);
+        let AgentObservation::Checkpoint {
+            source: ObservationSource::Live,
+            cursor: Some(consumed),
+            checkpoint: view,
+            ..
+        } = observed(&client, 201, &target, &child.agent, Some(start)).await
+        else {
+            panic!("latest live Child view")
+        };
+        let applied_cut = view.read_cut.clone();
+        assert_eq!(applied_cut.conversation_id, consumed.conversation_id);
+        assert_eq!(
+            applied_cut.activation_id.as_ref(),
+            Some(&consumed.activation_id)
+        );
+        assert_eq!(
+            applied_cut.source_cut.as_ref().unwrap().read.pending_total,
+            40
+        );
+        assert_eq!(view.cursor, consumed.cursor);
+        assert_eq!(
+            view.snapshot.attempt.as_ref().unwrap().attempt_id.as_ref(),
+            Some(&attempt_id)
+        );
         assert_eq!(consumed.agent_id, end.agent_id);
         assert_eq!(consumed.conversation_id, end.conversation_id);
         assert_eq!(consumed.activation_id, end.activation_id);
         assert!(consumed.cursor >= end.cursor);
-        // The cut carried by a completely folded native event must remain
-        // usable through the public Parent route after actual Unix replay.
+
         let MethodResult::CheckpointPage { page } = transports::call(
             &client,
             202,
@@ -245,7 +227,7 @@ async fn t02_t03_large_child_observation_keeps_parent_websocket_and_other_sessio
         )
         .await
         else {
-            panic!("bounded Child content page remains readable after Events")
+            panic!("current Child pending page")
         };
         assert_eq!(page.read_cut, applied_cut);
         assert_eq!(page.items.len(), 1);
@@ -284,12 +266,14 @@ async fn t02_t03_large_child_observation_keeps_parent_websocket_and_other_sessio
         .await;
         loop {
             let notification = client.next_notification().await.notification;
-            if let NotificationMethod::Event { target, event, .. } = notification
+            if let NotificationMethod::View { target, view, .. } = notification
                 && target == other
-                && event
-                    .facts()
-                    .iter()
-                    .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
+                && view.snapshot.attempt.as_ref().is_some_and(|attempt| {
+                    matches!(
+                        attempt.phase,
+                        crate::runtime_client::snapshot::RuntimeClientAttemptPhase::Settled { .. }
+                    )
+                })
             {
                 break;
             }

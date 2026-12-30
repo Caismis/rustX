@@ -1,6 +1,6 @@
 import type {
   AttachmentTarget,
-  CheckpointReadCut,
+  ViewSources,
   TraceRecord,
   WorkflowRunId,
 } from '../../../../../protocol/app-server/v108';
@@ -10,7 +10,7 @@ import type { TraceFieldReader } from '../../../client/trace';
 
 export interface ResolvedWorkflowTraceContext {
   readonly traceRoot: TraceRecord;
-  readonly traceCut: CheckpointReadCut;
+  readonly traceCut: ViewSources;
   readonly traceReader: TraceFieldReader;
 }
 

@@ -2,7 +2,7 @@ use super::*;
 use rustx::durable::presentation::{FactQuery, FactScope};
 use rustx::local_runtime::LocalConversationRuntime;
 use rustx::runtime_client::attachment::RuntimeAttachment;
-use rustx::runtime_client::host::EventDelivery;
+use rustx::runtime_client::host::ViewDelivery;
 use rustx::runtime_client::types::{RequestId, RuntimeClientRequest, RuntimeClientResult};
 use rustx::runtime_client::{RUNTIME_CLIENT_PROTOCOL_VERSION, RuntimeClientCursor};
 use std::collections::BTreeMap;
@@ -11,12 +11,12 @@ use std::collections::BTreeMap;
 struct Display {
     cursor: u64,
     records: u64,
-    tools: u64,
+
     settled: usize,
     first_content: Option<Instant>,
     text: BTreeMap<(String, String), String>,
     ended: BTreeMap<String, RuntimeClientOutcome>,
-    explicit_ended: BTreeMap<String, RuntimeClientOutcome>,
+
     checkpoint_terminal_sightings: usize,
     tool_results: Vec<serde_json::Value>,
     outcomes: Vec<RuntimeClientOutcome>,
@@ -32,14 +32,7 @@ impl Display {
         self.outcomes.push(outcome.clone());
         self.settled += 1;
     }
-    fn explicit_terminal(&mut self, id: &str, outcome: &RuntimeClientOutcome) {
-        assert!(
-            !self.explicit_ended.contains_key(id),
-            "duplicate explicit AttemptSettled"
-        );
-        self.explicit_ended.insert(id.to_owned(), outcome.clone());
-        self.terminal(id, outcome);
-    }
+
     fn checkpoint_terminal(&mut self, id: &str, outcome: &RuntimeClientOutcome) {
         self.checkpoint_terminal_sightings += 1;
         self.terminal(id, outcome);
@@ -90,6 +83,15 @@ impl Display {
         attachment: &RuntimeAttachment,
     ) {
         use rustx::runtime_client::snapshot::InFlightBlock;
+        self.tool_results = checkpoint
+            .snapshot
+            .messages
+            .iter()
+            .filter_map(|message| match message {
+                MessageBlock::Tool(tool) => Some(serde_json::to_value(&tool.result).unwrap()),
+                _ => None,
+            })
+            .collect();
         for descriptor in &checkpoint.snapshot.message_descriptors {
             self.descriptor(descriptor, attachment);
         }
@@ -124,90 +126,6 @@ impl Display {
             }
             if let RuntimeClientAttemptPhase::Settled { outcome } = &attempt.phase {
                 self.checkpoint_terminal(attempt.attempt_id.as_ref().unwrap().as_str(), outcome);
-            }
-        }
-    }
-    fn consume(&mut self, event: &RuntimeClientEvent, attachment: &RuntimeAttachment) {
-        for fact in event.facts() {
-            match fact {
-                RuntimeClientEvent::BlockContentAdvanced {
-                    message_id,
-                    block_index,
-                    kind,
-                    base_length,
-                    end_length,
-                    inline_delta,
-                    content_ref,
-                    ..
-                } if kind == "text" => {
-                    let text = self
-                        .text
-                        .entry((message_id.to_string(), format!("{block_index:?}")))
-                        .or_default();
-                    assert_eq!(text.len() as u64, *base_length, "ordered visible prefix");
-                    if let Some(delta) = inline_delta {
-                        text.push_str(delta);
-                    } else {
-                        let bytes = read_content(attachment, content_ref, *base_length);
-                        text.push_str(std::str::from_utf8(&bytes).unwrap());
-                    }
-                    assert_eq!(text.len() as u64, *end_length);
-                    if !text.is_empty() && self.first_content.is_none() {
-                        self.first_content = Some(Instant::now());
-                    }
-                }
-                RuntimeClientEvent::ToolExecutionSettled { .. } => {
-                    self.tools += 1;
-                }
-                RuntimeClientEvent::ToolResultCommitted {
-                    result,
-                    result_deferred,
-                    ..
-                } => {
-                    assert!(!result_deferred, "small fixture result must be inline");
-                    self.tool_results
-                        .push(serde_json::to_value(result).unwrap());
-                }
-                RuntimeClientEvent::AttemptSettled {
-                    attempt_id,
-                    outcome,
-                } => self.explicit_terminal(attempt_id.as_str(), outcome),
-                RuntimeClientEvent::MessageCommitted {
-                    message: MessageBlock::Assistant(message),
-                    ..
-                } => {
-                    for (index, block) in message.content.iter().enumerate() {
-                        if let rustx::message::types::AssistantContentBlock::Text(text) = block {
-                            let index = format!(
-                                "{:?}",
-                                rustx::message::types::ContentBlockIndex::new(
-                                    u32::try_from(index).unwrap()
-                                )
-                            );
-                            let key = (message.id.to_string(), index.clone());
-                            if let Some(full) = self
-                                .text
-                                .get(&key)
-                                .filter(|full| full.len() > text.text.len())
-                            {
-                                assert!(
-                                    full.starts_with(&text.text),
-                                    "inline display prefix changed"
-                                );
-                            } else {
-                                self.text_value(message.id.as_str(), index, text.text.clone());
-                            }
-                        }
-                    }
-                }
-                RuntimeClientEvent::MessageDescriptorCommitted { descriptor, .. }
-                | RuntimeClientEvent::MessageDescriptorPatched { descriptor, .. } => {
-                    self.descriptor(descriptor, attachment);
-                }
-                RuntimeClientEvent::CheckpointAdvanced { checkpoint, .. } => {
-                    self.checkpoint(checkpoint, attachment);
-                }
-                _ => {}
             }
         }
     }
@@ -330,7 +248,7 @@ fn display_prefix_rejects_mutation_and_does_not_retime_unchanged_content() {
 }
 
 #[test]
-fn explicit_terminal_duplicates_fail_while_checkpoint_sightings_remain_idempotent() {
+fn terminal_sightings_must_agree_for_one_attempt() {
     let mut display = Display::default();
     let outcome = RuntimeClientOutcome::Completed {
         finish_reason: rustx::model::ModelFinishReason::Stop,
@@ -338,19 +256,17 @@ fn explicit_terminal_duplicates_fail_while_checkpoint_sightings_remain_idempoten
         finish_reason_source: None,
     };
     display.checkpoint_terminal("attempt", &outcome);
-    display.explicit_terminal("attempt", &outcome);
+
     display.checkpoint_terminal("attempt", &outcome);
     assert_eq!(display.outcomes.len(), 1);
     assert_eq!(display.checkpoint_terminal_sightings, 2);
-    assert_eq!(display.explicit_ended.len(), 1);
     assert!(
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            display.explicit_terminal("attempt", &outcome);
+            display.checkpoint_terminal("attempt", &RuntimeClientOutcome::TimedOut);
         }))
         .is_err()
     );
-    assert_eq!(display.explicit_ended.len(), 1);
-    assert_eq!(display.explicit_ended["attempt"], outcome);
+    assert_eq!(display.ended["attempt"], outcome);
 }
 
 struct NativeDriver {
@@ -418,21 +334,21 @@ impl NativeDriver {
         }));
         let (progress_tx, progress) = tokio::sync::watch::channel(0);
         let relay = if live {
-            let subscription = attachment.subscribe_events(initial_cursor).unwrap();
+            let subscription = attachment.subscribe_view(initial_cursor).unwrap();
             let target = Arc::clone(&display);
             let reader = Arc::clone(&attachment);
             Some(tokio::spawn(async move {
                 loop {
                     match subscription.next().await {
-                        EventDelivery::Event(event) => {
+                        ViewDelivery::View(view) => {
                             let mut state = target.lock().unwrap();
-                            assert_eq!(event.cursor.get(), state.cursor + 1);
-                            state.cursor = event.cursor.get();
+                            assert!(view.cursor.get() > state.cursor);
+                            state.cursor = view.cursor.get();
                             state.records += 1;
-                            state.consume(&event.event, &reader);
+                            state.checkpoint(&view, &reader);
                             progress_tx.send_replace(state.settled);
                         }
-                        EventDelivery::Closed => break,
+                        ViewDelivery::Closed => break,
                         other => panic!("aligned subscriber failed: {other:?}"),
                     }
                 }
@@ -472,25 +388,12 @@ impl NativeDriver {
             checkpoint.snapshot.attempt.as_ref().unwrap().phase,
             RuntimeClientAttemptPhase::Settled { .. }
         ));
-        let replay = match self.attachment.subscribe_events(self.initial_cursor) {
-            Ok(events) => {
-                let mut cursor = self.initial_cursor.get();
-                while cursor < checkpoint.cursor.get() {
-                    match events.try_next() {
-                        EventDelivery::Event(event) => {
-                            assert_eq!(event.cursor.get(), cursor + 1);
-                            cursor = event.cursor.get();
-                        }
-                        other => panic!("serviceable replay incomplete: {other:?}"),
-                    }
-                }
-                json!({"kind":"contiguous","after":self.initial_cursor.get(),"through":cursor})
-            }
-            Err(rustx::runtime_client::RuntimeClientError::ResyncRequired { .. }) => {
-                json!({"kind":"resync_required","after":self.initial_cursor.get(),"snapshot":checkpoint.cursor.get()})
-            }
-            Err(error) => panic!("late replay failed: {error:?}"),
+        let subscription = self.attachment.subscribe_view(self.initial_cursor).unwrap();
+        let ViewDelivery::View(view) = subscription.try_next() else {
+            panic!("late subscriber needs the current view")
         };
+        assert_eq!(view.as_ref(), &checkpoint);
+        assert!(matches!(subscription.try_next(), ViewDelivery::Pending));
         let mut messages = Vec::new();
         let mut offset = 0;
         loop {
@@ -529,7 +432,7 @@ impl NativeDriver {
                 [] as [rustx::observation::cut::CheckpointPageItem; 0]
             );
         }
-        json!({"checkpoint":checkpoint,"replay":replay,"messages":messages})
+        json!({"checkpoint":checkpoint,"observed_cursor":view.cursor,"messages":messages})
     }
 }
 
@@ -682,7 +585,7 @@ pub(super) async fn measure(mode: &str) {
                 matches!(outcome, RuntimeClientOutcome::Completed { .. })
             });
             if case == "tool" {
-                assert!(display.tools > 0);
+                assert_ne!(display.tool_results, [] as [serde_json::Value; 0]);
             }
         }
         samples.push(json!({"observer_mode":mode,"turn":turn,"measured":turn>=history,
@@ -827,7 +730,7 @@ pub(super) async fn measure(mode: &str) {
         let display = driver.display.lock().unwrap();
         json!({"oracle_version":2,"completed_attempts":display.outcomes.len(),"tool_results":display.tool_results,
             "checkpoint_terminal_sightings":display.checkpoint_terminal_sightings,
-            "explicit_settlements":display.explicit_ended.iter().map(|(id,outcome)|json!({"attempt_id":id,"outcome":outcome})).collect::<Vec<_>>(),
+            "settlements":display.ended.iter().map(|(id,outcome)|json!({"attempt_id":id,"outcome":outcome})).collect::<Vec<_>>(),
             "text":display.text.iter().map(|((id,index),text)|json!({"message_id":id,"block_index":index,"text":text})).collect::<Vec<_>>()})
     } else {
         serde_json::Value::Null

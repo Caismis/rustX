@@ -1,16 +1,16 @@
-import { registrationId } from "./support/app-server-peer.ts";
 import { checkpoint } from "./support/fixtures.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { harness, nextRequest } from "./support/app-server-harness.ts";
 import { snapshot, assistantMessage, userMessage } from "./support/fixtures.ts";
-import { reduce, replaceFromSnapshot } from "../src/presentation/projection.ts";
+import { replaceFromSnapshot } from "../src/presentation/projection.ts";
 import type { RuntimeClientTranscriptEntry, RuntimeClientTranscriptPage } from "../src/protocol/app-server.ts";
 const entry = (cursor: string, assistant = false): RuntimeClientTranscriptEntry => ({ cursor, item: { type: "message", message: assistant ? assistantMessage(cursor, "answer") : userMessage(cursor, "older") } });
 const window = (page: RuntimeClientTranscriptPage) => ({ cut: { conversation_id: snapshot().conversation_id, through: "100", journal: "100", transcript: "100", mutation_revision: "0" ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, page });
-const publish = (h: Awaited<ReturnType<typeof harness>>, cursor: string, transcript: RuntimeClientTranscriptPage) => h.session.applyNotification({ jsonrpc: "2.0", method: "session/event", params: {registration_id:registrationId(h.target), target: h.target, cursor, event: { type: "read_domains_updated", trace: {records: []}, transcript, occupancy: null, todos: null } } });
+const publish = (h: Awaited<ReturnType<typeof harness>>, cursor: string, transcript: RuntimeClientTranscriptPage) =>
+  h.transport.emit(h.target,checkpoint(snapshot({transcript}),cursor));
 
-test("native read-domain events preserve joined history, totals and presentation ownership without snapshots", async () => {
+test("new views preserve joined history, totals and presentation ownership without an extra read", async () => {
   const h = await harness(snapshot({ transcript: { entries: [entry("4", true)], next_cursor: "4" } }));
   const loading = h.session.loadOlderTranscript(); const request = await nextRequest(h, "session/history", 0);
   h.transport.respond(request.id, { type: "session_history", conversation_id: snapshot().conversation_id, window: window({ entries: [entry("2"), entry("3")], next_cursor: "2" }) }); await loading;
@@ -21,17 +21,17 @@ test("native read-domain events preserve joined history, totals and presentation
   assert.equal(h.session.state.transcriptNextCursor, "2"); assert.deepEqual(h.session.state.statistics, statistics);
   assert.equal(replacements, 0); assert.equal(h.transport.transportCount("session/checkpoint"), 1); h.client.close();
 });
-test("gaps coalesce while snapshot is gated, then replay joins the returned cursor", async () => {
-  const h = await harness(); publish(h, "3", { entries: [entry("3")] });
-  const request = await nextRequest(h, "session/checkpoint", 0);
-  publish(h, "4", { entries: [entry("4")] }); publish(h, "5", { entries: [entry("5")] });
-  const repair = h.session.resync();
-  assert.equal(h.transport.transportCount("session/checkpoint"), 2);
-  h.transport.respond(request.id, {type:'checkpoint', checkpoint:checkpoint(snapshot(),"4")});
-  const subscribe = await nextRequest(h, "session/subscribe", 0);
-  h.transport.respond(subscribe.id, { type: "subscribed", after_cursor: "4" }); await repair;
-  publish(h, "5", { entries: [entry("5")] }); publish(h, "5", { entries: [entry("99")] });
-  assert.deepEqual(h.session.state.transcript.map(e => e.key), ["committed:5"]); h.client.close();
+test("later views skip versions and duplicates leave current history intact", async () => {
+  const h = await harness();
+  publish(h,"3",{entries:[entry("3")]});
+  publish(h,"55",{entries:[entry("5")]});
+  publish(h,"4",{entries:[entry("4")]});
+  publish(h,"55",{entries:[entry("99")]});
+  assert.equal(h.transport.transportCount("session/checkpoint"),1);
+  assert.equal(h.transport.transportCount("session/subscribe"),1);
+  assert.equal(h.session.state.cursor, "55");
+  assert.deepEqual(h.session.state.transcript.map(e=>e.key),["committed:5"]);
+  h.client.close();
 });
 test("released attachment cannot install a gated repair", async () => {
   const h = await harness(); const repair = h.session.resync(); const read = await nextRequest(h, "session/checkpoint", 0);
@@ -50,7 +50,7 @@ test("a gated older page joins an intervening native read-domain event", async (
 test("refresh replaces only unjoinable or still-mutable history windows", () => {
   for (const old of [entry("1"), { ...entry("1", true), response_pending: true }]) {
     const state = replaceFromSnapshot(snapshot({ transcript: { entries: [old, entry("4")], next_cursor: "1" } }), "1");
-    const refreshed = reduce(state, { cursor: "2", event: { type: "read_domains_updated", trace: {records: []}, transcript: { entries: [entry(old.response_pending ? "4" : "8")], next_cursor: "4" } } });
+    const refreshed = replaceFromSnapshot(snapshot({transcript:{entries:[entry(old.response_pending ? "4" : "8")],next_cursor:"4"}}),"2",state);
     assert.equal(refreshed.transcript.length, 1); assert.equal(refreshed.transcriptNextCursor, "4");
   }
 });
@@ -60,7 +60,7 @@ test("failed repair keeps incremental continuation retired until an authoritativ
   const read = await nextRequest(h, "session/checkpoint", 0);
   h.transport.respondError(read.id, { code: -32000, message: "read failed", data: { kind: "invalid_state" } });
   await failed;
-  publish(h, "1", { entries: [entry("unsafe")] }); assert.equal(h.session.state.cursor, "0");
+  publish(h, "1", { entries: [entry("123")] }); assert.equal(h.session.state.cursor, "0");
   const retry = h.session.resync(); const fresh = await nextRequest(h, "session/checkpoint", 1);
   h.transport.respond(fresh.id, {type:'checkpoint', checkpoint:checkpoint(snapshot(),"4")});
   const subscribe = await nextRequest(h, "session/subscribe", 0);

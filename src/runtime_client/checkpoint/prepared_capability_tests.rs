@@ -10,7 +10,9 @@ fn tool() -> RuntimeClientTool {
         id: crate::runtime::identity::ToolId::new("tool-original"),
         name: "original".into(),
         description: "水🙂\\\"\n".into(),
-        input_schema: serde_json::json!({"type":"object","properties":{"n":{"minimum":1}}}).into(),
+        input_schema: Some(
+            serde_json::json!({"type":"object","properties":{"n":{"minimum":1}}}).into(),
+        ),
         output_schema: None,
         execution_policy: ToolExecutionPolicy::ForegroundOnly,
         replay_policy: ToolReplayPolicy::Never,
@@ -20,7 +22,6 @@ fn tool() -> RuntimeClientTool {
 fn view(tools: Vec<RuntimeClientTool>) -> CapabilityView {
     CapabilityView {
         revision: crate::runtime::identity::CapabilityRevision::new(7),
-        configured_tools: Vec::new(),
         tools,
         available_tools: Vec::new(),
         skills: Vec::new(),
@@ -30,7 +31,6 @@ fn view(tools: Vec<RuntimeClientTool>) -> CapabilityView {
 fn old_capture(header: &CapabilityView, capture: &mut Capture) -> CapabilityView {
     CapabilityView {
         revision: header.revision,
-        configured_tools: capture.page("capabilities.configured_tools", &header.configured_tools),
         tools: capture.page("capabilities.tools", &header.tools),
         available_tools: capture.page("capabilities.available_tools", &header.available_tools),
         skills: capture.page("capabilities.skills", &header.skills),
@@ -79,11 +79,12 @@ fn prepared_capability_preserves_large_initial_items_and_exact_rejection_frontie
     let mut giant_id = tool();
     giant_id.id = crate::runtime::identity::ToolId::new("x".repeat(CHECKPOINT_ITEM_BYTES));
     let mut giant_body = tool();
-    giant_body.input_schema = serde_json::json!({"text":"x".repeat(CHECKPOINT_ITEM_BYTES)}).into();
+    giant_body.input_schema =
+        Some(serde_json::json!({"text":"x".repeat(CHECKPOINT_ITEM_BYTES)}).into());
     let mut unsafe_json = tool();
-    unsafe_json.input_schema = serde_json::json!({"integer":u64::MAX}).into();
+    unsafe_json.input_schema = Some(serde_json::json!({"integer":u64::MAX}).into());
     let mut wide = tool();
-    wide.input_schema = serde_json::json!(vec![0; 33]).into();
+    wide.input_schema = Some(serde_json::json!(vec![0; 33]).into());
     let cases = [
         view(vec![large]),
         view(vec![tool(), giant_id, tool()]),
@@ -149,7 +150,6 @@ fn prepared_capability_same_revision_availability_changes_keep_exact_source_owne
     source.prepare();
     let original = source.prepared_head();
     assert!(original.same_owner(&source.prepared_head()));
-    assert_eq!(source.header().tools, source.header().configured_tools);
     let availability = CapabilityAvailability::from([(
         ToolSourceId::ManagedPython("original-package".into()),
         CapabilitySourceState::Ready,
@@ -171,6 +171,6 @@ fn prepared_capability_same_revision_availability_changes_keep_exact_source_owne
         ),
     ] {
         compare(&header, &head, CHECKPOINT_TARGET_BYTES / 8);
-        assert!(head.metadata_entries() <= 5 * CHECKPOINT_PAGE_ITEMS);
+        assert!(head.metadata_entries() <= 4 * CHECKPOINT_PAGE_ITEMS);
     }
 }

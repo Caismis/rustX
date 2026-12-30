@@ -1,5 +1,5 @@
-import type { AttachmentTarget, CheckpointReadCut, ObservationReadCut } from '../../../protocol/app-server/v108';
-import { checkpointReadCutKey, entryReadCut, sameEntryReadCut } from '../../../protocol/app-server/content-identity';
+import type { AttachmentTarget, ViewSources, ObservationReadCut } from '../../../protocol/app-server/v108';
+import { viewSourcesKey, entryReadCut, sameEntryReadCut } from '../../../protocol/app-server/content-identity';
 import type { ConnectionRequest } from './contracts';
 import { TraceScopeReplacedError } from './errors';
 import type { TraceFieldReader } from './trace';
@@ -13,7 +13,7 @@ export function committedFields(request: ConnectionRequest, owner: Owner, conver
     ? { child: true as const, params: { target: owner.target, agent_id: owner.agent_id } }
     : { child: false as const, params: { session_id: owner.session_id, node_id: owner.node_id } };
   const entry = 'entry' in owner ? owner.entry : undefined;
-  async function read<T>(cut: CheckpointReadCut, owns: () => boolean, operation: (current: () => boolean) => Promise<T>) {
+  async function read<T>(cut: ViewSources, owns: () => boolean, operation: (current: () => boolean) => Promise<T>) {
     const current = () => owned() && owns();
     if (!current() || cut.conversation_id !== conversation || (cut.activation_id ?? null) !== activation
       || entry && !sameEntryReadCut(cut.source_cut, entry)) throw new TraceScopeReplacedError(route.child ? 'Child Trace field scope was replaced.' : 'Trace field source was replaced.');
@@ -56,7 +56,7 @@ export function committedFields(request: ConnectionRequest, owner: Owner, conver
       'checkpoint_page', undefined, current);
       if (page.domain !== domain || page.read_cut.conversation_id !== conversation || (page.read_cut.activation_id ?? null) !== activation
         || (entry ? !sameEntryReadCut(page.read_cut.source_cut, entry)
-        : checkpointReadCutKey(page.read_cut) !== checkpointReadCutKey(cut))) throw Error('Original page source changed.');
+        : viewSourcesKey(page.read_cut) !== viewSourcesKey(cut))) throw Error('Original page source changed.');
       return page;
     }),
     workflowNode: (cut, instance, owns) => read(cut, owns, async current => {

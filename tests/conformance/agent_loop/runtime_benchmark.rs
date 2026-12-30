@@ -169,11 +169,7 @@ async fn runtime_benchmark_oracle_smoke_matches_composed_tool_contract() {
         matches!(outcome, RuntimeClientOutcome::Completed { .. }),
         "{outcome:?}"
     );
-    assert!(
-        events
-            .iter()
-            .any(|event| matches!(event, RuntimeClientEvent::ToolExecutionSettled { .. }))
-    );
+    assert!(events.has_tool_result());
     let requests = emulator.requests().await;
     assert_eq!(requests.len(), 2);
     let history_messages = driver.canonical_history();
@@ -287,7 +283,12 @@ async fn measure_runtime() {
         let mut first_publication_us = None;
         let (events, outcome) = driver
             .settle_observing(|event| {
-                if matches!(event, RuntimeClientEvent::BlockContentAdvanced { .. })
+                if event
+                    .snapshot
+                    .attempt
+                    .as_ref()
+                    .and_then(|a| a.in_flight.as_ref())
+                    .is_some_and(|live| !live.blocks.is_empty())
                     && first_publication_us.is_none()
                 {
                     first_publication_us = Some(began.elapsed().as_micros());
@@ -304,16 +305,12 @@ async fn measure_runtime() {
             );
         }
         if case == "tool" {
-            assert!(
-                events
-                    .iter()
-                    .any(|event| matches!(event, RuntimeClientEvent::ToolExecutionSettled { .. }))
-            );
+            assert!(events.has_tool_result());
         }
         samples.push(json!({"turn":turn,"measured":turn>=history,
             "accepted_us":accepted_us,"settled_us":settled_us,
             "first_consumed_publication_us":first_publication_us,
-            "notification_records":events.records.len(),"process":process_sample(),
+            "notification_records":events.records,"process":process_sample(),
             "footprint":footprint(driver.root.path())}));
     }
     lifecycle_sample(&mut lifecycle, "after_turns", lifecycle_began);

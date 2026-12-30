@@ -621,7 +621,7 @@ it('opens a canonical creation card by its native schedule ID, independently of 
     state: { type: 'settled', arguments: JSON.stringify({ title: task().title, rrule: task().rrule, prompt: task().prompt, target: 'this_session' }), result } };
   f.server.handlers.set('session/tracePage', request => {
     if (request.method !== 'session/tracePage') throw Error('original Tool');
-    return { type: 'checkpoint_page', page: { read_cut: cut, cursor: cut.revision, domain: request.params.domain, total: '1',
+    return { type: 'checkpoint_page', page: { read_cut: cut, domain: request.params.domain, total: '1',
       items: [{ offset: '0', identity: 'create-task', value: tool as never, deferred: false, content: [] }], collections: [], next_offset: null } };
   });
   render(<TaskNavigationProvider value={{ openTask, openTasks: vi.fn() }}><JournalSourceProvider source={{ client: f.server.client, sessionId: 'A', nodeId: nodeB, cut: () => cut, owned: () => true }}><CreatedTasks tools={[tool]}/></JournalSourceProvider></TaskNavigationProvider>);
@@ -677,7 +677,7 @@ for (const deferred of [false, true]) it(`keeps a script's task control across d
     const rows = children ? [null, child] : blocks ? [receipt, { type: 'text', text: 'script output' }] : [original];
     const items = rows.slice(offset, offset + limit).map((value, index) => ({ offset: String(offset + index),
       identity: blocks ? (offset + index ? 'text' : 'json') : String(offset + index), value: value as never, deferred: false, content: [] }));
-    return { type: 'checkpoint_page', page: { read_cut: cut, cursor: cut.revision, domain, total: String(rows.length), items,
+    return { type: 'checkpoint_page', page: { read_cut: cut, domain, total: String(rows.length), items,
       collections: deferred && !blocks && !children ? [frontier] : [], next_offset: offset + items.length < rows.length ? String(offset + items.length) : null } };
   });
   render(<TaskNavigationProvider value={{ openTask, openTasks: vi.fn() }}>

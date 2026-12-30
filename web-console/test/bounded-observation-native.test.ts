@@ -7,6 +7,8 @@ import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { TempFixture } from '../../tui/test/support/temp-fixture.ts';
 import { ProviderEmulator } from '../../tui/test/support/provider-emulator.ts';
+import { contentBindings } from '../../protocol/app-server/projection.ts';
+import { deferredContent } from '../../tui/src/presentation/projection.ts';
 import { materializeSource } from '../../protocol/app-server/source-observation.ts';
 import { AppServerHost } from '../../tui/src/app-server/host.ts';
 import type { AppServerSession } from '../../tui/src/app-server/session.ts';
@@ -28,7 +30,7 @@ it('T10 T11 disconnect preserves native execution and WebUI/TUI recover exact bo
   };
   const cutEvidence = (checkpoint?: RuntimeClientCheckpoint) => {
     const source = checkpoint?.read_cut.source_cut;
-    return checkpoint && { cursor: checkpoint.cursor, revision: checkpoint.read_cut.revision, through: checkpoint.read_cut.through,
+    return checkpoint && { cursor: checkpoint.cursor, through: checkpoint.read_cut.through,
       source: source && { journal: source.read.journal, transcript: source.read.transcript,
         ledger: source.ledger_through, mutation: source.read.mutation_revision } };
   };
@@ -111,7 +113,7 @@ it('T10 T11 disconnect preserves native execution and WebUI/TUI recover exact bo
       && reference.source.component === 'payload' && reference.source.block_index === 0
       && reference.source.locator.type === 'by_message_id' && reference.source.locator.message_id === accepted.messageId
       && reference.representation === 'utf8_text';
-    const reference=view.checkpoint!.content.find(binding=>originalInput(binding.content_ref))!.content_ref;
+    const reference=contentBindings(view.snapshot!).find(binding=>originalInput(binding.content_ref))!.content_ref;
     const current=()=>web.getSnapshot().views[created.session.id]?.target===view.target;
     stage = 'web original content ranges'; expect(await reconstruct(reference,offset=>web.reads.readContent(view.target!,undefined,reference,offset,current))).toEqual(bytes);
     const execution=view.snapshot!.attempt!.phase;
@@ -124,7 +126,7 @@ it('T10 T11 disconnect preserves native execution and WebUI/TUI recover exact bo
     stage = 'second terminal attach'; const recovered=await terminal.attach(created.session.id); nativeSession = recovered;
     expect(recovered.state.attempt?.attemptId).toBe(attempt);
     expect(recovered.state.attempt?.phase).toEqual(execution);
-    const canonical=recovered.checkpoint!.content.find(binding=>originalInput(binding.content_ref))!.content_ref;
+    const canonical=deferredContent(recovered.state).find(binding=>originalInput(binding.content_ref))!.content_ref;
     expect(canonical).toEqual(reference);
     stage = 'terminal original content ranges'; expect(await reconstruct(canonical,offset=>recovered.readContent(canonical,offset))).toEqual(bytes);
     stage = 'terminal original transcript'; const history=await recovered.transcriptPage();expect(history.entries?.some(row=>row.item.type==='message'&&row.item.message.id===(canonical.source.type==='canonical_message_block'&&canonical.source.locator.type==='by_message_id'?canonical.source.locator.message_id:undefined))).toBe(true);

@@ -2,7 +2,6 @@ import { afterEach, expect, it } from 'vitest';
 import { createElement } from 'react';
 import { act, cleanup, render } from '@testing-library/react';
 import type { RuntimeClientCompactionOperation, RuntimeClientCompactionView } from '../../protocol/app-server/v108';
-import { RpcFailure } from '../src/client/errors';
 import { compactionPresentation, ContextSeat } from '../src/app/agent/ContextSeat';
 import { Server, snapshot, projectionHead } from './fixture';
 
@@ -56,10 +55,7 @@ it('keeps a failure first seen when reconnect reveals a checkpoint of unknown re
     await server.client.disconnect();
     server.snapshots.set('A', { ...snapshot(), context: { compaction_in_progress: false, compaction_count: 1,
       projection_head: projectionHead(), compaction_operations: [failure] } });
-    server.handlers.set('session/subscribe', () => {
-      server.handlers.delete('session/subscribe');
-      throw new RpcFailure({ code: -32000, message: 'History advanced while disconnected', data: { kind: 'resync_required' } });
-    });
+    server.cursor += 400n;
     await server.connect();
     await server.client.waitForAttachment('A', () => true);
   });
@@ -217,10 +213,7 @@ it.each((['skipped', 'cancelled'] as const).flatMap(status =>
   if (reconnect) {
     await server.client.disconnect();
     server.snapshots.set('A', next);
-    server.handlers.set('session/subscribe', () => {
-      server.handlers.delete('session/subscribe');
-      throw new RpcFailure({ code: -32000, message: 'History advanced while disconnected', data: { kind: 'resync_required' } });
-    });
+      server.cursor += 400n;
     await server.connect();
     await server.client.waitForAttachment('A', () => true);
     expect(server.client.getSnapshot().generation).toBeGreaterThan(generation);

@@ -1,6 +1,6 @@
 import { createContext, useContext } from 'react';
 import type {
-  CheckpointReadCut,
+  ViewSources,
   TraceRecord,
   WorkflowNodeInstance,
   WorkflowRunId,
@@ -19,7 +19,7 @@ export interface WorkflowRunCanvasTarget {
   readonly traceNodes?: readonly WorkflowTraceNode[];
   readonly traceIncomplete?: boolean;
   readonly traceReader?: TraceFieldReader;
-  readonly traceCut?: CheckpointReadCut;
+  readonly traceCut?: ViewSources;
   readonly sourceMode: 'live' | 'history';
   readonly transport?: WorkflowRunSnapshotTransport;
 }

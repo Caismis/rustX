@@ -101,8 +101,10 @@ fn read_frozen_sources(
         serde_json::to_vec(&checkpoint.snapshot.capabilities.revision.get().to_string()).unwrap()
     );
     let reference = checkpoint
-        .content
+        .snapshot
+        .message_descriptors
         .iter()
+        .flat_map(|descriptor| &descriptor.content)
         .find(|binding| {
             binding.content_ref.representation
                 == crate::observation::content::ContentRepresentation::Utf8Text

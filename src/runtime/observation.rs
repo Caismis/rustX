@@ -61,7 +61,7 @@ use crate::runtime::identity::SubagentId;
 use crate::runtime::identity::{ToolCallId, ToolId};
 #[cfg(test)]
 use crate::runtime::inbound::{InboundBatch, InboundItem};
-use crate::runtime::interaction::{InteractionOutcome, InteractionRef};
+use crate::runtime::interaction::InteractionRef;
 use crate::runtime::subagent::SubagentSnapshot;
 use crate::runtime::types::ApprovalMode;
 use crate::tools::background::BackgroundExecutionSnapshot;
@@ -179,13 +179,9 @@ pub(crate) enum ConversationObservation {
     },
     InteractionSettled {
         interaction: InteractionRef,
-        outcome: InteractionOutcome,
         audit: Option<(RuntimeEventEnvelope, TranscriptCursor)>,
     },
-    ConfigurationApplied {
-        event: Box<RuntimeEventEnvelope>,
-        cursor: TranscriptCursor,
-    },
+    ConfigurationApplied,
     #[cfg(test)]
     InteractionRemoved {
         interaction: InteractionRef,

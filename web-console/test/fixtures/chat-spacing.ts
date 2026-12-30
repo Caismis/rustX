@@ -42,7 +42,7 @@ export function chatSpacingFixture(server: Server, current: RuntimeClientSnapsho
     const tool = call.tool_calls![0];
     server.handlers.set('session/tracePage', request => {
       if (request.method !== 'session/tracePage' || request.params.domain !== 'messages.message:workflow-work.tools') throw Error('Expected original tool projection');
-      return { type: 'checkpoint_page', page: { read_cut: request.params.cut, cursor: request.params.cut.revision, domain: request.params.domain,
+      return { type: 'checkpoint_page', page: { read_cut: request.params.cut, domain: request.params.domain,
         total: '1', next_offset: null, collections: [], items: [{ offset: '0', identity: tool.call_id!, value: tool, content: [], deferred: false }] } };
     });
     call.tool_calls = [];

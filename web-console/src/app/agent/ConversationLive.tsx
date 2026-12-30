@@ -81,7 +81,8 @@ export function ConversationLive({ client, sessionId, mode, disabled, historical
     if (!view) return undefined;
     const cold = isDurableColdRead(view);
     const passiveHistory = cold && !!view.passiveHistory;
-    const preview = cold && view.preview && (passiveHistory || !view.snapshot || view.preview.conversationId !== view.snapshot.conversation_id) ? view.preview : undefined;
+    const preview = !view.snapshot && view.target?.conversation_id === view.preview?.conversationId
+      ? view.preview : cold && (passiveHistory || view.preview?.conversationId !== view.snapshot?.conversation_id) ? view.preview : undefined;
     const snapshot = preview ? { messages: [], attempt: null, statuses: [], conversation_id: preview.conversationId, transcript: preview.history.page } : view.snapshot;
     if (!snapshot) return undefined;
     return { retrying, hasBranches: !!view.summary?.has_branches, nodeId:view.nodeId,generation:state.generation,content: preview ? preview.history.page.content ?? [] : transcriptContent(view.history,contentBindings(view.snapshot!)), collections: view.checkpoint?.collections, hasCheckpoint: !!view.checkpoint, configurationObservation:state.configurationObservation?.[view.id], id: view.id, target: view.target, observation: view.attachmentObservation, readable: !disabled && client.isAttachmentObservationCurrent(view.id, view.attachmentObservation), inbound: 'inbound' in snapshot ? snapshot.inbound : undefined, messages: snapshot.messages, message_descriptors: 'message_descriptors' in snapshot ? snapshot.message_descriptors : [], attempt: snapshot.attempt, submissions: view.submissions, sendingSubmissions: view.sendingSubmissions,

@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { readFileSync } from "node:fs";
 import type {
-  RuntimeClientEvent,
+
   WorkflowRunView,
   WorkflowInstanceView,
   WorkflowSnapshot,
 } from "../src/protocol/app-server.ts";
-import { reduce, replaceFromSnapshot } from "../src/presentation/projection.ts";
+import { replaceFromSnapshot } from "../src/presentation/projection.ts";
 import { workflowDetails, workflowStatus } from "../src/ui/components/workflow-details.ts";
 import { stateOf, transcriptString } from "./support/render.ts";
 import { foreground, snapshot, runtimeCursor, assistantBlocks, toolCallBlock, toolMessage } from "./support/fixtures.ts";
@@ -27,7 +27,7 @@ it("canonical Workflow identity survives details retirement, snapshot/event fold
     toolMessage("result", "outer", "opaque", result)];
   const initial = replaceFromSnapshot(snapshot({ messages }), runtimeCursor(0));
   const workflows: WorkflowSnapshot = { revision: "20", runs: [], omitted_runs: 1 };
-  const folded = reduce(initial, { cursor: runtimeCursor(1), event: { type: "workflows_updated", workflows } });
+  const folded = replaceFromSnapshot(snapshot({messages,workflows}),runtimeCursor(1),initial);
   const reconnected = replaceFromSnapshot(snapshot({ messages, workflows }), runtimeCursor(1));
   assert.deepEqual(folded, reconnected);
   const frozen = JSON.stringify(folded);
@@ -43,17 +43,13 @@ it("canonical Workflow identity survives details retirement, snapshot/event fold
   assert.equal(JSON.stringify(folded), frozen);
   assert.deepEqual(folded.transcript, initial.transcript);
 });
-it("a replacement Workflow snapshot folds without touching canonical history", () => {
+it("a replacement Workflow snapshot renders without touching canonical history", () => {
   const workflows: WorkflowSnapshot = {
     revision: "9007199254740993",
     runs: [run()],
     omitted_runs: 2,
   };
-  const event: RuntimeClientEvent = { type: "workflows_updated", workflows };
-  const state = reduce(replaceFromSnapshot(snapshot(), runtimeCursor(0)), {
-    cursor: runtimeCursor(1),
-    event,
-  });
+  const state = replaceFromSnapshot(snapshot({workflows}),runtimeCursor(1),stateOf());
   assert.deepEqual(state.workflows, workflows);
   assert.equal(state.workflows.runs[0]!.instances[0]!.checks_passed, null);
   assert.deepEqual(state.workflows.runs[0]!.instances[0]!.block.invocations, [0, 1]);
@@ -73,10 +69,10 @@ function run(): WorkflowRunView {
     omitted_instances: 0, steps_consumed: 4, steps_max: 20, agents_consumed: 1, model_calls_consumed: 0 };
 }
 
-it("native replacement event and reconnect snapshot converge without canonical writes", () => {
+it("current view and reconnect snapshot converge without canonical writes", () => {
   const before = replaceFromSnapshot(snapshot(), runtimeCursor(0));
   const workflows: WorkflowSnapshot = { revision: "9", runs: [run()], omitted_runs: 2 };
-  const after = reduce(before, { cursor: runtimeCursor(1), event: { type: "workflows_updated", workflows } });
+  const after = replaceFromSnapshot(snapshot({workflows}),runtimeCursor(1),before);
   assert.deepEqual(after, replaceFromSnapshot(snapshot({ workflows }), runtimeCursor(1)));
   assert.deepEqual(after.transcript, before.transcript);
   assert.deepEqual(after.pendingInteractions, before.pendingInteractions);
@@ -126,7 +122,6 @@ it("nested concrete blocks render under their owner and truncated orphans stay v
   value.omitted_instances = 4;
   assert.match(workflowDetails(value).join("\n"), /fix ·[\s\S]*4 execution instances omitted/);
 });
-
 
 it("keeps native Workflow Tool instances out of model-call argument projection", () => {
   const value = run(), instance = row("script", "body");

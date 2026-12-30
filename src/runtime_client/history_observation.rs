@@ -1,6 +1,6 @@
-use super::{RuntimeClientCursor, RuntimeClientError};
+use super::RuntimeClientError;
 use crate::durable::ConversationStore;
-use crate::observation::cut::{CheckpointPageItem, CheckpointReadCut};
+use crate::observation::cut::{CheckpointPageItem, ViewSources};
 use crate::runtime_client::checkpoint::{CheckpointPage, CheckpointValueChunk};
 
 pub(crate) fn window(
@@ -59,7 +59,7 @@ fn value_as_position(value: &str) -> Result<u64, RuntimeClientError> {
 
 pub(crate) fn page(
     store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     offset: u64,
     limit: usize,
@@ -97,7 +97,7 @@ pub(crate) fn page(
         let next = offset + items.len() as u64;
         return Ok(CheckpointPage {
             read_cut: cut.clone(),
-            cursor: RuntimeClientCursor::new(cut.revision),
+
             domain: domain.into(),
             total,
             items,
@@ -133,7 +133,7 @@ pub(crate) fn page(
     };
     Ok(CheckpointPage {
         read_cut: cut.clone(),
-        cursor: RuntimeClientCursor::new(cut.revision),
+
         domain: domain.into(),
         total,
         items,
@@ -153,7 +153,7 @@ pub(crate) fn code_mode_selection(
 }
 
 fn native_cut(
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
 ) -> Result<&crate::durable::observation::ObservationReadCut, RuntimeClientError> {
     cut.source_cut
         .as_ref()
@@ -341,7 +341,7 @@ fn block_page(
 }
 pub(crate) fn value_read(
     store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     item_offset: u64,
     path: &[String],
@@ -418,8 +418,10 @@ pub(crate) fn value_read(
             range,
         );
     }
-    if super::state_observation::selection(domain).is_some() {
-        return super::state_observation::read(store, cut, domain, item_offset, path, range);
+    if super::state_observation::owner(domain).is_some() {
+        return super::state_observation::StateSource::resolve(store, cut, domain)?
+            .ok_or(RuntimeClientError::ReadCutExpired)?
+            .read(item_offset, path, range);
     }
     Err(RuntimeClientError::ObservationUnavailable {
         message:

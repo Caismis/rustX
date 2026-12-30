@@ -92,9 +92,12 @@ test('Session uploads compose with model Tool IO, fork, source deletion and relo
     expect(destinationPaths).toEqual(sourcePaths);
     expect(readFileSync(destinationPaths[0], 'utf8')).toBe('UPLOAD_NATIVE_SENTINEL');
     expect(readFileSync(destinationPaths[1])).toEqual(png);
-    const detached = wire.responses.filter(row => row.method === 'session/detach').length;
+    const detached = () => wire.requests.filter(row => row.method === 'session/detach' && row.params.target.session_id === source);
+    await expect.poll(() => detached().length).toBe(1);
+    const release = detached()[0];
+    await expect.poll(() => wire.responses.some(row => row.id === release.id && row.result.type === 'detached')).toBe(true);
     await closeSessionView(page, source);
-    await expect.poll(() => wire.responses.filter(row => row.method === 'session/detach').length).toBe(detached + 1);
+    expect(detached()).toEqual([release]);
     const observer = await AppServerHost.connectRemote({ endpoint: fixture.endpoint, token: fixture.token });
     try {
       const attached = await observer.client.call('thread/resume', {threadId:(await observer.readSession(source)).active_conversation_id}, 'attached');

@@ -1,13 +1,13 @@
 use crate::durable::observation::{TraceFactData, TraceFactHeader};
 use crate::durable::{ConversationStore, ConversationStoreError};
-use crate::observation::cut::{CheckpointPageItem, CheckpointReadCut, CollectionFrontier};
+use crate::observation::cut::{CheckpointPageItem, CollectionFrontier, ViewSources};
+use crate::runtime_client::RuntimeClientError;
 use crate::runtime_client::checkpoint::CheckpointPage;
 use crate::runtime_client::trace::{TraceInspectionContent, TraceProjection};
-use crate::runtime_client::{RuntimeClientCursor, RuntimeClientError};
 
 pub(super) fn projection<'a>(
     store: &'a dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
 ) -> Result<TraceProjection<'a>, RuntimeClientError> {
     let native = cut
         .source_cut
@@ -22,7 +22,7 @@ pub(super) fn projection<'a>(
 pub(super) fn page(
     projection: &TraceProjection<'_>,
     anchor: &TraceFactHeader,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     offset: u64,
 ) -> Result<CheckpointPage, RuntimeClientError> {
@@ -73,7 +73,7 @@ pub(super) fn page(
     };
     Ok(CheckpointPage {
         collections,
-        cursor: RuntimeClientCursor::new(cut.revision),
+
         read_cut: cut.clone(),
         domain: domain.into(),
         total: 1,
@@ -106,7 +106,7 @@ pub(crate) fn compaction_selection(domain: &str) -> Option<CompactionSelection> 
 
 pub(crate) fn compaction_page(
     store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     offset: u64,
     limit: usize,
@@ -192,7 +192,7 @@ pub(crate) fn compaction_page(
     });
     Ok(CheckpointPage {
         collections,
-        cursor: RuntimeClientCursor::new(cut.revision),
+
         read_cut: cut.clone(),
         domain: domain.into(),
         total,
@@ -263,7 +263,7 @@ pub(crate) fn canonical_selection(domain: &str) -> bool {
 
 pub(crate) fn messages_page(
     store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     offset: u64,
     limit: usize,
@@ -307,7 +307,7 @@ pub(crate) fn messages_page(
     });
     Ok(CheckpointPage {
         collections,
-        cursor: RuntimeClientCursor::new(cut.revision),
+
         read_cut: cut.clone(),
         domain: domain.into(),
         total: source.total,

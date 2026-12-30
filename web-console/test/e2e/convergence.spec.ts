@@ -7,9 +7,9 @@ import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
 import { connectRemote, openEmptySession, openWorkspaceSettings, openSettingsPage, returnHome } from './shell-actions';
 import { wireProbe } from './wire-probe';
-import { transitionFacts } from '../../../protocol/app-server/projection';
+
 import { sameTarget } from '../../../protocol/app-server/attachment-identity';
-import type { Notification, RuntimeClientEvent } from '../../../protocol/app-server/v108';
+import type { Notification, RuntimeClientOutcome } from '../../../protocol/app-server/v108';
 
 function gate() { let resolve!: () => void; const promise = new Promise<void>(done => { resolve = done; }); return { promise, resolve }; }
 
@@ -141,26 +141,22 @@ test('Harness New Conversation, permission, model, native process and Models con
     finally { await named.shutdown(); }
     wire.releaseHeld();
     const target = await wire.attachedTarget(created.id);
-    type Settled = Extract<RuntimeClientEvent, { type: 'attempt_settled' }>;
-    const completed = new Promise<Settled>((resolve, reject) => {
-      let attemptId: string | undefined;
+    const attempts = new Set<string>();
+    const completed = new Promise<RuntimeClientOutcome>((resolve, reject) => {
       observeRetirement = () => reject(new Error('Browser transport retired before Attempt settlement.'));
       observeNotification = notification => {
         if (notification.method === 'session/closed' && sameTarget(notification.params.target, target)) {
           reject(new Error('Native target closed before Attempt settlement.'));
         }
-        if (notification.method !== 'session/event' || !sameTarget(notification.params.target, target)) return;
-        for (const fact of transitionFacts(notification.params.event)) {
-          if (fact.type === 'attempt_started') {
-            if (attemptId !== undefined) reject(new Error('Expected exactly one admitted Attempt.'));
-            attemptId = fact.attempt_id;
-          }
-          if (fact.type === 'attempt_settled' && fact.attempt_id === attemptId) resolve(fact);
-        }
+        if (notification.method !== 'session/view' || !sameTarget(notification.params.target, target)) return;
+        const attempt = notification.params.view.snapshot.attempt;
+        if (!attempt?.attempt_id) return;
+        attempts.add(attempt.attempt_id);
+        if (attempt.phase.type === 'settled') resolve(attempt.phase.outcome);
       };
       for (const notification of wire.notifications) observeNotification(notification as Notification);
     });
-    try { expect((await completed).outcome).toMatchObject({ type: 'completed', finish_reason: { type: 'stop' } }); }
+    try { expect(await completed).toMatchObject({ type: 'completed', finish_reason: { type: 'stop' } }); }
     finally { observeNotification = undefined; observeRetirement = undefined; }
     await expect(page.getByRole('heading', { name: 'Workspace ready' })).toBeVisible();
     expect(await startupBanners.evaluate(finish => finish())).toEqual([]);
@@ -170,10 +166,9 @@ test('Harness New Conversation, permission, model, native process and Models con
     await expect(page.getByText(/^(Creating|Attaching)…$/)).toHaveCount(0);
     expect(wire.requests.filter(r => r.method === 'thread/start')).toHaveLength(1);
     expect(wire.requests.filter(r => r.method === 'turn/start')).toHaveLength(1);
-    const admitted = wire.notifications.filter(n => n.method === 'session/event' && transitionFacts(n.params.event).some(fact => fact.type === 'attempt_started'));
-    expect(admitted).toHaveLength(1);
-    const started = transitionFacts(admitted[0].params.event).find(fact => fact.type === 'attempt_started');
-    if (started?.type !== 'attempt_started' || !started.execution_settings) throw new Error('Missing original admitted Attempt execution settings.');
+    expect(attempts.size).toBe(1);
+    const started = wire.projection(target)?.attempt;
+    if (!started?.execution_settings) throw new Error('Missing original admitted Attempt execution settings.');
     expect(started.execution_settings.approval_mode).toBe('full_access');
     const methods = wire.requests.map(r => r.method);
     expect(wire.requests.find(request => request.method === 'thread/start')!.params.settings.model).toMatchObject({ model: 'fixture/second-model' });

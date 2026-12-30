@@ -229,12 +229,13 @@ mod tests {
         let source = crate::runtime_client::domain::DomainSource::Workflow(Arc::new(
             crate::runtime_client::domain::SourceValue::new(Arc::new(source)),
         ));
-        let cut = crate::observation::cut::CheckpointReadCut {
+        let cut = crate::observation::cut::ViewSources {
             conversation_id: crate::runtime::identity::ConversationId::new(
                 "conv_01900000-0000-7000-8000-000000000012",
             ),
             activation_id: None,
-            revision: 7,
+
+            live: None,
             through: 7,
             source_cut: None,
             domain_revisions: crate::observation::metadata::MetadataFragment::default(),

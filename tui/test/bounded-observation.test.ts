@@ -1,7 +1,9 @@
+import { LiveText } from '../../protocol/app-server/live-text.ts';
+import { streamRef } from '../../protocol/app-server/test-support/stream.ts';
 import { sameToolOccurrence } from '../../protocol/app-server/projection.ts';
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
-import { ObservationChain } from '../../protocol/app-server/observation.ts';
+import {ViewSubscription} from '../../protocol/app-server/observation.ts';
 import { ChildObservation } from '../../protocol/app-server/child-observation.ts';
 import { ContentCache } from '../../protocol/app-server/content-cache.ts';
 import { readEditor } from '../../protocol/app-server/editor.ts';
@@ -9,39 +11,49 @@ import type { ContentRef, ContentChunk, EditorLocator, EditorPage, AgentObservat
 import { JsonlDecoder, encodeRecord } from '../src/protocol/jsonl.ts';
 import { checkpoint, snapshot } from './support/fixtures.ts';
 
-it('T05 Applied requires complete contiguous successful folds and fences replacement registrations',()=>{
- const chain=new ObservationChain<string>(),folded:string[]=[];
- chain.installCheckpoint('4');chain.beginSubscription('4');
- assert.equal(chain.deliver({registrationId:'old',cursor:'5',event:'stale'},value=>folded.push(value)),'buffered');
- assert.equal(chain.applied,'4');assert.equal(chain.acceptReceipt('fresh','4'),true);assert.equal(folded.length,0);
- assert.equal(chain.deliver({registrationId:'fresh',cursor:'5',event:'first'},value=>folded.push(value)),'applied');
- assert.equal(chain.applied,'5');
- assert.equal(chain.deliver({registrationId:'old',resync:true},()=>assert.fail()),'ignored');
- assert.equal(chain.deliver({registrationId:'fresh',cursor:'6',event:'unfoldable'},()=>{throw new Error('fold failed');}),'recovery');
- assert.equal(chain.applied,'5');assert.equal(chain.phase,'resyncRequired');
- chain.installCheckpoint('5');chain.beginSubscription('5');chain.acceptReceipt('replacement','5');
- assert.equal(chain.deliver({registrationId:'replacement',cursor:'7',event:'gap'},()=>assert.fail()),'recovery');
- assert.equal(chain.applied,'5');assert.deepEqual(folded,['first']);
+const root = {session_id:'s',conversation_id:snapshot().conversation_id,runtime_incarnation:'1',attachment_id:'a'};
+function subscribed(after_cursor: string, registration_id: string) {
+  return {type:'subscribed' as const, target:root, after_cursor, registration_id};
+}
+
+it('T05 registration and version fence replacements before installation',()=>{
+  const subscription = new ViewSubscription(root,'4');
+  subscription.accept(subscribed('4','fresh'));
+  const installed:string[]=[];
+  subscription.deliver('fresh',checkpoint(snapshot(),'12'),view=>installed.push(view.cursor));
+  for(const [id,version] of [['fresh','12'],['fresh','5'],['old','1000']] as const) {
+    subscription.deliver(id,checkpoint(snapshot(),version),()=>assert.fail());
+  }
+  assert.throws(()=>subscription.deliver('fresh',checkpoint(snapshot(),'13'),()=>{throw new Error('install failed');}),/install failed/);
+  assert.equal(subscription.applied,'12');
+  assert.deepEqual(installed,['12']);
 });
-it('T17 real JSONL partial records and disconnect cannot advance Applied or skip reconnect replay',()=>{
- const chain=new ObservationChain<string>();chain.installCheckpoint('9');chain.beginSubscription('9');chain.acceptReceipt('r','9');
- const record=encodeRecord({registrationId:'r',cursor:'10',event:'水🙂'}),prefix=record.subarray(0,record.length-1);
- const partial=new JsonlDecoder();assert.deepEqual(partial.push(prefix),[]);assert.equal(chain.applied,'9');
- assert.throws(()=>partial.finish(),/truncated|unterminated|ended/i);assert.equal(chain.applied,'9');
- const reconnect=new JsonlDecoder(),folded:string[]=[];
- for(const value of reconnect.push(record))chain.deliver(value as {registrationId:string,cursor:string,event:string},event=>folded.push(event));
- assert.equal(chain.applied,'10');assert.deepEqual(folded,['水🙂']);
- const next=encodeRecord({registrationId:'r',cursor:'11',event:'next'}),decoder=new JsonlDecoder();
- assert.deepEqual(decoder.push(next.subarray(0,4)),[]);assert.equal(chain.applied,'10');
- for(const value of decoder.push(next.subarray(4)))chain.deliver(value as {registrationId:string,cursor:string,event:string},event=>folded.push(event));
- assert.equal(chain.applied,'11');assert.deepEqual(folded,['水🙂','next']);
+
+it('T17 partial JSONL delivery preserves the installed version through reconnect',()=>{
+  const chain=new ViewSubscription(root,'9');
+  chain.accept(subscribed('9','r'));
+  const record=encodeRecord(checkpoint(snapshot({shutting_down:true}),'17'));
+  const partial=new JsonlDecoder();
+  assert.deepEqual(partial.push(record.subarray(0,record.length-1)),[]);
+  assert.throws(()=>partial.finish(),/truncated|unterminated|ended/i);
+  assert.equal(chain.applied,'9');
+  const decoder=new JsonlDecoder();
+  assert.deepEqual(decoder.push(record.subarray(0,4)),[]);
+  for (const value of decoder.push(record.subarray(4))) {
+    chain.deliver('r',value as ReturnType<typeof checkpoint>,view=>assert.equal(view.snapshot.shutting_down,true));
+  }
+  assert.equal(chain.applied,'17');
 });
-it('T20 subscription pending workset is finite and overflow preserves Applied',()=>{
- const chain=new ObservationChain<number>();chain.installCheckpoint('0');chain.beginSubscription('0');
- for(let i=1;i<=32;i++)assert.equal(chain.deliver({registrationId:'r',cursor:String(i),event:i},()=>assert.fail()),'buffered');
- assert.equal(chain.deliver({registrationId:'r',cursor:'33',event:33},()=>assert.fail()),'recovery');
- assert.equal(chain.applied,'0');assert.equal(chain.acceptReceipt('r','0'),false);
+
+for (const count of [31,32,33,4097]) it('T20 ignores '+count+' obsolete views before the receipt and accepts one quiet update',()=>{
+  const chain=new ViewSubscription(root,'0');
+  const stale=checkpoint(snapshot(),'9999');
+  for(let i=0;i<count;i++)chain.deliver('old',stale,()=>assert.fail());
+  chain.accept(subscribed('0','r'));
+  chain.deliver('r',checkpoint(snapshot(),'73'),view=>assert.equal(view.cursor,'73'));
+  assert.equal(chain.applied,'73');
 });
+
 it('T18 DurableOnly has no Live cursor or execution outcome, and old Activation cannot enter a new view',()=>{
  const conversation=snapshot().conversation_id,child=new ChildObservation('child',conversation,'activation-a');
  const state:AgentObservation={type:'checkpoint',agent_id:'child',conversation_id:conversation,activation_id:'activation-a',source:'durable_only',cursor:null,checkpoint:{...checkpoint(snapshot(),'0'),read_cut:{...checkpoint(snapshot(),'0').read_cut,activation_id:'activation-a'}}};
@@ -50,7 +62,9 @@ it('T18 DurableOnly has no Live cursor or execution outcome, and old Activation 
  const successor=new ChildObservation('child',conversation,'activation-b');assert.throws(()=>successor.apply(state),/activation was replaced/);
  const live={...state,checkpoint:{...state.checkpoint,read_cut:{...state.checkpoint.read_cut,activation_id:'activation-b'}},activation_id:'activation-b',source:'live' as const,cursor:{agent_id:'child',conversation_id:conversation,activation_id:'activation-b',cursor:'0'}};
  successor.apply(live);assert.equal(successor.phase,'liveFollowing');
- assert.throws(()=>successor.apply({type:'events',after:{...live.cursor,activation_id:'activation-a'},cursor:{...live.cursor,cursor:'1'},events:[]}),/continuity lost/);
+ assert.throws(()=>successor.apply({type:'unchanged',cursor:{...live.cursor,activation_id:'activation-a'}}),/Unconfirmed/);
+ successor.apply({type:'unchanged',cursor:live.cursor});
+ assert.equal(successor.appliedCursor?.cursor,'0');
  assert.equal(successor.cursor?.cursor,'0');
 });
 function reference(length:number):ContentRef{return {conversation_id:snapshot().conversation_id,source:{type:'canonical_message_block',component:'payload',locator:{type:"by_message_id",message_id:'content'},block_index:0},representation:'utf8_text',content_revision:1,readable_end:length};}
@@ -75,7 +89,7 @@ it('T20 logical view cancellation retains both active read lanes until physical 
  gates[1]!(chunk(ref,0,new Uint8Array([2])));assert.deepEqual((await live).bytes,new Uint8Array([2]));
 });
 it('T20 four MiB LRU eviction does not alter independently Applied cursor and reloads evicted ranges',async()=>{
- const ref=reference(66*65_536),bytes=new Uint8Array(65_536),chain=new ObservationChain<never>();chain.installCheckpoint('42');let calls=0;
+ const ref=reference(66*65_536),bytes=new Uint8Array(65_536),chain=new ViewSubscription(root,'42');let calls=0;
  const cache=new ContentCache(async(source,offset,max)=>{calls++;assert.equal(max,65_536);return chunk(source,offset,bytes);});
  for(let i=0;i<66;i++)await cache.read(ref,i*65_536,()=>true);
  assert.equal(calls,66);assert.equal(chain.applied,'42');await cache.read(ref,0,()=>true);assert.equal(calls,67);assert.equal(chain.applied,'42');
@@ -155,14 +169,16 @@ it('T11 T14 deferred native canonical identities render finite receipts without 
 });
 
 it('T05 T15 native tool ordinal heads remain finite despite sparse provider block identities',async()=>{
- const {replaceFromSnapshot,reduce}=await import('../src/presentation/projection.ts');
- const {attemptView}=await import('./support/fixtures.ts');
- let state=replaceFromSnapshot(snapshot({attempt:attemptView({attempt_id:'a1'})}),'0');
- state=reduce(state,{cursor:'1',event:{type:'assistant_message_started',attempt_id:'a1',message_id:'m1',request_id:'r1'}});
- for(let position=0;position<45;position++){
-  const block_index=1000-position*7;
-  state=reduce(state,{cursor:String(position+2),event:{type:'tool_call_started',position,foreground_position:position,attempt_id:'a1',message_id:'m1',block_index,call:{id:`call-${position}`,tool_id:`tool-${position}`,name:'native Tool'}}});
- }
+ const {replaceFromSnapshot}=await import('../src/presentation/projection.ts');
+ const {attemptView,foreground}=await import('./support/fixtures.ts');
+ const blocks=Array.from({length:32},(_,position)=>({
+   type:'tool_call' as const,block_index:1000-position*7,call_id:'call-'+position,tool_id:'tool-'+position,name:'native Tool',arguments:''
+ }));
+ const slots=blocks.map(block=>({
+   ...foreground(block.call_id,block.tool_id,block.name,{type:'running',arguments:''}),
+   block_index:block.block_index,occurrence:{locator:{type:'by_message_id' as const,message_id:'assistant-1'},block_index:block.block_index}
+ }));
+ const state=replaceFromSnapshot(snapshot({attempt:attemptView({foreground:slots,in_flight:{message_id:'assistant-1',request_id:'r1',blocks}})}),'46');
  const live=state.transcript.find(row=>row.kind==='streaming');
  assert.ok(live?.kind==='streaming');
  assert.equal(live.blocks.length,32);
@@ -198,7 +214,7 @@ it('T08 T19 canonical Tool result metadata retains exact original JSON bytes thr
  const h=await harness(initial);
  const cut=checkpoint(initial,'1');
  cut.content=[{path:['attempt','foreground','0','state','result'],source_path:['result'],content_ref:source,deferred:true}];
- h.transport.emit(h.target,'1',{type:'checkpoint_advanced',transition:'canonical-tool-metadata',checkpoint:cut});
+ h.transport.emit(h.target,cut);
  assert.deepEqual(h.session.deferredContent.map(binding=>binding.content_ref),[source]);
  const {renderTranscript}=await import('../src/ui/components/transcript.ts');
  const {defaultPreferences}=await import('../src/ui/preferences.ts');
@@ -214,7 +230,6 @@ it('T08 T19 canonical Tool result metadata retains exact original JSON bytes thr
  assert.equal(h.session.state.cursor,'1','content cache loading does not advance Applied');
  h.client.close();
 });
-
 
 it('T08 T19 terminal failure and finish reason expose their exact indexed public bytes without changing Applied', async () => {
   const {harness,nextRequest}=await import('./support/app-server-harness.ts');
@@ -287,45 +302,41 @@ it('T11 T14 deferred Tool Message IDs never alias distinct native occurrences',(
  assert.equal(sameToolOccurrence(first,{...first,occurrence:{block_index:0,locator:{position:7,type:'by_ledger_position' as const}}}),true);
 });
 
-
-it('T14 T18 Child native event metadata must retain exact activation before Applied advances',()=>{
+it('T14 T18 Child view retains exact activation before the version advances',()=>{
  const state=snapshot(),baseline=checkpoint(state,'4'); baseline.read_cut.activation_id='actual-a';
  const identity={agent_id:'child',conversation_id:state.conversation_id,activation_id:'actual-a'};
  for(const activation of [null,'obsolete-a']) {
   const child=new ChildObservation(identity.agent_id,identity.conversation_id,identity.activation_id);
   child.apply({type:'checkpoint',...identity,source:'live',cursor:{...identity,cursor:'4'},checkpoint:baseline});
-  assert.throws(()=>child.apply({type:'events',after:{...identity,cursor:'4'},cursor:{...identity,cursor:'5'},events:[{cursor:'5',event:{type:'projection_transition',events:[],metadata:{read_cut:{...baseline.read_cut,revision:'5',activation_id:activation},collections:[],content:[]}}}]}),/Child event cut evidence mismatch/);
+  assert.throws(()=>child.apply({type:'checkpoint',...identity,source:'live',cursor:{...identity,cursor:'5'},checkpoint:{...baseline,cursor:'5',read_cut:{...baseline.read_cut,activation_id:activation}}}),/identity/);
   assert.equal(child.appliedCursor?.cursor,'4');assert.equal(child.checkpoint?.read_cut.activation_id,'actual-a');
-  assert.equal(child.phase,'resyncRequired');
+  assert.equal(child.phase,'liveFollowing');
  }
  const child=new ChildObservation(identity.agent_id,identity.conversation_id,identity.activation_id);
  child.apply({type:'checkpoint',...identity,source:'live',cursor:{...identity,cursor:'4'},checkpoint:baseline});
- child.apply({type:'events',after:{...identity,cursor:'4'},cursor:{...identity,cursor:'5'},events:[{cursor:'5',event:{type:'projection_transition',events:[],metadata:{read_cut:{...baseline.read_cut,revision:'5'},collections:[],content:[]}}}]});
+ child.apply({type:'checkpoint',...identity,source:'live',cursor:{...identity,cursor:'5'},checkpoint:{...baseline,cursor:'5'}});
  assert.equal(child.appliedCursor?.cursor,'5');assert.equal(child.checkpoint?.read_cut.activation_id,'actual-a');
 });
 
-it('T14 native C and J refine every loaded Tool cache by occurrence without aliasing reused provider IDs',async()=>{
- const {foldRuntimeEvent}=await import('../../protocol/app-server/projection.ts');
+it('T14 a replacement view keeps a settled Tool distinct from a new use of its provider ID',async()=>{
+ const {replaceFromSnapshot}=await import('../src/presentation/projection.ts');
  const make=(position:number,message:string)=>({committed_result_deferred:false,occurrence:{locator:{type:'by_ledger_position' as const,position},block_index:0},message_id:message,block_index:0,call_id:'reused-provider-id',tool_id:'tool',name:'native Tool',assembly_complete:true,state:{type:'assembled' as const,arguments:'{"original":true}'}});
- const old=make(7,'old'),current=make(8,'current');
- let native=snapshot({attempt:{attempt_id:'current-attempt',phase:{type:'running'},turn:0,foreground:[current]},
+ const result={status:{type:'success' as const},duration_ms:'1',content:[]};
+ const first=make(7,'old'), current=make(8,'current');
+ const previous=replaceFromSnapshot(snapshot({attempt:{attempt_id:'old',phase:{type:'running'},turn:0,foreground:[first]}}),'2');
+ const old={...first,committed_result:result,state:{type:'settled' as const,arguments:first.state.arguments,result}};
+ const native=snapshot({attempt:{attempt_id:'current-attempt',phase:{type:'running'},turn:0,foreground:[current]},
    message_descriptors:[old,current].map(tool=>({identity:tool.message_id,locator:tool.occurrence.locator,role:'assistant',kind:'assistant',block_count:'1',tool_call_count:'1',tool_calls:[tool],content:[],collections:[]})),
    transcript:{entries:[old,current].map((tool,index)=>({cursor:String(index+1),tool_calls:[tool],item:{type:'message' as const,message:{role:'assistant' as const,id:tool.message_id,content:[{type:'tool_call' as const,id:tool.call_id,tool_id:tool.tool_id,name:tool.name,arguments: {original:true}}]}}}))},
  });
- const result={status:{type:'success' as const},duration_ms:'1',content:[]};
- native=foldRuntimeEvent(native,{result_deferred:false,type:'tool_result_committed',attempt_id:'old-attempt',occurrence:old.occurrence,result});
- for(const slots of [native.transcript.entries![0]!.tool_calls!,native.message_descriptors[0]!.tool_calls]){
-  assert.equal(slots[0]!.state.type,'assembled');assert.deepEqual(slots[0]!.committed_result,result);
- }
- assert.equal(native.attempt!.foreground![0]!.committed_result,undefined);
- native=foldRuntimeEvent(native,{type:'tool_execution_started',attempt_id:'old-attempt',occurrence:old.occurrence,tool_call_id:old.call_id,tool_id:old.tool_id});
- assert.equal(native.transcript.entries![0]!.tool_calls![0]!.state.type,'running');
- assert.equal(native.message_descriptors[0]!.tool_calls[0]!.state.type,'running');
- assert.equal(native.transcript.entries![1]!.tool_calls![0]!.state.type,'assembled');
- native=foldRuntimeEvent(native,{type:'tool_execution_settled',attempt_id:'old-attempt',occurrence:old.occurrence,tool_call_id:old.call_id,result});
- assert.equal(native.transcript.entries![0]!.tool_calls![0]!.state.type,'settled');
- assert.equal(native.message_descriptors[0]!.tool_calls[0]!.state.type,'settled');
- assert.equal(native.attempt!.foreground![0]!.state.type,'assembled');
+ const state=replaceFromSnapshot(native,'87',previous);
+ const descriptor=state.messageDescriptors?.[0]?.tool_calls[0];
+ assert.equal(descriptor?.state.type,'settled');
+ assert.deepEqual(descriptor?.committed_result,result);
+ assert.equal(state.messageDescriptors?.[1]?.tool_calls[0]?.state.type,'assembled');
+ assert.equal(state.attempt?.foreground[0]?.state.type,'assembled');
+ assert.equal(state.attempt?.foreground[0]?.committed_result,undefined);
+ assert.equal(previous.attempt?.foreground[0]?.state.type,'assembled');
 });
 
 it('T20 oversized encoded ranges are rejected before invoking a decoder',async()=>{
@@ -347,7 +358,6 @@ it('T20 oversized encoded ranges are rejected before invoking a decoder',async()
  }finally{globalThis.atob=original;}
 });
 
-
 it('T14 deferred native descriptor process keeps exact completion metadata without creating a transcript body',async()=>{
  const {deferredContent,replaceFromSnapshot}=await import('../src/presentation/projection.ts');
  const {renderTranscript}=await import('../src/ui/components/transcript.ts');
@@ -368,7 +378,6 @@ it('T14 deferred native descriptor process keeps exact completion metadata witho
  assert.ok(renderTranscript(incomplete,defaultPreferences()).some(block=>block.kind==='text'&&block.text.includes('Turn incomplete_at_cut')));
  assert.equal(JSON.stringify(page),original);
 });
-
 
 it('T14 deferred process and response owners share only exact selected native identity, not null or transcript position',async()=>{
  const {attemptOwnerKey}=await import('../../protocol/app-server/attempt-identity.ts');
@@ -398,7 +407,7 @@ it('T08/T14 selected inherited owner identity reads original bytes at its captur
  const first=h.session.readAttemptIdentity(source,0),request=await nextRequest(h,'session/traceValueRead');
  assert.deepEqual(request.params,{session_id:h.target.session_id,node_id:h.session.nodeId??null,cut,domain:source.domain,item_offset:0,path:['attempt_id'],offset:0,max_bytes:65536});
  h.transport.respond(request.id,{type:'checkpoint_value_chunk',chunk:chunk(0,split)});const start=await first;
- h.transport.emit(h.target,'1',{type:'checkpoint_advanced',transition:'unrelated-native-publication',checkpoint:checkpoint(initial,'1')});
+ h.transport.emit(h.target,checkpoint(initial,'1'));
  const continuation=h.session.readAttemptIdentity(source,split,start.cut),next=await nextRequest(h,'session/traceValueRead',1);
  assert.equal(next.method,'session/traceValueRead');assert.ok('cut' in next.params);
  assert.deepEqual(next.params.cut,cut);h.transport.respond(next.id,{type:'checkpoint_value_chunk',chunk:chunk(split,bytes.length)});
@@ -409,29 +418,107 @@ it('T08/T14 selected inherited owner identity reads original bytes at its captur
  h.transport.respond(late.id,{type:'checkpoint_value_chunk',chunk:chunk(0,bytes.length)});await rejected;h.client.close();
 });
 
-
-it('T14 T17 Child event revision must match its own record before fold or Applied',()=>{
+it('T14 T17 Child view must match its reported version before installation',()=>{
  const state=snapshot(),baseline=checkpoint(state,'4');baseline.read_cut.activation_id='actual-a';
  const identity={agent_id:'child',conversation_id:state.conversation_id,activation_id:'actual-a'};
  const child=new ChildObservation(identity.agent_id,identity.conversation_id,identity.activation_id);
  child.apply({type:'checkpoint',...identity,source:'live',cursor:{...identity,cursor:'4'},checkpoint:baseline});
  const before=child.snapshot;
- assert.throws(()=>child.apply({type:'events',after:{...identity,cursor:'4'},cursor:{...identity,cursor:'5'},events:[{cursor:'5',event:{type:'projection_transition',events:[{type:'runtime_shutdown'}],metadata:{read_cut:baseline.read_cut,collections:[],content:[]}}}]}),/Child event cut evidence mismatch/);
- assert.equal(child.snapshot,before);assert.equal(child.snapshot?.shutting_down,false);assert.equal(child.checkpoint,baseline);assert.equal(child.appliedCursor?.cursor,'4');assert.equal(child.phase,'resyncRequired');
+ assert.throws(()=>child.apply({type:'checkpoint',...identity,source:'live',cursor:{...identity,cursor:'5'},checkpoint:baseline}),/cursor mismatch/);
+ assert.equal(child.snapshot,before);assert.equal(child.snapshot?.shutting_down,false);assert.equal(child.checkpoint,baseline);assert.equal(child.appliedCursor?.cursor,'4');assert.equal(child.phase,'liveFollowing');
  const repaired=checkpoint(state,'5');repaired.read_cut.activation_id=identity.activation_id;
  child.apply({type:'checkpoint',...identity,source:'live',cursor:{...identity,cursor:'5'},checkpoint:repaired});
- child.apply({type:'events',after:{...identity,cursor:'5'},cursor:{...identity,cursor:'7'},events:['6','7'].map(cursor=>({cursor,event:{type:'projection_transition' as const,events:[],metadata:{read_cut:{...repaired.read_cut,revision:cursor},collections:[],content:[]}}}))});
- assert.equal(child.appliedCursor?.cursor,'7');assert.equal(child.checkpoint?.read_cut.revision,'7');
+ child.apply({type:'checkpoint',...identity,source:'live',cursor:{...identity,cursor:'7'},checkpoint:{...repaired,cursor:'7'}});
+ child.apply({type:'unchanged',cursor:{...identity,cursor:'7'}});
+ child.apply({type:'checkpoint',...identity,source:'live',cursor:{...identity,cursor:'5'},checkpoint:repaired});
+ assert.equal(child.appliedCursor?.cursor,'7');assert.equal(child.checkpoint?.cursor,'7');
 });
 
 it('typed unavailable fences only the exact registration without consuming its next cursor',()=>{
- const chain=new ObservationChain<string>();chain.installCheckpoint('7');chain.beginSubscription('7');chain.acceptReceipt('original','7');let folds=0;
- const fold=()=>{folds++;};
- assert.equal(chain.deliver({registrationId:'foreign',unavailable:true},fold),'ignored');
- assert.equal(chain.deliver({registrationId:'original',unavailable:true},fold),'unavailable');
- assert.equal(chain.applied,'7');assert.equal(chain.phase,'unavailable');
- assert.equal(chain.deliver({registrationId:'original',cursor:'8',event:'old'},fold),'ignored');assert.equal(folds,0);
- chain.installCheckpoint('7');chain.beginSubscription('7');chain.acceptReceipt('recovered','7');
- assert.equal(chain.deliver({registrationId:'original',unavailable:true},fold),'ignored');
- assert.equal(chain.deliver({registrationId:'recovered',cursor:'8',event:'actual'},fold),'applied');assert.equal(folds,1);assert.equal(chain.applied,'8');
+ const original = new ViewSubscription(root,'7');
+ original.accept(subscribed('7','original'));
+ assert.equal(original.follows('foreign'),false);
+ original.markUnavailable();
+ original.deliver('original',checkpoint(snapshot(),'8'),()=>assert.fail());
+ assert.equal(original.applied,'7');
+ const recovered = new ViewSubscription(root,original.applied);
+ recovered.accept(subscribed('7','recovered'));
+ recovered.deliver('original',checkpoint(snapshot(),'18'),()=>assert.fail());
+ recovered.deliver('recovered',checkpoint(snapshot(),'8'),()=>{});
+ assert.equal(recovered.applied,'8');
+});
+
+function signal<T = void>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  return {promise, resolve, reject};
+}
+
+it('coalesces live text by stream and reads each byte once, even across UTF-8 boundaries', async () => {
+  const text = 'a'.repeat(8191) + '🌊' + 'b'.repeat(2000);
+  const bytes = new TextEncoder().encode(text);
+  const offsets: number[] = [];
+  const release = signal<void>();
+  const done = signal<string>();
+  const live = new LiveText(async (ref, offset) => {
+    offsets.push(offset);
+    await release.promise;
+    return chunk(ref, offset, bytes.subarray(offset, Math.min(ref.readable_end, offset + 8192)));
+  });
+  for (let i = 8193; i <= text.length; i++) {
+    live.follow({
+      ref: streamRef('c', 'attempt', 'm', 0, text.slice(0, i)),
+      current: () => true, failed: done.reject,
+      publish: (ref, value) => { if (ref.readable_end === bytes.length) done.resolve(value); },
+    });
+  }
+  assert.deepEqual(offsets, [0]);
+  release.resolve();
+  assert.equal(await done.promise, text);
+  assert.deepEqual(offsets, [0, 8192, 8195]);
+});
+
+it('retry, truncation and regrowth reject an outstanding read of the previous stream', async () => {
+  for (const [attempt, text] of [['retry', 'new'], ['a', 'new'], ['a', 'restored']] as const) {
+    const release = signal<void>();
+    const done = signal<string>();
+    const seen: string[] = [];
+    const obsolete = streamRef('c', 'a', 'm', 0, 'obsolete');
+    const live = new LiveText(async (ref, offset) => {
+      await release.promise;
+      return chunk(ref, offset, new TextEncoder().encode(ref === obsolete ? 'obsolete' : text));
+    });
+    for (const ref of [obsolete, streamRef('c', attempt, 'm', 0, 'n'), streamRef('c', attempt, 'm', 0, text)]) {
+      live.follow({ref, current: () => true, failed: done.reject, publish: (_, value) => {
+        seen.push(value);
+        done.resolve(value);
+      }});
+    }
+    release.resolve();
+    assert.equal(await done.promise, text);
+    assert.deepEqual(seen, [text]);
+  }
+});
+
+it('all content readers share four physical reads and at most 64 retained ranges', async () => {
+  let started = 0;
+  const gate = signal<void>();
+  const caches = Array.from({length: 65}, () => new ContentCache(async ref => {
+    started++;
+    await gate.promise;
+    return chunk(ref, 0, new Uint8Array([1]));
+  }));
+  const read = (cache: ContentCache) => cache.read(reference(1), 0, () => true);
+  const batch = caches.slice(0, 36).map(read);
+  assert.equal(started, 4);
+  await assert.rejects(read(caches[36]!), /capacity/);
+  gate.resolve();
+  await Promise.all(batch);
+  for (const cache of caches.slice(36)) await read(cache);
+  assert.equal(started, 65);
+  await read(caches[64]!);
+  assert.equal(started, 65);
+  await read(caches[0]!);
+  assert.equal(started, 66);
 });

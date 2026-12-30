@@ -135,6 +135,7 @@ function fakeHost(options: FakeHostOptions = {}): AppServerHost {
   const host = {
     ownership,
     authorityId: options.authorityId ?? "fixture-app-server-authority",
+    restoreStatusInterests: (previous: AppServerHost) => assert.notEqual(previous, host),
     client: {
       closed: undefined,
       pendingCount: 0,

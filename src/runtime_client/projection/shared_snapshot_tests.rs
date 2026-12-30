@@ -32,7 +32,7 @@ fn shared_snapshot_reuses_opaque_model_without_comparison_or_normalization() {
     let original = previous.checkpoint_candidate().unwrap();
     crate::observation::capture::take_capture_work();
     publish_source_fact(&mut projection, |projection| {
-        projection.publish(RuntimeClientEvent::TraceChanged);
+        projection.publish();
     });
     let current = projection.checkpoint_seed();
     assert!(current.snapshot.model.same_owner(&previous.snapshot.model));
@@ -77,7 +77,7 @@ fn shared_snapshot_tracks_signed_zero_and_map_order_without_domain_revision_chan
                 .configured
                 .request_params
                 .insert("ordered".into(), serde_json::from_str(changed).unwrap());
-            projection.publish(RuntimeClientEvent::TraceChanged);
+            projection.publish();
         });
         let current = projection.checkpoint_seed();
         assert_eq!(
@@ -85,7 +85,7 @@ fn shared_snapshot_tracks_signed_zero_and_map_order_without_domain_revision_chan
             current.snapshot.model.owned(),
             "PartialEq deliberately misses this wire change"
         );
-        assert_eq!(current.domain_revisions, previous.domain_revisions);
+        assert_eq!(current.read_cut.domain_revisions, previous.read_cut.domain_revisions);
         assert!(!current.snapshot.model.same_owner(&previous.snapshot.model));
         assert!(!current.prepared.shared(&previous.prepared, "model"));
         assert!(

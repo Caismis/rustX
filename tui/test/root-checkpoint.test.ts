@@ -18,7 +18,7 @@ const corruptions: [string, (value: RuntimeClientCheckpoint) => void][] = [
   ['snapshot CID', value => { value.snapshot.conversation_id = 'conv_01900000-0000-7000-8000-000000000003'; }],
   ['cut CID', value => { value.read_cut.conversation_id = 'conv_01900000-0000-7000-8000-000000000003'; }],
   ['Child activation', value => { value.read_cut.activation_id = 'child-activation'; }],
-  ['cursor revision', value => { value.read_cut.revision = '3'; }],
+  ['source surface', value => { value.read_cut.source_cut!.read.surface_revision = "1"; }],
   ['source CID', value => { value.read_cut.source_cut!.read.conversation_id = 'conv_01900000-0000-7000-8000-000000000003'; }],
   ['source Journal', value => { value.read_cut.source_cut!.read.journal = '3'; }],
   ['source Ledger', value => { value.read_cut.source_cut!.read.ledger_through = '1'; }],
@@ -42,7 +42,7 @@ for (const [name, corrupt] of corruptions) it(`T13/T17 Root repair rejects ${nam
     assert.equal(subscribe.params.after_cursor, '2');
     h.transport.respond(subscribe.id, { type: 'subscribed', target: h.target, registration_id: 'repaired', after_cursor: '2' });
     await validRepair; assert.equal(h.session.state.cursor, '2'); assert.equal(h.session.checkpoint, valid);
-    const oldRepair = h.session.resync(), oldRejected = assert.rejects(oldRepair, /predates.*Applied/);
+    const oldRepair = h.session.resync(), oldRejected = assert.rejects(oldRepair, /predates.*applied/);
     const oldRead = await nextRequest(h, 'session/checkpoint');
     h.transport.respond(oldRead.id, { type: 'checkpoint', checkpoint: checkpoint(snapshot(), '1') }); await oldRejected;
     assert.equal(h.session.state.cursor, '2'); assert.equal(h.session.checkpoint, valid);
@@ -70,25 +70,16 @@ it('T13 Root initial attach rejects a foreign cut before Subscribe', async () =>
   } finally { h.client.close(); }
 });
 
-function scopedEvent(value: RuntimeClientCheckpoint): import('../../protocol/app-server/v108.ts').RuntimeClientEvent {
-  return { type: 'projection_transition', events: [], metadata: { read_cut: value.read_cut, content: [], collections: [] } };
-}
-const eventCorruptions: [string, (value: RuntimeClientCheckpoint) => import('../../protocol/app-server/v108.ts').RuntimeClientEvent][] = [
-  ['foreign snapshot', value => { value.snapshot.conversation_id = 'conv_01900000-0000-7000-8000-000000000003'; return { type: 'checkpoint_advanced', transition: 'scope', checkpoint: value }; }],
-  ['foreign metadata', value => { value.read_cut.conversation_id = 'conv_01900000-0000-7000-8000-000000000003'; return scopedEvent(value); }],
-  ['Child metadata', value => { value.read_cut.activation_id = 'child-activation'; return scopedEvent(value); }],
-  ['metadata cursor', value => { value.read_cut.revision = '2'; return scopedEvent(value); }],
-  ['checkpoint cursor', value => { value.cursor = '2'; value.read_cut.revision = '2'; return { type: 'checkpoint_advanced', transition: 'scope', checkpoint: value }; }],
-  ['nested checkpoint', value => {
-    const inner = checkpoint(snapshot({ conversation_id: 'conv_01900000-0000-7000-8000-000000000003' }), '1');
-    return { type: 'projection_transition', events: [{ type: 'checkpoint_advanced', transition: 'scope', checkpoint: inner }], metadata: { read_cut: value.read_cut, content: [], collections: [] } };
-  }],
-];
-for (const [name, corrupt] of eventCorruptions) it(`T14/T17 matching Root target cannot apply ${name} inner event evidence`, async () => {
+for (const [name, corrupt] of corruptions) it('T14/T17 a matching registration rejects an invalid view ' + name, async () => {
   const h = await harness(), before = h.session.state, baseline = h.session.checkpoint;
   try {
-    h.transport.emit(h.target, '1', corrupt(checkpoint(snapshot(), '1')));
+    const stale = withSource(checkpoint(snapshot(), '1'));
+    corrupt(stale);
+    h.transport.emit(h.target, stale);
     assert.equal(h.session.state, before); assert.equal(h.session.checkpoint, baseline); assert.equal(h.session.state.cursor, '0');
+    assert.equal(h.session.observationPhase, 'unavailable');
+    assert.equal(h.transport.log.count('session/checkpoint'), 1);
+    const recovery = h.session.resync();
     const read = await nextRequest(h, 'session/checkpoint');
     assert.equal(h.transport.log.matching('session/subscribe').length, 1);
     const repaired = checkpoint(snapshot(), '2');
@@ -98,16 +89,17 @@ for (const [name, corrupt] of eventCorruptions) it(`T14/T17 matching Root target
     if (subscribe.method !== 'session/subscribe') assert.fail('actual Subscribe');
     assert.equal(subscribe.params.after_cursor, '2');
     h.transport.respond(subscribe.id, { type: 'subscribed', target: h.target, registration_id: 'repaired-events', after_cursor: '2' });
-    await h.session.resync();
+    await recovery;
     assert.equal(h.session.state.cursor, '2');
-    const next = checkpoint(snapshot(), '3');
-    h.transport.emit(h.target, '3', { type: 'checkpoint_advanced', transition: 'valid', checkpoint: next });
-    assert.equal(h.session.state.cursor, '3'); assert.equal(h.session.checkpoint?.read_cut.revision, '3');
+    const next = checkpoint(snapshot(), '9007199254740995');
+    h.transport.emit(h.target, next);
+    assert.equal(h.session.state.cursor, next.cursor);
+    assert.equal(h.session.checkpoint, next);
   } finally { h.client.close(); }
 });
 
 for (const operation of ['detach', 'switch'] as const) {
-  for (const acquisition of ['repair', 'attach'] as const) it(`T17 late valid ${acquisition} receipt cannot fold buffered events after ${operation}`, async () => {
+  for (const acquisition of ['repair', 'attach'] as const) it(`T17 late valid ${acquisition} receipt cannot install an obsolete view after ${operation}`, async () => {
     const h = await harness();
     try {
       let session = h.session;
@@ -125,12 +117,11 @@ for (const operation of ['detach', 'switch'] as const) {
       h.transport.respond(read.id, { type: 'checkpoint', checkpoint: baseline });
       const subscribe = await nextRequest(h, 'session/subscribe');
       assert.equal(session.observationPhase, 'subscribePending');
-      h.transport.notify({ jsonrpc: '2.0', method: 'session/event', params: {
-        target, registration_id: 'late-registration', cursor: '3',
-        event: { type: 'checkpoint_advanced', transition: 'late', checkpoint: checkpoint(snapshot(), '3') },
+      h.transport.notify({ jsonrpc: '2.0', method: 'session/view', params: {
+        target, registration_id: 'late-registration', view: checkpoint(snapshot(), '3'),
       } });
       const before = session.state;
-      assert.equal(before.cursor, '2', 'the event is buffered before receipt acceptance');
+      assert.equal(before.cursor, '2', 'a view without an accepted registration is discarded');
       const releasing = operation === 'detach' ? session.detach() : session.switchNode('node-next');
       const request = await nextRequest(h, operation === 'detach' ? 'session/detach' : 'session/switchNode');
       assert.equal(session.observationPhase, 'retired');
@@ -183,7 +174,7 @@ it('Source unavailability preserves Applied and requires explicit recovery witho
     assert.equal(h.session.state.cursor, '0');
     assert.match(h.session.observationError!, /Original source preparation failed/);
     await assert.rejects(h.session.submitInbound([{type:'text',text:'must stay unsent'}]), /not ready|following|observation/i);
-    h.transport.emit(h.target,'1',{type:'message_committed',attempt_id:'old',transcript_cursor:'1',message:{id:'stale',role:'assistant',content:[]}});
+    h.transport.emit(h.target, checkpoint(snapshot({shutting_down:true}),'1'));
     await Promise.resolve();
     assert.equal(h.session.state, before);
     assert.equal(h.transport.log.count('session/checkpoint'),1); assert.equal(h.transport.log.count('session/subscribe'),1);
@@ -195,21 +186,21 @@ it('Source unavailability preserves Applied and requires explicit recovery witho
     await repair;
     assert.equal(h.session.state.cursor,'2'); assert.equal(h.session.controlReady,true);
     unavailable('harness-registration-1'); assert.equal(h.session.controlReady,true);
-    h.transport.notify({jsonrpc:'2.0',method:'session/event',params:{target:h.target,registration_id:'serviceable-source',cursor:'3',event:{type:'message_committed',attempt_id:'current',transcript_cursor:'3',message:{id:'current',role:'assistant',content:[]}}}});
+    h.transport.notify({jsonrpc:'2.0',method:'session/view',params:{target:h.target,registration_id:'serviceable-source',view:checkpoint(snapshot(),'3')}});
     assert.equal(h.session.state.cursor,'3');
     assert.equal(h.transport.log.count('session/checkpoint'),2); assert.equal(h.transport.log.count('session/subscribe'),2);
   } finally { h.client.close(); }
 });
 
-it('unavailable buffered before the Subscribe promise continuation stays unavailable without another checkpoint',async()=>{
+it('a source failure immediately after Subscribe cannot be undone by the promise continuation',async()=>{
  const h=await harness();
  try {
-  const work=h.session.resync(),refused=assert.rejects(work,/source unavailable/i);
+  const work=h.session.resync(),refused=assert.rejects(work,/pending source fault/i);
   const read=await nextRequest(h,'session/checkpoint');h.transport.respond(read.id,{type:'checkpoint',checkpoint:checkpoint(snapshot(),'2')});
   const subscribing=await nextRequest(h,'session/subscribe'),before=h.session.state;
   h.transport.respond(subscribing.id,{type:'subscribed',target:h.target,registration_id:'pending-unavailable',after_cursor:'2'});
   h.transport.notify({jsonrpc:'2.0',method:'session/observationUnavailable',params:{target:h.target,registration_id:'pending-unavailable',message:'pending source fault'}});
-  assert.equal(h.session.observationPhase,'subscribePending');
+  assert.equal(h.session.observationPhase,'unavailable');
   await refused;
   assert.equal(h.session.observationPhase,'unavailable');assert.equal(h.session.state,before);assert.equal(h.session.state.cursor,'2');
   assert.equal(h.session.controlReady,false);assert.match(h.session.observationError!,/source unavailable/i);

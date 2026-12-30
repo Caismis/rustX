@@ -17,12 +17,12 @@ it('finite delivery discovery preserves the source cut, ninth original index, se
   const first=(await h.transport.log.awaitMethod('session/tracePage',1))[0]!;
   assert.equal(first.method,'session/tracePage');if(first.method!=='session/tracePage')throw new Error('method');
   assert.deepEqual(first.params,{session_id:h.target.session_id,node_id:h.session.nodeId??null,cut,domain:'transcript.entries',offset:0,limit:32});
-  h.transport.respond(first.id,{type:'checkpoint_page',page:{cursor:'0',read_cut:cut,domain:'transcript.entries',total:'0',items:[],next_offset:null,collections:[]}});
+  h.transport.respond(first.id,{type:'checkpoint_page',page:{read_cut:cut,domain:'transcript.entries',total:'0',items:[],next_offset:null,collections:[]}});
   const page=await pending;assert.deepEqual(page.records[0]?.file,original);assert.equal(page.records[0]?.conversationId,h.target.conversation_id);
   const collection=page.collections![0]!;
   const next=h.session.deliveryCollection(collection),request=(await h.transport.log.awaitMethod('session/tracePage',2))[1]!;
   if(request.method!=='session/tracePage')throw new Error('method');assert.deepEqual(request.params,{session_id:h.target.session_id,node_id:h.session.nodeId??null,cut,domain:head.domain,offset:8,limit:8});
-  h.transport.respond(request.id,{type:'checkpoint_page',page:{cursor:'0',read_cut:cut,domain:head.domain,total:'9',items:[{offset:'8',identity:'delivery 8',value:item(8),content:[],deferred:true}],next_offset:null,collections:[]}});
+  h.transport.respond(request.id,{type:'checkpoint_page',page:{read_cut:cut,domain:head.domain,total:'9',items:[{offset:'8',identity:'delivery 8',value:item(8),content:[],deferred:true}],next_offset:null,collections:[]}});
   const record=(await next).records[0]!;assert.equal(record.file,undefined);assert.equal(record.count,'9');
   const reading=h.session.deliveryMetadata(record,()=>true);
   for(let offset=0,number=1;offset<bytes.length;number++) {

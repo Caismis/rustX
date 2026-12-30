@@ -85,6 +85,14 @@ export class Interactions {
       pending.set(key, row.interaction);
       if (row.kind === 'questionnaire') drafts.set(key, previous?.get(key) ?? row.interaction);
     }
+    if (previous?.size) {
+      for (const row of view.snapshot?.pending_interactions ?? []) {
+        if (row.kind !== 'questionnaire') continue;
+        const key = interactionKey(row.interaction);
+        const existing = previous.get(key);
+        if (existing) drafts.set(key, existing);
+      }
+    }
     const selected = view.selectedInteraction && pending.get(interactionKey(view.selectedInteraction));
     const selectedInteraction = selected ?? pending.values().next().value;
     if (selectedInteraction !== view.selectedInteraction || drafts.size !== (previous?.size ?? 0)

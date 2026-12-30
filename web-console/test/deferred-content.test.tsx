@@ -145,39 +145,46 @@ it('keeps the released live prefix and DOM while the same source advances to a l
  const prefix = 'x'.repeat(30000), extended = prefix + ' next fragment', first = reference('growing', prefix.length);
  const next = { ...first, content_revision: 2, readable_end: extended.length };
  let finish!: (value: ContentChunk) => void;
- const read = vi.fn((ref: ContentRef) => ref.content_revision === 1 ? Promise.resolve(chunk(ref, new TextEncoder().encode(prefix))) : new Promise<ContentChunk>(resolve => { finish = resolve; }));
+ const read = vi.fn((ref: ContentRef, _offset: number) => ref.content_revision === 1 ? Promise.resolve(chunk(ref, new TextEncoder().encode(prefix))) : new Promise<ContentChunk>(resolve => { finish = resolve; }));
  const ui = render(<SourceContent bindings={[binding(first)]} owned={() => true} read={read} fallback={<span>Inline header</span>}/>);
  await waitFor(() => expect(ui.container.querySelector('pre')?.textContent).toBe(prefix));
  const body = ui.container.querySelector('pre');
  ui.rerender(<SourceContent bindings={[binding(next)]} owned={() => true} read={read} fallback={<span>Inline header</span>}/>);
  expect(ui.container.querySelector('pre')).toBe(body); expect(body?.textContent).toBe(prefix);
  expect(read.mock.calls.at(-1)?.[0]).toEqual(next);
- await act(async () => finish(chunk(next, new TextEncoder().encode(extended))));
+ expect(read.mock.calls.at(-1)?.[1]).toBe(prefix.length);
+ await act(async () => finish(chunk(next, new TextEncoder().encode(extended.slice(prefix.length)), prefix.length)));
  expect(ui.container.querySelector('pre')).toBe(body); expect(body?.textContent).toBe(extended);
 });
 it.each(['stream', 'frontier', 'revision'] as const)('does not retain live bytes across a %s replacement or regression', async change => {
  const first = { ...reference('text', 3), content_revision: 2 };
  const next: ContentRef = { ...first, content_revision: change === 'revision' ? 1 : 3, readable_end: change === 'frontier' ? 2 : 4,
    source: first.source.type === 'live_publication_prefix' ? { ...first.source, stream_id: change === 'stream' ? 'different-stream' : first.source.stream_id } : first.source };
- const read = vi.fn((ref: ContentRef) => ref === first ? Promise.resolve(chunk(ref, new TextEncoder().encode('old'))) : new Promise<ContentChunk>(() => {}));
+ let finish!: (value: ContentChunk) => void;
+ const read = vi.fn((ref: ContentRef) => ref === first ? Promise.resolve(chunk(ref, new TextEncoder().encode('old'))) : new Promise<ContentChunk>(resolve => { finish = resolve; }));
  const ui = render(<SourceContent bindings={[binding(first)]} owned={() => true} read={read} fallback={<span>New source loading</span>}/>);
  await ui.findByText('old');
  ui.rerender(<SourceContent bindings={[binding(next)]} owned={() => true} read={read} fallback={<span>New source loading</span>}/>);
  expect(ui.queryByText('old')).toBeNull(); expect(ui.getByText('New source loading')).toBeTruthy();
+ await act(async () => finish(chunk(next, new TextEncoder().encode('new!'.slice(0, next.readable_end)))));
+ expect(ui.getByText('new!'.slice(0, next.readable_end))).toBeTruthy();
 });
-it('retires a slow earlier advance and hides released bytes immediately on ownership revocation', async () => {
+it('coalesces a growing source behind one read and hides released bytes immediately on ownership revocation', async () => {
  const first = reference('text', 3), second = { ...first, content_revision: 2, readable_end: 6 }, third = { ...first, content_revision: 3, readable_end: 9 };
  let finish!: (value: ContentChunk) => void, current!: () => boolean;
  const read = vi.fn((ref: ContentRef, _offset: number, owns: () => boolean) => {
    if (ref === second) { current = owns; return new Promise<ContentChunk>(resolve => { finish = resolve; }); }
-   return Promise.resolve(chunk(ref, new TextEncoder().encode(ref === first ? 'old' : 'oldnewest')));
+   return Promise.resolve(chunk(ref, new TextEncoder().encode(ref === first ? 'old' : 'oldnewest').slice(_offset), _offset));
  });
  const ui = render(<SourceContent bindings={[binding(first)]} owned={() => true} read={read}/>); await ui.findByText('old');
  ui.rerender(<SourceContent bindings={[binding(second)]} owned={() => true} read={read}/>);
  ui.rerender(<SourceContent bindings={[binding(third)]} owned={() => true} read={read}/>);
- await ui.findByText('oldnewest'); expect(current()).toBe(false);
- await act(async () => finish(chunk(second, new TextEncoder().encode('oldnew'))));
- expect(ui.getByText('oldnewest')).toBeTruthy();
+ expect(current()).toBe(true);
+ expect(read).toHaveBeenCalledTimes(2);
+ expect(ui.getByText('old')).toBeTruthy();
+ await act(async () => finish(chunk(second, new TextEncoder().encode('new'), 3)));
+ await ui.findByText('oldnewest');
+ expect(read.mock.calls.map(call => call[1])).toEqual([0, 3, 6]);
  ui.rerender(<SourceContent bindings={[binding(third)]} owned={() => false} read={read}/>);
  expect(ui.queryByText('oldnewest')).toBeNull();
  ui.rerender(<SourceContent bindings={[binding(third)]} owned={() => true} read={read}/>);
@@ -284,4 +291,31 @@ it('streaming text uses its sparse native block index rather than its array posi
   const ui=render(<JournalSourceProvider source={{client:server.client,target:server.target('A'),cut:()=>undefined,owned:()=>true}} content={[binding(ref)]}><Message message={{id:'stream-message',role:'assistant',content:[]}} blocks={[{type:'text',block_index:7,text:'preview'}]} include={[7]} streaming/></JournalSourceProvider>);
   await ui.findByText(text);expect(ui.queryByText('preview')).toBeNull();
  }finally{cleanup();server.client.disconnect();}
+});
+it('keeps the selected live page and reads only the appended UTF-8 suffix', async () => {
+  let bytes = new TextEncoder().encode('x'.repeat(65535) + '€tail');
+  const offsets: number[] = [];
+  const read = async (ref:ContentRef, offset:number) => {
+    offsets.push(offset);
+    return chunk(ref, bytes.slice(offset, Math.min(ref.readable_end, offset + 65536)), offset);
+  };
+  const content = (id: string) => <SourceContent bindings={[binding(reference(id, bytes.length))]} owned={() => true} read={read}/>;
+  const ui = render(content('active'));
+  const next = await ui.findByRole('button', {name:'→'});
+  await act(async () => next.click());
+  const text = () => ui.container.querySelector('pre')?.textContent;
+  await waitFor(() => expect(text()).toBe('€tail'));
+  const firstEnd = bytes.length;
+  for (const suffix of ['张', '🙂', 'z']) {
+    bytes = new Uint8Array([...bytes, ...new TextEncoder().encode(suffix)]);
+    await act(async () => ui.rerender(content('active')));
+    expect(text()?.endsWith(suffix)).toBe(true);
+  }
+  expect(text()).toBe('€tail张🙂z');
+  expect(offsets).toEqual([0, 65533, firstEnd, firstEnd + 3, firstEnd + 7]);
+  bytes = new TextEncoder().encode('y'.repeat(firstEnd + 8));
+  await act(async () => ui.rerender(content('replacement')));
+  expect(text()?.length).toBe(65536);
+  expect(text()?.[0]).toBe('y');
+  expect(offsets.at(-1)).toBe(0);
 });

@@ -327,6 +327,20 @@ export class PreviewContentOwner {
     if (!this.visible) this.retireObservation();
     this.state = { revision: this.state.revision + 1, mode: this.state.mode, loading: false, loadedLines: 0 }; this.notify();
   }
+  suspend() {
+    this.deactivate();
+    this.retireObservation();
+  }
+  restore(previous: PreviewContentOwner) {
+    const saved = previous.saved ?? previous.state;
+    if (!previous.visible && !previous.closed && saved.mode !== 'geometry' && saved.version !== undefined && !saved.error) {
+      this.state = saved;
+      this.observedVersion = previous.observedVersion;
+      this.firstLine = previous.firstLine;
+      this.wantedLines = previous.wantedLines;
+    }
+    previous.dispose();
+  }
   private retireObservation() {
     const observation = this.observation; this.observation = undefined;
     this.lifetime.abort(); this.lifetime = new AbortController();
@@ -342,6 +356,20 @@ export class PreviewContentOwner {
 /** Shared by all retained Sessions. Active renderers have separate budgets. */
 export class PreviewContentCache {
   private inactive = new Map<PreviewContentOwner, () => void>();
+  private suspended = new WeakMap<object, PreviewContentOwner>();
+  suspend(source: object, owner: PreviewContentOwner) {
+    owner.suspend();
+    this.suspended.set(source, owner);
+    this.retain(owner);
+  }
+  resume(source: object, next?: PreviewContentOwner) {
+    const previous = this.suspended.get(source);
+    if (!previous) return;
+    this.suspended.delete(source);
+    this.release(previous);
+    if (next) next.restore(previous);
+    else previous.dispose();
+  }
   retain(owner: PreviewContentOwner) {
     this.release(owner);
     if (owner.retired) return;

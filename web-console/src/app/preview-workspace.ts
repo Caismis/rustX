@@ -73,7 +73,11 @@ export class PreviewWorkspaceOwner {
     return () => { client(); host(); this.retireResources(); for (const owner of this.coordinators.values()) owner.dispose(); this.coordinators.clear(); for (const stop of this.sourceSubscriptions.values()) stop(); this.sourceSubscriptions.clear(); };
   }
   private watchSource(tab: PreviewTab) { if (!this.sourceSubscriptions.has(tab.id) && tab.artifact.source.subscribeOwned) this.sourceSubscriptions.set(tab.id, tab.artifact.source.subscribeOwned(this.invalidate)); }
-  private unwatchSource(id: number) { this.sourceSubscriptions.get(id)?.(); this.sourceSubscriptions.delete(id); }
+  private forgetTab(tab: PreviewTab) {
+    this.contentCache.resume(tab.artifact.source);
+    this.sourceSubscriptions.get(tab.id)?.();
+    this.sourceSubscriptions.delete(tab.id);
+  }
   private scope(id: string): PreviewScope | undefined {
     const state = this.client.getSnapshot(), view = state.views[id];
     if (!view?.target || view.deleting || view.attachmentIntent !== 'wanted' || !['attached', 'resynchronizing'].includes(view.attachment) || state.connection !== 'connected') return;
@@ -83,7 +87,10 @@ export class PreviewWorkspaceOwner {
     let changed = false;
     for (const [id, owner] of this.coordinators) if (!this.scope(id) || !owner.current()) {
       if (owner === this.coordinator) this.retireResources();
-      owner.dispose(); this.coordinators.delete(id); changed = true;
+      const background = this.client.getSnapshot().views[id]?.background;
+      owner.dispose(!!background && this.sessions.has(id));
+      this.coordinators.delete(id);
+      changed = true;
     }
     if (this.resourceScope) {
       const scope = this.scope(this.resourceScope.sessionId);
@@ -91,19 +98,34 @@ export class PreviewWorkspaceOwner {
     }
     for (const [id, workspace] of this.sessions) {
       const scope = this.scope(id);
-      if (!scope || !samePreviewScope(workspace.scope, scope)) {
+      const state = this.client.getSnapshot(), view = state.views[id], held = workspace.scope;
+      const retained = view && !view.closed && !view.deleting && state.connection === 'connected'
+        && state.generation === held.generation && state.authorityRevision === held.authorityRevision
+        && this.authority.getRevision() === held.hostRevision
+        && view.nodeConversationId === held.target.conversation_id;
+      const restore = retained && scope && scope.target.conversation_id === held.target.conversation_id
+        && scope.target.runtime_incarnation === held.target.runtime_incarnation;
+      if (restore && !samePreviewScope(held, scope)) {
+        this.sessions.set(id, { ...workspace, scope });
+        changed = true;
+      } else if (!restore && !(retained && !scope && view.background) && (!scope || !samePreviewScope(held, scope))) {
         if (id === this.selected) this.retireResources();
-        this.coordinators.get(id)?.dispose(); this.coordinators.delete(id);
-        workspace.tabs.forEach(tab => this.unwatchSource(tab.id));
-        this.sessions.delete(id); changed = true;
-      } else {
-        for (const tab of workspace.tabs) if (tab.artifact.source.owned && !tab.artifact.source.owned()) {
-          this.leases.get(tab.id)?.dispose(); this.leases.delete(tab.id);
-          this.coordinators.get(id)?.forget(tab.id); this.unwatchSource(tab.id);
-          this.sessions.set(id, this.without(this.sessions.get(id)!, tab.id)); changed = true;
-        }
-        if (!this.sessions.get(id)!.tabs.length) { if (id === this.selected) this.retireResources(); this.sessions.delete(id); this.retireIdle(id); }
+        this.coordinators.get(id)?.dispose();
+        this.coordinators.delete(id);
+        workspace.tabs.forEach(tab => this.forgetTab(tab));
+        this.sessions.delete(id);
+        changed = true;
+        continue;
       }
+      for (const tab of workspace.tabs) if (tab.artifact.source.owned && !tab.artifact.source.owned()) {
+        this.leases.get(tab.id)?.dispose();
+        this.leases.delete(tab.id);
+        this.coordinators.get(id)?.forget(tab.id);
+        this.forgetTab(tab);
+        this.sessions.set(id, this.without(this.sessions.get(id)!, tab.id));
+        changed = true;
+      }
+      if (!this.sessions.get(id)!.tabs.length) { if (id === this.selected) this.retireResources(); this.sessions.delete(id); this.retireIdle(id); }
     }
     if (changed) { if (!this.current() && this.mode === 'preview') this.mode = 'collapsed'; this.publish(); }
   };
@@ -126,7 +148,7 @@ export class PreviewWorkspaceOwner {
   }
   private reconcile() {
     const workspace = this.current();
-    const visible = workspace && this.mode === 'preview'
+    const visible = workspace && this.mode === 'preview' && this.scope(workspace.scope.sessionId)
       ? workspace.panes.filter(pane => splitFits(this.width) || pane.id === workspace.activePane)
         .sort((a, b) => Number(b.id === workspace.activePane) - Number(a.id === workspace.activePane)).map(pane => pane.selected) : [];
     const admitted = [...visible, ...(visible.length && workspace ? this.bodyOrder.filter(id => {
@@ -205,7 +227,7 @@ export class PreviewWorkspaceOwner {
   closeTab(id: number) {
     const w = this.current(); if (!w?.tabs.some(tab => tab.id === id)) return;
     this.leases.get(id)?.dispose(); this.leases.delete(id); this.coordinators.get(w.scope.sessionId)?.forget(id);
-    this.unwatchSource(id);
+    this.forgetTab(w.tabs.find(tab => tab.id === id)!);
     const next = this.without(w, id); this.problem = undefined;
     if (!next.tabs.length) { this.retireResources(); this.sessions.delete(w.scope.sessionId); this.retireIdle(w.scope.sessionId); this.mode = 'collapsed'; this.publish(); }
     else this.replace(next);

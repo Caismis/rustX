@@ -194,14 +194,17 @@ test('measure native Fork, warm navigation and resident reattachment', async ({ 
     await expect(page.getByRole('alert')).toHaveCount(0);
     const evidence = await report(page, info);
     expect(evidence.rpc.filter(row => row.method === 'thread/fork')).toHaveLength(1);
-    expect(evidence.rpc.filter(row => row.method === 'thread/resume')).toHaveLength(3);
-    expect(evidence.rpc.filter(row => row.method === 'session/detach')).toHaveLength(1);
+    const owners = evidence.rpc.filter(row => row.method === 'thread/resume');
+    expect(owners.map(row => row.sessionId)).toEqual([source, child, source, child]);
+    expect(evidence.rpc.filter(row => row.method === 'session/detach').map(row => row.target))
+      .toEqual(owners.slice(0, -1).map(row => row.target));
+    expect(evidence.rpc.filter(row => row.method === 'session/subscribe').map(row => row.target)).toEqual(owners.map(row => row.target));
     expect(evidence.rpc.filter(row => row.method === 'turn/start')).toHaveLength(1);
     const start = evidence.marks.find(row => row.kind === 'phase' && row.name === 'warm')!.time;
     const end = evidence.marks.find(row => row.kind === 'phase' && row.name === 'close-view')!.time;
-    expect(evidence.rpc.filter(row => row.method === 'thread/resume' && row.start > start && row.start < end)).toHaveLength(0);
+    expect(owners.filter(row => row.start > start && row.start < end)).toEqual([owners[2]]);
     const reattach = evidence.marks.find(row => row.kind === 'phase' && row.name === 'reattach-resident')!.time;
-    expect(evidence.rpc.filter(row => row.method === 'session/checkpoint' && row.start > reattach)).toHaveLength(0);
+    expect(evidence.rpc.filter(row => row.method === 'session/checkpoint' && row.start > reattach).map(row => row.target)).toEqual([owners[3].target]);
     passed = true;
   } finally { await page.close(); await fixture.stop(passed); }
 });

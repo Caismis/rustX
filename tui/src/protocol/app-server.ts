@@ -47,7 +47,6 @@ import type {
   Request1,
   Response,
   RpcError,
-  RuntimeClientEvent,
   RoutedInteraction as NativeRoutedInteraction,
   RuntimeClientSnapshot,
   SessionNodeObservation as SessionNode,
@@ -61,7 +60,7 @@ import type {
 export type {
   AttemptIdentitySource,
   CanonicalContentLocator,
-  CheckpointReadCut,
+  ViewSources,
   RuntimeClientDeliveryHead,
   RuntimeClientDeliveryItem,
   ConfigRepairChange,
@@ -114,7 +113,6 @@ export type {
   ReviewResponse,
   RpcError,
   RuntimeClientCursor,
-  RuntimeClientEvent,
   RoutedInteraction as NativeRoutedInteraction,
   RuntimeClientSnapshot,
   RuntimeClientTranscriptCursor,
@@ -342,16 +340,7 @@ export type AssistantContentBlock = AssistantMessageBlock["content"][number];
 export type ToolMessageBlock = Extract<MessageBlockValue, { role: "tool" }>;
 
 
-/** One event variant, addressed by its stable `type` discriminator. */
-export type EventOf<T extends RuntimeClientEvent["type"]> = Extract<
-  RuntimeClientEvent,
-  { type: T }
->;
-
-export type ToolExecutionResult = EventOf<"tool_execution_settled">["result"];
-export type ToolProgress = NonNullable<
-  EventOf<"tool_execution_progress">["progress"]
->;
+export type {ToolExecutionResult1 as ToolExecutionResult, ToolProgress} from "../../../protocol/app-server/v108.ts";
 
 export type SessionDeleteResult = ResultOf<"deletion">["result"];
 export type SessionDeletePreview = Extract<
@@ -518,8 +507,6 @@ export function describeRpcError(error: RpcError): string {
       return `the request parameters were rejected: ${error.message}`;
     case "host_upload_rejected":
       return `Hosted result upload rejected: ${data.reason}`;
-    case "resync_required":
-      return "the projection needs an authoritative repair";
     case "auxiliary":
       return `auxiliary request rejected: ${data.reason}`;
     case "unknown_job":

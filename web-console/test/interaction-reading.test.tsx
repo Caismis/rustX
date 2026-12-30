@@ -4,7 +4,7 @@ import { afterEach, expect, it } from 'vitest';
 import type { InteractionKind, MethodResult, RuntimeClientInteractionHeader } from '../../protocol/app-server/v108';
 import { InteractionBodies, interactionBody, interactionRange } from '../../protocol/app-server/interaction';
 import { Interactions } from '../src/app/agent/Interactions';
-import { Server, checkpoint, interaction } from './fixture';
+import { Server, checkpoint, interaction, snapshot } from './fixture';
 
 let server:Server|undefined;
 
@@ -194,7 +194,7 @@ it('keeps the current approval command visible when the pending collection refre
   const command = await screen.findByText('printf rustX');
   current.held.add('item/interaction/valueRead');
   const next = checkpoint(current.snapshots.get('A')!, '1'); next.read_cut.domain_revisions.pending_interactions = '2';
-  await act(async () => current.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: current.target('A'), cursor: '1', event: { type: 'checkpoint_advanced', transition: 'pending-refresh', checkpoint: next } } }));
+  await act(async () => current.socket.view(current.target('A'),next));
   expect(current.requests.filter(row => row.request.method === 'item/interaction/valueRead')).toHaveLength(1);
   expect(screen.getByText('printf rustX')).toBe(command);
   expect(screen.queryByText(/Loading/)).toBeNull();
@@ -314,8 +314,7 @@ it('an unrelated checkpoint preserves a held question read without a page or rev
   expect(value.params.interaction).toEqual(headers[0].interaction);
   expect(value.params).not.toHaveProperty('cut');
   const next = checkpoint(current.snapshots.get('A')!, '1');
-  await act(async () => current.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: {
-    target: current.target('A'), cursor: '1', event: { type: 'checkpoint_advanced', transition: 'pending-refresh', checkpoint: next } } }));
+  await act(async () => current.socket.view(current.target('A'),next));
   await act(async () => current.reply(value));
   expect(await screen.findByText('Direction 1')).toBeTruthy();
   expect(current.requests.filter(row => row.request.method === 'item/interaction/valueRead')).toHaveLength(1);
@@ -554,4 +553,30 @@ it('fleet invitation approval names the invited session without a split warning'
     expect(preview.textContent).toContain(line);
   for (const id of ['conversation-9', 'session-B', 'member-c', 'run-3', 'rev-2', 'op-9']) expect(preview.textContent).not.toContain(id);
   expect(screen.queryByRole('note')).toBeNull();
+});
+
+it('keeps a pending draft between the subscription receipt and the new callback', async () => {
+  const current = server = new Server();
+  const question = interaction('questionnaire');
+  current.snapshots.set('A', { ...snapshot(), pending_interactions: [question] });
+  await current.attached('A');
+  const key = () => current.client.getSnapshot().views.A.questionnaireDraftKeys?.values().next().value;
+  const saved = key();
+  expect(saved).toBeDefined();
+  await current.client.disconnect();
+  current.requests.length = 0;
+  current.held.add('session/subscribe');
+  await current.connect();
+  const opening = current.client.attach('A');
+  const request = await current.waitFor('session/subscribe', 1);
+  current.socket.deliver(current.commit(request));
+  await opening;
+  expect(key()).toBe(saved);
+  expect(current.client.pendingInteractions('A')).toHaveLength(0);
+  current.socket.deliver({
+    jsonrpc: '2.0', id: 'new-callback', method: 'item/interaction/request',
+    params: { threadId: question.interaction.conversation_id, interaction: structuredClone(question) },
+  });
+  expect(current.client.pendingInteractions('A')).toHaveLength(1);
+  expect(key()).toBe(saved);
 });

@@ -1,7 +1,7 @@
 import {traceRefreshed} from './fixture';
 import {act,cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
-import type {CheckpointPage,CheckpointReadCut,MethodResult,Request} from '../../protocol/app-server/v108';
+import type {CheckpointPage,ViewSources,MethodResult,Request} from '../../protocol/app-server/v108';
 import {Server,checkpoint,snapshot} from './fixture';
 import {nativeTraceFixture} from './native-trace-fixture';
 import {traceRecord,requestDetail} from './trace-fixture';
@@ -12,10 +12,10 @@ const servers:Server[]=[];
 beforeEach(()=>{vi.spyOn(HTMLElement.prototype,'offsetHeight','get').mockReturnValue(360);vi.spyOn(HTMLElement.prototype,'offsetWidth','get').mockReturnValue(800);});
 afterEach(()=>{cleanup();servers.splice(0).forEach(server=>server.client.disconnect());vi.restoreAllMocks();});
 const record=()=>{const row=traceRecord(4);row.request!.model='console-model';return row;};
-const descriptor=(cut:CheckpointReadCut):CheckpointPage=>({cursor:cut.revision,domain:'trace.records.4.detail',read_cut:cut,total:'1',next_offset:null,collections:[],items:[{offset:'0',identity:'trace:4',key:null,value:{id:'trace:4',kind:'request',request:{contributions:[{producer:{Native:'agent_status'}}]},truncated:true},deferred:true,content:[]}]});
+const descriptor=(cut:ViewSources):CheckpointPage=>({domain:'trace.records.4.detail',read_cut:cut,total:'1',next_offset:null,collections:[],items:[{offset:'0',identity:'trace:4',key:null,value:{id:'trace:4',kind:'request',request:{contributions:[{producer:{Native:'agent_status'}}]},truncated:true},deferred:true,content:[]}]});
 function fieldPage(request:Request,total='0'):MethodResult {
  if(request.method!=='conversation/checkpointPage'&&request.method!=='session/tracePage')throw Error('page method');
- return {type:'checkpoint_page',page:{cursor:request.params.cut.revision,domain:request.params.domain,read_cut:request.params.cut,total,next_offset:null,collections:[],items:total==='0'?[]:[{offset:'0',identity:'options.0',key:null,value:null,deferred:true,content:[]}]}};
+ return {type:'checkpoint_page',page:{domain:request.params.domain,read_cut:request.params.cut,total,next_offset:null,collections:[],items:total==='0'?[]:[{offset:'0',identity:'options.0',key:null,value:null,deferred:true,content:[]}]}};
 }
 function valueReply(request:Request,text='"console-model"'):MethodResult {
  if(request.method!=='conversation/checkpointValueRead'&&request.method!=='session/traceValueRead')throw Error('value method');
@@ -52,19 +52,19 @@ it('automatically assembles original Options with exact numbers and no field sel
  expect(document.body.textContent).not.toContain('18446744073709552000');expect(screen.queryByRole('combobox')).toBeNull();expect(screen.queryByRole('button',{name:/Read original|Read next chunk/})).toBeNull();
 });
 it.each(['root','child','historical'] as const)('%s keeps its own page cut and suppresses replies after its owner is replaced',async kind=>{
- let server:Server,entry:TraceDetailEntry,retire:()=>Promise<void>,cut:CheckpointReadCut;
+ let server:Server,entry:TraceDetailEntry,retire:()=>Promise<void>,cut:ViewSources;
  if(kind==='root'){
   ({server,cut}=await root());entry=server.client.getSnapshot().views.A.trace!.details['trace:4'];retire=()=>server.client.release('A');
  }else if(kind==='child'){
   server=new Server();servers.push(server);await server.attached('A');
-  cut={...checkpoint(snapshot('child')).read_cut,activation_id:'activation-child',revision:'12',through:'8'};
+  cut={...checkpoint(snapshot('child')).read_cut,activation_id:'activation-child',through:'8'};
   server.handlers.set('agent/trace',(request)=>({refreshed:traceRefreshed(request),type:'trace',page:{read_cut:cut,records:[record()],next_cursor:null}}));
   server.handlers.set('agent/traceDetail',()=>({type:'domain_page',page:descriptor(cut)}));
   const child=new AgentTraceReader(server.client,'A',server.client.getSnapshot().views.A.attachmentObservation!,{agent_id:'agent-child',activation_id:'activation-child',child_conversation_id:cut.conversation_id,state:'active'});
   await child.refresh();await child.detail('trace:4');entry=child.snapshot().details['trace:4'];retire=async()=>child.retire();
  }else{
   server=new Server();servers.push(server);await server.connect();server.held.add('thread/resume');
-  cut={...checkpoint(snapshot()).read_cut,revision:'0',through:'7'};
+  cut={...checkpoint(snapshot()).read_cut,through:'7'};
   server.handlers.set('session/traceHistory',()=>({type:'session_trace_history',conversation_id:cut.conversation_id,page:{read_cut:cut,records:[record()],next_cursor:null}}));
   server.handlers.set('session/traceHistoryDetail',()=>({type:'session_trace_history_detail',conversation_id:cut.conversation_id,page:descriptor(cut)}));
   const opening=server.client.attach('A'),request=await server.waitFor('thread/resume',1);
@@ -239,11 +239,11 @@ it.each([false,true])('checkpoint refresh retains inline bytes only when no fenc
  }
 });
 
-it('rejects a selected page cursor that differs from its exact returned read cut before any value read',async()=>{
+it('rejects a selected page from a different journal position before any value read',async()=>{
  const {server}=await root();
- server.handlers.set('session/tracePage',request=>{const result=fieldPage(request);if(result.type!=='checkpoint_page')throw Error('page');return {...result,page:{...result.page,cursor:'10'}};});
+ server.handlers.set('session/tracePage',request=>{const result=fieldPage(request);if(result.type!=='checkpoint_page')throw Error('page');return {...result,page:{...result.page,read_cut:{...result.page.read_cut,through:'10'}}};});
  show(server);
- await waitFor(()=>expect(screen.getByRole('alert').textContent).toContain('Original Trace content page changed'));
+ await waitFor(()=>expect(screen.getByRole('alert').textContent).toContain('Original page source changed'));
  expect(server.client.getSnapshot().views.A.trace!.details['trace:4'].page).toBeDefined();
  expect(server.requests.filter(row=>row.request.method==='session/traceValueRead')).toHaveLength(0);
 });
@@ -299,8 +299,8 @@ it.each(['header', 'page', 'value', 'chunk', 'content'] as const)(`surfaces ${ki
   const server = new Server(); servers.push(server);
   const sourceError = () => new RpcFailure({ code: -32000, message: kind, data: { kind } });
   const baseCut = checkpoint(snapshot()).read_cut;
-  const cut1: CheckpointReadCut = { ...baseCut, revision: '10', through: '10' };
-  const cut2: CheckpointReadCut = { ...baseCut, revision: '11', through: '11' };
+  const cut1: ViewSources = { ...baseCut, through: '10' };
+  const cut2: ViewSources = { ...baseCut, through: '11' };
 
   if (stage === 'content') {
     const toolRec = traceTool(4);
@@ -315,11 +315,11 @@ it.each(['header', 'page', 'value', 'chunk', 'content'] as const)(`surfaces ${ki
       content_revision: 1,
       readable_end: bytes.length,
     });
-    const makeToolPage = (cut: CheckpointReadCut, bytes: Uint8Array): CheckpointPage => {
+    const makeToolPage = (cut: ViewSources, bytes: Uint8Array): CheckpointPage => {
       const rec = traceTool(4);
       rec.tool!.fields = [{ type: 'content', field: 'arguments', binding: { path: ['tool', 'arguments'], source_path: [], content_ref: makeRef(bytes), deferred: true } }];
       const head = { id: rec.id, kind: rec.kind, record: rec, content: { type: 'tool', definition: { type: 'absent' } } };
-      return { domain: 'trace.records.4.detail', cursor: cut.revision, read_cut: cut, total: '1', next_offset: null, collections: [], items: [{ offset: '0', identity: rec.id, key: null, value: JSON.parse(JSON.stringify(head)), deferred: true, body_complete: false, content: [] }] };
+      return { domain: 'trace.records.4.detail', read_cut: cut, total: '1', next_offset: null, collections: [], items: [{ offset: '0', identity: rec.id, key: null, value: JSON.parse(JSON.stringify(head)), deferred: true, body_complete: false, content: [] }] };
     };
     server.snapshots.set('A', { ...snapshot(), trace: { records: [toolRec], next_cursor: null } });
     await server.attached('A');
@@ -331,8 +331,8 @@ it.each(['header', 'page', 'value', 'chunk', 'content'] as const)(`surfaces ${ki
     });
     server.handlers.set('session/traceContentRead', request => {
       if (request.method !== 'session/traceContentRead') throw Error('content');
-      if (request.params.cut.revision === '10' && request.params.offset > 0) throw sourceError();
-      const bytes = request.params.cut.revision === '10' ? oldBytes : newBytes;
+      if (request.params.cut.through === '10' && request.params.offset > 0) throw sourceError();
+      const bytes = request.params.cut.through === '10' ? oldBytes : newBytes;
       const start = request.params.offset, end = Math.min(start + request.params.max_bytes, bytes.length);
       return { type: 'content_chunk', chunk: { content_ref: request.params.content_ref, offset: start, data_base64: btoa(String.fromCharCode(...bytes.slice(start, end))), end_offset: end, readable_end: bytes.length, next_offset: end < bytes.length ? end : null, complete: end === bytes.length } };
     });
@@ -370,18 +370,18 @@ it.each(['header', 'page', 'value', 'chunk', 'content'] as const)(`surfaces ${ki
   });
   server.handlers.set('session/tracePage', request => {
     if (request.method !== 'session/tracePage') throw Error('page');
-    if (stage === 'page' && request.params.cut.revision === '10') throw sourceError();
-    const src = request.params.cut.revision === '10' ? source1 : source2;
+    if (stage === 'page' && request.params.cut.through === '10') throw sourceError();
+    const src = request.params.cut.through === '10' ? source1 : source2;
     return { type: 'checkpoint_page', page: src.original.page(request.params.cut, request.params.domain, request.params.offset, () => true) };
   });
   server.handlers.set('session/traceValueRead', request => {
     if (request.method !== 'session/traceValueRead') throw Error('value');
-    if (stage === 'value' && request.params.cut.revision === '10') throw sourceError();
+    if (stage === 'value' && request.params.cut.through === '10') throw sourceError();
     if (stage === 'chunk' && request.params.domain.endsWith('.options')) {
-      if (request.params.cut.revision === '10' && request.params.offset > 0) throw sourceError();
-      return valueReply(request, request.params.cut.revision === '10' ? chunkOld : chunkNew);
+      if (request.params.cut.through === '10' && request.params.offset > 0) throw sourceError();
+      return valueReply(request, request.params.cut.through === '10' ? chunkOld : chunkNew);
     }
-    const src = request.params.cut.revision === '10' ? source1 : source2;
+    const src = request.params.cut.through === '10' ? source1 : source2;
     return { type: 'checkpoint_value_chunk', chunk: src.original.value(request.params.cut, request.params, request.params.offset, () => true) };
   });
   server.client.selectTrace('A', row.id);
@@ -409,8 +409,8 @@ it.each(['header', 'page', 'value'] as const)(`reopens the selected child record
   await server.attached('A');
   const sourceError = () => new RpcFailure({ code: -32000, message: kind, data: { kind } });
   const baseCut = { ...checkpoint(snapshot('child')).read_cut, activation_id: 'activation-child' };
-  const cut1: CheckpointReadCut = { ...baseCut, revision: '20', through: '20' };
-  const cut2: CheckpointReadCut = { ...baseCut, revision: '21', through: '21' };
+  const cut1: ViewSources = { ...baseCut, through: '20' };
+  const cut2: ViewSources = { ...baseCut, through: '21' };
   const row = record();
   const d1 = requestDetail(4); d1.request!.model = 'CHILD_OLD';
   const d2 = requestDetail(4); d2.request!.model = 'CHILD_RECOVERED';
@@ -425,14 +425,14 @@ it.each(['header', 'page', 'value'] as const)(`reopens the selected child record
   });
   server.handlers.set('conversation/checkpointPage', request => {
     if (request.method !== 'conversation/checkpointPage') throw Error('page');
-    if (stage === 'page' && request.params.cut.revision === '20') throw sourceError();
-    const src = request.params.cut.revision === '20' ? src1 : src2;
+    if (stage === 'page' && request.params.cut.through === '20') throw sourceError();
+    const src = request.params.cut.through === '20' ? src1 : src2;
     return { type: 'checkpoint_page', page: src.original.page(request.params.cut, request.params.domain, request.params.offset, () => true) };
   });
   server.handlers.set('conversation/checkpointValueRead', request => {
     if (request.method !== 'conversation/checkpointValueRead') throw Error('value');
-    if (stage === 'value' && request.params.cut.revision === '20') throw sourceError();
-    const src = request.params.cut.revision === '20' ? src1 : src2;
+    if (stage === 'value' && request.params.cut.through === '20') throw sourceError();
+    const src = request.params.cut.through === '20' ? src1 : src2;
     return { type: 'checkpoint_value_chunk', chunk: src.original.value(request.params.cut, request.params, request.params.offset, () => true) };
   });
   const child = new AgentTraceReader(server.client, 'A', server.client.getSnapshot().views.A.attachmentObservation!, { agent_id: 'child', activation_id: 'activation-child', child_conversation_id: baseCut.conversation_id, state: 'active' });
@@ -647,7 +647,7 @@ it('does not reset or re-run trace search on streaming appends while query and e
   const ui = render(<Trajectory cache={cache} searchTrace={search} loadEarlier={() => {}} onSelect={() => {}} onLoadDetail={() => {}} />);
   fireEvent.change(screen.getByRole('searchbox', { name: 'Search trajectory' }), { target: { value: 'hello' } });
   await waitFor(() => expect(search).toHaveBeenCalledTimes(1));
-  cache = refreshTrace(cache, { read_cut: { ...cut, revision: '2', through: '2' }, records: [traceRecord(4), traceRecord(5)], next_cursor: null });
+  cache = refreshTrace(cache, { read_cut: { ...cut, through: '2' }, records: [traceRecord(4), traceRecord(5)], next_cursor: null });
   ui.rerender(<Trajectory cache={cache} searchTrace={search} loadEarlier={() => {}} onSelect={() => {}} onLoadDetail={() => {}} />);
   await new Promise(resolve => setTimeout(resolve, 250));
   expect(search).toHaveBeenCalledTimes(1);
@@ -659,8 +659,8 @@ it('refreshes open Code Mode children when durable detail cut advances with revi
   const occurrence = { locator: { type: 'by_ledger_position' as const, position: 10 }, block_index: 0 };
   const domain = codeModeDomain(occurrence);
   const baseCut = checkpoint(snapshot('A')).read_cut;
-  const cut1: CheckpointReadCut = { ...baseCut, revision: '0', through: '5', source_cut: { read: { conversation_id: baseCut.conversation_id, through: '5', journal: '5', transcript: '5', mutation_revision: '1', ledger_through: '5', surface_revision: '1', transcript_total: '5', pending_through: '0', pending_total: '0' }, ledger_through: '5', transcript_total: '5', surface_revision: '1', inherited_through: '0' } };
-  const cut2: CheckpointReadCut = { ...cut1, through: '9', source_cut: { ...cut1.source_cut!, read: { ...cut1.source_cut!.read, through: '9', journal: '9', transcript: '9', mutation_revision: '2', ledger_through: '9', transcript_total: '9' }, ledger_through: '9', transcript_total: '9' } };
+  const cut1: ViewSources = { ...baseCut, through: '5', source_cut: { read: { conversation_id: baseCut.conversation_id, through: '5', journal: '5', transcript: '5', mutation_revision: '1', ledger_through: '5', surface_revision: '1', transcript_total: '5', pending_through: '0', pending_total: '0' }, ledger_through: '5', transcript_total: '5', surface_revision: '1', inherited_through: '0' } };
+  const cut2: ViewSources = { ...cut1, through: '9', source_cut: { ...cut1.source_cut!, read: { ...cut1.source_cut!.read, through: '9', journal: '9', transcript: '9', mutation_revision: '2', ledger_through: '9', transcript_total: '9' }, ledger_through: '9', transcript_total: '9' } };
   const toolRecord = (state: 'running' | 'completed') => ({
     id: 'trace:10',
     position: '10',
@@ -677,9 +677,9 @@ it('refreshes open Code Mode children when durable detail cut advances with revi
     truncated: false,
     tool: { tool_id: CODE_MODE_TOOL_ID, name: 'execute_code', occurrence, started: true, fields: [], outcome: state === 'completed' ? ('success' as const) : null },
   });
-  const detailPageFor = (cut: CheckpointReadCut, rec: ReturnType<typeof toolRecord>): CheckpointPage => ({
+  const detailPageFor = (cut: ViewSources, rec: ReturnType<typeof toolRecord>): CheckpointPage => ({
     domain: 'trace.records.10.detail',
-    cursor: cut.revision,
+
     read_cut: cut,
     total: '1',
     collections: [],
@@ -715,15 +715,15 @@ it('refreshes open Code Mode children when durable detail cut advances with revi
     scope: 'code-mode-test',
     value: vi.fn(),
     content: vi.fn(),
-    page: vi.fn(async (cut: CheckpointReadCut, reqDomain: string, offset: number): Promise<CheckpointPage> => {
+    page: vi.fn(async (cut: ViewSources, reqDomain: string, offset: number): Promise<CheckpointPage> => {
       expect(reqDomain).toBe(domain);
       const finished = cut.through === '9';
       if (offset === 0) {
-        return { domain, cursor: cut.revision, read_cut: cut, total: finished ? '3' : '2', collections: [], next_offset: null, items: [{ offset: '0', identity: 'header', key: null, deferred: false, body_complete: true, content: [], value: null }] };
+        return { domain, read_cut: cut, total: finished ? '3' : '2', collections: [], next_offset: null, items: [{ offset: '0', identity: 'header', key: null, deferred: false, body_complete: true, content: [], value: null }] };
       }
       return {
         domain,
-        cursor: cut.revision,
+
         read_cut: cut,
         total: finished ? '3' : '2',
         collections: [],
@@ -767,7 +767,7 @@ it('keeps loaded completed tool output visible offline after detachTraceTranspor
   const { TraceImmutableCache, replaceTrace, completeTraceDetail, detachTraceTransport } = await import('../src/client/trace');
   for (const activationId of [null, 'act-child-1']) {
     const baseCut = checkpoint(snapshot('A')).read_cut;
-    const cut: CheckpointReadCut = { ...baseCut, revision: activationId ? '3' : '0', through: '8', activation_id: activationId };
+    const cut: ViewSources = { ...baseCut, through: '8', activation_id: activationId };
     const toolRow = {
       id: 'trace:12',
       position: '12',
@@ -786,7 +786,7 @@ it('keeps loaded completed tool output visible offline after detachTraceTranspor
     };
     const detailPage: CheckpointPage = {
       domain: 'trace.records.12.detail',
-      cursor: cut.revision,
+
       read_cut: cut,
       total: '1',
       collections: [],
@@ -805,9 +805,9 @@ it('keeps loaded completed tool output visible offline after detachTraceTranspor
       scope: `tool-offline-${activationId ?? 'root'}`,
       value: vi.fn(),
       content: vi.fn(),
-      page: vi.fn(async (_cut: CheckpointReadCut, domain: string): Promise<CheckpointPage> => ({
+      page: vi.fn(async (_cut: ViewSources, domain: string): Promise<CheckpointPage> => ({
         domain,
-        cursor: cut.revision,
+
         read_cut: cut,
         total: '1',
         collections: [],
@@ -842,9 +842,9 @@ it('reloads Context continuation when the owning cut or cache epoch changes with
   const { replaceTrace } = await import('../src/client/trace');
   const { useTraceContexts } = await import('../src/app/trajectory/useTraceContexts');
   const baseCut = checkpoint(snapshot('A')).read_cut;
-  const cut1: CheckpointReadCut = { ...baseCut, revision: '0', through: '5' };
-  const cut2: CheckpointReadCut = { ...baseCut, revision: '0', through: '9' };
-  const cut3: CheckpointReadCut = { ...baseCut, revision: '0', through: '12' };
+  const cut1: ViewSources = { ...baseCut, through: '5' };
+  const cut2: ViewSources = { ...baseCut, through: '9' };
+  const cut3: ViewSources = { ...baseCut, through: '12' };
   const makeContextRow = (position: number, text: string) => ({
     locator: { type: 'by_ledger_position' as const, position },
     context_kind: 'native_environment' as const,
@@ -866,11 +866,11 @@ it('reloads Context continuation when the owning cut or cache epoch changes with
     scope: 'context-reload',
     value: vi.fn(),
     content: vi.fn(),
-    page: vi.fn(async (cut: CheckpointReadCut, domain: string, offset: number): Promise<CheckpointPage> => {
+    page: vi.fn(async (cut: ViewSources, domain: string, offset: number): Promise<CheckpointPage> => {
       pageCalls.push(`${cut.through}:${offset}`);
       return {
         domain,
-        cursor: cut.revision,
+
         read_cut: cut,
         total: '2',
         collections: [],
@@ -921,7 +921,7 @@ it('retries a transient Context capacity error at the same cut without spontaneo
   const { replaceTrace } = await import('../src/client/trace');
   const { useTraceContexts } = await import('../src/app/trajectory/useTraceContexts');
   const baseCut = checkpoint(snapshot('A')).read_cut;
-  const cut: CheckpointReadCut = { ...baseCut, revision: '0', through: '7' };
+  const cut: ViewSources = { ...baseCut, through: '7' };
   const makeContextRow = (position: number, text: string) => ({
     locator: { type: 'by_ledger_position' as const, position },
     context_kind: 'native_environment' as const,
@@ -943,14 +943,14 @@ it('retries a transient Context capacity error at the same cut without spontaneo
     scope: 'context-capacity-retry',
     value: vi.fn(),
     content: vi.fn(),
-    page: vi.fn(async (reqCut: CheckpointReadCut, domain: string): Promise<CheckpointPage> => {
+    page: vi.fn(async (reqCut: ViewSources, domain: string): Promise<CheckpointPage> => {
       calls += 1;
       if (calls === 1) {
         throw new RpcFailure({ code: -32000, message: 'Server busy', data: { kind: 'request_capacity' } });
       }
       return {
         domain,
-        cursor: reqCut.revision,
+
         read_cut: reqCut,
         total: '2',
         collections: [],

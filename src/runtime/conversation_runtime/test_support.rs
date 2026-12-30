@@ -66,17 +66,16 @@ pub(super) use crate::runtime::identity::{
     AgentId, AttemptId, ConversationId, SubagentId, ToolCallId, ToolId, TurnId,
 };
 pub(super) use crate::runtime::interaction::{
-    ApprovalDecision, InteractionOutcome, InteractionResponse, InteractionSettleGate,
-    InteractionWaitCancellationGate,
+    ApprovalDecision, InteractionResponse, InteractionSettleGate, InteractionWaitCancellationGate,
 };
 pub(super) use crate::runtime::observation::ConversationObservation;
 pub(super) use crate::runtime::request_history::RequestHistory;
 pub(super) use crate::runtime::types::{
     CancellationReason, ConversationLifecycleState, DurableOperation,
 };
-pub(super) use crate::runtime_client::event::RuntimeClientEvent;
+
 pub(super) use crate::runtime_client::host::{
-    EventDelivery, RuntimeClientHost, RuntimeClientHostConfig,
+    RuntimeClientHost, RuntimeClientHostConfig, ViewDelivery,
 };
 pub(super) use crate::runtime_client::types::{
     RUNTIME_CLIENT_PROTOCOL_VERSION, RequestId, RuntimeClientError, RuntimeClientRequest,
@@ -856,11 +855,10 @@ pub(super) fn runtime_inbound_message(id: &str) -> crate::message::types::UserMe
 
 pub(super) fn assert_recovered_manual_publication(
     host: &crate::runtime_client::RuntimeClientHost,
-    subscription: &crate::runtime_client::EventSubscription,
+    subscription: &crate::runtime_client::ViewSubscription,
     before: &crate::runtime_client::checkpoint::RuntimeClientCheckpoint,
     original: &crate::durable::projection::ProjectionCommitReceipt,
 ) {
-    use crate::runtime_client::{EventDelivery, RuntimeClientEvent};
     let after = host.checkpoint().unwrap();
     let native = original.completed.observation.native_batch().unwrap();
     assert!(!native.source_unavailable);
@@ -879,26 +877,15 @@ pub(super) fn assert_recovered_manual_publication(
     let head = after.snapshot.context.projection_head.as_ref().unwrap();
     assert_eq!(head.checkpoint_id, latest.checkpoint_id);
     assert_eq!(head.activation_id, latest.activation_id);
-    let mut cursor = before.cursor;
-    let mut completions = 0;
-    loop {
-        match subscription.try_next() {
-            EventDelivery::Event(event) => {
-                assert_eq!(event.cursor.get(), cursor.get() + 1);
-                cursor = event.cursor;
-                for fact in event.event.facts() {
-                    if let RuntimeClientEvent::ContextCompacted { context, .. } = fact {
-                        assert_eq!(context.latest_compaction.as_ref(), Some(latest));
-                        completions += 1;
-                    }
-                }
-            }
-            EventDelivery::Pending => break,
-            other => panic!("recovered native receipt cannot lose continuity: {other:?}"),
-        }
-    }
-    assert_eq!(cursor, after.cursor);
-    assert_eq!(completions, 1);
+    let ViewDelivery::View(view) = subscription.try_next() else {
+        panic!("committed compaction view")
+    };
+    assert_eq!(view.cursor, after.cursor);
+    assert_eq!(
+        view.snapshot.context.latest_compaction.as_ref(),
+        Some(latest)
+    );
+    assert!(matches!(subscription.try_next(), ViewDelivery::Pending));
 }
 
 pub(super) fn recovered_manual_receipt(

@@ -120,7 +120,7 @@ fn capability_tools(
             panic!("exact capability page error: {:?}", response.error);
         };
         assert_eq!(page.read_cut, header.read_cut);
-        assert_eq!(page.cursor, header.cursor);
+
         assert_eq!(page.domain, domain);
         assert_eq!(page.total, frontier.total);
         assert!(page.items.len() <= 32);

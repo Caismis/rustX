@@ -1,6 +1,6 @@
 import { useRef, useCallback, useMemo, useState } from 'react';
 import { useReadSnapshot } from '../useReadSnapshot';
-import type { CheckpointReadCut, TraceFieldSource } from '../../../../protocol/app-server/v108';
+import type { ViewSources, TraceFieldSource } from '../../../../protocol/app-server/v108';
 import { traceFieldKey } from '../../../../protocol/app-server/trace-identity';
 import { PagedOriginal } from '../../client/content-text';
 import { readTraceValue } from '../../client/trace-content';
@@ -14,10 +14,10 @@ import { TraceErrorNotice } from './TraceErrorNotice';
 import { trajectoryCss } from './trajectoryCss';
 
 /** Opening a detail owns its reads; byte windows never become user controls. */
-export function TraceFields({ fields, cut, reader, owned, onRetry }: { fields: readonly TraceFieldSource[]; cut?: CheckpointReadCut; reader?: TraceFieldReader; owned: () => boolean; onRetry?: () => void }) {
+export function TraceFields({ fields, cut, reader, owned, onRetry }: { fields: readonly TraceFieldSource[]; cut?: ViewSources; reader?: TraceFieldReader; owned: () => boolean; onRetry?: () => void }) {
   return <>{fields.map(field => <TraceField key={traceFieldKey(field)} field={field} cut={cut} reader={reader} owned={owned} onRetry={onRetry}/>)}</>;
 }
-function TraceField({ field, cut, reader, owned, onRetry }: { field: TraceFieldSource; cut?: CheckpointReadCut; reader?: TraceFieldReader; owned: () => boolean; onRetry?: () => void }) {
+function TraceField({ field, cut, reader, owned, onRetry }: { field: TraceFieldSource; cut?: ViewSources; reader?: TraceFieldReader; owned: () => boolean; onRetry?: () => void }) {
   const key = JSON.stringify(cut), stableCut = useMemo(() => cut, [key]);
   const read = useCallback(
     (reference: Parameters<TraceFieldReader['content']>[1], offset: number, current: () => boolean) =>
@@ -28,7 +28,7 @@ function TraceField({ field, cut, reader, owned, onRetry }: { field: TraceFieldS
     ? <SourceContent explicit bindings={[field.binding]} owned={owned} read={reader && stableCut ? read : undefined} onRetry={onRetry}>{text => <pre className={trajectoryCss.payload}>{text}</pre>}</SourceContent>
     : <TraceValue field={field} cut={cut} reader={reader} owned={owned} onRetry={onRetry}/>;
 }
-export function TraceValue({ field, cut, reader, owned, onRetry }: { field: TraceValueField | TraceValueSelector; cut?: CheckpointReadCut; reader?: TraceFieldReader; owned: () => boolean; onRetry?: () => void }) {
+export function TraceValue({ field, cut, reader, owned, onRetry }: { field: TraceValueField | TraceValueSelector; cut?: ViewSources; reader?: TraceFieldReader; owned: () => boolean; onRetry?: () => void }) {
   const tx = useTranslation(), latestOwned = useRef(owned); latestOwned.current = owned;
   const [retryCount, setRetryCount] = useState(0);
   const identity = JSON.stringify([field, cut, retryCount]);

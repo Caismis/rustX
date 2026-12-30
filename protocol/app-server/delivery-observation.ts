@@ -1,5 +1,5 @@
-import type { CheckpointPage, CheckpointReadCut, CheckpointValueChunk, RuntimeClientDeliveryHead, RuntimeClientDeliveryItem, SessionFileReference } from './v108.ts';
-import { canonicalLocatorKey, checkpointReadCutKey } from './content-identity.ts';
+import type { CheckpointPage, ViewSources, CheckpointValueChunk, RuntimeClientDeliveryHead, RuntimeClientDeliveryItem, SessionFileReference } from './v108.ts';
+import { canonicalLocatorKey, viewSourcesKey } from './content-identity.ts';
 
 const uint64 = (value:unknown):bigint => {
  if(typeof value!=="string"||value.length>20||!/^(0|[1-9][0-9]*)$/.test(value))throw new Error("Native delivery quantity is unavailable.");
@@ -8,7 +8,7 @@ const uint64 = (value:unknown):bigint => {
 function workflowDeliveryDomain(sequence:number):string {
  return `workflow.journal:${sequence}.deliveries`;
 }
-function checkWorkflowCut(sequence:number,cut:CheckpointReadCut) {
+function checkWorkflowCut(sequence:number,cut:ViewSources) {
  const read=cut.source_cut?.read;
  if(read&&(read.conversation_id!==cut.conversation_id||BigInt(sequence)>uint64(read.journal)))throw new Error('Native delivery is outside the journal cut.');
 }
@@ -29,7 +29,7 @@ export function deliveryItem(value: unknown): RuntimeClientDeliveryItem {
  return item;
 }
 /** Validate the finite prefix before traversing unknown selected-page values. */
-export function deliveryHead(value:unknown,cut?:CheckpointReadCut):RuntimeClientDeliveryHead {
+export function deliveryHead(value:unknown,cut?:ViewSources):RuntimeClientDeliveryHead {
  if(!value||typeof value!=="object"||Array.isArray(value))throw new Error("Native delivery head is unavailable.");
  const head=value as RuntimeClientDeliveryHead;
  if(typeof head.domain!=="string"||!head.domain||head.domain.length>256||!Array.isArray(head.items)||head.items.length>8)throw new Error("Native delivery head exceeds its prefix bound.");
@@ -54,16 +54,16 @@ export function deliveryFile(value:unknown):SessionFileReference {
  if(snapshot!=null&&(typeof snapshot.artifact_id!=='string'||!snapshot.artifact_id||!snapshot.invocation||!['agent','programmatic','workflow'].includes(snapshot.invocation.caller)||Object.keys(snapshot).some(key=>key!=='artifact_id'&&key!=='invocation')))throw new Error('Native delivery snapshot is unavailable.');
  return file;
 }
-export function deliveryPage(head:RuntimeClientDeliveryHead,page:CheckpointPage,cut:CheckpointReadCut,offset:number):RuntimeClientDeliveryHead {
+export function deliveryPage(head:RuntimeClientDeliveryHead,page:CheckpointPage,cut:ViewSources,offset:number):RuntimeClientDeliveryHead {
  deliveryHead(head,cut);
  if(page.items.length>8)throw new Error("Native delivery page exceeds its item bound.");
  const items=page.items.map(row=>{const item=itemInDomain(row.value,head.domain);if(uint64(row.offset)!==BigInt(item.index))throw new Error('Native delivery index changed.');return item;});
  const end=offset+items.length,total=uint64(head.total),next=end<total?end:null;
- if(checkpointReadCutKey(page.read_cut)!==checkpointReadCutKey(cut)||page.domain!==head.domain||uint64(page.total)!==total||!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(end)||items.length>8||items.some((item,i)=>item.index!==offset+i)||BigInt(end)>total||BigInt(offset)<total&&!items.length||(page.next_offset==null?null:uint64(page.next_offset))!==(next==null?null:BigInt(next)))throw new Error('Native delivery page did not advance exactly.');
+ if(viewSourcesKey(page.read_cut)!==viewSourcesKey(cut)||page.domain!==head.domain||uint64(page.total)!==total||!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(end)||items.length>8||items.some((item,i)=>item.index!==offset+i)||BigInt(end)>total||BigInt(offset)<total&&!items.length||(page.next_offset==null?null:uint64(page.next_offset))!==(next==null?null:BigInt(next)))throw new Error('Native delivery page did not advance exactly.');
  return {...head,items:items as RuntimeClientDeliveryHead["items"],next_offset:next};
 }
 /** One selected original reference, capped by the native per-delivery bound, never the whole Tool result. */
-export async function readDeliveryMetadata(item:RuntimeClientDeliveryItem,cut:CheckpointReadCut,read:(offset:number)=>Promise<CheckpointValueChunk>,current:()=>boolean):Promise<SessionFileReference> {
+export async function readDeliveryMetadata(item:RuntimeClientDeliveryItem,cut:ViewSources,read:(offset:number)=>Promise<CheckpointValueChunk>,current:()=>boolean):Promise<SessionFileReference> {
  deliveryItem(item);
  if(item.locator.type==='by_workflow_delivery')checkWorkflowCut(item.locator.sequence,cut);
  const end=Number(BigInt(item.encoded_bytes)),bytes=new Uint8Array(end);let offset=0;
@@ -71,7 +71,7 @@ export async function readDeliveryMetadata(item:RuntimeClientDeliveryItem,cut:Ch
   const encoded=chunk.bytes_base64;
   if(encoded.length>87_384||encoded.length%4!==0||encoded.length/4*3-(encoded.endsWith('==')?2:encoded.endsWith('=')?1:0)>65_536)throw new Error('Native delivery chunk exceeds its byte bound.');
   const data=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0)),next=offset+data.length;
-  if(chunk.representation!=='canonical_json_v1'||checkpointReadCutKey(chunk.cut)!==checkpointReadCutKey(cut)||chunk.domain!==item.metadata_domain||chunk.item_offset!==0||chunk.path.length!==0||chunk.offset!==offset||chunk.readable_end!==end||!data.length||next>end||(chunk.next_offset??null)!==(next<end?next:null))throw new Error('Native delivery metadata range changed.');
+  if(chunk.representation!=='canonical_json_v1'||viewSourcesKey(chunk.cut)!==viewSourcesKey(cut)||chunk.domain!==item.metadata_domain||chunk.item_offset!==0||chunk.path.length!==0||chunk.offset!==offset||chunk.readable_end!==end||!data.length||next>end||(chunk.next_offset??null)!==(next<end?next:null))throw new Error('Native delivery metadata range changed.');
   bytes.set(data,offset);offset=next;
  }
  if(!current())throw new Error('Native delivery view changed.');return deliveryFile(JSON.parse(new TextDecoder('utf-8',{ignoreBOM:true,fatal:true}).decode(bytes)));

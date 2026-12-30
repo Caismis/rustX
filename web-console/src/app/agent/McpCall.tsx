@@ -14,7 +14,7 @@ export const McpTools = createContext<ReadonlyMap<string, McpIdentity>>(new Map(
 export function McpToolsProvider({ capabilities, children }: { capabilities?: CapabilityView; children: ReactNode }) {
   const tools = useMemo(() => {
     const index = new Map<string, McpIdentity>();
-    for (const list of [capabilities?.available_tools, capabilities?.configured_tools, capabilities?.tools]) {
+    for (const list of [capabilities?.available_tools, capabilities?.tools]) {
       for (const { id, origin, name } of list ?? []) {
         if (typeof origin === 'object' && 'mcp' in origin) {
           index.set(id, { server: origin.mcp.server_id, name: origin.mcp.plugin?.raw_tool ?? name });

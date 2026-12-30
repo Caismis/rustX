@@ -2046,7 +2046,7 @@ mod tests {
             fn on_settled(
                 &self,
                 id: &InteractionId,
-                outcome: &InteractionOutcome,
+                _outcome: &InteractionOutcome,
                 audit: Option<&(RuntimeEventEnvelope, TranscriptCursor)>,
                 _proof: &PendingHeadProof,
             ) {
@@ -2058,7 +2058,6 @@ mod tests {
                             ConversationId::new("conv_d4414864-5f68-7e4e-8937-dfb61ccc4692"),
                             id.clone(),
                         ),
-                        outcome: outcome.clone(),
                         audit: audit.cloned(),
                     },
                 );
@@ -2090,7 +2089,6 @@ mod tests {
             id,
             vec![],
             crate::observation::capability_source::CapabilityView {
-                configured_tools: Vec::new(),
                 revision: crate::runtime::identity::CapabilityRevision::new(1),
                 tools: vec![],
                 available_tools: vec![],
@@ -2098,7 +2096,6 @@ mod tests {
                 sources: vec![],
             },
             None,
-            64,
         );
         let before_source_cut = store.observation_read_cut().unwrap();
         let _release_commit = ReleaseCommit(gate.clone());

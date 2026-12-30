@@ -25,7 +25,7 @@ import { Server, snapshot, checkpoint, childConversation, readingWindow } from '
 import { cfg3Source, cfg3Effective } from '../cfg3-data';
 import { traceRecord, traceTool, requestDetail, toolDetail } from '../trace-fixture';
 import { RpcFailure } from '../../src/client/errors';
-import type { CheckpointReadCut, Request, MessageBlock, GoalSnapshot, RuntimeClientTranscriptEntry } from '../../../protocol/app-server/v108';
+import type { ViewSources, Request, MessageBlock, GoalSnapshot, RuntimeClientTranscriptEntry } from '../../../protocol/app-server/v108';
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
 import '../../src/presentation/theme/typography.css';
@@ -99,7 +99,7 @@ if (new URL(location.href).searchParams.has('reading-window')) {
   });
   const records = entries.map((_, index) => traceRecord(index + 1, { kind: index % 2 ? 'context' : index % 4 ? 'assistant' : 'user', location: { attempt_id: `reading-turn-${Math.floor(index / 4)}` }, request: null, preview: { text: index % 2 ? 'Goal status model context' : `History message ${index / 2 + 1}`, truncated: false } }));
   saved.trace = { records: records.slice(-8), next_cursor: records.at(-8)!.position };
-  const read = { conversation_id: saved.conversation_id, activation_id: null, revision: '0', through: frontier, domain_revisions: {}, collection_cuts: {}, source_cut: { read: cut, ledger_through: cut.ledger_through, surface_revision: cut.surface_revision, transcript_total: cut.transcript_total, inherited_through: '0' } };
+  const read = { conversation_id: saved.conversation_id, activation_id: null, through: frontier, domain_revisions: {}, collection_cuts: {}, source_cut: { read: cut, ledger_through: cut.ledger_through, surface_revision: cut.surface_revision, transcript_total: cut.transcript_total, inherited_through: '0' } };
   server.handlers.set('session/trace', request => {
     if (request.method !== 'session/trace') throw Error('Expected Trace read');
     const before = request.params.before;
@@ -182,10 +182,10 @@ if (new URL(location.href).searchParams.has('subagents')) {
     if (request.method !== 'agent/sendMessage') throw Error('Wrong method');
     return { type: 'agent_message', agent_id: request.params.agent_id, activation_id: 'resumed-activation', resumed: true };
   });
-  const childTraceCut = (agent_id: string): CheckpointReadCut => {
+  const childTraceCut = (agent_id: string): ViewSources => {
     const agent = saved.agents!.find(agent => agent.agent_id === agent_id)!;
     const read = { conversation_id: agent.child_conversation_id, through: '70', journal: '70', transcript: '0', mutation_revision: '0', ledger_through: '0', surface_revision: '0', transcript_total: '0', pending_through: '0', pending_total: '0' };
-    return { conversation_id: agent.child_conversation_id, activation_id: agent.activation_id, revision: '0', through: read.journal, domain_revisions: {}, collection_cuts: {}, source_cut: { read, ledger_through: read.ledger_through, surface_revision: read.surface_revision, transcript_total: read.transcript_total, inherited_through: '0' } };
+    return { conversation_id: agent.child_conversation_id, activation_id: agent.activation_id, through: read.journal, domain_revisions: {}, collection_cuts: {}, source_cut: { read, ledger_through: read.ledger_through, surface_revision: read.surface_revision, transcript_total: read.transcript_total, inherited_through: '0' } };
   };
   server.handlers.set('agent/trace', request => {
     if (request.method !== 'agent/trace') throw Error('Wrong method');
@@ -203,7 +203,7 @@ if (new URL(location.href).searchParams.has('subagents')) {
     const result = traceReceipt(((n - 1) % 3 === 0 ? toolDetail : requestDetail)(n, { messages: [{ message_id: `${request.params.agent_id}-evidence`, role: 'assistant', blocks: [{ type: 'text', text: { text: `${request.params.agent_id} independent evidence`, truncated: false } }], truncated: false }] }));
     result.page.domain = `trace.records.${n}.detail`;
     result.page.read_cut = childTraceCut(request.params.agent_id);
-    result.page.cursor = result.page.read_cut.revision;
+    result.page.read_cut.through = result.page.read_cut.through;
     return result;
   });
   server.handlers.set('agent/observe', request => {
@@ -269,7 +269,7 @@ function hold(method: Request['method']) {
   model: (id = 'created') => server.client.getSnapshot().views[id]?.snapshot?.model,
   observation: (id = 'created') => {
     const view = server.client.getSnapshot().views[id];
-    return { target: view?.target, cursor: view?.checkpoint?.cursor, revision: view?.checkpoint?.read_cut.revision, state: view?.observationState };
+    return { target: view?.target, cursor: view?.checkpoint?.cursor, revision: view?.checkpoint?.read_cut.through, state: view?.observationState };
   },
   operation: () => firstSubmissions(server.client).session('created'),
   async release(method: Request['method'], failure?: string) {

@@ -49,14 +49,14 @@ it('a live message arriving during older read survives and advances only the liv
   await server.client.loadEarlier('A');
   expect(server.windowRequests()).toHaveLength(1);
 });
-it('resync fences an older read even when snapshot refresh installs the same content', async () => {
+it('same-scope refresh preserves an older read even when snapshot refresh installs the same content', async () => {
   server = new Server(); server.snapshots.set('A', { ...snapshot(), transcript: { entries: [entry(10)], next_cursor: '10' } });
   await server.attached('A'); server.held.add('session/history');
   const older = server.client.loadEarlier('A'); const request = await server.waitForWindow(1);
-  server.socket.deliver({ jsonrpc: '2.0', method: 'session/resyncRequired', params: { target: server.target('A'), after_cursor: '0', earliest_serviceable: '1' } });
+
   await server.client.refresh('A');
   server.socket.success(request, { type: 'session_history', conversation_id: 'conversation-A', window: readingWindow({ entries: [entry(9)] }) }); await older;
-  expect(server.client.getSnapshot().views.A.history?.page.entries).toEqual([entry(10)]);
+  expect(server.client.getSnapshot().views.A.history?.page.entries).toEqual([entry(9),entry(10)]);
 });
 it('reconnect replaces historical read caches without replay', async () => {
   server = new Server(); server.snapshots.set('A', { ...snapshot(), transcript: { entries: [entry(10)], next_cursor: '10' } });

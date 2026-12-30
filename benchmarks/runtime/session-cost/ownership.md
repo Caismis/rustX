@@ -12,7 +12,7 @@ display update can advertise a change without granting access to its source.
 | Attention | Current thread status and session directory | The residency owner publishes changes for the affected identity. The directory reader refreshes after a gap. | Retirement ends the old observer. A delayed result must match the current instance. |
 | [Navigation](visibility.md) | User selection, draft, reading anchor and pin | The client stores navigation independently of runtime ownership. | Losing a registration discards its display. Keep drafts and pending actions within the same authority. |
 | Tool provider | A connected handler opts into one running Thread incarnation. | The broker shares the same Host Tool delivery with the display on this connection. | Detaching the display keeps the provider. Retirement or a change of server authority ends it. No display or provider pins work after disconnect. |
-| Live display | Current authorized branch, runtime incarnation and stream | Register and capture coherently. A viewer can read the current bounded view and exact stream ranges. | Replace obsolete progress. Rejoin from the current state after a gap. Retire superseded streams and preserve committed history. |
+| [Live display](views.md) | Current authorized branch, runtime incarnation and stream | Register and capture coherently. A viewer can read the current bounded view and exact stream ranges. | Replace obsolete progress. Rejoin from the current state after a gap. Retire superseded streams and preserve committed history. |
 
 At the #765 baseline, live page admission still checks display retention,
 the Web client stores one deferred interaction body, inactive controllers

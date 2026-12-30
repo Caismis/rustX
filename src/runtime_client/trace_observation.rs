@@ -1,7 +1,7 @@
 use crate::durable::ConversationStore;
-use crate::observation::cut::{CheckpointPageItem, CheckpointReadCut};
+use crate::observation::cut::{CheckpointPageItem, ViewSources};
 use crate::runtime_client::checkpoint::{CheckpointPage, CheckpointValueChunk};
-use crate::runtime_client::types::{RuntimeClientCursor, RuntimeClientError};
+use crate::runtime_client::types::RuntimeClientError;
 use base64::Engine as _;
 use rustx_durable::store::observation::RequestFieldSource;
 mod inspection;
@@ -23,7 +23,7 @@ pub(crate) fn context_selection(domain: &str) -> Option<u64> {
 }
 fn context_page(
     store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     offset: u64,
     limit: usize,
@@ -62,7 +62,7 @@ fn context_page(
         .collect::<Result<Vec<_>, RuntimeClientError>>()?;
     Ok(CheckpointPage {
         collections: Vec::new(),
-        cursor: RuntimeClientCursor::new(cut.revision),
+
         read_cut: cut.clone(),
         domain: domain.into(),
         total: page.total,
@@ -107,7 +107,7 @@ fn preceding_source<'a>(
 
 fn request_field_source<'a>(
     store: &'a dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     sequence: u64,
     path: &[String],
 ) -> Result<(&'a dyn ConversationStore, u64, u64, Vec<String>), RuntimeClientError> {
@@ -137,7 +137,7 @@ struct RequestView<'a> {
 }
 fn request_view<'a>(
     store: &'a dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     sequence: u64,
 ) -> Result<RequestView<'a>, RuntimeClientError> {
     let request = sequence;
@@ -205,7 +205,7 @@ fn request_view<'a>(
 }
 fn page(
     store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     sequence: u64,
     offset: u64,
@@ -228,7 +228,7 @@ fn page(
                 frontier
             })
             .collect(),
-        cursor: RuntimeClientCursor::new(cut.revision),
+
         read_cut: cut.clone(),
         domain: domain.into(),
         total: 1,
@@ -257,7 +257,7 @@ fn page(
 }
 fn field_page(
     store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     sequence: u64,
     path: &[String],
@@ -320,7 +320,7 @@ fn field_page(
         .collect();
     Ok(CheckpointPage {
         collections,
-        cursor: RuntimeClientCursor::new(cut.revision),
+
         read_cut: cut.clone(),
         domain: domain.into(),
         total: source.total,
@@ -330,7 +330,7 @@ fn field_page(
 }
 fn field_read(
     store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     sequence: u64,
     parent: &[String],
@@ -411,7 +411,7 @@ impl Part<'_> {
 }
 fn parts<'a>(
     store: &'a dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     sequence: u64,
     source: &RequestView<'a>,
 ) -> Result<Vec<Part<'a>>, RuntimeClientError> {
@@ -493,7 +493,7 @@ fn parts<'a>(
 }
 fn read(
     store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     sequence: u64,
     selection: (u64, &[String]),
@@ -590,10 +590,10 @@ fn read(
 
 pub(crate) fn history_cut(
     store: &dyn ConversationStore,
-) -> Result<CheckpointReadCut, RuntimeClientError> {
+) -> Result<ViewSources, RuntimeClientError> {
     store
         .observation_read_cut()
-        .map(CheckpointReadCut::history)
+        .map(ViewSources::history)
         .map_err(RuntimeClientError::observation_store_error)
 }
 
@@ -613,12 +613,14 @@ pub(super) fn history_domain(domain: &str) -> bool {
 }
 
 pub(crate) fn validate_published(
-    cut: &CheckpointReadCut,
-    published: &CheckpointReadCut,
+    cut: &ViewSources,
+    published: &ViewSources,
 ) -> Result<(), RuntimeClientError> {
     if cut.activation_id == published.activation_id
         && cut.conversation_id == published.conversation_id
         && let (Some(source), Some(upper)) = (&cut.source_cut, &published.source_cut)
+        && source.read.conversation_id == cut.conversation_id
+        && source.read.journal == cut.through
         && source.read.committed_within(&upper.read)
         && source.inherited_through == upper.inherited_through
     {
@@ -629,7 +631,7 @@ pub(crate) fn validate_published(
 
 fn validate_history_cut(
     store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
 ) -> Result<(), RuntimeClientError> {
     let source = cut
         .source_cut
@@ -655,14 +657,14 @@ pub(crate) fn detail_domain(record_id: &str) -> Result<String, RuntimeClientErro
 }
 pub(crate) fn history_detail(
     store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     record_id: &str,
 ) -> Result<CheckpointPage, RuntimeClientError> {
     history_page(store, cut, &detail_domain(record_id)?, 0, 32)
 }
 pub(crate) fn history_page(
     store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     offset: u64,
     limit: usize,
@@ -712,7 +714,7 @@ pub(crate) fn history_page(
 }
 pub(crate) fn history_value_read(
     store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     item_offset: u64,
     path: &[String],
@@ -776,7 +778,7 @@ pub(crate) fn history_value_read(
 
 pub(super) fn record_value(
     store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     item_offset: u64,
     path: &[String],
@@ -812,7 +814,7 @@ mod tests {
     use crate::message::types::{InboundKind, UserContentBlock, UserSource};
     use crate::runtime::identity::{ConversationId, MessageId};
 
-    fn seeded_store_with_request() -> (SqliteConversationStore, CheckpointReadCut, String) {
+    fn seeded_store_with_request() -> (SqliteConversationStore, ViewSources, String) {
         let conversation_id = ConversationId::new("conv_01900000-0000-7000-8000-000000006680");
         let store = SqliteConversationStore::in_memory(conversation_id).unwrap();
         let accepted = store
@@ -851,8 +853,7 @@ mod tests {
 
     #[test]
     fn immutable_history_cut_survives_mutation_advance_preserves_caller_cut_and_rejects_pending() {
-        let (store, mut live_cut, record_id) = seeded_store_with_request();
-        live_cut.revision = 17;
+        let (store, live_cut, record_id) = seeded_store_with_request();
 
         let pending = store
             .accept_inbound(InboundDraft {

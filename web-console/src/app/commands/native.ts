@@ -178,7 +178,7 @@ export class CommandSession {
       value.revision = parseObservedValue((await readTraceValue(reader, cut, { domain: page.domain, item_offset: 0, path: ['revision'] }, this.current)).text);
     }
     for (const field of fields) {
-      if (!/^capabilities\.(configured_tools|tools|available_tools|skills|sources)$/.test(field.domain)) throw Error('Tool directory field changed.');
+      if (!/^capabilities\.(tools|available_tools|skills|sources)$/.test(field.domain)) throw Error('Tool directory field changed.');
       if (item.value != null && !item.deferred && field.next_offset == null) continue;
       const rows = await readTraceCollection(reader, cut, field, this.current);
       const values: unknown[] = [];

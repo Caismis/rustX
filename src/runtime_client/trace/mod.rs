@@ -173,8 +173,8 @@ impl<'a> TraceProjection<'a> {
 
     pub(crate) fn history_cut(
         &self,
-    ) -> Result<crate::observation::cut::CheckpointReadCut, ConversationStoreError> {
-        Ok(crate::observation::cut::CheckpointReadCut::history(
+    ) -> Result<crate::observation::cut::ViewSources, ConversationStoreError> {
+        Ok(crate::observation::cut::ViewSources::history(
             self.cut()?.clone(),
         ))
     }
@@ -539,7 +539,7 @@ pub(crate) fn checkpoint_frontier(
 
 pub(crate) fn checkpoint_page(
     store: &dyn ConversationStore,
-    cut: &crate::observation::cut::CheckpointReadCut,
+    cut: &crate::observation::cut::ViewSources,
     offset: u64,
     limit: usize,
 ) -> Result<super::checkpoint::CheckpointPage, super::types::RuntimeClientError> {
@@ -580,7 +580,6 @@ pub(crate) fn checkpoint_page(
         })
         .collect::<Result<Vec<_>, super::types::RuntimeClientError>>()?;
     Ok(super::checkpoint::CheckpointPage {
-        cursor: super::types::RuntimeClientCursor::new(cut.revision),
         read_cut: cut.clone(),
         domain: "trace.records".into(),
         total,
@@ -592,7 +591,7 @@ pub(crate) fn checkpoint_page(
 
 pub(crate) fn header_read(
     store: &dyn ConversationStore,
-    cut: &crate::observation::cut::CheckpointReadCut,
+    cut: &crate::observation::cut::ViewSources,
     sequence: u64,
     path: &[String],
     (offset, max_bytes): (u64, u32),

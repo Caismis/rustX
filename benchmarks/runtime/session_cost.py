@@ -108,9 +108,8 @@ class SessionCost:
         profiles = [row['profile'] for row in rows if row['profile'] is not None]
         counters['sampled'] = len(profiles)
         counters['missing'] = len(rows) - len(profiles)
-        counters['replay_records'] = sum(p['counts'].get('replay_records', 0) for p in profiles)
-        counters['replay_charged_bytes'] = sum(p['counts'].get('replay_encoded_charge', 0) for p in profiles)
-        counters['replay_known_bytes'] = sum(p['known_requested_bytes'] for p in profiles)
+        for name in ('published_views', 'materialized_views', 'subscribers'):
+            counters[name] = sum(p[name] for p in profiles)
         self.phases[-1]['profile'] = counters
         path.with_suffix('.counters').unlink()
         path.unlink()
@@ -126,7 +125,7 @@ def report(directory):
     phases = json.loads((directory / 'phases.json').read_text())
     for phase, original in zip(data['phases'], phases, strict=True):
         assert phase['phase'] == original['phase']
-        phase['delivered_events'] = original['notifications'].get('session/event', 0)
+        phase['delivered_views'] = original['notifications'].get('session/view', 0)
     rows = collections.defaultdict(list)
     for call in data['calls']:
         if 'failure' not in call:

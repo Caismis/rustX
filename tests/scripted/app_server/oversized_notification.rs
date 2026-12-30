@@ -1,7 +1,7 @@
 use super::super::{Fixture, app_server_conformance::AppServerConformanceDriver, bounded};
 use super::{call, connected, initialize};
 use crate::app_server::protocol::*;
-use crate::runtime_client::{RuntimeClientCursor, event::RuntimeClientEvent};
+use crate::runtime_client::{RuntimeClientCursor, checkpoint::RuntimeClientCheckpoint};
 
 struct Following {
     target: AttachmentTarget,
@@ -114,7 +114,7 @@ fn complete_record(
 ) {
     assert_eq!(target, &following.target);
     assert_eq!(registration, following.registration);
-    assert_eq!(cursor.get(), following.received.get() + 1);
+    assert!(cursor > following.received);
     following.received = cursor;
 }
 
@@ -122,67 +122,57 @@ async fn await_overflow(
     client: &impl AppServerConformanceDriver,
     following: &mut Following,
     sibling: &mut Following,
-) -> RuntimeClientCursor {
+) {
     loop {
         match client.next_notification().await.notification {
-            NotificationMethod::Event {
+            NotificationMethod::View {
                 target,
                 registration_id,
-                cursor,
-                ..
+                view,
             } if target == following.target => {
-                complete_record(following, &target, &registration_id, cursor);
+                complete_record(following, &target, &registration_id, view.cursor);
             }
-            NotificationMethod::Event {
+            NotificationMethod::View {
                 target,
                 registration_id,
-                cursor,
-                ..
+                view,
             } if target == sibling.target => {
-                complete_record(sibling, &target, &registration_id, cursor);
+                complete_record(sibling, &target, &registration_id, view.cursor);
             }
-            NotificationMethod::ResyncRequired {
+            NotificationMethod::ObservationUnavailable {
                 target,
                 registration_id,
-                reason,
-                checkpoint_required,
-                failed_at_cursor,
-                after_cursor,
-                earliest_serviceable,
+                message,
             } if target == following.target => {
                 assert_eq!(registration_id, following.registration);
-                assert_eq!(reason, ResyncReason::RecordTooLarge);
-                assert!(checkpoint_required);
-                assert_eq!(after_cursor, following.received);
-                let failed = failed_at_cursor.expect("exact failed native cursor");
-                assert_eq!(failed.get(), following.received.get() + 1);
-                assert_eq!(earliest_serviceable, failed);
-                return failed;
+                assert!(message.contains("frame limit"), "{message}");
+                return;
             }
             _ => {}
         }
     }
 }
 
-async fn await_native_fact(
+async fn await_view(
     client: &impl AppServerConformanceDriver,
     following: &mut Following,
-    selected: impl Fn(&RuntimeClientEvent) -> bool,
+    selected: impl Fn(&RuntimeClientCheckpoint) -> bool,
 ) {
     loop {
         match client.next_notification().await.notification {
-            NotificationMethod::Event {
+            NotificationMethod::View {
                 target,
                 registration_id,
-                cursor,
-                event,
+                view,
             } if target == following.target => {
-                complete_record(following, &target, &registration_id, cursor);
-                if event.facts().iter().any(&selected) {
+                complete_record(following, &target, &registration_id, view.cursor);
+                if selected(&view) {
                     return;
                 }
             }
-            NotificationMethod::ResyncRequired { target, .. } if target == following.target => {
+            NotificationMethod::ObservationUnavailable { target, .. }
+                if target == following.target =>
+            {
                 panic!("a repaired native cut must not loop on the same oversized candidate")
             }
             _ => {}
@@ -198,11 +188,10 @@ async fn await_both_settlements(
     let mut completed = [false; 2];
     while completed != [true, true] {
         match client.next_notification().await.notification {
-            NotificationMethod::Event {
+            NotificationMethod::View {
                 target,
                 registration_id,
-                cursor,
-                event,
+                view,
             } => {
                 let index = if target == affected.target {
                     0
@@ -216,25 +205,22 @@ async fn await_both_settlements(
                 } else {
                     &mut *sibling
                 };
-                complete_record(following, &target, &registration_id, cursor);
-                for fact in event.facts() {
-                    if let RuntimeClientEvent::AttemptSettled { outcome, .. } = fact {
-                        assert!(matches!(
-                            outcome,
-                            crate::runtime_client::event::RuntimeClientOutcome::Completed { .. }
-                        ));
-                        assert!(
-                            !completed[index],
-                            "one native execution terminal per Session"
-                        );
-                        completed[index] = true;
-                    }
+                complete_record(following, &target, &registration_id, view.cursor);
+                if let Some(crate::runtime_client::RuntimeClientAttemptPhase::Settled { outcome }) =
+                    view.snapshot.attempt.as_ref().map(|attempt| &attempt.phase)
+                {
+                    assert!(matches!(
+                        outcome,
+                        crate::runtime_client::event::RuntimeClientOutcome::Completed { .. }
+                    ));
+
+                    completed[index] = true;
                 }
             }
-            NotificationMethod::ResyncRequired { target, .. }
+            NotificationMethod::ObservationUnavailable { target, .. }
                 if target == affected.target || target == sibling.target =>
             {
-                panic!("recovery must resume without a same-object resync loop");
+                panic!("recovery must resume the current view");
             }
             _ => {}
         }
@@ -259,12 +245,9 @@ async fn t06_native_notification_overflow_repairs_at_checkpoint_without_applying
         )
         .await;
         fixture.gates[0].wait_entered().await;
-        let failed = await_overflow(&client, &mut affected, &mut sibling).await;
+        await_overflow(&client, &mut affected, &mut sibling).await;
         assert!(fault.fired());
-        assert!(
-            affected.received < failed,
-            "the failed event was never received or foldable"
-        );
+
         let native = fixture
             .manager
             .load(&affected.target.session_id, None)
@@ -275,14 +258,15 @@ async fn t06_native_notification_overflow_repairs_at_checkpoint_without_applying
         let sibling_message =
             start(&client, &sibling.target, "request-B healthy sibling", 40).await;
         fixture.gates[1].wait_entered().await;
-        await_native_fact(&client, &mut sibling, |fact| {
-            matches!(fact,
-            RuntimeClientEvent::MessageDescriptorCommitted { descriptor, .. }
-                if descriptor.identity.as_ref() == Some(&sibling_message))
+        await_view(&client, &mut sibling, |view| {
+            view.snapshot
+                .message_descriptors
+                .iter()
+                .any(|descriptor| descriptor.identity.as_ref() == Some(&sibling_message))
         })
         .await;
         let recovered = checkpoint(&client, &affected.target, 50).await;
-        assert!(recovered.cursor >= failed);
+        assert!(recovered.cursor > affected.received);
         assert!(
             recovered
                 .snapshot

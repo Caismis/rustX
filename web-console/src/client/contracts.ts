@@ -57,9 +57,10 @@ export interface SessionView extends Omit<LifecycleFacts, 'error' | 'attachmentI
   trace?: TraceCache;
   cursor?: RuntimeClientCursor;
   history?: TranscriptCache;
+  readingBookmark?: { conversationId: string; message?: string; trace?: string };
   /** Read-only durable history, never an execution snapshot or control claim. */
   preview?: { conversationId: string; history: TranscriptCache };
-  statisticsPreview?: { conversationId: string; nodeId?: string; cut: import('../../../protocol/app-server/v108').CheckpointReadCut; statistics: import('../../../protocol/app-server/v108').ConversationStatistics; occupancy?: import('../../../protocol/app-server/v108').RuntimeClientContextOccupancy | null };
+  statisticsPreview?: { conversationId: string; nodeId?: string; cut: import('../../../protocol/app-server/v108').ViewSources; statistics: import('../../../protocol/app-server/v108').ConversationStatistics; occupancy?: import('../../../protocol/app-server/v108').RuntimeClientContextOccupancy | null };
   tracePreview?: { conversationId: string; cache: TraceCache };
   turnOutline?: { paging: OutlinePagingIntent; page?: ObservedTurnPage; loading?: boolean; error?: string };
   turnNavigation?: { intent: number; pending?: string; error?: string };

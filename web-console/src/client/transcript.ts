@@ -121,8 +121,8 @@ function mergeLiveTranscript(previous: TranscriptCache | undefined, page: Runtim
       const newest = positions(held).reduce((a, b) => a > b ? a : b);
       const oldest = positions(fresh).reduce((a, b) => a < b ? a : b);
       if (newest < oldest) {
-        const gaps = oldest > newest + 1n
-          ? [...(previous.gaps ?? []), { after: newest, before: oldest }]
+        const gaps = page.next_cursor != null && BigInt(page.next_cursor) > newest
+          ? [...(previous.gaps ?? []), { after: newest, before: BigInt(page.next_cursor) }]
           : previous.gaps;
         const older = olderCursor(previous);
         return { ...previous, gaps, older, generation: (previous.generation ?? 0) + 1,
@@ -131,9 +131,8 @@ function mergeLiveTranscript(previous: TranscriptCache | undefined, page: Runtim
     }
     return replaceTranscript(page, previous);
   }
-  const head = [...fresh.keys()].map(BigInt);
-  const gaps = previous.gaps?.length && head.length
-    ? fillTranscriptGaps(previous.gaps, head.reduce((a, b) => a < b ? a : b), head.reduce((a, b) => a > b ? a : b) + 1n)
+  const gaps = previous.gaps?.length && fresh.size
+    ? closeTranscriptGaps(previous.gaps, page.next_cursor ?? null)
     : previous.gaps;
   return { ...previous, gaps, page: { ...mergePages(previous.page, page), next_cursor: olderCursor(previous) ?? gapCursor(gaps) } };
 }
@@ -159,13 +158,12 @@ export interface OlderTranscriptPage { before: string; page: RuntimeClientTransc
 const olderCursor = (cache: TranscriptCache): string | null => cache.older === undefined ? cache.page.next_cursor ?? null : cache.older;
 const gapCursor = (gaps: TranscriptGap[] | undefined): string | null => gaps?.length ? String(gaps[0].before) : null;
 
-function fillTranscriptGaps(gaps: TranscriptGap[], from: bigint, before: bigint): TranscriptGap[] {
+function closeTranscriptGaps(gaps: TranscriptGap[], next: string | null, before?: bigint): TranscriptGap[] {
   return gaps.flatMap(gap => {
-    if (before <= gap.after + 1n || from >= gap.before) return [gap];
-    const remaining: TranscriptGap[] = [];
-    if (from > gap.after + 1n) remaining.push({ after: gap.after, before: from });
-    if (before < gap.before) remaining.push({ after: before - 1n, before: gap.before });
-    return remaining;
+    if (before !== undefined && before < gap.before) return [gap];
+    if (next == null || BigInt(next) <= gap.after) return [];
+    const boundary = BigInt(next);
+    return [boundary < gap.before ? { ...gap, before: boundary } : gap];
   });
 }
 export const transcriptCoverageComplete = (cache: TranscriptCache): boolean => !cache.gaps?.length;
@@ -198,11 +196,7 @@ export function acceptOlderTranscriptPage(latest: TranscriptCache, fetchedPages:
     merged = combined;
     const upper = BigInt(before);
     const next = page.next_cursor ?? null;
-    if (gaps.length) {
-      const positions = [...pageRows(page).keys()].map(BigInt);
-      const lower = next === null ? 0n : positions.reduce((oldest, position) => position < oldest ? position : oldest, upper);
-      gaps = fillTranscriptGaps(gaps, positions.length || next === null ? lower : BigInt(next), upper);
-    }
+    if (gaps.length) gaps = closeTranscriptGaps(gaps, next, upper);
     if (older !== null && upper >= BigInt(older) && (next === null || BigInt(next) < BigInt(older))) older = next;
   }
   return { ...latest, gaps, older, loading: false, initialLoading: false, error: undefined,

@@ -106,9 +106,7 @@ describe("explicit SDK attachments on one connection", () => {
     const stopA = connected.host.client.onNotification((m) => a.applyNotification(m));
     const stopB = connected.host.client.onNotification((m) => b.applyNotification(m));
 
-    connected.transport.emit(a.target, runtimeCursor(2), {
-      type: "runtime_shutdown",
-    });
+    connected.transport.emit(a.target,checkpoint(snapshot({conversation_id:a.target.conversation_id,shutting_down:true}),'2'));
     await tick();
 
     assert.equal(a.state.runtimeShutdown, true);
@@ -198,7 +196,6 @@ describe("Session display lifetime", () => {
     assert.ok(!methods.includes("session/switchNode"));
   });
 
-
 });
 
 describe("process ownership", () => {
@@ -238,7 +235,6 @@ describe("process ownership", () => {
     );
   });
 });
-
 
 it("concurrent owned-host shutdown callers await the same child settlement", async () => {
   const connected = await host();

@@ -309,22 +309,22 @@ async fn interactive_production_turn_still_builds_over_the_same_composition() {
         }
         other => panic!("attach result: {other:?}"),
     };
-    let subscription = attachment.subscribe_events(cursor).expect("subscribe");
+    let subscription = attachment.subscribe_view(cursor).expect("subscribe");
     runtime
         .host()
         .submit_inbound(submit_content("conformance: turn one"))
         .await
         .expect("inbound accepted");
     let mut settled = false;
-    while let rustx::runtime_client::host::EventDelivery::Event(published) =
+    while let rustx::runtime_client::host::ViewDelivery::View(published) =
         tokio::time::timeout(std::time::Duration::from_secs(30), subscription.next())
             .await
             .expect("the observation stream stays open")
     {
-        if published.event.facts().iter().any(|fact| {
+        if published.snapshot.attempt.as_ref().is_some_and(|attempt| {
             matches!(
-                fact,
-                rustx::runtime_client::RuntimeClientEvent::AttemptSettled { .. }
+                attempt.phase,
+                rustx::runtime_client::RuntimeClientAttemptPhase::Settled { .. }
             )
         }) {
             settled = true;

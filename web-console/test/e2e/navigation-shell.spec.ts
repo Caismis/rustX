@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { captureEvidence } from './screenshot';
 const origin = `http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174}`;
 
-for (const width of [1440, 390]) test(`dual-sidebar primary routes preserve the Home editor and native owners at ${width}px`, async ({ page }) => {
+for (const width of [1440, 390]) test(`dual-sidebar primary routes preserve the Home editor with one visible native owner at ${width}px`, async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
@@ -40,6 +40,8 @@ for (const width of [1440, 390]) test(`dual-sidebar primary routes preserve the 
     await page.keyboard.press('Escape');
     await expect(home).toBeFocused();
   }
+  let owner = facts.views.A.target!;
+  const released = [];
   for (const destination of ['Workflows', 'Scheduled Tasks', 'Settings']) {
     await rail.getByRole('button', { name: destination, exact: true }).click();
     await expect(rail.locator('[aria-current=page]')).toHaveCount(1);
@@ -56,16 +58,28 @@ for (const width of [1440, 390]) test(`dual-sidebar primary routes preserve the 
       await page.keyboard.press('Escape');
       await expect(settings).toBeVisible();
     }
+    if (destination !== 'Settings') {
+      await expect.poll(() => page.evaluate(() => window.sessionFixture.navigationFacts().claims)).toEqual([]);
+      released.push(owner);
+    }
     await captureEvidence(page, `${destination.toLowerCase().replaceAll(' ', '-')}-${width}`);
     await home.click();
     await expect(editor).toHaveValue('Keep the same conversation, selection and local attachment');
     await expect(page.locator('[data-editor-incarnation]')).toHaveAttribute('data-editor-incarnation', incarnation!);
     await expect(page.getByText('retained.txt', { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Queue', exact: true })).toBeEnabled();
-    expect(await page.evaluate(() => window.sessionFixture.navigationFacts())).toEqual(facts);
+    const next = await page.evaluate(() => window.sessionFixture.navigationFacts());
+    const target = next.views.A.target!;
+    if (destination === 'Settings') expect(target).toEqual(owner);
+    else expect(target.attachment_id).not.toEqual(owner.attachment_id);
+    expect(target).toEqual({ ...owner, attachment_id: target.attachment_id });
+    expect(next).toEqual({ ...facts, claims: [target], views: { ...facts.views, A: { ...facts.views.A, target } } });
+    owner = target;
   }
   const delta = (await page.evaluate(() => window.sessionFixture.requests())).slice(requests.length);
-  expect(delta.filter(row => /^(turn\/|thread\/(start|resume|fork)$|inbound\/(queue|edit|remove)$|session\/(detach|submissionIntent|switchNode|uploadPrepare)$)/.test(row.method))).toEqual([]);
+  expect(delta.flatMap(row => row.method === 'session/detach' ? [row.params.target] : [])).toEqual(released);
+  expect(delta.flatMap(row => row.method === 'thread/resume' ? [row.params.threadId] : [])).toEqual(released.map(target => target.conversation_id));
+  expect(delta.filter(row => /^(turn\/|thread\/(start|fork)$|inbound\/(queue|edit|remove)$|session\/(submissionIntent|switchNode|uploadPrepare)$)/.test(row.method))).toEqual([]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)).toBe(false);
   expect(errors).toEqual([]);
 });
@@ -126,6 +140,7 @@ for (const platform of ['win32', 'darwin'] as const) for (const width of [1440, 
   await page.setViewportSize({ width, height: 1000 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.goto(`${origin}/test/fixtures/workbench.html?draft`);
+  await expect(page.getByRole('navigation', { name: 'Primary navigation' })).toBeVisible();
   await page.evaluate(platform => {
     const root = document.documentElement;
     root.dataset.platform = platform;

@@ -2,7 +2,7 @@ use crate::observation::tool::{collections, content, foreground};
 
 pub(crate) fn page(
     store: &dyn crate::durable::CanonicalStore,
-    cut: &crate::observation::cut::CheckpointReadCut,
+    cut: &crate::observation::cut::ViewSources,
     domain: &str,
     locator: &crate::observation::content::CanonicalContentLocator,
     offset: u64,
@@ -43,7 +43,7 @@ pub(crate) fn page(
         .collect::<Result<Vec<_>, super::RuntimeClientError>>()?;
     Ok(super::checkpoint::CheckpointPage {
         read_cut: cut.clone(),
-        cursor: super::RuntimeClientCursor::new(cut.revision),
+
         domain: domain.into(),
         total: source.total,
         items,

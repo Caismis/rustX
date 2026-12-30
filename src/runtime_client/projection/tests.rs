@@ -39,12 +39,11 @@ use crate::runtime::identity::{
 };
 use crate::runtime::inbound::{ConversationInboundMailbox, InitialTurnTrigger};
 use crate::runtime::interaction::{
-    ApprovalDecision, InteractionKind, InteractionOutcome, InteractionRef, InteractionRequest,
-    InteractionResponse, InteractionSource, RoutedInteraction,
+    InteractionKind, InteractionRef, InteractionRequest, InteractionSource, RoutedInteraction,
 };
 use crate::runtime::observation::ConversationObservation;
 use crate::runtime::types::{CancellationReason, TokenMeasurement, TokenMeasurementSource};
-use crate::runtime_client::event::{RuntimeClientEvent, RuntimeClientOutcome};
+use crate::runtime_client::event::RuntimeClientOutcome;
 use crate::runtime_client::snapshot::{
     AGENT_STATUS_WINDOW, InFlightBlock, RuntimeClientAttemptPhase,
 };
@@ -99,7 +98,6 @@ fn projection() -> RuntimeClientProjection {
         ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         Vec::new(),
         crate::observation::capability_source::CapabilityView {
-            configured_tools: Vec::new(),
             revision: crate::runtime::identity::CapabilityRevision::new(1),
             tools: Vec::new(),
             available_tools: Vec::new(),
@@ -107,7 +105,6 @@ fn projection() -> RuntimeClientProjection {
             sources: Vec::new(),
         },
         Some(model_view()),
-        64,
     )
 }
 
@@ -238,18 +235,18 @@ fn checkpoint_keeps_goal_control_state_when_history_exhausts_inline_budget() {
     );
 }
 
-#[test]
-fn t14_t20_workflow_native_revision_gaps_preserve_complete_replay_and_checkpoint() {
-    let event: RuntimeClientEvent = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/runtime-client/workflow-v22.json"
+fn workflow_fixture() -> crate::runtime::workflow::read_model::WorkflowSnapshot {
+    serde_json::from_str(include_str!(
+        "../../../tests/fixtures/runtime-client/workflow.json"
     ))
-    .unwrap();
-    let RuntimeClientEvent::WorkflowsUpdated { mut workflows } = event else {
-        panic!("original native Workflow fixture");
-    };
+    .unwrap()
+}
+
+#[test]
+fn t14_t20_workflow_native_revision_gaps_publish_independent_views() {
+    let mut workflows = workflow_fixture();
     let (mut projection, _store) = initialized_source_projection();
-    let mut folded = projection.checkpoint_candidate().unwrap();
-    let initial = folded.clone();
+    let initial = projection.checkpoint_candidate().unwrap();
     let (subscriber, _) = projection.subscribe(initial.cursor).unwrap();
     for revision in [37, 41] {
         workflows.revision.0 = revision;
@@ -260,46 +257,14 @@ fn t14_t20_workflow_native_revision_gaps_preserve_complete_replay_and_checkpoint
         publish_source_fact(&mut projection, |projection| {
             projection.apply(ConversationObservation::Workflow(vec![source]));
         });
-        let SubscriberPoll::Event(record) = projection.poll_subscriber(subscriber) else {
-            panic!("a complete native replacement remains replayable");
-        };
-        assert_eq!(record.cursor.get(), folded.cursor.get() + 1);
-        assert!(
-            projection
-                .replay
-                .iter()
-                .any(|(cursor, event)| { *cursor == record.cursor && event == &record.event })
-        );
-        let full = crate::runtime_client::delta::expand_event(&folded, &record.event)
-            .expect("valid cursor delta");
-        let RuntimeClientEvent::ProjectionTransition { events, metadata } = &full else {
-            panic!("one complete Runtime transition");
-        };
-        let [
-            RuntimeClientEvent::WorkflowsUpdated {
-                workflows: replacement,
-            },
-        ] = events.as_slice()
-        else {
-            panic!("one positive Workflow replacement");
-        };
-        assert_eq!(replacement.revision.0, revision);
-        folded.snapshot.workflows.clone_from(replacement);
-        folded.cursor = record.cursor;
-        folded.read_cut.clone_from(&metadata.read_cut);
-        folded.collections = metadata.collections.clone();
-        folded.content = metadata.content.clone();
-        assert_eq!(folded, projection.checkpoint_candidate().unwrap());
-        projection
-            .validate_checkpoint_cut(&initial.read_cut)
-            .unwrap();
-        assert!(projection.initial_read_cut.is_some());
-        assert_eq!(
-            projection.replay.len(),
-            usize::try_from(record.cursor.get()).unwrap()
-        );
+        let view = next_view(&mut projection, subscriber);
+        assert_eq!(view.snapshot.workflows.revision.0, revision);
+        assert_eq!(*view, projection.checkpoint_candidate().unwrap());
     }
-    assert_eq!(projection.replay.len(), 2);
+    assert!(matches!(
+        projection.poll_subscriber(subscriber),
+        SubscriberPoll::Pending
+    ));
     assert_eq!(projection.snapshot_ref().workflows.revision.0, 41);
     assert!(
         projection
@@ -311,16 +276,7 @@ fn t14_t20_workflow_native_revision_gaps_preserve_complete_replay_and_checkpoint
 #[test]
 fn t14_t15_workflow_subdomain_page_and_value_use_the_same_native_owner_cut() {
     use base64::Engine as _;
-    let event: RuntimeClientEvent = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/runtime-client/workflow-v22.json"
-    ))
-    .unwrap();
-    let RuntimeClientEvent::WorkflowsUpdated {
-        workflows: original,
-    } = event
-    else {
-        panic!("original native Workflow fixture");
-    };
+    let original = workflow_fixture();
     assert_ne!(
         original.runs,
         [] as [crate::runtime::workflow::read_model::WorkflowRunView; 0]
@@ -333,22 +289,22 @@ fn t14_t15_workflow_subdomain_page_and_value_use_the_same_native_owner_cut() {
         projection.apply(ConversationObservation::Workflow(vec![source]));
     });
     let cut = projection.checkpoint_candidate().unwrap().read_cut;
-    projection.validate_checkpoint_cut(&cut).unwrap();
+    projection.validate_scope(&cut).unwrap();
     projection
         .validate_domain_version(&cut, "workflows.runs")
         .unwrap();
     let selected = projection
-        .domain_source("workflows.runs", 0)
+        .domain_source("workflows.runs")
         .expect("subdomain selects the existing native Workflow owner");
     assert!(Arc::ptr_eq(
         &selected,
-        &projection.domain_source("workflows", 0).unwrap()
+        &projection.domain_source("workflows").unwrap()
     ));
     let page = selected
         .page(&cut, "workflows.runs", &["runs".into()], 0, 32, false)
         .unwrap();
     assert_eq!(page.read_cut, cut);
-    assert_eq!(page.cursor.get(), cut.revision);
+
     assert_eq!(page.total, u64::try_from(original.runs.len()).unwrap());
     assert_eq!(page.items[0].offset, 0);
     let chunk = selected
@@ -397,14 +353,7 @@ fn queued_old_review_cannot_resurrect_a_settled_workflow_node() {
         panic!("Review fixture");
     };
     let node = (*review.instance).clone();
-    let event: crate::runtime_client::RuntimeClientEvent = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/runtime-client/workflow-v22.json"
-    ))
-    .unwrap();
-    let crate::runtime_client::RuntimeClientEvent::WorkflowsUpdated { mut workflows } = event
-    else {
-        panic!("Workflow fixture");
-    };
+    let mut workflows = workflow_fixture();
     workflows.runs[0].id.clone_from(&node.block.run);
     workflows.runs[0].instances[0].block = node.block;
     workflows.runs[0].instances[0].node = Some(node.node);
@@ -540,21 +489,14 @@ fn auxiliary_journal_fact_advances_only_its_audit_domain() {
     assert!(!super::observe::invalidates_read_domains(
         &ConversationObservation::JournalFact(auxiliary_witness())
     ));
-    let events = projection.fold_journal_fact(auxiliary_witness());
-    assert!(matches!(
-        events.as_slice(),
-        [RuntimeClientEvent::CollectionChanged { domain, cut }]
-            if domain == crate::runtime_client::auxiliary::DOMAIN
-                && cut.total == 8
-    ));
+    assert!(projection.fold_journal_fact(auxiliary_witness()));
+
     assert_eq!(projection.snapshot().unwrap().0, before_snapshot);
     let checkpoint = projection.checkpoint_candidate().unwrap();
-    assert!(
-        checkpoint
-            .collections
-            .iter()
-            .all(|frontier| frontier.domain != crate::runtime_client::auxiliary::DOMAIN)
-    );
+    assert!(checkpoint.collections.iter().any(|frontier| frontier.domain
+        == crate::runtime_client::auxiliary::DOMAIN
+        && frontier.total == 8
+        && frontier.next_offset == Some(0)));
 }
 
 #[test]
@@ -705,26 +647,13 @@ fn r1_primary_request_usage_survives_reduced_native_witness_and_auxiliary_interl
         publish_source_fact(&mut projection, |projection| {
             projection.apply_native_batch(terminal_native);
         });
-        let terminal_events = collect(&mut projection, before_terminal);
-        let usage_events = terminal_events
-            .iter()
-            .flat_map(|event| event.event.facts())
-            .filter_map(|fact| match fact {
-                RuntimeClientEvent::AttemptUsageUpdated { attempt_id, usage } => {
-                    Some((attempt_id.clone(), usage.clone()))
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            usage_events,
-            if completed {
-                vec![(attempt(), primary_usage.clone())]
-            } else {
-                Vec::new()
-            },
-            "Only completed primary requests update live attempt Usage"
-        );
+        if completed {
+            let view = latest(&mut projection, before_terminal);
+            assert_eq!(
+                view.snapshot.attempt.as_ref().unwrap().last_usage,
+                expected_usage
+            );
+        }
         assert_eq!(
             projection.snapshot().unwrap().0.attempt.unwrap().last_usage,
             expected_usage
@@ -831,16 +760,14 @@ fn r1_primary_request_usage_survives_reduced_native_witness_and_auxiliary_interl
             projection
                 .apply_native_batch(auxiliary.call_settled.observation.native_batch().unwrap());
         });
-        let auxiliary_events = collect(&mut projection, before_auxiliary);
-        assert!(auxiliary_events.iter().flat_map(|event| event.event.facts()).any(|fact|
-            matches!(fact, RuntimeClientEvent::CollectionChanged { domain, .. } if domain == "auxiliary.audit")
-        ), "The auxiliary receipt must actually reach its audit projection");
-        assert!(
-            auxiliary_events
-                .iter()
-                .flat_map(|event| event.event.facts())
-                .all(|fact| !matches!(fact, RuntimeClientEvent::AttemptUsageUpdated { .. }))
+        let view = latest(&mut projection, before_auxiliary);
+        assert_eq!(
+            view.snapshot.attempt.as_ref().unwrap().last_usage,
+            expected_usage
         );
+        assert!(view.collections.iter().any(|frontier| frontier.domain
+            == crate::runtime_client::auxiliary::DOMAIN
+            && frontier.total > 0));
         assert_eq!(
             projection.snapshot().unwrap().0.attempt.unwrap().last_usage,
             expected_usage,
@@ -1058,11 +985,7 @@ fn the_agent_status_window_is_identity_keyed_and_bounded() {
         crate::observation::status::status_view(&(observation)),
     ));
     client.drain(&mut projection);
-    assert_eq!(
-        client.evictions,
-        vec![None, None],
-        "neither the first admission nor its replay evicts anything"
-    );
+    assert_eq!(client.statuses.len(), 1);
     let (snapshot, _) = projection.snapshot().expect("snapshot");
     assert_eq!(snapshot.statuses.len(), 1);
 
@@ -1091,7 +1014,6 @@ fn the_agent_status_window_is_identity_keyed_and_bounded() {
 struct LiveStatusClient {
     subscriber: u64,
     statuses: Vec<AgentStatusView>,
-    evictions: Vec<Option<MessageId>>,
 }
 
 impl LiveStatusClient {
@@ -1102,42 +1024,12 @@ impl LiveStatusClient {
         Self {
             subscriber,
             statuses: Vec::new(),
-            evictions: Vec::new(),
         }
     }
 
     fn drain(&mut self, projection: &mut RuntimeClientProjection) {
-        loop {
-            match projection.poll_subscriber(self.subscriber) {
-                SubscriberPoll::Event(event) => {
-                    for fact in event.event.facts() {
-                        let RuntimeClientEvent::AgentStatusComposed {
-                            status,
-                            evicted_status_message_id,
-                            ..
-                        } = fact
-                        else {
-                            continue;
-                        };
-                        self.evictions.push(evicted_status_message_id.clone());
-                        if let Some(evicted) = evicted_status_message_id {
-                            self.statuses.retain(|existing| {
-                                existing.status_message_id.as_ref() != Some(evicted)
-                            });
-                        }
-                        if !self
-                            .statuses
-                            .iter()
-                            .any(|existing| existing.status_message_id == status.status_message_id)
-                        {
-                            self.statuses.push(status.as_ref().clone());
-                        }
-                    }
-                }
-                SubscriberPoll::Pending => return,
-                other => panic!("the status client lost its subscription: {other:?}"),
-            }
-        }
+        let view = next_view(projection, self.subscriber);
+        self.statuses.clone_from(&view.snapshot.statuses);
     }
 }
 
@@ -1216,7 +1108,6 @@ fn replaying_a_composition_evicts_nothing_from_a_full_window() {
         live.drain(&mut projection);
     }
     let (before, _) = projection.snapshot().expect("snapshot");
-    let evictions_before = live.evictions.len();
 
     for observation in [
         observations.last().expect("newest").clone(),
@@ -1227,11 +1118,6 @@ fn replaying_a_composition_evicts_nothing_from_a_full_window() {
         ));
         live.drain(&mut projection);
     }
-    assert_eq!(
-        live.evictions[evictions_before..],
-        [None, None],
-        "a replay is not an admission and evicts nothing"
-    );
 
     let (after, _) = projection.snapshot().expect("snapshot");
     assert_eq!(after.statuses, before.statuses, "replay moves no window");
@@ -1375,6 +1261,7 @@ impl AgentExecutionObserver for StatusParkObserver {
 /// batch's own durable position and the later position the unrelated
 /// inbound was adopted at.
 async fn drive_anchor_race(
+    store: Arc<crate::durable::SqliteConversationStore>,
     observer: Arc<StatusParkObserver>,
     projection: Arc<Mutex<RuntimeClientProjection>>,
     mailbox: ConversationInboundMailbox,
@@ -1405,8 +1292,8 @@ async fn drive_anchor_race(
         .select_pending_batch()
         .expect("select pending")
         .expect("the accepted inbound is pending");
-    let adopted = mailbox
-        .adopt_pending_batch(&batch, None)
+    let adopted = store
+        .adopt_pending_batch(batch.watermark(), None)
         .expect("canonical adoption");
     let [receipt] = adopted.canonical_receipts.as_slice() else {
         panic!("expected one adopted user");
@@ -1415,17 +1302,17 @@ async fn drive_anchor_race(
         .transcript_cursor
         .expect("canonical user transcript cursor");
     assert!(inbound_cursor > batch_cursor);
-    projection.lock().expect("projection lock").apply(
-        ConversationObservation::CanonicalCommitted {
-            attempt_id: None,
-            receipt: receipt.clone(),
-        },
-    );
-    let (mid_flight, _) = projection
-        .lock()
-        .expect("projection lock")
-        .snapshot()
-        .expect("snapshot");
+    let (mid_flight, _) = {
+        let mut projection = projection.lock().expect("projection lock");
+        publish_source_fact(&mut projection, |projection| {
+            projection.apply_pending_receipt(adopted.pending_observation.as_deref());
+            projection.apply(ConversationObservation::CanonicalCommitted {
+                attempt_id: None,
+                receipt: receipt.clone(),
+            });
+        });
+        projection.snapshot().expect("snapshot")
+    };
     assert!(
         mid_flight
             .statuses
@@ -1590,6 +1477,7 @@ async fn a_later_inbound_cannot_relocate_a_prepared_post_tool_batch_status() {
     let (observer, parked, release) = StatusParkObserver::install(projection.clone());
 
     let controller = tokio::spawn(drive_anchor_race(
+        fixture.store.clone(),
         observer.clone(),
         projection.clone(),
         fixture.mailbox.clone(),
@@ -1734,34 +1622,28 @@ fn todo_status_section_round_trips_the_wire_shape() {
     );
 }
 
-fn single_fact(
-    event: &crate::runtime_client::types::RuntimeClientProtocolEvent,
-) -> &RuntimeClientEvent {
-    let RuntimeClientEvent::ProjectionTransition { events, metadata } = event.event.as_ref() else {
-        panic!("complete native transition: {:?}", event.event);
+fn next_view(
+    projection: &mut RuntimeClientProjection,
+    id: u64,
+) -> Arc<crate::runtime_client::checkpoint::RuntimeClientCheckpoint> {
+    let SubscriberPoll::View(seed) = projection.poll_subscriber(id) else {
+        panic!("expected a newer view")
     };
-    assert_eq!(metadata.read_cut.revision, event.cursor.get());
-    let [fact] = events.as_slice() else {
-        panic!("one complete fact at this cursor: {events:?}");
-    };
-    fact
+    seed.display().unwrap()
 }
-
-fn collect(
+fn latest(
     projection: &mut RuntimeClientProjection,
     after: RuntimeClientCursor,
-) -> Vec<crate::runtime_client::types::RuntimeClientProtocolEvent> {
-    let (id, _notify) = projection.subscribe(after).expect("serviceable cursor");
-    let mut events = Vec::new();
-    loop {
-        match projection.poll_subscriber(id) {
-            SubscriberPoll::Event(event) => events.push(event),
-            SubscriberPoll::Pending => break,
-            other => panic!("unexpected subscriber poll: {other:?}"),
-        }
-    }
+) -> Arc<crate::runtime_client::checkpoint::RuntimeClientCheckpoint> {
+    let (id, _notify) = projection.subscribe(after).unwrap();
+    let view = next_view(projection, id);
+    assert_eq!(view.cursor, projection.cursor());
+    assert!(matches!(
+        projection.poll_subscriber(id),
+        SubscriberPoll::Pending
+    ));
     projection.remove_subscriber(id);
-    events
+    view
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1787,7 +1669,6 @@ impl EventPathObserver {
             ConversationId::new("conv_d8b669b8-1b38-797b-8db2-c56430c1741d"),
             initial_messages,
             crate::observation::capability_source::CapabilityView {
-                configured_tools: Vec::new(),
                 revision: crate::runtime::identity::CapabilityRevision::new(1),
                 tools: Vec::new(),
                 available_tools: Vec::new(),
@@ -1795,7 +1676,6 @@ impl EventPathObserver {
                 sources: Vec::new(),
             },
             Some(model_view()),
-            64,
         );
         projection
             .initialize_descriptor_heads(store, store.observation_read_cut().unwrap())
@@ -1810,29 +1690,23 @@ impl EventPathObserver {
         }
     }
 
-    fn drain_client_events(&self, projection: &mut RuntimeClientProjection) {
-        loop {
-            match projection.poll_subscriber(self.subscriber) {
-                SubscriberPoll::Event(event) => {
-                    for fact in event.event.facts() {
-                        match fact {
-                            RuntimeClientEvent::ContextCompacted { .. } => self
-                                .facts
-                                .lock()
-                                .expect("order facts lock")
-                                .push(CompactionOrderFact::ClientContextCompacted),
-                            RuntimeClientEvent::AttemptSettled { .. } => self
-                                .facts
-                                .lock()
-                                .expect("order facts lock")
-                                .push(CompactionOrderFact::ClientAttemptSettled),
-                            _ => {}
-                        }
-                    }
-                }
-                SubscriberPoll::Pending => return,
-                other => panic!("projection observer lost its subscription: {other:?}"),
-            }
+    fn inspect_view(&self, projection: &mut RuntimeClientProjection) {
+        let SubscriberPoll::View(seed) = projection.poll_subscriber(self.subscriber) else {
+            return;
+        };
+        let view = seed.display().unwrap();
+        let mut facts = self.facts.lock().unwrap();
+        if view.snapshot.context.compaction_count > 0
+            && !facts.contains(&CompactionOrderFact::ClientContextCompacted)
+        {
+            facts.push(CompactionOrderFact::ClientContextCompacted);
+        }
+        if matches!(
+            view.snapshot.attempt.as_ref().map(|attempt| &attempt.phase),
+            Some(RuntimeClientAttemptPhase::Settled { .. })
+        ) && !facts.contains(&CompactionOrderFact::ClientAttemptSettled)
+        {
+            facts.push(CompactionOrderFact::ClientAttemptSettled);
         }
     }
 
@@ -1871,7 +1745,7 @@ impl AgentExecutionObserver for EventPathObserver {
         {
             let mut projection = self.projection.lock().expect("projection lock");
             projection.apply_native_batch(receipt);
-            self.drain_client_events(&mut projection);
+            self.inspect_view(&mut projection);
         }
     }
 
@@ -1886,7 +1760,7 @@ impl AgentExecutionObserver for EventPathObserver {
             attempt_id: Some(attempt_id.clone()),
             receipt: receipt.clone(),
         });
-        self.drain_client_events(&mut projection);
+        self.inspect_view(&mut projection);
     }
 
     fn observe_status(
@@ -1898,7 +1772,7 @@ impl AgentExecutionObserver for EventPathObserver {
         projection.apply(ConversationObservation::Status(
             crate::observation::status::prepared_status_view(observation, source),
         ));
-        self.drain_client_events(&mut projection);
+        self.inspect_view(&mut projection);
     }
 
     fn observe_publication_opened(
@@ -1911,7 +1785,7 @@ impl AgentExecutionObserver for EventPathObserver {
             attempt_id: attempt_id.clone(),
             start: start.clone(),
         });
-        self.drain_client_events(&mut projection);
+        self.inspect_view(&mut projection);
     }
 
     fn observe_publication(
@@ -1925,7 +1799,7 @@ impl AgentExecutionObserver for EventPathObserver {
             attempt_id: attempt_id.clone(),
             frame: frame.clone(),
         });
-        self.drain_client_events(&mut projection);
+        self.inspect_view(&mut projection);
     }
 }
 
@@ -2165,19 +2039,17 @@ fn committed_compactions_are_visible_without_exposing_summary_content() {
     );
     assert_eq!(latest.estimated_tokens_after, 1800);
 
-    let events = collect(&mut projection, RuntimeClientCursor::new(0));
-    assert_eq!(events.len(), 2);
-    assert!(events[0].event.facts().iter().any(
-        |fact| matches!(fact, RuntimeClientEvent::ContextCompacted { attempt_id, context }
-            if attempt_id.as_ref() == Some(&attempt())
-                && context.compaction_count == 1
-                && context.latest_compaction.as_ref().is_some_and(|view| view.generation == 1))
-    ));
-    assert!(events[1].event.facts().iter().any(
-        |fact| matches!(fact, RuntimeClientEvent::ContextCompacted { context, .. }
-            if context.compaction_count == 2
-                && context.latest_compaction.as_ref().is_some_and(|view| view.generation == 2))
-    ));
+    let view = self::latest(&mut projection, RuntimeClientCursor::new(0));
+    assert_eq!(view.snapshot.context.compaction_count, 2);
+    assert_eq!(
+        view.snapshot
+            .context
+            .latest_compaction
+            .as_ref()
+            .unwrap()
+            .generation,
+        2
+    );
     assert_eq!(cursor, RuntimeClientCursor::new(2));
 }
 
@@ -2292,36 +2164,16 @@ fn journal_batch_invalidates_trace_even_when_session_events_publish() {
     for batch in batches {
         projection.apply(batch);
     }
-    let events = collect(&mut projection, RuntimeClientCursor::new(0));
-    assert!(events.iter().any(|e| {
-        e.event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::ToolExecutionStarted { .. }))
-    }));
-    assert!(events.iter().any(|e| {
-        e.event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptStarted { .. }))
-    }));
-    assert!(events.iter().any(|e| {
-        e.event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptTurnUpdated { .. }))
-    }));
-    assert_eq!(
-        events
-            .iter()
-            .filter(|e| e
-                .event
-                .facts()
-                .iter()
-                .any(|fact| matches!(fact, RuntimeClientEvent::TraceChanged)))
-            .count(),
-        1
+    let view = latest(&mut projection, RuntimeClientCursor::new(0));
+    let running = view.snapshot.attempt.as_ref().unwrap();
+    assert_eq!(running.attempt_id, Some(attempt()));
+    assert_eq!(running.turn, 1);
+    assert!(
+        running.foreground.is_empty(),
+        "no assembled tool occurrence"
     );
+    assert_eq!(view.read_cut.through, 3);
+    assert!(projection.domain_revision("trace") > 0);
 }
 
 #[test]
@@ -2335,11 +2187,8 @@ fn failed_journal_batch_wakes_subscribers_without_inventing_a_trace_cut() {
         observations: Vec::new(),
     });
     assert!(wake.notified().now_or_never().is_some());
-    assert_eq!(
-        projection.poll_subscriber(subscriber),
-        SubscriberPoll::Unavailable {
-            message: "native Journal observation source unavailable".into(),
-        }
+    assert!(
+        matches!(projection.poll_subscriber(subscriber),SubscriberPoll::Unavailable{message} if message=="native Journal observation source unavailable")
     );
     assert!(matches!(
         projection.subscribe(RuntimeClientCursor::new(0)),
@@ -2400,16 +2249,7 @@ fn t14_t19_worker_read_fence_keeps_one_native_cut_before_publication() {
     assert_eq!(first_published.cursor.get(), initial.cursor.get() + 1);
     assert_eq!(first_published.read_cut.through, first.sequence);
     assert_eq!(first_published.snapshot.trace, initial.snapshot.trace);
-    assert!(
-        projection
-            .replay
-            .back()
-            .unwrap()
-            .1
-            .facts()
-            .iter()
-            .any(|fact| { matches!(fact, RuntimeClientEvent::TraceChanged) })
-    );
+    assert_eq!(*latest(&mut projection, initial.cursor), first_published);
     let old_fence = projection.read_domain_cut().unwrap();
     assert_eq!(old_fence.through, first.sequence);
     assert_eq!(
@@ -2512,7 +2352,7 @@ fn display_reads_follow_observers_and_explicit_checkpoint_demand() {
 }
 
 #[test]
-fn dormant_display_preserves_serviceable_semantic_replay() {
+fn dormant_display_publishes_latest_state_on_subscribe() {
     let mut projection = projection();
     let cursor = projection.cursor();
     projection.apply(event_observation(RuntimeEvent::AttemptStarted {
@@ -2524,18 +2364,13 @@ fn dormant_display_preserves_serviceable_semantic_replay() {
     let published = projection.cursor();
     assert!(published > cursor);
     let (subscriber, _) = projection.subscribe(cursor).unwrap();
-    let mut consumed = cursor;
-    while consumed < published {
-        let super::SubscriberPoll::Event(event) = projection.poll_subscriber(subscriber) else {
-            panic!("every retained semantic event must remain replayable");
-        };
-        assert_eq!(event.cursor.get(), consumed.get() + 1);
-        consumed = event.cursor;
-    }
-    assert_eq!(
+    let view = next_view(&mut projection, subscriber);
+    assert_eq!(view.cursor, published);
+    assert_eq!(view.snapshot.attempt.as_ref().unwrap().turn, 1);
+    assert!(matches!(
         projection.poll_subscriber(subscriber),
-        super::SubscriberPoll::Pending
-    );
+        SubscriberPoll::Pending
+    ));
     assert!(projection.read_domain_candidate().is_some());
 }
 
@@ -2773,10 +2608,10 @@ fn representative_sequence_projects_deterministically() {
     for observation in representative_sequence() {
         second.apply(observation);
     }
-    let first_events = collect(&mut first, RuntimeClientCursor::new(0));
-    let second_events = collect(&mut second, RuntimeClientCursor::new(0));
-    assert_eq!(first_events, second_events);
-    assert!(!first_events.is_empty(), "the sequence publishes events");
+    assert_eq!(
+        *latest(&mut first, RuntimeClientCursor::new(0)),
+        *latest(&mut second, RuntimeClientCursor::new(0))
+    );
     let (first_snapshot, first_cursor) = first.snapshot().expect("snapshot");
     let (second_snapshot, second_cursor) = second.snapshot().expect("snapshot");
     assert_eq!(first_snapshot, second_snapshot);
@@ -2853,20 +2688,9 @@ fn request_payloads_stay_internal_and_trace_is_owned_by_journal_batch() {
     ] {
         apply_event(&mut projection, event);
     }
-    let events = collect(&mut projection, RuntimeClientCursor::new(0));
-    assert_eq!(events.len(), 3);
-    assert!(
-        events[0]
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::ContextCompactionStarted { .. }))
-    );
-    assert!(events[1].event.facts().iter().any(
-        |fact| matches!(fact, RuntimeClientEvent::ContextCompacted { context, .. }
-            if context.compaction_count == 1)
-    ));
-    assert!(events[2].event.facts().iter().any(|fact| matches!(fact, RuntimeClientEvent::ContextCompactionFailed { error, .. } if error == "boom")));
+    let view = latest(&mut projection, RuntimeClientCursor::new(0));
+    assert_eq!(view.snapshot.context.compaction_count, 1);
+    assert!(!view.snapshot.context.compaction_in_progress);
     let (snapshot, cursor) = projection.snapshot().expect("snapshot");
     assert_eq!(cursor, RuntimeClientCursor::new(3));
     assert!(!snapshot.context.compaction_in_progress);
@@ -2907,10 +2731,17 @@ fn client_replays_257_durable_fragments_and_continues_to_complete_coverage() {
                         plan.accept(&request).unwrap();
                         seen += 1;
                         assert_eq!(accepted_fragments, seen);
-                        let facts = client.fold_compaction_event(None, &envelope.event);
-                        assert!(
-                            matches!(facts.as_slice(), [RuntimeClientEvent::ContextCompactionProgressed { context, .. }]
-                            if context.compaction_progress.as_ref().unwrap().accepted_fragments == seen)
+                        assert!(client.fold_compaction_event(None, &envelope.event));
+                        client.publish();
+                        assert_eq!(
+                            client
+                                .snapshot
+                                .context
+                                .compaction_progress
+                                .as_ref()
+                                .unwrap()
+                                .accepted_fragments,
+                            seen
                         );
                     }
                     _ => {}
@@ -3000,13 +2831,14 @@ fn accepted_compaction_fragments_advance_only_matching_live_progress() {
     );
     assert_eq!(snapshot.context.compaction_count, 0);
     assert!(snapshot.context.occupancy.is_none());
-    let events = collect(&mut projection, RuntimeClientCursor::new(0));
+    let view = latest(&mut projection, RuntimeClientCursor::new(0));
     assert_eq!(
-        events
-            .iter()
-            .flat_map(|event| event.event.facts())
-            .filter(|fact| matches!(fact, RuntimeClientEvent::ContextCompactionProgressed { .. }))
-            .count(),
+        view.snapshot
+            .context
+            .compaction_progress
+            .as_ref()
+            .unwrap()
+            .accepted_fragments,
         1
     );
     apply_event(
@@ -3046,23 +2878,16 @@ fn manual_compaction_cancellation_is_not_a_failure_or_completion() {
     assert!(context.compaction_progress.is_none());
     assert!(context.compaction_error.is_none());
     assert_eq!(context.compaction_count, 0);
-    let events = collect(&mut projection, RuntimeClientCursor::new(0));
+    let view = latest(&mut projection, RuntimeClientCursor::new(0));
     assert!(
-        events
-            .iter()
-            .flat_map(|event| event.event.facts())
-            .any(|fact| matches!(fact, RuntimeClientEvent::ContextCompactionCancelled { .. }))
+        view.snapshot
+            .context
+            .manual_compaction
+            .as_ref()
+            .unwrap()
+            .cancelled
     );
-    assert!(
-        !events
-            .iter()
-            .flat_map(|event| event.event.facts())
-            .any(|fact| matches!(
-                fact,
-                RuntimeClientEvent::ContextCompacted { .. }
-                    | RuntimeClientEvent::ContextCompactionFailed { .. }
-            ))
-    );
+    assert_eq!(view.snapshot.context.compaction_count, 0);
 }
 
 #[test]
@@ -3126,24 +2951,14 @@ fn manual_compaction_projects_without_fabricating_an_attempt_identity() {
     );
     assert!(released.released);
     assert!(released.error.is_none());
-    let events = collect(&mut projection, RuntimeClientCursor::new(0));
-    assert!(events[0].event.facts().iter().any(|fact| matches!(
-        fact,
-        RuntimeClientEvent::ContextCompactionStarted {
-            attempt_id: None,
-            ..
-        }
-    )));
-    assert!(events[1].event.facts().iter().any(
-        |fact| matches!(fact, RuntimeClientEvent::ContextCompacted {
-            attempt_id: None,
-            context,
-        } if !context.compaction_in_progress && context.compaction_count == 1)
-    ));
+    let view = latest(&mut projection, RuntimeClientCursor::new(0));
+    assert!(view.snapshot.attempt.is_none());
+    assert_eq!(view.snapshot.context.compaction_count, 1);
+    assert!(!view.snapshot.context.compaction_in_progress);
 }
 
 #[test]
-fn turn_and_usage_events_agree_with_the_attempt_view() {
+fn turn_and_usage_agree_with_the_attempt_view() {
     let mut projection = projection();
     apply_event(
         &mut projection,
@@ -3174,27 +2989,11 @@ fn turn_and_usage_events_agree_with_the_attempt_view() {
             generation: None,
         },
     );
-    let events = collect(&mut projection, RuntimeClientCursor::new(1));
-    assert_eq!(events.len(), 2);
-    assert_eq!(
-        *single_fact(&events[0]),
-        RuntimeClientEvent::AttemptTurnUpdated {
-            attempt_id: attempt(),
-            turn: 1,
-        }
-    );
-    assert_eq!(
-        *single_fact(&events[1]),
-        RuntimeClientEvent::AttemptUsageUpdated {
-            attempt_id: attempt(),
-            usage: ModelUsage {
-                input_tokens: Some(10),
-                output_tokens: Some(2),
-                total_tokens: Some(12),
-                details: None,
-            },
-        }
-    );
+    let view = latest(&mut projection, RuntimeClientCursor::new(1));
+    let running = view.snapshot.attempt.as_ref().unwrap();
+    assert_eq!(running.attempt_id, Some(attempt()));
+    assert_eq!(running.turn, 1);
+    assert_eq!(running.last_usage.as_ref().unwrap().total_tokens, Some(12));
     let (snapshot, _) = projection.snapshot().expect("snapshot");
     let attempt_view = snapshot.attempt.expect("attempt view exists");
     assert_eq!(attempt_view.turn, 1);
@@ -3212,11 +3011,10 @@ fn shutdown_folds_into_the_snapshot_and_publishes_the_runtime_fact() {
     let mut projection = projection();
     projection.apply(ConversationObservation::Shutdown);
 
-    let events = collect(&mut projection, RuntimeClientCursor::new(0));
-    assert_eq!(events.len(), 1);
-    assert_eq!(
-        *single_fact(&events[0]),
-        RuntimeClientEvent::RuntimeShutdown
+    assert!(
+        latest(&mut projection, RuntimeClientCursor::new(0))
+            .snapshot
+            .shutting_down
     );
 
     let (snapshot, cursor) = projection.snapshot().expect("snapshot");
@@ -3240,26 +3038,13 @@ fn terminal_settlement_is_unique() {
             reason: CancellationReason::UserRequested,
         },
     );
-    let events = collect(&mut projection, RuntimeClientCursor::new(1));
+    let view = latest(&mut projection, RuntimeClientCursor::new(1));
     assert_eq!(
-        events
-            .iter()
-            .filter(|event| event
-                .event
-                .facts()
-                .iter()
-                .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. })))
-            .count(),
-        1,
-        "exactly one AttemptSettled"
-    );
-    assert_eq!(
-        *single_fact(events.last().expect("terminal event")),
-        RuntimeClientEvent::AttemptSettled {
-            attempt_id: attempt(),
+        view.snapshot.attempt.as_ref().unwrap().phase,
+        RuntimeClientAttemptPhase::Settled {
             outcome: RuntimeClientOutcome::Cancelled {
-                reason: CancellationReason::UserRequested,
-            },
+                reason: CancellationReason::UserRequested
+            }
         }
     );
     let (snapshot, _) = projection.snapshot().expect("snapshot");
@@ -3297,15 +3082,12 @@ fn provider_specific_fields_do_not_leak() {
             },
         },
     );
-    let events = collect(&mut projection, RuntimeClientCursor::new(1));
-    let settled = events
-        .iter()
-        .flat_map(|protocol| protocol.event.facts())
-        .find_map(|fact| match fact {
-            RuntimeClientEvent::AttemptSettled { outcome, .. } => Some(outcome),
-            _ => None,
-        })
-        .expect("terminal settlement");
+    let view = latest(&mut projection, RuntimeClientCursor::new(1));
+    let RuntimeClientAttemptPhase::Settled { outcome: settled } =
+        &view.snapshot.attempt.as_ref().unwrap().phase
+    else {
+        panic!("terminal settlement")
+    };
     let value = serde_json::to_value(settled).expect("serialize outcome");
     assert_eq!(value["type"], "failed");
     let text = serde_json::to_string(settled).expect("serialize");
@@ -3343,9 +3125,18 @@ fn streamed_message_state_folds_correctly() {
         }]
     );
     apply_frame(&mut projection, 1, text_frame("world"));
-    let resumed = collect(&mut projection, cursor);
-    assert_eq!(resumed.len(), 1, "exactly one delta is published after C");
-    assert!(resumed[0].event.facts().iter().any(|fact| matches!(fact, RuntimeClientEvent::BlockContentAdvanced { kind, inline_delta:Some(delta), .. } if kind == "text" && delta == "world")));
+    let resumed = latest(&mut projection, cursor);
+    let in_flight = resumed
+        .snapshot
+        .attempt
+        .as_ref()
+        .unwrap()
+        .in_flight
+        .as_ref()
+        .unwrap();
+    assert!(
+        matches!(in_flight.blocks.as_slice(),[InFlightBlock::Text{text,..}] if text=="hello world")
+    );
     let committed = MessageBlock::Assistant(AssistantMessageBlock {
         aborted: false,
         id: MessageId::new("msg-1"),
@@ -3370,7 +3161,7 @@ fn streamed_message_state_folds_correctly() {
 }
 
 #[test]
-fn live_committed_observations_carry_durable_cursors_across_reordering() {
+fn committed_view_preserves_both_messages_across_reordering() {
     let mut projection = projection();
     let message_a = compactable_user("message-a");
     let message_b = compactable_user("message-b");
@@ -3386,29 +3177,16 @@ fn live_committed_observations_carry_durable_cursors_across_reordering() {
         transcript_cursor: Some(crate::durable::TranscriptCursor::new(10)),
     });
 
-    let events = collect(&mut projection, RuntimeClientCursor::new(0));
-    assert_eq!(
-        events
-            .iter()
-            .map(|event| event.cursor.get())
-            .collect::<Vec<_>>(),
-        vec![1, 2],
-        "Runtime Client cursors follow observation delivery"
-    );
-    assert_eq!(
-        events
-            .iter()
-            .flat_map(|event| event.event.facts())
-            .filter_map(|fact| match fact {
-                RuntimeClientEvent::MessageCommitted {
-                    transcript_cursor, ..
-                } => transcript_cursor.map(RuntimeClientTranscriptCursor::get),
-                _ => None,
-            })
-            .collect::<Vec<_>>(),
-        vec![11, 10],
-        "each live fact carries its own durable transcript cursor"
-    );
+    let view = latest(&mut projection, RuntimeClientCursor::new(0));
+    assert_eq!(view.cursor.get(), 2);
+    let mut ids: Vec<_> = view
+        .snapshot
+        .messages
+        .iter()
+        .map(|message| message.id().as_str())
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["message-a", "message-b"]);
 }
 
 #[test]
@@ -3751,19 +3529,14 @@ fn issue136_before_start_commit_preserves_execution_distinction() {
         )
         .unwrap();
     projection.apply_native_batch(events[0].observation.native_batch().unwrap());
-    let events = collect(&mut projection, before_commit);
-    let facts: Vec<_> = events
-        .iter()
-        .flat_map(|event| event.event.facts())
-        .collect::<Vec<_>>();
-    assert_eq!(facts.iter().filter(|fact| matches!(fact,
-        RuntimeClientEvent::ToolResultCommitted { result: projected, .. } if projected == &result
-    )).count(), 1);
-    assert!(!facts.iter().any(|fact| matches!(
-        fact,
-        RuntimeClientEvent::ToolExecutionStarted { .. }
-            | RuntimeClientEvent::ToolExecutionSettled { .. }
-    )));
+    let view = latest(&mut projection, before_commit);
+    let foreground = &view.snapshot.attempt.as_ref().unwrap().foreground;
+    assert_eq!(foreground.len(), 1);
+    assert_eq!(foreground[0].committed_result.as_ref(), Some(&result));
+    assert!(matches!(
+        foreground[0].state,
+        ForegroundToolState::Assembled { .. }
+    ));
     let (snapshot, _) = projection.snapshot().unwrap();
     let foreground = &snapshot.attempt.as_ref().unwrap().foreground;
     assert_eq!(foreground.len(), 1);
@@ -3826,15 +3599,9 @@ fn issue136_live_settlement_is_not_duplicated_by_tool_message_commit() {
         transcript_cursor: Some(crate::durable::TranscriptCursor::new(1)),
     });
 
-    let commit_events = collect(&mut projection, before_commit);
-    assert_eq!(commit_events.len(), 1);
-    assert!(
-        commit_events[0]
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::MessageCommitted { .. }))
-    );
+    let view = latest(&mut projection, before_commit);
+    assert_eq!(view.snapshot.attempt.as_ref().unwrap().foreground.len(), 1);
+    assert_eq!(view.snapshot.messages.len(), 1);
     let (snapshot, _) = projection.snapshot().expect("snapshot after commit");
     assert!(matches!(
         &snapshot.attempt.as_ref().expect("attempt view").foreground[0].state,
@@ -3843,7 +3610,7 @@ fn issue136_live_settlement_is_not_duplicated_by_tool_message_commit() {
 }
 
 #[test]
-fn resume_after_a_serviceable_cursor_has_no_gap() {
+fn resume_after_skipped_versions_installs_the_complete_view() {
     let mut projection = projection();
     apply_event(
         &mut projection,
@@ -3863,139 +3630,85 @@ fn resume_after_a_serviceable_cursor_has_no_gap() {
     }
     let (_, cursor) = projection.snapshot().expect("snapshot");
     assert_eq!(cursor, RuntimeClientCursor::new(12));
-    let events = collect(&mut projection, RuntimeClientCursor::new(3));
-    let cursors: Vec<u64> = events.iter().map(|event| event.cursor.get()).collect();
-    assert_eq!(cursors, vec![4, 5, 6, 7, 8, 9, 10, 11, 12]);
-    assert!(
-        events
-            .windows(2)
-            .all(|pair| pair[0].cursor < pair[1].cursor)
-    );
-}
-
-#[test]
-fn unserviceable_cursors_fail_with_resync_required() {
-    let mut projection = RuntimeClientProjection::new(
-        ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
-        Vec::new(),
-        crate::observation::capability_source::CapabilityView {
-            configured_tools: Vec::new(),
-            revision: crate::runtime::identity::CapabilityRevision::new(1),
-            tools: Vec::new(),
-            available_tools: Vec::new(),
-            skills: Vec::new(),
-            sources: Vec::new(),
-        },
-        Some(model_view()),
-        4,
-    );
-    apply_publication_open(&mut projection);
-    for index in 0..20u64 {
-        apply_frame(&mut projection, index, text_frame(&index.to_string()));
-    }
-    let error = projection
-        .subscribe(RuntimeClientCursor::new(1))
-        .expect_err("the cursor was evicted from the bounded ring");
-    match error {
-        crate::runtime_client::types::RuntimeClientError::ResyncRequired {
-            after_cursor,
-            earliest_serviceable,
-        } => {
-            assert_eq!(after_cursor, RuntimeClientCursor::new(1));
-            assert_eq!(earliest_serviceable, RuntimeClientCursor::new(17));
-        }
-        other => panic!("expected resync_required, got {other:?}"),
-    }
-    let error = projection
-        .subscribe(RuntimeClientCursor::new(100))
-        .expect_err("a cursor ahead of the stream is unserviceable");
-    assert!(matches!(
-        error,
-        crate::runtime_client::types::RuntimeClientError::ResyncRequired { .. }
-    ));
-    let (snapshot, cursor) = projection.snapshot().expect("snapshot");
-    assert_eq!(cursor, RuntimeClientCursor::new(21));
-    let in_flight = snapshot
+    let view = latest(&mut projection, RuntimeClientCursor::new(3));
+    let in_flight = view
+        .snapshot
         .attempt
         .as_ref()
-        .and_then(|attempt| attempt.in_flight.as_ref())
-        .expect("in-flight view repaired");
-    assert!(matches!(
-        &in_flight.blocks[0],
-        InFlightBlock::Text { text, .. } if text == "012345678910111213141516171819"
-    ));
+        .unwrap()
+        .in_flight
+        .as_ref()
+        .unwrap();
+    assert!(
+        matches!(in_flight.blocks.as_slice(),[InFlightBlock::Text{text,..}] if text=="0123456789")
+    );
 }
 
 #[test]
-fn a_stalled_subscriber_is_bounded_and_never_silently_skips() {
-    let limit = 4;
-    let mut projection = RuntimeClientProjection::new(
-        ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
-        Vec::new(),
-        crate::observation::capability_source::CapabilityView {
-            configured_tools: Vec::new(),
-            revision: crate::runtime::identity::CapabilityRevision::new(1),
-            tools: Vec::new(),
-            available_tools: Vec::new(),
-            skills: Vec::new(),
-            sources: Vec::new(),
+fn subscribe_rejects_a_future_version_and_accepts_any_older_version() {
+    let mut projection = projection();
+    assert!(matches!(
+        projection.subscribe(RuntimeClientCursor::new(1)),
+        Err(RuntimeClientError::InvalidRequest { .. })
+    ));
+    let (watcher, _) = projection.subscribe(projection.cursor()).unwrap();
+    assert!(matches!(
+        projection.poll_subscriber(watcher),
+        SubscriberPoll::Pending
+    ));
+    projection.apply(ConversationObservation::Shutdown);
+    assert!(next_view(&mut projection, watcher).snapshot.shutting_down);
+}
+
+#[test]
+fn stalled_viewer_retains_one_frame_while_healthy_viewer_reaches_quiet_state() {
+    use futures_util::FutureExt as _;
+    let mut projection = projection();
+    apply_event(
+        &mut projection,
+        RuntimeEvent::AttemptStarted {
+            attempt_id: attempt(),
         },
-        Some(model_view()),
-        limit,
     );
     apply_publication_open(&mut projection);
-    let (stalled, _notify) = projection
-        .subscribe(RuntimeClientCursor::new(1))
-        .expect("the current cursor is serviceable");
-
-    for index in 0..200u64 {
-        apply_frame(&mut projection, index, text_frame(&index.to_string()));
-        assert!(
-            projection.replay_len() <= limit,
-            "the one retained backlog stays within its bound at every publication"
-        );
+    let (stalled, notify) = projection.subscribe(RuntimeClientCursor::new(0)).unwrap();
+    let held = next_view(&mut projection, stalled);
+    let (healthy, _) = projection.subscribe(held.cursor).unwrap();
+    let mut old = Arc::downgrade(&held);
+    for index in 0..4100 {
+        apply_frame(&mut projection, index, text_frame("x"));
+        let current = next_view(&mut projection, healthy);
+        assert_eq!(current.cursor, projection.cursor());
+        if index > 0 {
+            assert!(old.upgrade().is_none());
+        }
+        old = Arc::downgrade(&current);
     }
-    assert_eq!(
-        projection.replay_len(),
-        limit,
-        "retention is the only storage that grew, and only to its bound"
-    );
-
-    // Publication cost per subscriber is one wakeup, so the stalled
-    // subscriber holds nothing: it is still sitting at its original
-    // cursor.
-    let poll = projection.poll_subscriber(stalled);
-    let SubscriberPoll::Lagged {
-        after_cursor,
-        earliest_serviceable,
-    } = poll
-    else {
-        panic!("a subscriber past retention must lag explicitly, got {poll:?}");
-    };
-    assert_eq!(after_cursor, RuntimeClientCursor::new(1));
-    assert_eq!(earliest_serviceable, RuntimeClientCursor::new(197));
-    assert_eq!(
+    assert!(notify.notified().now_or_never().is_some());
+    assert!(notify.notified().now_or_never().is_none());
+    let final_view = next_view(&mut projection, stalled);
+    assert!(Arc::ptr_eq(&final_view, &old.upgrade().unwrap()));
+    assert_eq!(final_view.cursor.get(), held.cursor.get() + 4100);
+    assert!(matches!(
         projection.poll_subscriber(stalled),
-        poll,
-        "the lag verdict is stable and never partially advances the cursor"
+        SubscriberPoll::Pending
+    ));
+    assert_eq!(
+        *latest(&mut projection, RuntimeClientCursor::new(0)),
+        *final_view
     );
-
-    let (live, _notify) = projection
-        .subscribe(projection.cursor())
-        .expect("the current cursor is serviceable");
-    let base = projection.cursor().get();
-    for step in 1..=3u64 {
-        apply_frame(&mut projection, 199 + step, text_frame("x"));
-        let poll = projection.poll_subscriber(live);
-        let SubscriberPoll::Event(event) = poll else {
-            panic!("the live subscriber must receive, got {poll:?}");
-        };
-        assert_eq!(event.cursor.get(), base + step);
-    }
-    assert_eq!(projection.poll_subscriber(live), SubscriberPoll::Pending);
-
-    projection.remove_subscriber(live);
-    assert_eq!(projection.poll_subscriber(live), SubscriberPoll::Closed);
+    assert_eq!(
+        held.snapshot
+            .attempt
+            .as_ref()
+            .unwrap()
+            .in_flight
+            .as_ref()
+            .unwrap()
+            .blocks
+            .len(),
+        0
+    );
 }
 
 #[test]
@@ -4082,7 +3795,7 @@ fn inbound_diagnostics_fold_from_mailbox_observations() {
 
 #[test]
 #[allow(clippy::too_many_lines)]
-fn interaction_pending_and_settled_fold_into_snapshot_and_events() {
+fn interaction_pending_and_settled_install_the_current_head() {
     let mut projection = projection();
     let request = InteractionRequest {
         id: InteractionId::new("attempt-1-interaction-1"),
@@ -4149,18 +3862,11 @@ fn interaction_pending_and_settled_fold_into_snapshot_and_events() {
         )]
     );
     assert_eq!(cursor, RuntimeClientCursor::new(1));
-    let events = collect(&mut projection, RuntimeClientCursor::new(0));
-    assert!(matches!(
-        events.first().and_then(|event| event.event.facts().iter().find(|fact| matches!(fact, RuntimeClientEvent::InteractionPending { .. }))),
-        Some(RuntimeClientEvent::InteractionPending { interaction })
-            if interaction.request_id == request.id && interaction.execution == request.execution && !interaction.body_complete
-    ));
-
-    let outcome = InteractionOutcome::Responded {
-        response: InteractionResponse::Approval {
-            decision: ApprovalDecision::Allow,
-        },
-    };
+    let view = latest(&mut projection, RuntimeClientCursor::new(0));
+    let interaction = &view.snapshot.pending_interactions[0];
+    assert_eq!(interaction.request_id, request.id);
+    assert_eq!(interaction.execution, request.execution);
+    assert!(!interaction.body_complete);
     let settled_audit = interaction_audit(
         &request,
         "event-settled",
@@ -4171,7 +3877,6 @@ fn interaction_pending_and_settled_fold_into_snapshot_and_events() {
     );
     projection.apply(ConversationObservation::InteractionSettled {
         interaction: InteractionRef::new(request.conversation_id.clone(), request.id.clone()),
-        outcome: outcome.clone(),
         audit: Some((settled_audit, crate::durable::TranscriptCursor::new(2))),
     });
     let (snapshot, cursor) = projection.snapshot().expect("snapshot");
@@ -4180,16 +3885,12 @@ fn interaction_pending_and_settled_fold_into_snapshot_and_events() {
         [] as [crate::observation::interaction::RuntimeClientInteractionHeader; 0]
     );
     assert_eq!(cursor, RuntimeClientCursor::new(2));
-    let events = collect(&mut projection, RuntimeClientCursor::new(1));
-    assert!(matches!(
-        events.first().and_then(|event| event.event.facts().iter().find(|fact| matches!(fact, RuntimeClientEvent::InteractionSettled { .. }))),
-        Some(RuntimeClientEvent::InteractionSettled {
-            interaction,
-            outcome: event_outcome,
-        }) if interaction
-            == &InteractionRef::new(request.conversation_id.clone(), request.id.clone())
-            && event_outcome == &outcome
-    ));
+    assert_eq!(
+        latest(&mut projection, RuntimeClientCursor::new(1))
+            .snapshot
+            .pending_interactions,
+        [] as [crate::observation::interaction::RuntimeClientInteractionHeader; 0]
+    );
 
     assert_eq!(
         projection.snapshot().expect("snapshot").0.messages,
@@ -4280,11 +3981,6 @@ fn routed_interactions_keep_multiple_sources_and_removals_independent() {
 
     projection.apply(ConversationObservation::InteractionSettled {
         interaction: child_b.interaction.clone(),
-        outcome: InteractionOutcome::Responded {
-            response: InteractionResponse::Approval {
-                decision: ApprovalDecision::Allow,
-            },
-        },
         audit: None,
     });
     let (snapshot, _) = projection.snapshot().expect("snapshot after settlement");
@@ -4429,22 +4125,9 @@ fn issue202_background_terminal_states_project_verbatim() {
     assert_eq!(snapshot.jobs[1].state, BackgroundLifecycle::OutcomeUnknown);
     assert_eq!(snapshot.jobs[0].state, BackgroundLifecycle::TimedOut);
 
-    let events = collect(&mut projection, RuntimeClientCursor::new(0));
-    let [unknown_event, timed_out_event] = events.as_slice() else {
-        panic!("two JobUpdated events: {events:?}");
-    };
-    let RuntimeClientEvent::JobUpdated {
-        job: unknown_view, ..
-    } = single_fact(unknown_event)
-    else {
-        panic!("a JobUpdated event: {:?}", unknown_event.event);
-    };
-    let RuntimeClientEvent::JobUpdated {
-        job: timed_out_view,
-        ..
-    } = single_fact(timed_out_event)
-    else {
-        panic!("a JobUpdated event: {:?}", timed_out_event.event);
+    let view = latest(&mut projection, RuntimeClientCursor::new(0));
+    let [timed_out_view, unknown_view] = view.snapshot.jobs.as_slice() else {
+        panic!("both jobs")
     };
     assert_eq!(unknown_view.state, BackgroundLifecycle::OutcomeUnknown);
     assert_eq!(timed_out_view.state, BackgroundLifecycle::TimedOut);
@@ -4492,16 +4175,8 @@ fn subagent_observations_fold_the_activity_projection_into_the_view() {
         agent_activation_snapshot(newer.clone()),
     ));
 
-    let events = collect(&mut projection, RuntimeClientCursor::new(0));
-    let [_, event] = events.as_slice() else {
-        panic!("two AgentUpdated events: {events:?}");
-    };
-    let RuntimeClientEvent::AgentUpdated {
-        agent: subagent, ..
-    } = single_fact(event)
-    else {
-        panic!("a AgentUpdated event: {:?}", event.event);
-    };
+    let view = latest(&mut projection, RuntimeClientCursor::new(0));
+    let subagent = &view.snapshot.agents[0];
     assert_eq!(subagent.observation, newer);
     assert_eq!(
         subagent.execution_profile,
@@ -4583,11 +4258,8 @@ fn owner_transition_projects_starting_and_terminal_unproven_at_one_cut() {
         });
         let (snapshot, _) = projection.snapshot().unwrap();
         assert_eq!(snapshot.agents, vec![fresh.clone()]);
-        let events = collect(&mut projection, RuntimeClientCursor::new(0));
-        assert_eq!(events.len(), 1, "one complete owner transition");
-        assert!(
-            events[0].event.facts().iter().any(|fact| matches!(fact, RuntimeClientEvent::AgentUpdated { agent, .. } if **agent == fresh))
-        );
+        let view = latest(&mut projection, RuntimeClientCursor::new(0));
+        assert_eq!(view.snapshot.agents, vec![fresh]);
         activation.observation.revision += 1;
         projection.apply(ConversationObservation::SubagentActivity(activation));
         assert_eq!(
@@ -4688,23 +4360,16 @@ fn agents_and_jobs_share_incremental_cursor_and_captured_snapshot_cut() {
         candidate.snapshot.jobs[0].state,
         BackgroundLifecycle::Running
     );
-    let events = collect(&mut projection, candidate.cursor);
+    let view = latest(&mut projection, candidate.cursor);
+    assert_eq!(view.cursor, RuntimeClientCursor::new(4));
     assert_eq!(
-        events.len(),
-        2,
-        "no unrelated Trace/read-domain invalidation"
+        view.snapshot.agents[0].activation_id,
+        activation.subagent_id
     );
-    assert_eq!(events[0].cursor, RuntimeClientCursor::new(3));
-    assert_eq!(events[1].cursor, RuntimeClientCursor::new(4));
-    assert!(
-        events[0].event.facts().iter().any(|fact| matches!(fact, RuntimeClientEvent::AgentUpdated { agent, .. } if agent.activation_id == activation.subagent_id))
-    );
-    assert!(
-        events[1].event.facts().iter().any(|fact| matches!(fact, RuntimeClientEvent::JobUpdated { job, .. } if job.state == BackgroundLifecycle::Succeeded))
-    );
+    assert_eq!(view.snapshot.jobs[0].state, BackgroundLifecycle::Succeeded);
     assert_eq!(
         candidate.snapshot.agents[0].activation_id, captured_activation,
-        "replay cannot mutate an earlier captured activation"
+        "publication cannot mutate an earlier captured activation"
     );
 }
 
@@ -4796,26 +4461,10 @@ fn durable_agent_projection_preserves_identity_across_resume_and_rejects_old_act
     assert_eq!(agent.state, AgentState::Active);
     assert_eq!(agent.current_activation, Some(resumed.subagent_id.clone()));
     assert_eq!(agent.activation_id, resumed.subagent_id);
-    let replay = collect(&mut projection, RuntimeClientCursor::new(0));
-    let states: Vec<_> = replay
-        .iter()
-        .flat_map(|event| event.event.facts())
-        .filter_map(|fact| match fact {
-            RuntimeClientEvent::AgentUpdated { agent, .. } => {
-                Some((agent.agent_id.clone(), agent.state))
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        states,
-        vec![
-            (first.child_agent_id.clone(), AgentState::Active),
-            (first.child_agent_id.clone(), AgentState::Inactive),
-            (first.child_agent_id.clone(), AgentState::Admitting),
-            (first.child_agent_id, AgentState::Active)
-        ]
-    );
+    let view = latest(&mut projection, RuntimeClientCursor::new(0));
+    assert_eq!(view.snapshot.agents.len(), 1);
+    assert_eq!(view.snapshot.agents[0].agent_id, first.child_agent_id);
+    assert_eq!(view.snapshot.agents[0].state, AgentState::Active);
 }
 
 #[test]
@@ -4876,126 +4525,7 @@ fn workflow_activations_do_not_become_continuable_agent_rows() {
 }
 
 #[test]
-fn t20_replay_byte_budget_covers_every_event_and_evicts_in_cursor_order() {
-    use super::RUNTIME_CLIENT_REPLAY_BYTES;
-    let mut projection = projection();
-    projection.replay_limit = super::RUNTIME_CLIENT_REPLAY_LIMIT_DEFAULT;
-    let event = |bytes: usize| RuntimeClientEvent::BlockContentAdvanced {
-        position: 0,
-        attempt_id: attempt(),
-        message_id: MessageId::new("message"),
-        block_index: ContentBlockIndex::new(0),
-        kind: "text".into(),
-        base_length: 0,
-        end_length: bytes as u64,
-        content_revision: 1,
-        inline_delta: Some("x".repeat(bytes)),
-        content_ref: crate::observation::content::ContentRef {
-            conversation_id: ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
-            source: crate::observation::content::ContentSource::LivePublicationPrefix {
-                component: crate::observation::content::PublicationContentComponent::Payload,
-                stream_id: crate::runtime::identity::PublicationStreamId::new("stream"),
-                message_id: MessageId::new("message"),
-                attempt_id: attempt(),
-                turn_id: crate::runtime::identity::TurnId::new("turn"),
-                publication_request_id: crate::runtime::identity::RequestId::new("request"),
-                block_index: ContentBlockIndex::new(0),
-            },
-            representation: crate::observation::content::ContentRepresentation::Utf8Text,
-            content_revision: 1,
-            readable_end: bytes as u64,
-        },
-    };
-    for _ in 0..600 {
-        projection.publish(event(32 * 1024));
-        assert!(projection.replay_bytes <= RUNTIME_CLIENT_REPLAY_BYTES);
-        assert_eq!(projection.replay.len(), projection.replay_sizes.len());
-    }
-    assert!(
-        projection.replay.len() < 600,
-        "text events must consume the byte budget"
-    );
-    let first = projection.replay.front().unwrap().0.get();
-    for (index, (cursor, _)) in projection.replay.iter().enumerate() {
-        assert_eq!(cursor.get(), first + u64::try_from(index).unwrap());
-    }
-    let actual: usize = projection
-        .replay
-        .iter()
-        .map(|(_, event)| serde_json::to_vec(event).unwrap().len())
-        .sum();
-    assert_eq!(actual, projection.replay_bytes);
-    projection.publish(event(RUNTIME_CLIENT_REPLAY_BYTES + 1));
-    assert!(
-        projection
-            .replay
-            .back()
-            .unwrap()
-            .1
-            .facts()
-            .iter()
-            .any(|event| matches!(event, RuntimeClientEvent::CheckpointAdvanced { .. }))
-    );
-    assert!(projection.replay_bytes <= RUNTIME_CLIENT_REPLAY_BYTES);
-    assert!(projection.replay.iter().all(|(_, event)| {
-        rustx_types::observation::bounded::bounded_bytes(
-            event,
-            crate::observation::bounded::CHECKPOINT_TARGET_BYTES,
-        )
-        .is_some()
-    }));
-}
-#[test]
-fn t14_t20_retained_cut_lookup_uses_exact_metadata_and_bounded_cursor_index() {
-    let mut projection = projection();
-    projection.replay_limit = 1;
-    let mut cut = projection.checkpoint_read_cut();
-    cut.revision = 9_001;
-    projection.cursor = RuntimeClientCursor::new(1);
-    projection.retain_replay(
-        RuntimeClientEvent::ProjectionTransition {
-            events: Vec::new(),
-            metadata: super::super::checkpoint::ProjectionMetadata {
-                read_cut: cut.clone(),
-                collections: Arc::default(),
-                content: Arc::default(),
-            },
-        },
-        1,
-    );
-    assert!(projection.validate_checkpoint_cut(&cut).is_ok());
-    let mut tampered = cut.clone();
-    tampered.through += 1;
-    assert!(matches!(
-        projection.validate_checkpoint_cut(&tampered),
-        Err(super::RuntimeClientError::ReadCutExpired)
-    ));
-    let mut checkpoint = projection.checkpoint_candidate().unwrap();
-    checkpoint.read_cut = cut.clone();
-    checkpoint.read_cut.revision = 9_002;
-    let replacement_cut = checkpoint.read_cut.clone();
-    projection.cursor = RuntimeClientCursor::new(2);
-    projection.retain_replay(
-        RuntimeClientEvent::CheckpointAdvanced {
-            transition: "retained replacement".into(),
-            checkpoint: Box::new(checkpoint),
-        },
-        1,
-    );
-    assert!(projection.validate_checkpoint_cut(&replacement_cut).is_ok());
-    assert!(matches!(
-        projection.validate_checkpoint_cut(&cut),
-        Err(super::RuntimeClientError::ReadCutExpired)
-    ));
-    assert_eq!(projection.replay_cut_cursors.len(), 1);
-    assert_eq!(
-        projection.replay_cut_cursors.get(&9_002),
-        Some(&RuntimeClientCursor::new(2))
-    );
-}
-
-#[test]
-fn t06_t14_oversized_transition_is_one_foldable_checkpoint_and_converges() {
+fn t06_t14_oversized_committed_body_fits_and_converges() {
     let (mut projection, store) = initialized_source_projection();
     let initial = projection.checkpoint_candidate().unwrap();
     let message = MessageBlock::Assistant(crate::message::types::AssistantMessageBlock {
@@ -5013,68 +4543,18 @@ fn t06_t14_oversized_transition_is_one_foldable_checkpoint_and_converges() {
         attempt_id: None,
         receipt: receipt.clone(),
     });
-    let mut draft = projection.finish_publication().unwrap();
-    draft.events = vec![RuntimeClientEvent::MessageCommitted {
-        evicted_message_id: None,
-        attempt_id: None,
-        message,
-        transcript_cursor: receipt.transcript_cursor.map(Into::into),
-    }];
-    let encoded = draft.encode().unwrap();
-    assert!(encoded.bytes <= crate::observation::bounded::CHECKPOINT_TARGET_BYTES);
-    projection.install_publication(encoded);
-    assert_eq!(projection.cursor.get(), initial.cursor.get() + 1);
-    let (cursor, event) = projection.replay.back().unwrap();
-    let RuntimeClientEvent::ProjectionTransition { events, metadata } = event.as_ref() else {
-        panic!("one complete native transition");
-    };
-    let [
-        RuntimeClientEvent::CheckpointAdvanced {
-            transition,
-            checkpoint,
-        },
-    ] = events.as_slice()
-    else {
-        panic!("one bounded authoritative replacement");
-    };
-    assert_eq!(transition, "projection_transition");
-    assert_eq!(checkpoint.cursor, *cursor);
-    let mut folded = checkpoint.as_ref().clone();
-    folded.read_cut.clone_from(&metadata.read_cut);
-    folded.content = metadata.content.clone();
-    folded.collections = metadata.collections.clone();
-    assert_eq!(
-        folded,
-        projection.checkpoint_candidate().unwrap(),
-        "complete replacement preserves all cut, domain, identity, frontier, and settlement fields"
-    );
+    projection.finish_publication();
+    let observed = latest(&mut projection, initial.cursor);
+    assert_eq!(*observed, projection.checkpoint_candidate().unwrap());
+    assert_eq!(observed.snapshot.message_descriptors.len(), 1);
     assert!(
-        rustx_types::observation::bounded::bounded_bytes(
-            event,
-            crate::observation::bounded::CHECKPOINT_TARGET_BYTES
-        )
-        .is_some()
+        serde_json::to_vec(&*observed).unwrap().len()
+            < crate::observation::bounded::CHECKPOINT_TARGET_BYTES
     );
-    let payload = metadata
-        .content
-        .iter()
-        .find(|binding| {
-            matches!(
-                binding.content_ref.source,
-                crate::observation::content::ContentSource::CanonicalMessageBlock {
-                    component: crate::observation::content::CanonicalContentComponent::Payload,
-                    ..
-                }
-            )
-        })
-        .expect("original native canonical payload remains readable");
-    assert_eq!(payload.content_ref.readable_end, 2_000_000);
-    let cursor = *cursor;
-    let (subscriber, _) = projection.subscribe(initial.cursor).unwrap();
-    let SubscriberPoll::Event(observed) = projection.poll_subscriber(subscriber) else {
-        panic!("event remains retained and serviceable")
-    };
-    assert_eq!(observed.cursor, cursor);
+    assert_eq!(
+        observed.read_cut.source_cut.clone().unwrap(),
+        store.observation_read_cut().unwrap()
+    );
 }
 
 #[test]
@@ -5132,12 +4612,8 @@ fn publish_source_fact(
     fold: impl FnOnce(&mut RuntimeClientProjection),
 ) {
     projection.begin_publication();
-    projection.publication_commit_scope(true, true);
     fold(projection);
-    projection.publication_commit_scope(false, true);
-    if let Some(draft) = projection.finish_publication() {
-        projection.install_publication(draft.encode().unwrap());
-    }
+    projection.finish_publication();
 }
 
 mod metadata_root_tests;
@@ -5189,89 +4665,6 @@ fn worker_read_candidate_keeps_native_cut_without_capturing_checkpoint() {
 }
 
 #[test]
-fn t14_t20_initial_cut_expires_with_its_replay_cursor() {
-    let (mut projection, store) = initialized_source_projection();
-    projection.replay_limit = 1;
-    let initial = projection.checkpoint_candidate().unwrap().read_cut;
-    assert_eq!(
-        projection.replay_bytes,
-        crate::observation::bounded::CHECKPOINT_TARGET_BYTES
-    );
-    for ordinal in 1..=2 {
-        let receipt = store
-            .append_canonical(&compactable_user(&format!("initial-cut-{ordinal}")))
-            .unwrap();
-        publish_source_fact(&mut projection, |projection| {
-            projection.apply(ConversationObservation::CanonicalCommitted {
-                attempt_id: None,
-                receipt,
-            });
-        });
-        assert!(projection.replay_bytes <= super::RUNTIME_CLIENT_REPLAY_BYTES);
-        if ordinal == 1 {
-            assert!(projection.validate_checkpoint_cut(&initial).is_ok());
-            let mut tampered = initial.clone();
-            tampered.through += 1;
-            assert!(projection.validate_checkpoint_cut(&tampered).is_err());
-        }
-    }
-    assert!(projection.initial_read_cut.is_none());
-    assert!(
-        !projection
-            .replay_cut_cursors
-            .contains_key(&initial.revision)
-    );
-    assert_eq!(
-        projection.replay_bytes,
-        projection.replay_sizes.iter().sum::<usize>()
-    );
-    assert!(matches!(
-        projection.validate_checkpoint_cut(&initial),
-        Err(super::RuntimeClientError::ReadCutExpired)
-    ));
-}
-
-#[test]
-fn t14_t20_initial_cut_metadata_is_charged_to_the_replay_byte_budget() {
-    let (mut projection, _store) = initialized_source_projection();
-    let initial = projection.checkpoint_candidate().unwrap().read_cut;
-    for cursor in 1..=1_000 {
-        let mut seed = projection.capture_working_seed();
-        seed.cursor = RuntimeClientCursor::new(cursor);
-        seed.read_cut.revision = cursor;
-        let event = RuntimeClientEvent::CheckpointAdvanced {
-            transition: "bounded replay weight ".repeat(1_500),
-            checkpoint: Box::new(seed.checkpoint_candidate().unwrap()),
-        };
-        let bytes = super::encoded_event_bytes(
-            &event,
-            crate::observation::bounded::CHECKPOINT_TARGET_BYTES,
-        )
-        .unwrap()
-        .len();
-        projection.install_publication(super::EncodedPublication {
-            seed: Arc::new(seed),
-            event,
-            bytes,
-            sources: projection.domain_sources.clone(),
-        });
-        assert!(projection.replay_bytes <= super::RUNTIME_CLIENT_REPLAY_BYTES);
-        let reservation = usize::from(projection.initial_read_cut.is_some())
-            * crate::observation::bounded::CHECKPOINT_TARGET_BYTES;
-        assert_eq!(
-            projection.replay_bytes,
-            projection.replay_sizes.iter().sum::<usize>() + reservation
-        );
-        if projection.initial_read_cut.is_none() {
-            assert!(projection.earliest_serviceable().get() > 0);
-            assert!(projection.validate_checkpoint_cut(&initial).is_err());
-            return;
-        }
-    }
-    panic!("encoded byte pressure must retire the initial cut before the count limit");
-}
-
-#[test]
 fn t14_native_admission_publishes_frozen_model_before_execution_starts() {
     let (mut projection, store) = initialized_source_projection();
     let initial = projection.checkpoint_candidate().unwrap();
@@ -5300,16 +4693,7 @@ fn t14_native_admission_publishes_frozen_model_before_execution_starts() {
         admitted.foreground,
         [] as [crate::observation::tool::ForegroundToolExecution; 0]
     );
-    let event = &projection.replay.back().unwrap().1;
-    assert!(
-        !event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptStarted { .. }))
-    );
-    assert!(event.facts().iter().any(|fact| matches!(fact,
-        RuntimeClientEvent::CheckpointAdvanced { checkpoint, .. }
-            if checkpoint.snapshot.attempt == current.snapshot.attempt)));
+    assert_eq!(*latest(&mut projection, initial.cursor), current);
 
     let start = append_source_attempt_start(&store, "native-attempt-start");
     let terminal = store
@@ -5345,20 +4729,11 @@ fn t14_native_admission_publishes_frozen_model_before_execution_starts() {
         });
         assert_eq!(projection.cursor.get(), cursor.get() + 1);
     }
-    let facts = projection
-        .replay
-        .iter()
-        .flat_map(|(_, event)| event.facts());
-    assert_eq!(
-        facts
-            .filter(|event| matches!(
-                event,
-                RuntimeClientEvent::AttemptStarted { .. }
-                    | RuntimeClientEvent::AttemptSettled { .. }
-            ))
-            .count(),
-        2
-    );
+    let view = latest(&mut projection, current.cursor);
+    assert!(matches!(
+        &view.snapshot.attempt.as_ref().unwrap().phase,
+        RuntimeClientAttemptPhase::Settled { .. }
+    ));
 }
 
 fn source_tool_event(
@@ -5508,12 +4883,9 @@ fn journal_first_tool_start_waits_for_the_canonical_receipt() {
         projection.apply_native_batch(committed.observation.native_batch().unwrap());
         projection.apply_native_batch(started.observation.native_batch().unwrap());
     });
-    let starts = collect(&mut projection, before)
-        .iter()
-        .flat_map(|event| event.event.facts())
-        .filter(|fact| matches!(fact, RuntimeClientEvent::ToolExecutionStarted { .. }))
-        .count();
-    assert_eq!((starts, checkpoint_waited), (1, true));
+    assert!(checkpoint_waited);
+    let view = latest(&mut projection, before);
+    assert_eq!(view.snapshot.attempt.as_ref().unwrap().foreground.len(), 1);
     assert_eq!(
         projection.checkpoint_read_cut().source_cut.unwrap(),
         store.observation_read_cut().unwrap()
@@ -5598,16 +4970,7 @@ fn t14_t19_prepared_started_witness_preserves_exact_live_progress_and_terminal_f
         settled.snapshot.attempt.as_ref().unwrap().foreground[0].state,
         ForegroundToolState::Settled { .. }
     ));
-    assert!(
-        projection
-            .replay
-            .back()
-            .unwrap()
-            .1
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::ToolExecutionSettled { .. }))
-    );
+    assert_eq!(*latest(&mut projection, before.cursor), settled);
 }
 
 fn append_source_attempt_start(
@@ -5674,7 +5037,7 @@ fn canonical_cut_waits_for_its_pending_head_even_when_enqueue_has_no_transcript_
 #[test]
 fn t14_t19_complete_canonical_head_survives_an_earlier_delayed_callback() {
     let (mut projection, store) = initialized_source_projection();
-    let initial = projection.checkpoint_read_cut();
+    let initial = projection.cursor();
     let first = store
         .append_canonical(&MessageBlock::User(
             crate::message::types::UserMessageBlock {
@@ -5733,7 +5096,7 @@ fn t14_t19_complete_canonical_head_survives_an_earlier_delayed_callback() {
         2,
         "earlier callback does not duplicate the complete head"
     );
-    assert_eq!(projection.cursor.get(), initial.revision + 1);
+    assert_eq!(projection.cursor.get(), initial.get() + 1);
     assert_eq!(
         projection.checkpoint_read_cut().source_cut.unwrap(),
         store.observation_read_cut().unwrap()
@@ -5754,15 +5117,7 @@ fn assert_canonical_header_fact(
     header: &crate::durable::observation::MessageHeader,
     owns_header: bool,
 ) {
-    assert_ne!(
-        projection.fold_canonical_header(
-            None,
-            header.clone(),
-            header.transcript_cursor,
-            owns_header
-        ),
-        [] as [crate::runtime_client::event::RuntimeClientEvent; 0]
-    );
+    assert!(projection.fold_canonical_header(header.clone(), owns_header));
 }
 
 #[test]
@@ -5783,35 +5138,10 @@ fn t14_t19_complete_canonical_head_omits_only_exact_unchanged_rows() {
             receipt: second,
         });
     });
-    let facts = projection
-        .replay
-        .iter()
-        .filter(|(at, _)| *at > cursor)
-        .flat_map(|(_, event)| event.facts())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        facts
-            .iter()
-            .filter(|event| matches!(
-                event,
-                RuntimeClientEvent::MessageDescriptorCommitted { .. }
-                    | RuntimeClientEvent::MessageDescriptorPatched { .. }
-            ))
-            .count(),
-        1
-    );
-    assert_eq!(
-        facts
-            .iter()
-            .filter(|event| matches!(event, RuntimeClientEvent::MessageCommitted { .. }))
-            .count(),
-        1
-    );
+    let view = latest(&mut projection, cursor);
+    assert_eq!(view.snapshot.message_descriptors.len(), 2);
     assert_eq!(projection.snapshot.message_descriptors.len(), 2);
-    assert_eq!(
-        projection.fold_canonical_header(None, earlier.clone(), earlier.transcript_cursor, false),
-        [] as [crate::runtime_client::event::RuntimeClientEvent; 0]
-    );
+    assert!(!projection.fold_canonical_header(earlier.clone(), false));
     let mut changed_body = earlier.clone();
     let Some(MessageBlock::User(body)) = &mut changed_body.display else {
         panic!("native User source header")
@@ -5826,10 +5156,7 @@ fn t14_t19_complete_canonical_head_omits_only_exact_unchanged_rows() {
     std::sync::Arc::make_mut(&mut refined.content[0].content_ref).readable_end += 1;
     assert_canonical_header_fact(&mut projection, &refined, false);
     assert_canonical_header_fact(&mut projection, &earlier, false);
-    assert_eq!(
-        projection.fold_canonical_header(None, earlier.clone(), earlier.transcript_cursor, false),
-        [] as [crate::runtime_client::event::RuntimeClientEvent; 0]
-    );
+    assert!(!projection.fold_canonical_header(earlier.clone(), false));
     assert_canonical_header_fact(&mut projection, &earlier, true);
 }
 
@@ -5859,29 +5186,16 @@ fn canonical_capture_case(
         runtime_incarnation: serde_json::from_str("1").unwrap(),
         attachment_id: crate::runtime_client::AttachmentId::new("canonical-capture"),
     };
-    let events = projection
-        .replay
-        .iter()
-        .filter(|(cursor, _)| *cursor > initial.cursor)
-        .map(|(cursor, event)| {
-            assert!(
-                !event
-                    .facts()
-                    .iter()
-                    .any(|fact| matches!(fact, RuntimeClientEvent::ReadDomainsUpdated { .. }))
-            );
-            canonical_capture_wire(&Notification {
-                jsonrpc: JsonRpcVersion::V2,
-                notification: NotificationMethod::Event {
-                    target: target.clone(),
-                    registration_id: "canonical-capture".into(),
-                    cursor: *cursor,
-                    event: event.clone(),
-                },
-            })
-        })
-        .collect::<Vec<_>>();
-    assert_ne!(events, [] as [serde_json::Value; 0]);
+    let view = projection.checkpoint_seed().display().unwrap();
+    assert!(view.cursor > initial.cursor);
+    let notification = canonical_capture_wire(&Notification {
+        jsonrpc: JsonRpcVersion::V2,
+        notification: NotificationMethod::View {
+            target,
+            registration_id: "canonical-capture".into(),
+            view,
+        },
+    });
     let checkpoint = |value| {
         canonical_capture_wire(&Response::Success(Box::new(Success {
             jsonrpc: JsonRpcVersion::V2,
@@ -5893,7 +5207,7 @@ fn canonical_capture_case(
     };
     serde_json::json!({
         "name": name, "initial": checkpoint(initial),
-        "events": events, "expected": checkpoint(expected),
+    "view":notification,"expected":checkpoint(expected),
     })
 }
 
@@ -6377,12 +5691,15 @@ fn t19_raw_assembled_arguments_and_observed_live_frontier_are_exact() {
             },
         ),
     });
-    let RuntimeClientEvent::BlockContentAdvanced { content_ref, .. } =
-        projection.replay.back().unwrap().1.facts().last().unwrap()
-    else {
-        panic!("bounded native advancement")
-    };
-    let reference = content_ref.clone();
+    let view = projection.checkpoint_candidate().unwrap();
+    let reference = view
+        .content
+        .iter()
+        .find(|binding| binding.content_ref.readable_end == u64::try_from(raw.len()).unwrap())
+        .unwrap()
+        .content_ref
+        .as_ref()
+        .clone();
     projection.validate_live_content_ref(&reference).unwrap();
     let mut forged = reference.clone();
     forged.readable_end += 1;
@@ -6398,12 +5715,9 @@ fn t19_raw_assembled_arguments_and_observed_live_frontier_are_exact() {
             },
         ),
     });
-    let RuntimeClientEvent::ToolCallAssembled { arguments_json, .. } =
-        projection.replay.back().unwrap().1.facts().last().unwrap()
-    else {
-        panic!("assembly remains distinct")
-    };
-    assert_eq!(arguments_json, &raw);
+    let view = projection.checkpoint_candidate().unwrap();
+    let slot = &view.snapshot.attempt.as_ref().unwrap().foreground[0];
+    assert!(matches!(&slot.state, ForegroundToolState::Assembled { .. }));
 }
 
 #[test]
@@ -6622,80 +5936,6 @@ mod canonical_owner_tests {
 mod model_turn_settlement_tests {
     use super::*;
     include!("model_turn_settlement_tests.rs");
-}
-
-#[test]
-fn replay_direct_index_survives_wrapping_and_shares_each_delivered_event() {
-    let mut projection = projection();
-    projection.replay_limit = 4;
-    let (lagging, _) = projection.subscribe(RuntimeClientCursor::new(0)).unwrap();
-    assert!(matches!(
-        projection.poll_subscriber(lagging),
-        SubscriberPoll::Pending
-    ));
-    for cursor in 1..=19 {
-        projection.cursor = RuntimeClientCursor::new(cursor);
-        projection.retain_replay(RuntimeClientEvent::TraceChanged, 1);
-    }
-    assert!(matches!(
-        projection.poll_subscriber(lagging),
-        SubscriberPoll::Lagged { .. }
-    ));
-    let (reader, _) = projection.subscribe(RuntimeClientCursor::new(15)).unwrap();
-    let (follower, _) = projection.subscribe(RuntimeClientCursor::new(18)).unwrap();
-    let mut last = None;
-    for (index, wanted) in (16..=19).enumerate() {
-        let SubscriberPoll::Event(delivered) = projection.poll_subscriber(reader) else {
-            panic!("retained event {wanted}");
-        };
-        assert_eq!(delivered.cursor.get(), wanted);
-        assert!(Arc::ptr_eq(&delivered.event, &projection.replay[index].1));
-        last = Some(delivered);
-    }
-    let SubscriberPoll::Event(tail) = projection.poll_subscriber(follower) else {
-        panic!("following subscriber reads the tail");
-    };
-    let last = last.unwrap();
-    assert!(Arc::ptr_eq(&tail.event, &last.event));
-    assert!(matches!(
-        projection.poll_subscriber(reader),
-        SubscriberPoll::Pending
-    ));
-    assert!(matches!(
-        projection.poll_subscriber(follower),
-        SubscriberPoll::Pending
-    ));
-    let owner = Arc::downgrade(&last.event);
-    for cursor in 20..=23 {
-        projection.cursor = RuntimeClientCursor::new(cursor);
-        projection.retain_replay(RuntimeClientEvent::TraceChanged, 1);
-    }
-    assert_eq!(owner.strong_count(), 2, "only in-flight deliveries remain");
-    drop((last, tail));
-    assert_eq!(owner.strong_count(), 0);
-}
-
-#[test]
-fn replay_direct_index_handles_last_cursor_without_wrapping() {
-    let mut projection = projection();
-    projection.cursor = RuntimeClientCursor::new(u64::MAX);
-    projection.retain_replay(RuntimeClientEvent::TraceChanged, 1);
-    let (subscriber, _) = projection
-        .subscribe(RuntimeClientCursor::new(u64::MAX - 1))
-        .unwrap();
-    let SubscriberPoll::Event(event) = projection.poll_subscriber(subscriber) else {
-        panic!("last event");
-    };
-    assert_eq!(event.cursor.get(), u64::MAX);
-    assert!(matches!(
-        projection.poll_subscriber(subscriber),
-        SubscriberPoll::Pending
-    ));
-    projection.exhausted = true;
-    assert!(matches!(
-        projection.poll_subscriber(subscriber),
-        SubscriberPoll::Exhausted
-    ));
 }
 
 #[test]

@@ -111,6 +111,22 @@ it('Session A to B retains only metadata and restores exact tab state; scope rep
   const active = owner.getSnapshot().leases.get(a)!; await server.client.release('A'); await server.client.attach('A');
   expect(active.signal.aborted).toBe(true); expect(owner.getSnapshot().workspace).toBeUndefined();
 });
+it('reopens a suspended preview on the new attachment and disposes its old body', async () => {
+  const tab = owner.openPreview(artifact('a'))!;
+  owner.updateView(tab, { pdfScrollTop: 7 });
+  const old = owner.getSnapshot().leases.get(tab)!;
+  const target = server.client.target('A');
+  owner.selectSession('B');
+  await server.client.focusSession('B');
+  expect(old.signal.aborted).toBe(true);
+  owner.selectSession('A');
+  expect(live()).toHaveLength(0);
+  await server.client.attach('A');
+  expect(server.client.target('A')).not.toEqual(target);
+  expect(workspace().scope.target).toEqual(server.client.target('A'));
+  expect(workspace().tabs[0].view.pdfScrollTop).toBe(7);
+  expect(live().map(lease => lease.id)).toEqual([tab]);
+});
 it('four retained Sessions reject a fifth without evicting unrelated logical state', async () => {
   for (const id of ['C','D','E']) { server.snapshots.set(id, nativeSnapshot(id)); await server.client.attach(id); }
   const ids = new Map<string, number>();

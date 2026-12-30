@@ -1,3 +1,4 @@
+import { streamRef } from '../../protocol/app-server/test-support/stream';
 import {emptyHostCatalog} from '../../protocol/app-server/testing';
 import {credentialSubprotocol} from '../../protocol/app-server/auth';
 import { selectedRevision, revisionSelector } from '../src/app/settings/projection';
@@ -28,20 +29,38 @@ export function snapshot(id = 'A'): RuntimeClientSnapshot {
     settings_evidence: 'live_session',
     conversation_id: `conversation-${id}`, shutting_down: false, effective_approval_mode: 'plan',
     workflows: { revision: '0', runs: [], omitted_runs: 0 }, messages: [], transcript: { entries: [] }, trace_updates: [], trace: { records: [] },
-    message_descriptors:[], inbound: {}, capabilities: { configured_tools: [], revision: '0' }, pending_interactions: [],
+    message_descriptors:[], inbound: {}, capabilities: { revision: '0' }, pending_interactions: [],
   };
 }
+export function streamingText(value: RuntimeClientSnapshot, text: string, attempt_id='attempt', message_id='message'): RuntimeClientSnapshot {
+  return {...value, attempt: {attempt_id,turn:0,phase:{type:'running'},in_flight:{
+    message_id, request_id:'request', blocks:[{type:'text',block_index:0,text}],
+  }}};
+}
+
+export function previewCheckpoint(value: RuntimeClientSnapshot, cursor: string) {
+  const view = checkpoint(structuredClone(value), cursor);
+  for (const binding of view.content) {
+    const block = view.snapshot.attempt?.in_flight?.blocks?.[Number(binding.path[3])];
+    if (!block || !('text' in block) || binding.content_ref.readable_end <= 256) continue;
+    const bytes = new TextEncoder().encode(block.text).subarray(0, 256);
+    block.text = new TextDecoder().decode(bytes, {stream:true});
+    binding.deferred = true;
+  }
+  return view;
+}
+
 export function checkpoint(value: RuntimeClientSnapshot, cursor = '0'): import('../../protocol/app-server/v108').RuntimeClientCheckpoint {
   const attempt=value.attempt;
   const content:import('../../protocol/app-server/v108').ContentBinding[]=[];
   if(attempt?.in_flight&&attempt.attempt_id!=null)for(const [index,block] of (attempt.in_flight.blocks??[]).entries()){
     const text='text' in block?block.text:'arguments' in block?block.arguments:undefined;
     if(typeof text!=='string'||!text.length)continue;
-    const bytes=new TextEncoder().encode(text).length;
-    const event=contentAdvance({attempt_id:attempt.attempt_id,message_id:attempt.in_flight.message_id,block_index:block.block_index,kind:block.type==='tool_call'?'tool_call_arguments':block.type,delta:text},0,Math.max(1,bytes),value.conversation_id);
-    content.push({path:['attempt','in_flight','blocks',String(index),block.type==='tool_call'?'arguments':'text'],content_ref:event.content_ref,deferred:false});
+    const field=block.type==='tool_call'?'arguments':'text';
+    const content_ref=streamRef(value.conversation_id,attempt.attempt_id,attempt.in_flight.message_id,block.block_index,text,field==='arguments'?'raw_json_utf8':'utf8_text');
+    content.push({path:['attempt','in_flight','blocks',String(index),field],content_ref,deferred:false});
   }
-  const read_cut={conversation_id:value.conversation_id,revision:cursor,through:cursor,domain_revisions:{},collection_cuts:{}};
+  const read_cut={conversation_id:value.conversation_id,through:cursor,domain_revisions:{},collection_cuts:{}};
   // A fresh materialized fixture head owns this cut, even when empty. A
   // supplied historical Trace cut explicitly models the retained-cache case.
   const observed=value.trace.read_cut==null?{...value,trace:{...value.trace,read_cut}}:value;
@@ -72,7 +91,8 @@ export function childConversation(page: RuntimeClientSnapshot['transcript'], age
  return {type:'agent_observe',observation:{type:'checkpoint',agent_id:agentId,conversation_id:conversationId,activation_id:activationId,source:'durable_only',cursor:null,checkpoint:{...checkpoint({...snapshot(),conversation_id:conversationId,transcript:page}),read_cut:{...checkpoint({...snapshot(),conversation_id:conversationId,transcript:page}).read_cut,activation_id:activationId}}}};
 }
 type SubscribedSeed=Omit<Extract<MethodResult,{type:'subscribed'}>,'target'|'registration_id'> & Partial<Pick<Extract<MethodResult,{type:'subscribed'}>,'target'|'registration_id'>>;
-type FixtureNotification=Exclude<Notification,{method:'session/event'|'session/resyncRequired'}> | {jsonrpc:'2.0',method:'session/event',params:Omit<Extract<Notification,{method:'session/event'}>['params'],'registration_id'> & {registration_id?:string}} | {jsonrpc:'2.0',method:'session/resyncRequired',params:Omit<Extract<Notification,{method:'session/resyncRequired'}>['params'],'registration_id'|'reason'|'checkpoint_required'> & {registration_id?:string,reason?:Extract<Notification,{method:'session/resyncRequired'}>['params']['reason'],checkpoint_required?:boolean}};
+type ViewRecord = Extract<Notification,{method:'session/view'}>;
+type FixtureNotification = Exclude<Notification,ViewRecord> | {jsonrpc:'2.0',method:'session/view',params:Omit<ViewRecord['params'],'registration_id'> & {registration_id?:string}};
 export function editorPage(locator:import('../../protocol/app-server/v108').EditorLocator,content:import('../../protocol/app-server/v108').UserInputBlock[],block_index:number,offset:number,max_bytes:number):Extract<MethodResult,{type:'editor_page'}> {
  const block=content[block_index],next_block=block_index+1<content.length?block_index+1:null;
  if(!block)return {type:'editor_page',page:{locator,block_index,next_block:null,chunk:null,upload:null}};
@@ -95,11 +115,13 @@ export class FakeSocket implements Socket {
   constructor(private handle: (request: Request, socket: FakeSocket) => void, private releaseClaims: () => void,private registration:(target:AttachmentTarget)=>string|undefined,private installRegistration:(target:AttachmentTarget)=>string) {}
   send(raw: string) { const record = JSON.parse(raw); if (!('method' in record)) { this.replies.push(record); this.onReply?.(record); return; } const request = record as Request; this.requests.push(request); this.handle(request, this); }
   open() { this.readyState = 1; this.onopen?.(new Event('open')); }
+  view(target: AttachmentTarget, view: ViewRecord['params']['view'], registration_id?: string) {
+    this.deliver({jsonrpc:'2.0', method:'session/view', params:{target,view,registration_id}});
+  }
   deliver(value: Response | FixtureNotification | ServerMessage) {
-    if ('method' in value && (value.method==='session/event'||value.method==='session/resyncRequired')) {
-      const params={...value.params,registration_id:value.params.registration_id??this.registration(value.params.target)??'unregistered'};
-      if(value.method==='session/resyncRequired') Object.assign(params,{reason:'replay_unavailable',checkpoint_required:true,...value.params});
-      value={...value,params} as Notification;
+    if ('method' in value && value.method==='session/view') {
+      const {target,view,registration_id} = value.params;
+      value={jsonrpc:'2.0',method:'session/view',params:{target,view,registration_id:registration_id??this.registration(target)??'unregistered'}};
     }
     this.onmessage?.(new MessageEvent('message', { data: JSON.stringify(value) }));
   }
@@ -256,7 +278,19 @@ export class Server {
       queueMicrotask(() => this.reply(request, socket));
     }
   }
-  reply(request: Request, socket = this.socket) { socket.deliver(this.commit(request, socket)); if(request.method==='session/subscribe') this.publishInteractions(request.params.target.session_id,socket); }
+  reply(request: Request, socket = this.socket) {
+    const reply=this.commit(request, socket);
+    socket.deliver(reply);
+    if(request.method!=='session/subscribe' || !('result' in reply) || reply.result.type!=='subscribed') return;
+    const {target, after_cursor}=request.params;
+    const source=[...this.snapshots.values(),...this.nodeSnapshots.values()].find(value=>value.conversation_id===target.conversation_id);
+    const captured=this.checkpointSources.get(target.conversation_id);
+    if (source && captured && captured.value!==JSON.stringify(source)) {
+      if (captured.cursor===String(this.cursor)) this.cursor++;
+      if (this.cursor>BigInt(after_cursor)) socket.view(target,checkpoint(source,String(this.cursor)),reply.result.registration_id);
+    }
+    this.publishInteractions(target.session_id,socket);
+  }
   /** Commit native state separately from acknowledgement delivery. */
   commit(request: Request, socket = this.socket): Response {
     const completed = this.completed.get(request);
@@ -392,11 +426,7 @@ export class Server {
         result={type:'checkpoint',checkpoint:checkpoint(source,String(this.cursor))};break;
       }
       case 'session/subscribe': {
-        const captured=this.checkpointSources.get(request.params.target.conversation_id);
-        const source=this.snapshots.get(id)?.conversation_id===request.params.target.conversation_id?this.snapshots.get(id):[...this.nodeSnapshots.values()].find(value=>value.conversation_id===request.params.target.conversation_id);
-        // This fixture has no native replay journal. A direct source rewrite
-        // requires explicit recovery rather than pretending events were applied.
-        if(captured&&captured.cursor===request.params.after_cursor&&captured.value!==JSON.stringify(source))throw new RpcFailure({code:-32000,message:'Native replay unavailable in this fixture',data:{kind:'resync_required'}});
+
         result = { type: 'subscribed', target:request.params.target, registration_id:`registration-${++this.registrationSequence}`, after_cursor: request.params.after_cursor }; this.registrations.set(JSON.stringify(request.params.target),result.registration_id); break; }
       // Inspection detail is served per record, so the fixture answers from
       // the details its scenario staged and reports absence otherwise.
@@ -474,20 +504,24 @@ export class Server {
     socket.deliver({ jsonrpc: '2.0', method: 'session/summaryInvalidated', params: { session_id: id, catalog_changed } });
   }
   /** A real read-domain append preserves the currently admitted Attempt identity/phase. */
+  advanceJournal(cursor: string, id = 'A') {
+    const current = this.client.getSnapshot().views[id].checkpoint!;
+    const next = checkpoint(current.snapshot, cursor);
+    next.snapshot = {...next.snapshot, trace: {...current.snapshot.trace, read_cut: current.snapshot.trace.read_cut ?? current.read_cut}};
+    this.cursor = BigInt(cursor);
+    this.socket.view(this.target(id), next);
+  }
   durableUpdate(id: string, next: RuntimeClientSnapshot) {
     this.snapshots.set(id,next);this.cursor++;
-    this.socket.deliver({jsonrpc:'2.0',method:'session/event',params:{target:this.target(id),cursor:String(this.cursor),event:{type:'read_domains_updated',transcript:next.transcript,trace:next.trace,todos:next.todos}}});
+    this.socket.view(this.target(id),checkpoint(next,String(this.cursor)));
   }
   async update(id: string, next: RuntimeClientSnapshot) {
     this.snapshots.set(id, next); this.cursor++;
     const entry=this.statusFor(id);
     for(const socket of this.sockets)if(!socket.closed)socket.deliver({jsonrpc:'2.0',method:'thread/status/changed',params:entry});
-    // This synthetic native owner publishes the requested finite state as one
-    // complete transition. Do not fabricate an AttemptStarted fact and force
-    // client recovery for every ordinary observation update.
-    if (!this.target(id)) return;
-    const replacement = checkpoint(next, String(this.cursor));
-    this.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: this.target(id), cursor: String(this.cursor), event: { type: 'checkpoint_advanced', transition: 'fixture-native-cut', checkpoint: replacement } } });
+    const target=this.target(id);
+    if (!target) return;
+    this.socket.view(target,checkpoint(next,String(this.cursor)));
     this.publishInteractions(id,this.socket);
   }
 }
@@ -495,15 +529,10 @@ export class Server {
 export function readingWindow(page: import('../../protocol/app-server/v108').RuntimeClientTranscriptPage) { return { cut: { conversation_id: 'conversation-A', through: '1000', journal: '1000', transcript: '1000', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, page }; }
 
 export const utf8Length = (text: string) => new TextEncoder().encode(text).length;
-export function contentAdvance(input: {attempt_id:string;message_id:string;block_index:number;position?:number;kind:'text'|'reasoning'|'refusal'|'tool_call_arguments';delta:string}, base=0, revision=1, conversation=snapshot().conversation_id): Extract<import('../../protocol/app-server/v108').RuntimeClientEvent,{type:'block_content_advanced'}> {
- const end=base+utf8Length(input.delta);
- return {type:'block_content_advanced',position:input.position??input.block_index,attempt_id:input.attempt_id,message_id:input.message_id,block_index:input.block_index,kind:input.kind,base_length:String(base),end_length:String(end),content_revision:String(revision),inline_delta:input.delta,
-   content_ref:{conversation_id:conversation,source:{type:'live_publication_prefix',component:'payload',stream_id:`stream-${input.attempt_id}`,message_id:input.message_id,attempt_id:input.attempt_id,turn_id:`turn-${input.attempt_id}`,publication_request_id:`request-${input.attempt_id}`,block_index:input.block_index},representation:input.kind==='tool_call_arguments'?'raw_json_utf8':'utf8_text',content_revision:revision,readable_end:end}};
-}
 
 export function settingsReceipt(settings: import('../../protocol/app-server/v108').SessionPersistentState,revision='0'): Extract<import('../../protocol/app-server/v108').MethodResult,{type:'settings'}> {return {type:'settings',projection:{revision,cwd:settings.cwd,inline:settings,reference:null}};}
 
-export function domainReceipt(domain:string,items:unknown[],options:{total?:number;next?:number|null}={}):Extract<import('../../protocol/app-server/v108').MethodResult,{type:'domain_page'}>{const cut=checkpoint(snapshot()).read_cut;return {type:'domain_page',page:{domain,cursor:'0',read_cut:cut,total:String(options.total??items.length),items:items.map((value,index)=>({offset:String(index),identity:String(index),value,content:[],deferred:false})),next_offset:options.next==null?null:String(options.next)}};}
+export function domainReceipt(domain:string,items:unknown[],options:{total?:number;next?:number|null}={}):Extract<import('../../protocol/app-server/v108').MethodResult,{type:'domain_page'}>{const cut=checkpoint(snapshot()).read_cut;return {type:'domain_page',page:{domain,read_cut:cut,total:String(options.total??items.length),items:items.map((value,index)=>({offset:String(index),identity:String(index),value,content:[],deferred:false})),next_offset:options.next==null?null:String(options.next)}};}
 export function jobReceipt(job:Pick<import('../../protocol/app-server/v108').RuntimeClientJob,'job_id'|'state'> & Partial<Omit<import('../../protocol/app-server/v108').RuntimeClientJob,'job_id'|'state'>>):Extract<import('../../protocol/app-server/v108').MethodResult,{type:'job_outcome'}>{return {type:'job_outcome',job_id:job.job_id,state:job.state};}
 export function goalReceipt(view:import('../../protocol/app-server/v108').RuntimeClientGoalView):Extract<import('../../protocol/app-server/v108').MethodResult,{type:'goal_mutation'}>{return {type:'goal_mutation',reference:view.current?.reference??null};}
 export function compactReceipt(context:Partial<import('../../protocol/app-server/v108').RuntimeClientContextView>):Extract<import('../../protocol/app-server/v108').MethodResult,{type:'context_compacted'}>{return {type:'context_compacted',compaction:context.latest_compaction??null};}

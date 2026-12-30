@@ -347,7 +347,7 @@
   },
   {
     "jsonrpc": "2.0",
-    "method": "session/event",
+    "method": "session/view",
     "params": {
       "registration_id": "registration_fixture",
       "target": {
@@ -356,12 +356,267 @@
         "runtime_incarnation": "9007199254740993",
         "attachment_id": "attachment-fixture"
       },
-      "cursor": "9007199254740993",
-      "event": {
-        "type": "attempt_started",
-        "attempt_id": "attempt-fixture",
-        "model": null,
-        "execution_settings": null
+      "view": {
+        "cursor": "9007199254740993",
+        "snapshot": {
+          "settings_evidence": "live_session",
+          "effective_plugins": null,
+          "workflows": {
+            "revision": "0",
+            "runs": [],
+            "omitted_runs": 0
+          },
+          "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+          "shutting_down": false,
+          "effective_approval_mode": "plan",
+          "messages": [],
+          "message_descriptors": [],
+          "transcript": {
+            "entries": []
+          },
+          "trace": {
+            "read_cut": null,
+            "records": [],
+            "next_cursor": null
+          },
+          "trace_updates": [],
+          "inbound": {
+            "pending": []
+          },
+          "pending_interactions": [],
+          "jobs": [],
+          "agents": [],
+          "statuses": [],
+          "context": {
+            "compaction_in_progress": false,
+            "compaction_count": 0
+          },
+          "capabilities": {
+            "revision": "0",
+            "tools": [],
+            "available_tools": [],
+            "skills": [],
+            "sources": []
+          },
+          "resources": {
+            "inspection": null,
+            "revision": "0",
+            "context_files": [],
+            "agent_profile": false
+          },
+          "model": null,
+          "todos": null,
+          "goal": null
+        },
+        "read_cut": {
+          "canonical_foreground": null,
+          "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+          "activation_id": null,
+          "live": null,
+          "through": "0",
+          "source_cut": null,
+          "domain_revisions": {},
+          "collection_cuts": {}
+        },
+        "content": [],
+        "collections": [
+          {
+            "domain": "agents",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "capabilities.available_tools",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "capabilities.skills",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "capabilities.sources",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "capabilities.tools",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "context.compaction_error",
+            "revision": "0",
+            "total": "1",
+            "loaded": "1",
+            "next_offset": null
+          },
+          {
+            "domain": "context.latest_compaction",
+            "revision": "0",
+            "total": "1",
+            "loaded": "1",
+            "next_offset": null
+          },
+          {
+            "domain": "context.manual_compaction",
+            "revision": "0",
+            "total": "1",
+            "loaded": "1",
+            "next_offset": null
+          },
+          {
+            "domain": "context.occupancy",
+            "revision": "0",
+            "total": "1",
+            "loaded": "1",
+            "next_offset": null
+          },
+          {
+            "domain": "effective_plugins",
+            "revision": "0",
+            "total": "1",
+            "loaded": "1",
+            "next_offset": null
+          },
+          {
+            "domain": "goal",
+            "revision": "0",
+            "total": "1",
+            "loaded": "1",
+            "next_offset": null
+          },
+          {
+            "domain": "inbound.followups",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "inbound.last_drain",
+            "revision": "0",
+            "total": "1",
+            "loaded": "1",
+            "next_offset": null
+          },
+          {
+            "domain": "inbound.pending",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "jobs",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "messages",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "model",
+            "revision": "0",
+            "total": "1",
+            "loaded": "1",
+            "next_offset": null
+          },
+          {
+            "domain": "pending_interactions",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "resources.context_files",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "resources.inspection",
+            "revision": "0",
+            "total": "1",
+            "loaded": "1",
+            "next_offset": null
+          },
+          {
+            "domain": "statuses",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "trace.records",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "trace.updates",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "trace_updates",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "transcript.deferred_entries",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "transcript.entries",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "transcript.statistics",
+            "revision": "0",
+            "total": "1",
+            "loaded": "1",
+            "next_offset": null
+          },
+          {
+            "domain": "workflows.runs",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          }
+        ]
       }
     }
   },
@@ -1144,12 +1399,11 @@
     "result": {
       "type": "domain_page",
       "page": {
-        "cursor": "9007199254740993",
         "read_cut": {
           "canonical_foreground": null,
           "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
           "activation_id": null,
-          "revision": "9007199254740993",
+          "live": null,
           "through": "9007199254740993",
           "source_cut": null,
           "domain_revisions": {},
@@ -1303,7 +1557,7 @@
   },
   {
     "jsonrpc": "2.0",
-    "method": "session/event",
+    "method": "session/view",
     "params": {
       "registration_id": "registration_fixture",
       "target": {
@@ -1312,39 +1566,292 @@
         "runtime_incarnation": "9007199254740993",
         "attachment_id": "attachment-fixture"
       },
-      "cursor": "9007199254740993",
-      "event": {
-        "type": "workflows_updated",
-        "workflows": {
-          "revision": "9007199254740993",
-          "runs": [
-            {
-              "deadline": null,
-              "id": {
-                "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
-                "origin": {
-                  "type": "tool",
-                  "attempt_id": "attempt-fixture"
+      "view": {
+        "cursor": "9007199254740993",
+        "snapshot": {
+          "settings_evidence": "live_session",
+          "effective_plugins": null,
+          "workflows": {
+            "revision": "9007199254740993",
+            "runs": [
+              {
+                "deadline": null,
+                "id": {
+                  "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+                  "origin": {
+                    "type": "tool",
+                    "attempt_id": "attempt-fixture"
+                  },
+                  "invocation": "9007199254740993"
                 },
-                "invocation": "9007199254740993"
-              },
-              "workflow_id": "workflow-fixture",
-              "program_digest": "digest-fixture",
-              "resource_revision": "9007199254740993",
-              "tool_call_id": "call-fixture",
-              "state": {
-                "type": "running"
-              },
-              "instances": [],
-              "omitted_instances": 0,
-              "steps_consumed": 1,
-              "steps_max": 10,
-              "agents_consumed": 0,
-              "model_calls_consumed": 0
-            }
-          ],
-          "omitted_runs": 0
-        }
+                "workflow_id": "workflow-fixture",
+                "program_digest": "digest-fixture",
+                "resource_revision": "9007199254740993",
+                "tool_call_id": "call-fixture",
+                "state": {
+                  "type": "running"
+                },
+                "instances": [],
+                "omitted_instances": 0,
+                "steps_consumed": 1,
+                "steps_max": 10,
+                "agents_consumed": 0,
+                "model_calls_consumed": 0
+              }
+            ],
+            "omitted_runs": 0
+          },
+          "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+          "shutting_down": false,
+          "effective_approval_mode": "plan",
+          "messages": [],
+          "message_descriptors": [],
+          "transcript": {
+            "entries": []
+          },
+          "trace": {
+            "read_cut": null,
+            "records": [],
+            "next_cursor": null
+          },
+          "trace_updates": [],
+          "inbound": {
+            "pending": []
+          },
+          "pending_interactions": [],
+          "jobs": [],
+          "agents": [],
+          "statuses": [],
+          "context": {
+            "compaction_in_progress": false,
+            "compaction_count": 0
+          },
+          "capabilities": {
+            "revision": "0",
+            "tools": [],
+            "available_tools": [],
+            "skills": [],
+            "sources": []
+          },
+          "resources": {
+            "inspection": null,
+            "revision": "0",
+            "context_files": [],
+            "agent_profile": false
+          },
+          "model": null,
+          "todos": null,
+          "goal": null
+        },
+        "read_cut": {
+          "canonical_foreground": null,
+          "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
+          "activation_id": null,
+          "live": null,
+          "through": "0",
+          "source_cut": null,
+          "domain_revisions": {},
+          "collection_cuts": {}
+        },
+        "content": [],
+        "collections": [
+          {
+            "domain": "agents",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "capabilities.available_tools",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "capabilities.skills",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "capabilities.sources",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "capabilities.tools",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "context.compaction_error",
+            "revision": "0",
+            "total": "1",
+            "loaded": "1",
+            "next_offset": null
+          },
+          {
+            "domain": "context.latest_compaction",
+            "revision": "0",
+            "total": "1",
+            "loaded": "1",
+            "next_offset": null
+          },
+          {
+            "domain": "context.manual_compaction",
+            "revision": "0",
+            "total": "1",
+            "loaded": "1",
+            "next_offset": null
+          },
+          {
+            "domain": "context.occupancy",
+            "revision": "0",
+            "total": "1",
+            "loaded": "1",
+            "next_offset": null
+          },
+          {
+            "domain": "effective_plugins",
+            "revision": "0",
+            "total": "1",
+            "loaded": "1",
+            "next_offset": null
+          },
+          {
+            "domain": "goal",
+            "revision": "0",
+            "total": "1",
+            "loaded": "1",
+            "next_offset": null
+          },
+          {
+            "domain": "inbound.followups",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "inbound.last_drain",
+            "revision": "0",
+            "total": "1",
+            "loaded": "1",
+            "next_offset": null
+          },
+          {
+            "domain": "inbound.pending",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "jobs",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "messages",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "model",
+            "revision": "0",
+            "total": "1",
+            "loaded": "1",
+            "next_offset": null
+          },
+          {
+            "domain": "pending_interactions",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "resources.context_files",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "resources.inspection",
+            "revision": "0",
+            "total": "1",
+            "loaded": "1",
+            "next_offset": null
+          },
+          {
+            "domain": "statuses",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "trace.records",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "trace.updates",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "trace_updates",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "transcript.deferred_entries",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "transcript.entries",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          },
+          {
+            "domain": "transcript.statistics",
+            "revision": "0",
+            "total": "1",
+            "loaded": "1",
+            "next_offset": null
+          },
+          {
+            "domain": "workflows.runs",
+            "revision": "0",
+            "total": "0",
+            "loaded": "0",
+            "next_offset": null
+          }
+        ]
       }
     }
   },
@@ -5989,7 +6496,7 @@
         "canonical_foreground": null,
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "activation_id": null,
-        "revision": "12",
+        "live": null,
         "through": "12",
         "source_cut": null,
         "domain_revisions": {},
@@ -6045,7 +6552,7 @@
         "canonical_foreground": null,
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "activation_id": null,
-        "revision": "12",
+        "live": null,
         "through": "12",
         "source_cut": null,
         "domain_revisions": {},
@@ -6086,7 +6593,7 @@
         "canonical_foreground": null,
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "activation_id": null,
-        "revision": "12",
+        "live": null,
         "through": "12",
         "source_cut": null,
         "domain_revisions": {},
@@ -6113,7 +6620,7 @@
         "canonical_foreground": null,
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "activation_id": null,
-        "revision": "12",
+        "live": null,
         "through": "12",
         "source_cut": null,
         "domain_revisions": {},
@@ -6147,7 +6654,7 @@
         "canonical_foreground": null,
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "activation_id": null,
-        "revision": "12",
+        "live": null,
         "through": "12",
         "source_cut": null,
         "domain_revisions": {},
@@ -6187,7 +6694,7 @@
         "canonical_foreground": null,
         "conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "activation_id": null,
-        "revision": "12",
+        "live": null,
         "through": "12",
         "source_cut": null,
         "domain_revisions": {},

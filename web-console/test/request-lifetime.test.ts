@@ -190,7 +190,7 @@ it.each(['agent/wait', 'job/wait', 'context/compact'] as const)('%s at full capa
   expect(s.requests.filter(row => row.request.method === method)).toHaveLength(6);
   const queued=s.client.request(operation(s,method),response.type);void queued.catch(()=>{});
   expect(s.requests.filter(row=>row.request.method===method)).toHaveLength(6);
-  for(let i=0;i<4;i++){s.cursor++;s.socket.deliver({jsonrpc:'2.0',method:'session/event',params:{target:s.client.target('A'),cursor:String(s.cursor),event:{type:'goal_changed',view:{current:null}}}});await vi.advanceTimersByTimeAsync(30_001);}
+  for(let i=0;i<4;i++){s.durableUpdate('A',s.snapshots.get('A')!);await vi.advanceTimersByTimeAsync(30_001);}
   expect(settled).not.toHaveBeenCalled(); expect(s.client.getSnapshot().connection).toBe('connected');
   for (const control of ['turn/interrupt'] as const) {
     s.handlers.set(control, () => result(control));

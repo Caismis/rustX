@@ -129,7 +129,7 @@ it('counts only exact admitted child identities, including repeated loop nodes, 
 it('never promotes an inspected workflow record into a normal Agent tree branch', async () => {
   const value = workflowCatalogSnapshot(); value.agents = [{ ...workflowChildHeader(9), agent_id: 'normal', title: 'Normal agent' }];
   const server = await setup(value); server.handlers.set('agent/status', () => ({ type: 'domain_page', page: {
-    cursor: '1', read_cut: server.client.getSnapshot().views.A.checkpoint!.read_cut, domain: 'workflow_children.workflow-activation-0', total: '1',
+    read_cut: server.client.getSnapshot().views.A.checkpoint!.read_cut, domain: 'workflow_children.workflow-activation-0', total: '1',
     items: [{ offset: '0', identity: 'workflow-agent-0', value: { ...workflowChildHeader(0), parent_agent_id: 'normal' } as never, content: [], deferred: false }], next_offset: null,
   } }));
   const ui = render(surface(server)); fireEvent.click(ui.getByText('Open workflow node'));
@@ -147,7 +147,7 @@ it('hydrates children beyond the finite header at the same native cut, without s
     { domain: 'workflows.runs.@0.instances', revision: '1', total: '3', loaded: '1', next_offset: '1' },
   ];
   server.handlers.set('session/checkpoint', () => ({ type: 'checkpoint', target: server.client.getSnapshot().views.A.target!, checkpoint: cut }));
-  server.handlers.set('conversation/checkpointPage', () => ({ type: 'checkpoint_page', page: { domain: 'workflows.runs', cursor: '0', read_cut: cut.read_cut,
+  server.handlers.set('conversation/checkpointPage', () => ({ type: 'checkpoint_page', page: { domain: 'workflows.runs', read_cut: cut.read_cut,
     total: '1', items: [{ offset: '0', identity: 'run', value: complete as never, deferred: false, content: [] }], next_offset: null, collections: [] } }));
   await server.client.refresh('A'); server.held.add('conversation/checkpointPage');
   const ui = render(surface(server));

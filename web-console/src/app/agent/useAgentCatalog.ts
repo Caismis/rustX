@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { checkpointReadCutKey } from '../../../../protocol/app-server/content-identity';
+import { viewSourcesKey } from '../../../../protocol/app-server/content-identity';
 import { domainItems } from '../../../../protocol/app-server/domain-observation';
 import type { RuntimeClientAgent } from '../../../../protocol/app-server/v108';
 import type { AppServerClient } from '../../client/app-server';
@@ -38,7 +38,7 @@ export function useAgentCatalog(client: AppServerClient, sessionId: string | und
       const target = admission.target;
       const { page: result } = await client.request({ method: 'conversation/checkpointPage', params: { target, agent_id: null, domain: 'agents', cut, offset, limit: 32 } }, 'checkpoint_page', undefined, current, controller.signal);
       const end = offset + result.items.length;
-      if (result.domain !== 'agents' || checkpointReadCutKey(result.read_cut) !== checkpointReadCutKey(cut)
+      if (result.domain !== 'agents' || viewSourcesKey(result.read_cut) !== viewSourcesKey(cut)
         || result.total !== String(total) || !result.items.length || end > total
         || result.items.some((item, index) => item.offset !== String(offset + index))
         || (end < total ? result.next_offset !== String(end) : result.next_offset != null)) throw Error('Invalid agent page');

@@ -1,9 +1,6 @@
-import { contentAdvance } from './support/fixtures.ts';
-
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { reduce } from "../src/presentation/projection.ts";
 import { activeBackground } from "../src/presentation/selectors.ts";
 import { correlateTools } from "../src/presentation/tools.ts";
 import {
@@ -38,7 +35,7 @@ import {
   toolResult,
   userMessage,
   questionnaireInteraction,
-  nextCursor,
+
 } from "./support/fixtures.ts";
 import { exact, runtimeCursor } from "./support/fixtures.ts";
 import { prefs, stateOf } from "./support/render.ts";
@@ -116,24 +113,12 @@ describe("working status", () => {
   });
 
   it("distinguishes thinking from streaming by the latest published block", () => {
-    let state = stateOf();
-    const push = (event: Parameters<typeof reduce>[1]["event"]) => {
-      state = reduce(state, {
-        cursor: nextCursor(state.cursor),
-        event,
-      });
-    };
-    push({
-      type: "attempt_started",
-      attempt_id: "a1",
-      execution_settings: null,
-      model: attemptModel("alpha/model-a"),
-    });
-    push({ type: "assistant_message_started", attempt_id: "a1", message_id: "m1", request_id: "r1" });
-    push(contentAdvance({attempt_id:"a1",message_id:"m1",block_index:0,kind:'reasoning',delta:"hmm"}, 0, 1));
-    assert.equal(workingStatus(state), "Thinking…");
-
-    push(contentAdvance({attempt_id:"a1",message_id:"m1",block_index:1,kind:'text',delta:"well"}, 0, 1));
+    const reasoning = {type:"reasoning" as const,block_index:0,text:"hmm"};
+    const thinking = stateOf({attempt: attemptView({in_flight:{message_id:"m1",blocks:[reasoning]}})});
+    assert.equal(workingStatus(thinking), "Thinking…");
+    const state = stateOf({attempt:attemptView({in_flight:{message_id:"m1",blocks:[
+      reasoning, {type:"text",block_index:1,text:"well"},
+    ]}})});
     assert.equal(workingStatus(state), "Streaming response…");
   });
 
@@ -192,7 +177,7 @@ describe("footer", () => {
     const rendered = footer(
       stateOf({
         model: sessionModel("alpha/model-a"),
-        capabilities: { configured_tools: [], revision: "3" },
+        capabilities: { revision: "3" },
       }),
       "connected",
     );
@@ -224,15 +209,14 @@ describe("footer", () => {
 
   it("surfaces unavailable optional capabilities without dying (Issue #81)", () => {
     const healthy = footer(
-      stateOf({ capabilities: { configured_tools: [], revision: "3", sources: [] } }),
+      stateOf({ capabilities: { revision: "3", sources: [] } }),
       "connected",
     );
     assert.doesNotMatch(healthy, /unavailable/);
 
     const degraded = footer(
       stateOf({
-        capabilities: { configured_tools: [],
-          revision: "3",
+        capabilities: { revision: "3",
           sources: [
             { source: { type: "mcp", server_id: "python:echo" }, state: { type: "ready" } },
             {
@@ -409,7 +393,7 @@ describe("footer", () => {
         last_usage: { input_tokens: "12500", output_tokens: "840", total_tokens: "13340" },
       }),
       jobs: [backgroundExecution("exec_f42b7a90-69c3-73bb-ba5b-0a4b3c29d4eb", "running")],
-      capabilities: { configured_tools: [], revision: "9" },
+      capabilities: { revision: "9" },
     });
 
     const wide = footer(state, "connected", 200);
@@ -867,7 +851,6 @@ it("drops tokens then Session then context before essential facts require two ro
   assert.ok(essentials.split("\n").length <= 2);
 });
 
-
 it("footer view recomputes segment selection on resize without a native event", () => {
   let state = stateOf();
   const view = new FooterView(() => ({ state, connection: "connected" }));
@@ -878,7 +861,6 @@ it("footer view recomputes segment selection on resize without a native event", 
   state = stateOf({ effective_approval_mode: "full_access" });
   assert.match(plainText(view.render(80).join("\n")), /FULL ACCESS/);
 });
-
 
 it('deferred occupancy model keeps native quantities without a guessed identity', () => {
   const state = stateOf({context:{compaction_count:0,compaction_in_progress:false,occupancy:{

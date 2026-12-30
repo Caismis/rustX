@@ -791,12 +791,14 @@ async fn trace_reads_are_read_only_and_reconnect_repairs_the_same_native_facts()
         native.inner.unpark_projection_worker();
         f.gates[0].release();
         loop {
-            if let NotificationMethod::Event { event, .. } =
+            if let NotificationMethod::View { view, .. } =
                 repaired.next_notification().await.notification
-                && event
-                    .facts()
-                    .iter()
-                    .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
+                && view.snapshot.attempt.as_ref().is_some_and(|attempt| {
+                    matches!(
+                        attempt.phase,
+                        crate::runtime_client::snapshot::RuntimeClientAttemptPhase::Settled { .. }
+                    )
+                })
             {
                 break;
             }
@@ -1157,15 +1159,14 @@ async fn ancestor_lineage_cut_survives_later_turns_on_the_source_version() {
         };
         let held_detail_cut = detail.read_cut.clone();
         let detail_domain = detail.domain.clone();
-        let page_read =
-            |cut: crate::observation::cut::CheckpointReadCut| Method::SessionTracePage {
-                session_id: session.id.clone(),
-                node_id: Some(session.active_node.clone()),
-                cut,
-                domain: detail_domain.clone(),
-                offset: 0,
-                limit: 32,
-            };
+        let page_read = |cut: crate::observation::cut::ViewSources| Method::SessionTracePage {
+            session_id: session.id.clone(),
+            node_id: Some(session.active_node.clone()),
+            cut,
+            domain: detail_domain.clone(),
+            offset: 0,
+            limit: 32,
+        };
         let MethodResult::CheckpointPage { page: before_turn } =
             call(&connection, 5003, page_read(held_detail_cut.clone())).await
         else {
@@ -1987,8 +1988,11 @@ async fn durable_trace_reads_survive_cache_replacement_and_mutation_advance() {
         let live_cut = live_trace
             .read_cut
             .clone()
-            .expect("live trace must carry a CheckpointReadCut");
-        assert!(live_cut.revision > 0, "live trace cut has nonzero revision");
+            .expect("live trace must carry a ViewSources");
+        assert_eq!(
+            live_cut.source_cut.as_ref().unwrap().read.journal,
+            live_cut.through
+        );
         let request_record = live_trace
             .records
             .iter()
@@ -2017,7 +2021,7 @@ async fn durable_trace_reads_survive_cache_replacement_and_mutation_advance() {
             panic!("cold detail");
         };
         let cold_cut = cold_detail.read_cut.clone();
-        assert_eq!(cold_cut.revision, 0);
+        assert!(cold_cut.live.is_none());
 
         let messages_domain = format!("{}.request.messages", cold_detail.domain);
         let MethodResult::CheckpointPage { page: msg_page } = call(
@@ -2337,7 +2341,10 @@ async fn durable_trace_reads_succeed_across_unloaded_loading_loaded_and_reloaded
             poll += 1;
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         };
-        assert!(live_cut.revision > 0);
+        assert_eq!(
+            live_cut.source_cut.as_ref().unwrap().read.journal,
+            live_cut.through
+        );
         let MethodResult::SessionTraceHistoryDetail {
             page: initial_detail,
             ..
@@ -2395,7 +2402,7 @@ async fn durable_trace_reads_succeed_across_unloaded_loading_loaded_and_reloaded
         let verify_all_reads =
             |state_label: &'static str,
              conn: std::sync::Arc<AppServerConnection>,
-             cut: crate::observation::cut::CheckpointReadCut| {
+             cut: crate::observation::cut::ViewSources| {
                 let session_id = session_id.clone();
                 let request_id = request_id.clone();
                 let detail_domain = initial_detail.domain.clone();
@@ -2576,15 +2583,14 @@ async fn durable_trace_security_and_integrity_bounds() {
         let valid_cut = detail.read_cut.clone();
         let detail_domain = detail.domain.clone();
 
-        let page_with =
-            |cut: crate::observation::cut::CheckpointReadCut| Method::SessionTracePage {
-                session_id: session_id.clone(),
-                node_id: None,
-                cut,
-                domain: detail_domain.clone(),
-                offset: 0,
-                limit: 32,
-            };
+        let page_with = |cut: crate::observation::cut::ViewSources| Method::SessionTracePage {
+            session_id: session_id.clone(),
+            node_id: None,
+            cut,
+            domain: detail_domain.clone(),
+            offset: 0,
+            limit: 32,
+        };
 
         let mut mixed = valid_cut.clone();
         mixed.source_cut.as_mut().unwrap().read.through = 0;

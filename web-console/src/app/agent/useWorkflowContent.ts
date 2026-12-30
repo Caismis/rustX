@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { RuntimeClientCheckpoint, RuntimeClientSnapshot, WorkflowRunId, WorkflowRunView, WorkflowSnapshot } from '../../../../protocol/app-server/v108';
-import { checkpointReadCutKey } from '../../../../protocol/app-server/content-identity';
+import { viewSourcesKey } from '../../../../protocol/app-server/content-identity';
 import { parseObservedValue } from '../../../../protocol/app-server/domain-observation';
 import { validateCanonicalInspectionPage } from '../../../../protocol/app-server/trace-inspection';
 import type { AppServerClient } from '../../client/app-server';
@@ -100,7 +100,7 @@ export function useWorkflowContent(
         while (offset !== null && pages < maxInstancePages && current()) {
           const page = await reader.page(cut, instFrontier.domain, offset, current);
           if (!current()) return;
-          if (page.domain !== instFrontier.domain || checkpointReadCutKey(page.read_cut) !== checkpointReadCutKey(cut) || page.total !== instFrontier.total) {
+          if (page.domain !== instFrontier.domain || viewSourcesKey(page.read_cut) !== viewSourcesKey(cut) || page.total !== instFrontier.total) {
             throw Error('Original Workflow instance page changed.');
           }
           validateCanonicalInspectionPage(page, offset, instFrontier.total, offset !== 0 && BigInt(offset) < BigInt(instFrontier.total));

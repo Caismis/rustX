@@ -1,7 +1,7 @@
 import { threadFor } from '../../protocol/app-server/testing.ts';
 import { domainReceipt } from './fixture';
 import { settingsReceipt } from './fixture';
-import { contentAdvance } from './fixture';
+
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { ConversationHeader } from '../src/app/agent/ConversationHeader';
 import { HomeSidebar } from '../src/presentation/sidebar/HomeSidebar';
@@ -15,7 +15,7 @@ import { modelPreferences, NewSessionModelPreference, selectSessionModel } from 
 import { inputTrigger } from '../src/app/composer/input-trigger';
 import { cfg3Source, cfg3Effective } from './cfg3-data';
 import { Server, snapshot, endpoint } from './fixture';
-import type { CatalogModelView, RuntimeClientEvent, RuntimeClientSnapshot, SessionModelConfig, SourceSettings } from '../../protocol/app-server/v108';
+import type { CatalogModelView, RuntimeClientSnapshot, SessionModelConfig, SourceSettings } from '../../protocol/app-server/v108';
 import { firstSubmissions } from '../src/app/new-conversation/first-submit';
 
 vi.mock('../src/app/agent/AgentComposer', async original => {
@@ -36,9 +36,7 @@ function live(text = 'first token'): RuntimeClientSnapshot {
 }
 it('streaming publications update the transcript but do not render AppFrame or composer; local clock ticks stay local', async () => {
   await server.attached('A');
-  const emit = (event: RuntimeClientEvent) => server.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: server.target('A'), cursor: String(++server.cursor), event } });
-  emit({ type: 'attempt_started', attempt_id: 'exact-attempt' });
-  emit({ type: 'assistant_message_started', attempt_id: 'exact-attempt', message_id: 'exact-message', request_id: 'request' });
+  server.durableUpdate('A', live(''));
   localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint, openViews: ['A'], route: { kind: 'session', sessionId: 'A' } }));
   await act(async () => { render(<App client={server.client} workspaceHost={server.workspaceHost}/>); });
   const message = input(), seat = message.closest('[data-composer-seat]'), header = screen.getByLabelText('Session title').closest('header');
@@ -46,7 +44,7 @@ it('streaming publications update the transcript but do not render AppFrame or c
   const frameCalls = vi.mocked(AppFrame).mock.calls.length, composerCalls = vi.mocked(AgentComposer).mock.calls.length;
   const reads = server.requests.filter(row => row.request.method === 'session/checkpoint').length;
   for (let index = 0; index < 5; index++) await act(async () => {
-    emit(contentAdvance({attempt_id:'exact-attempt',message_id:'exact-message',block_index:0,kind:'text',delta:String(index)}, index, index + 1));
+    server.durableUpdate('A', live('01234'.slice(0, index + 1)));
   });
   expect(screen.getByText('01234')).toBeTruthy();
   expect(server.requests.filter(row => row.request.method === 'session/checkpoint')).toHaveLength(reads);
@@ -57,11 +55,12 @@ it('streaming publications update the transcript but do not render AppFrame or c
   expect(document.activeElement).toBe(message); expect([message.selectionStart, message.selectionEnd]).toEqual([4, 7]);
   expect(message.value).toBe('untouched draft'); expect(header?.textContent).not.toContain('/workspace');
   vi.useFakeTimers(); vi.setSystemTime(new Date('2026-09-25T00:00:00Z'));
-  await act(async () => emit({ type: 'attempt_started', attempt_id: 'clock-attempt' }));
+  await act(async () => server.durableUpdate('A',{...snapshot(),attempt:{attempt_id:'clock-attempt',turn:0,phase:{type:'running'}}}));
   expect(vi.mocked(AgentComposer).mock.calls.length).toBeGreaterThan(composerCalls);
   expect(vi.mocked(AppFrame).mock.calls.length).toBe(frameCalls);
   const clock = live(); clock.transcript.statistics!.latest_turn!.attempt_id = 'clock-attempt';
-  await act(async () => emit({ type: 'read_domains_updated', transcript: clock.transcript, trace: clock.trace, todos: clock.todos }));
+  clock.attempt!.attempt_id = 'clock-attempt';
+  await act(async () => server.durableUpdate('A',clock));
   const before = [vi.mocked(AppFrame).mock.calls.length, vi.mocked(AgentComposer).mock.calls.length];
   await act(async () => vi.advanceTimersByTime(5000));
   expect(screen.getByText('Deep diving for 5s ···')).toBeTruthy();

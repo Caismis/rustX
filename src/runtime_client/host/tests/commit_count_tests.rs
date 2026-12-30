@@ -186,7 +186,7 @@ async fn measure_turn(tool: bool, queue_follow_up: bool, edit_and_remove: bool) 
         .expect("attach");
     let checkpoint = fixture.host.checkpoint().expect("checkpoint");
     let subscription = attachment
-        .subscribe_events(checkpoint.cursor)
+        .subscribe_view(checkpoint.cursor)
         .expect("subscribe");
 
     fixture
@@ -194,15 +194,9 @@ async fn measure_turn(tool: bool, queue_follow_up: bool, edit_and_remove: bool) 
         .submit_inbound(submit_content("warm the conversation"))
         .await
         .expect("warm inbound");
-    receive_until(&subscription, |event| {
-        matches!(
-            event.event.as_ref(),
-            RuntimeClientEvent::AttemptSettled { .. }
-        )
-    })
-    .await;
+    let mut previous = receive_until(&subscription, settled).await;
     fixture.host.projection_settled().await;
-    while let EventDelivery::Event(_) = subscription.try_next() {}
+    while let ViewDelivery::View(_) = subscription.try_next() {}
 
     fixture
         .store
@@ -225,6 +219,7 @@ async fn measure_turn(tool: bool, queue_follow_up: bool, edit_and_remove: bool) 
         .expect("measured inbound");
     if queue_follow_up {
         await_adapter_request_count(&adapter, 2).await;
+        previous = receive_until(&subscription, running).await;
         let queue = |text: &str| {
             let RuntimeClientResult::InboundAccepted {
                 inbound_sequence, ..
@@ -273,17 +268,13 @@ async fn measure_turn(tool: bool, queue_follow_up: bool, edit_and_remove: bool) 
             release.send_replace(true);
         }
     }
-    for _ in 0..=usize::from(queue_follow_up) {
-        receive_until(&subscription, |event| {
-            matches!(
-                event.event.as_ref(),
-                RuntimeClientEvent::AttemptSettled { .. }
-            )
-        })
-        .await;
-    }
+    let previous_id = &previous.snapshot.attempt.as_ref().unwrap().attempt_id;
+    receive_until(&subscription, |view| {
+        settled(view) && &view.snapshot.attempt.as_ref().unwrap().attempt_id != previous_id
+    })
+    .await;
     fixture.host.projection_settled().await;
-    while let EventDelivery::Event(_) = subscription.try_next() {}
+    while let ViewDelivery::View(_) = subscription.try_next() {}
 
     let measured = TurnCommits {
         commits: observation.commits(),

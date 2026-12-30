@@ -6,14 +6,14 @@ export const TEXT_PAGE = 65536;
 /** Structured renderers need complete documents. Larger originals use the byte viewer. */
 export const STRUCTURED_BYTES = 2 * TEXT_PAGE;
 export class PagedOriginal extends Error {
-  constructor(readonly read: ByteReader, readonly end: number, readonly binary = false) {
+  constructor(readonly read: ByteReader, readonly end: number, readonly binary = false, readonly pageOwner: object = {}) {
     super('Original content requires paged viewing.');
   }
 }
 
-export async function textPage(source: PagedOriginal, start: number, current: () => boolean, size = TEXT_PAGE) {
+export async function textPage(source: PagedOriginal, start: number, current: () => boolean, size = TEXT_PAGE, resumeAt?:number) {
   // Reconstruct only the unfinished UTF-8 scalar at a random access boundary.
-  let offset = start && !source.binary ? start - 3 : start;
+  let offset = resumeAt ?? (start && !source.binary ? start - 3 : start);
   const end = Math.min(start + size, source.end);
   const bytes = new Uint8Array(end - offset);
   const base = offset;
@@ -25,7 +25,7 @@ export async function textPage(source: PagedOriginal, start: number, current: ()
     offset += chunk.bytes.length;
   } while (offset < end);
   if (source.binary) return btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(''));
-  let from = start - base;
+  let from = Math.max(0, start - base);
   if (from && (bytes[from] & 192) === 128) {
     do { from--; } while (from && (bytes[from] & 192) === 128);
   }

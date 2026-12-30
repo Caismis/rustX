@@ -1,7 +1,7 @@
 import {traceRefreshed} from './fixture';
 import {act,cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
 import {afterEach,expect,it,vi} from 'vitest';
-import type {CheckpointPage,CheckpointReadCut,TraceRecord,TraceToolDefinitionSelection,TraceInspectionHead} from '../../protocol/app-server/v108';
+import type {CheckpointPage,ViewSources,TraceRecord,TraceToolDefinitionSelection,TraceInspectionHead} from '../../protocol/app-server/v108';
 import {TrajectoryInspector,type TrajectoryInspectorProps} from '../src/app/trajectory/TrajectoryInspector';
 import {ArtifactContext} from '../src/app/components/Artifact';
 import {PreviewContext} from '../src/app/components/ArtifactPreview';
@@ -15,9 +15,9 @@ const servers:Server[]=[],resources:ArtifactResources[]=[];
 afterEach(()=>{cleanup();resources.splice(0).forEach(owner=>owner.dispose());servers.splice(0).forEach(server=>server.client.disconnect());vi.restoreAllMocks();vi.unstubAllGlobals();});
 const row=()=>{const record=traceTool(295);record.tool!.name='render_image';record.attachments=[{artifact_id:'artifact_1',name:null,mime_type:'image/png',image:true}];return record;};
 const props=(record:TraceRecord):TrajectoryInspectorProps=>({item:{type:'RecordRow',record,display_key:'tool-row',owner_record_id:record.id,facet:'overview',label:'Tool',preview:''},facet:'overview',onFacet:vi.fn(),onLoadDetail:vi.fn(),onClose:vi.fn(),records:[record],executions:new Map(),requestNumbers:new Map(),completeHistory:true,onOpen:vi.fn()});
-const toolPage=(cut:CheckpointReadCut,record:TraceRecord,definition:TraceToolDefinitionSelection={type:'unavailable'}):CheckpointPage=>{
+const toolPage=(cut:ViewSources,record:TraceRecord,definition:TraceToolDefinitionSelection={type:'unavailable'}):CheckpointPage=>{
  const head:TraceInspectionHead={id:record.id,kind:record.kind,record,content:{type:'tool',definition}};
- return {domain:`trace.records.${record.id.slice(6)}.detail`,cursor:cut.revision,read_cut:cut,total:'1',next_offset:null,collections:[],items:[{offset:'0',identity:record.id,key:null,value:JSON.parse(JSON.stringify(head)),deferred:true,body_complete:false,content:[]}]};
+ return {domain:`trace.records.${record.id.slice(6)}.detail`,read_cut:cut,total:'1',next_offset:null,collections:[],items:[{offset:'0',identity:record.id,key:null,value:JSON.parse(JSON.stringify(head)),deferred:true,body_complete:false,content:[]}]};
 };
 async function setup(agentId?:string){const server=new Server();servers.push(server);await server.attached('A');const owner=new ArtifactResources(server.client,'A',agentId);resources.push(owner);return {server,owner};}
 it.each([undefined,'agent-child'])('keeps a native Tool name and protected artifact actions when optional detail fails (child=%s)',async agentId=>{
@@ -53,20 +53,20 @@ it('missing aliases or artifact facts never produce a fabricated Tool name or ac
 
 const schemaOriginal='{"tool_id":"original-tool","name":"render_image","description":{"text":"ORIGINAL_FROZEN_SCHEMA","truncated":false},"input_schema":{"value":{"opaque":18446744073709551615},"truncated":false}}';
 async function selected(kind:'root'|'child'|'historical') {
- const server=new Server();servers.push(server);const record=row();let cut:CheckpointReadCut,entry:TraceDetailEntry,retire:()=>Promise<void>;
+ const server=new Server();servers.push(server);const record=row();let cut:ViewSources,entry:TraceDetailEntry,retire:()=>Promise<void>;
  const definition:TraceToolDefinitionSelection={type:'available',field:{type:'value',field:'definition',domain:'trace.records.2.detail.request.tools',item_offset:3,path:[],encoded_bytes:String(new TextEncoder().encode(schemaOriginal).length)}};
  if(kind==='root'){
   server.snapshots.set('A',{...snapshot(),trace:{records:[record],next_cursor:null}});await server.attached('A');
-  cut={...checkpoint(snapshot()).read_cut,revision:'9',through:'300'};
+  cut={...checkpoint(snapshot()).read_cut,through:'300'};
   server.handlers.set('session/traceHistoryDetail',()=>({type:'session_trace_history_detail',conversation_id:cut.conversation_id,page:toolPage(cut,record,definition)}));await server.client.loadTraceDetail('A',record.id);
   entry=server.client.getSnapshot().views.A.trace!.details[record.id];server.held.add('session/detach');retire=async()=>{const release=server.client.release('A');const detach=await server.waitFor('session/detach',1);server.reply(detach);await release;await waitFor(()=>expect(server.client.getSnapshot().views.A.attachment).toBe('detached'));};
  }else if(kind==='child'){
-  await server.attached('A');cut={...checkpoint(snapshot('child')).read_cut,activation_id:'activation-child',revision:'12',through:'300'};
+  await server.attached('A');cut={...checkpoint(snapshot('child')).read_cut,activation_id:'activation-child',through:'300'};
   server.handlers.set('agent/trace',(request)=>({refreshed:traceRefreshed(request),type:'trace',page:{read_cut:cut,records:[record],next_cursor:null}}));server.handlers.set('agent/traceDetail',()=>({type:'domain_page',page:toolPage(cut,record,definition)}));
   const reader=new AgentTraceReader(server.client,'A',server.client.getSnapshot().views.A.attachmentObservation!,{agent_id:'agent-child',activation_id:'activation-child',child_conversation_id:cut.conversation_id,state:'active'});
   await reader.refresh();await reader.detail(record.id);entry=reader.snapshot().details[record.id];retire=async()=>reader.retire();
  }else{
-  await server.connect();server.held.add('thread/resume');cut={...checkpoint(snapshot()).read_cut,revision:'0',through:'300'};
+  await server.connect();server.held.add('thread/resume');cut={...checkpoint(snapshot()).read_cut,through:'300'};
   server.handlers.set('session/traceHistory',()=>({type:'session_trace_history',conversation_id:cut.conversation_id,page:{read_cut:cut,records:[record],next_cursor:null}}));server.handlers.set('session/traceHistoryDetail',()=>({type:'session_trace_history_detail',conversation_id:cut.conversation_id,page:toolPage(cut,record,definition)}));
   const attach=server.client.attach('A'),request=await server.waitFor('thread/resume',1);
   await server.client.loadInitialTrace('A');await waitFor(()=>expect(server.client.getSnapshot().views.A.tracePreview?.cache.page.records).toHaveLength(1));await server.client.loadTraceDetail('A',record.id);
@@ -137,7 +137,7 @@ it('Tool Payload reads bounded original RawJsonUtf8 windows without parsing opaq
 });
 
 it('inline detail accepts only the current complete Request family',()=>{
- const original=checkpoint(snapshot()).read_cut,page:CheckpointPage={domain:'trace.records.4.detail',cursor:original.revision,read_cut:original,total:'1',next_offset:null,collections:[],items:[{offset:'0',identity:'trace:4',key:null,value:JSON.parse(JSON.stringify(requestDetail(4))),deferred:false,content:[]}]};
+ const original=checkpoint(snapshot()).read_cut,page:CheckpointPage={domain:'trace.records.4.detail',read_cut:original,total:'1',next_offset:null,collections:[],items:[{offset:'0',identity:'trace:4',key:null,value:JSON.parse(JSON.stringify(requestDetail(4))),deferred:false,content:[]}]};
  expect(inlineTraceDetail(page,'trace:4')?.request?.model).toBe('historical-model');const missing=structuredClone(page);if(!missing.items[0].value||typeof missing.items[0].value!=='object')throw Error('fixture');delete (missing.items[0].value as Record<string,unknown>).kind;expect(()=>inlineTraceDetail(missing,'trace:4')).toThrow('Original non-Request Trace');
  const obsolete=structuredClone(page);obsolete.items[0].value=JSON.parse(JSON.stringify(toolDetail(4)));expect(()=>inlineTraceDetail(obsolete,'trace:4')).toThrow('Original non-Request Trace');
 });

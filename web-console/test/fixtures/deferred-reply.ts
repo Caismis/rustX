@@ -43,8 +43,7 @@ export function deferredReplyFixture(server: Server, snapshot: RuntimeClientSnap
         outcome: 'completed', control_cursor: '2', message_count: 1, tool_call_count: 0,
       } });
       server.snapshots.set('A', next); server.cursor++;
-      server.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: server.target('A'), cursor: String(server.cursor),
-        event: { type: 'checkpoint_advanced', transition: 'fixture-settlement', checkpoint: currentCheckpoint() } } });
+      server.socket.view(server.target('A'),currentCheckpoint());
     },
     refresh: () => server.client.refresh('A'),
     reads: () => server.requests.filter(row => row.request.method === 'session/traceContentRead').length,

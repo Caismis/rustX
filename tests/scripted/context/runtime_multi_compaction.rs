@@ -20,9 +20,8 @@ use rustx::model::{
 use rustx::runtime::continuation::{AnthropicContinuation, ProviderContinuationState};
 use rustx::runtime_client::types::{RequestId, RuntimeClientRequest};
 use rustx::runtime_client::{
-    EventDelivery, EventSubscription, RUNTIME_CLIENT_PROTOCOL_VERSION, RuntimeAttachment,
-    RuntimeClientCursor, RuntimeClientError, RuntimeClientEvent, RuntimeClientHost,
-    RuntimeClientProtocolEvent,
+    RUNTIME_CLIENT_PROTOCOL_VERSION, RuntimeAttachment, RuntimeClientCursor, RuntimeClientError,
+    RuntimeClientHost, ViewDelivery, ViewSubscription,
 };
 use rustx::tools::executor::ToolRegistry;
 use support::fake::{
@@ -51,65 +50,54 @@ fn counting_status_engine(seam: rustx::context::AgentStatusTestSeam) -> AgentSta
         .with_test_seam(seam)
 }
 
-async fn receive_until(
-    subscription: &EventSubscription,
-    mut predicate: impl FnMut(&RuntimeClientProtocolEvent) -> bool,
-) -> Vec<RuntimeClientProtocolEvent> {
+use rustx::runtime::identity::AttemptId;
+use rustx::runtime_client::checkpoint::RuntimeClientCheckpoint;
+async fn completed(
+    subscription: &ViewSubscription,
+    previous: Option<AttemptId>,
+) -> Arc<RuntimeClientCheckpoint> {
     tokio::time::timeout(LIVENESS, async {
-        let mut seen = Vec::new();
         loop {
-            let EventDelivery::Event(event) = subscription.next().await else {
-                panic!("the subscription must stay open and contiguous");
+            let ViewDelivery::View(view) = subscription.next().await else {
+                panic!("latest view")
             };
-            let matched = predicate(&event);
-            seen.push(event);
-            if matched {
-                return seen;
-            }
-        }
-    })
-    .await
-    .expect("the observation stream must not stall")
-}
-
-fn settled(event: &RuntimeClientProtocolEvent) -> bool {
-    event
-        .event
-        .facts()
-        .iter()
-        .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-}
-
-fn assert_last_attempt_completed(events: &[RuntimeClientProtocolEvent]) {
-    for event in events.iter().rev() {
-        for fact in event.event.facts() {
-            if let RuntimeClientEvent::AttemptSettled { outcome, .. } = fact {
+            if let Some(attempt) = &view.snapshot.attempt
+                && attempt.attempt_id != previous
+                && let rustx::runtime_client::RuntimeClientAttemptPhase::Settled { outcome } =
+                    &attempt.phase
+            {
                 assert!(
                     matches!(
                         outcome,
                         rustx::runtime_client::event::RuntimeClientOutcome::Completed { .. }
                     ),
-                    "expected a completed attempt before its request history: {outcome:?}; events={events:?}"
+                    "{outcome:?}"
                 );
-                return;
+                return view;
             }
         }
-    }
-    panic!("missing attempt settlement");
+    })
+    .await
+    .expect("attempt completion")
 }
-
-fn compaction_generations(events: &[RuntimeClientProtocolEvent]) -> Vec<u64> {
-    events
-        .iter()
-        .flat_map(|event| event.event.facts())
-        .filter_map(|fact| match fact {
-            RuntimeClientEvent::ContextCompacted { context, .. } => context
-                .latest_compaction
-                .as_ref()
-                .map(|view| view.generation),
-            _ => None,
-        })
-        .collect()
+fn compaction(view: &RuntimeClientCheckpoint) -> (String, u64) {
+    (
+        view.snapshot
+            .attempt
+            .as_ref()
+            .unwrap()
+            .attempt_id
+            .as_ref()
+            .unwrap()
+            .as_str()
+            .to_owned(),
+        view.snapshot
+            .context
+            .latest_compaction
+            .as_ref()
+            .unwrap()
+            .generation,
+    )
 }
 
 fn canonical_keys(
@@ -218,18 +206,24 @@ fn overflow_turn() -> Vec<FakeStep> {
     ]
 }
 
-fn attach(host: &RuntimeClientHost) -> (RuntimeAttachment, EventSubscription) {
+fn attach(host: &RuntimeClientHost) -> (RuntimeAttachment, ViewSubscription) {
     let attachment = host
         .attach(RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach")
         .0;
     let subscription = attachment
-        .subscribe_events(RuntimeClientCursor::new(0))
+        .subscribe_view(RuntimeClientCursor::new(0))
         .expect("subscribe");
     (attachment, subscription)
 }
 
-async fn submit(attachment: &RuntimeAttachment, id: u64, value: &str) {
+async fn submit(attachment: &RuntimeAttachment, id: u64, value: &str) -> Option<AttemptId> {
+    let previous = attachment
+        .checkpoint()
+        .unwrap()
+        .snapshot
+        .attempt
+        .and_then(|a| a.attempt_id);
     let response = attachment
         .handle_request_async(RuntimeClientRequest::SubmitInbound {
             id: RequestId::new(id),
@@ -240,6 +234,7 @@ async fn submit(attachment: &RuntimeAttachment, id: u64, value: &str) {
         response.error.is_none(),
         "submit must be accepted: {response:?}"
     );
+    previous
 }
 
 async fn await_request_history_len(host: &RuntimeClientHost, expected: usize) {
@@ -440,22 +435,19 @@ async fn repeated_proactive_compaction_preserves_canonical_evidence_through_the_
     let host = &fixture.host;
     let (attachment, subscription) = attach(host);
 
-    submit(&attachment, 1, "turn one").await;
-    let first_events = receive_until(&subscription, settled).await;
-    assert_last_attempt_completed(&first_events);
+    let previous = submit(&attachment, 1, "turn one").await;
+    completed(&subscription, previous).await;
     await_request_history_len(host, 1).await;
     let (_, r1_early) = reconstruct_at(host, 0);
 
-    submit(&attachment, 2, "turn two").await;
-    let events_two = receive_until(&subscription, settled).await;
-    assert_last_attempt_completed(&events_two);
+    let previous = submit(&attachment, 2, "turn two").await;
+    let events_two = completed(&subscription, previous).await;
     await_request_history_len(host, 2).await;
     let (_, r1_mid) = reconstruct_at(host, 0);
     let (_, r2_mid) = reconstruct_at(host, 1);
 
-    submit(&attachment, 3, "turn three").await;
-    let events_three = receive_until(&subscription, settled).await;
-    assert_last_attempt_completed(&events_three);
+    let previous = submit(&attachment, 3, "turn three").await;
+    let events_three = completed(&subscription, previous).await;
     await_request_history_len(host, 3).await;
 
     let requests = adapter.requests();
@@ -604,22 +596,7 @@ async fn repeated_proactive_compaction_preserves_canonical_evidence_through_the_
     assert!(!ledger_wire.contains("SUMMARY-ONE covers filler one"));
     assert!(ledger_wire.contains("Current time:"));
 
-    let compacted: Vec<(String, u64)> = events_two
-        .iter()
-        .chain(&events_three)
-        .flat_map(|event| event.event.facts())
-        .filter_map(|fact| match fact {
-            RuntimeClientEvent::ContextCompacted {
-                attempt_id,
-                context,
-            } => context.latest_compaction.as_ref().and_then(|view| {
-                attempt_id
-                    .as_ref()
-                    .map(|attempt_id| (attempt_id.as_str().to_owned(), view.generation))
-            }),
-            _ => None,
-        })
-        .collect();
+    let compacted = [compaction(&events_two), compaction(&events_three)];
     assert_eq!(
         compacted,
         [
@@ -749,20 +726,16 @@ async fn repeated_overflow_compaction_invalidates_continuation_once_and_retires_
     let host = &fixture.host;
     let (attachment, subscription) = attach(host);
 
-    let mut events = Vec::new();
-    submit(&attachment, 1, "turn one").await;
-    events.extend(receive_until(&subscription, settled).await);
-    assert_last_attempt_completed(&events);
+    let previous = submit(&attachment, 1, "turn one").await;
+    completed(&subscription, previous).await;
     await_request_history_len(host, 1).await;
 
-    submit(&attachment, 2, "turn two").await;
-    events.extend(receive_until(&subscription, settled).await);
-    assert_last_attempt_completed(&events);
+    let previous = submit(&attachment, 2, "turn two").await;
+    let second = completed(&subscription, previous).await;
     await_request_history_len(host, 4).await;
 
-    submit(&attachment, 3, "turn three").await;
-    events.extend(receive_until(&subscription, settled).await);
-    assert_last_attempt_completed(&events);
+    let previous = submit(&attachment, 3, "turn three").await;
+    let third = completed(&subscription, previous).await;
     await_request_history_len(host, 6).await;
 
     let requests = adapter.requests();
@@ -952,21 +925,7 @@ async fn repeated_overflow_compaction_invalidates_continuation_once_and_retires_
     assert!(!ledger_wire.contains("SUMMARY-ONE covers the tool turn"));
     assert!(!ledger_wire.contains("SUMMARY-TWO supersedes summary one"));
 
-    let compacted: Vec<(String, u64)> = events
-        .iter()
-        .flat_map(|event| event.event.facts())
-        .filter_map(|fact| match fact {
-            RuntimeClientEvent::ContextCompacted {
-                attempt_id,
-                context,
-            } => context.latest_compaction.as_ref().and_then(|view| {
-                attempt_id
-                    .as_ref()
-                    .map(|attempt_id| (attempt_id.as_str().to_owned(), view.generation))
-            }),
-            _ => None,
-        })
-        .collect();
+    let compacted = [compaction(&second), compaction(&third)];
     assert_eq!(
         compacted,
         [
@@ -1019,9 +978,8 @@ async fn compaction_and_canonical_truth_survive_client_detach_and_reattach() {
     let (attachment_a, subscription_a) = attach(host);
     let attachment_a_id = attachment_a.attachment_id().clone();
 
-    submit(&attachment_a, 1, &historical_output("first")).await;
-    let first_events = receive_until(&subscription_a, settled).await;
-    assert_last_attempt_completed(&first_events);
+    let previous = submit(&attachment_a, 1, &historical_output("first")).await;
+    completed(&subscription_a, previous).await;
     await_request_history_len(host, 1).await;
 
     attachment_a.detach();
@@ -1081,25 +1039,13 @@ async fn compaction_and_canonical_truth_survive_client_detach_and_reattach() {
 
     let (attachment_b, subscription_b) = attach(host);
     assert_ne!(attachment_b.attachment_id(), &attachment_a_id);
-    let mut replayed_settlements = 0;
-    let replay = receive_until(&subscription_b, |event| {
-        if settled(event) {
-            replayed_settlements += 1;
-        }
-        replayed_settlements == 2
-    })
-    .await;
-    assert_eq!(
-        compaction_generations(&replay),
-        [1],
-        "the replay carries the compaction committed in the detached window"
-    );
-
-    submit(&attachment_b, 2, "third").await;
-    let live = receive_until(&subscription_b, settled).await;
-    assert_last_attempt_completed(&live);
+    let resumed = completed(&subscription_b, None).await;
+    assert_eq!(compaction(&resumed).1, 1);
+    assert_eq!(resumed.snapshot.attempt, detached_snapshot.attempt);
+    let previous = submit(&attachment_b, 2, "third").await;
+    let live = completed(&subscription_b, previous).await;
     await_request_history_len(host, 5).await;
-    assert_eq!(compaction_generations(&live), [2]);
+    assert_eq!(compaction(&live).1, 2);
 
     let ledger = await_ledger(
         host,
@@ -1240,12 +1186,11 @@ async fn session_summary_mode_freezes_the_attempt_summary_model_against_mid_atte
     let host = &fixture.host;
     let (attachment, subscription) = attach(host);
 
-    submit(&attachment, 1, &historical_output("first")).await;
-    let first_events = receive_until(&subscription, settled).await;
-    assert_last_attempt_completed(&first_events);
+    let previous = submit(&attachment, 1, &historical_output("first")).await;
+    completed(&subscription, previous).await;
     await_request_history_len(host, 1).await;
 
-    submit(&attachment, 2, "second").await;
+    let previous = submit(&attachment, 2, "second").await;
     let mut parked = adapter.parked();
     tokio::time::timeout(LIVENESS, parked.wait_for(|parked| *parked))
         .await
@@ -1258,8 +1203,7 @@ async fn session_summary_mode_freezes_the_attempt_summary_model_against_mid_atte
     .expect("live Session selection commits while compaction remains frozen");
 
     release.send_replace(true);
-    let second_events = receive_until(&subscription, settled).await;
-    assert_last_attempt_completed(&second_events);
+    completed(&subscription, previous).await;
     await_request_history_len(host, 3).await;
 
     let requests = adapter.requests();
@@ -1292,9 +1236,8 @@ async fn session_summary_mode_freezes_the_attempt_summary_model_against_mid_atte
         SessionModelConfig::of(ModelRef::parse("fixture/model-b").expect("valid reference"))
     );
 
-    submit(&attachment, 3, "third").await;
-    let third_events = receive_until(&subscription, settled).await;
-    assert_last_attempt_completed(&third_events);
+    let previous = submit(&attachment, 3, "third").await;
+    completed(&subscription, previous).await;
     await_request_history_len(host, 4).await;
     let requests = adapter.requests();
     assert_eq!(requests.len(), 5);

@@ -1,9 +1,9 @@
 import { useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { ContentCache } from '../../../../protocol/app-server/content-cache';
-import { checkpointReadCutKey } from '../../../../protocol/app-server/content-identity';
+import { viewSourcesKey } from '../../../../protocol/app-server/content-identity';
 import { liveContinuations, liveDomains, liveItemLabel, validateLivePage } from '../../../../protocol/app-server/live-continuation';
-import type { CheckpointPage, CheckpointReadCut, CollectionFrontier, ContentBinding } from '../../../../protocol/app-server/v108';
+import type { CheckpointPage, ViewSources, CollectionFrontier, ContentBinding } from '../../../../protocol/app-server/v108';
 import { useTranslation } from '../../locale/react';
 import { observationSourceIdentity, useObservationSource } from './ObservationSource';
 
@@ -14,11 +14,11 @@ export function LiveContinuation() {
   if (!source || !('target' in source) || !cut || source.historyFrozen) return null;
   const frontiers = liveContinuations(source.collections ?? []);
   if (!frontiers.length) return null;
-  return <LivePage key={JSON.stringify([observationSourceIdentity(source), checkpointReadCutKey(cut), frontiers])}
+  return <LivePage key={JSON.stringify([observationSourceIdentity(source), viewSourcesKey(cut), frontiers])}
     source={source} cut={cut} frontiers={frontiers}/>;
 }
 
-function LivePage({ source, cut, frontiers }: { source: Attached; cut: CheckpointReadCut; frontiers: CollectionFrontier[] }) {
+function LivePage({ source, cut, frontiers }: { source: Attached; cut: ViewSources; frontiers: CollectionFrontier[] }) {
   const tx = useTranslation();
   const [page, setPage] = useState<CheckpointPage>();
   const [body, setBody] = useState<{ binding: ContentBinding; text: string; next?: number; decoder: TextDecoder }>();

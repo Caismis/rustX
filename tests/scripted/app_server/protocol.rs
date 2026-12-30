@@ -4,7 +4,7 @@ use super::{Fixture, FixturePhase, bounded, input};
 use crate::app_server::connection::AppServerConnection;
 use crate::app_server::protocol::*;
 use crate::observation::content::CanonicalContentLocator;
-use crate::runtime_client::event::RuntimeClientEvent;
+
 mod admission;
 mod attachment;
 mod auxiliary;
@@ -930,7 +930,6 @@ impl AttemptCompletion {
             let notification = connection.next_notification().await.notification;
             match &notification {
                 NotificationMethod::ObservationUnavailable { target, .. }
-                | NotificationMethod::ResyncRequired { target, .. }
                 | NotificationMethod::Closed { target }
                     if target == expected =>
                 {
@@ -941,34 +940,21 @@ impl AttemptCompletion {
                 }
                 _ => {}
             }
-            let NotificationMethod::Event {
-                target,
-                cursor,
-                event,
-                ..
-            } = notification
-            else {
+            let NotificationMethod::View { target, view, .. } = notification else {
                 continue;
             };
             if &target != expected {
                 continue;
             }
-            last_cursor = Some(cursor);
+            last_cursor = Some(view.cursor);
             diagnostic.last_cursor = last_cursor;
-            if event.facts().iter().any(|fact| match fact {
-                RuntimeClientEvent::AttemptSettled { attempt_id, .. } => {
-                    *attempt_id == receipt.attempt_id
-                }
-                RuntimeClientEvent::CheckpointAdvanced { checkpoint, .. } => {
-                    assert_eq!(checkpoint.cursor, cursor);
-                    assert_eq!(checkpoint.snapshot.conversation_id, target.conversation_id);
-                    checkpoint.snapshot.attempt.as_ref().is_some_and(|attempt| {
-                        attempt.attempt_id.as_ref() == Some(&receipt.attempt_id)
-                            && matches!(attempt.phase,
-                                crate::runtime_client::snapshot::RuntimeClientAttemptPhase::Settled { .. })
-                    })
-                }
-                _ => false,
+            assert_eq!(view.snapshot.conversation_id, target.conversation_id);
+            if view.snapshot.attempt.as_ref().is_some_and(|attempt| {
+                attempt.attempt_id.as_ref() == Some(&receipt.attempt_id)
+                    && matches!(
+                        attempt.phase,
+                        crate::runtime_client::snapshot::RuntimeClientAttemptPhase::Settled { .. }
+                    )
             }) {
                 diagnostic.complete = true;
                 return;

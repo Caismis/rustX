@@ -17,7 +17,9 @@ it('follows DSH message and Turn thresholds, without treating model-only Context
  expect(traceWindowReady(rows.map((_, n) => traceRecord(n, { kind: n % 2 ? 'assistant' : 'user', location: { attempt_id: `turn-${Math.floor(n / 10)}` } })))).toBe(true);
  const contextOnly = Array.from({ length: 600 }, (_, n) => ({ ...entry(n + 1), item: { type: 'message' as const, message: { role: 'user' as const, id: `context-${n}`, source: 'runtime' as const, kind: { context: 'native_environment' as const }, content: [] } } }));
  expect(transcriptWindowReady(contextOnly)).toBe(false);
- expect(traceWindowReady(contextOnly.map((_, n) => traceRecord(n, { kind: 'tool' })))).toBe(false);
+ const tools = contextOnly.map((_, n) => traceRecord(n, { kind: 'tool' }));
+ expect(traceWindowReady(tools.slice(0, 50))).toBe(false);
+ expect(traceWindowReady(tools)).toBe(true);
 });
 it('automatically reads a useful initial window and retains normal live updates without a historical-window mode', async () => {
  server = new Server(); const all = Array.from({ length: 120 }, (_, n) => entry(n + 1));

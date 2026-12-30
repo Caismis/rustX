@@ -14,6 +14,9 @@ import {
   markTraceDetailOffline,
   fillTraceGap,
   prependTrace,
+  readTraceWindow,
+  prependLineage,
+  TRACE_WINDOW_PAGES,
   refreshTrace,
   replaceTrace,
   selectTrace,
@@ -26,7 +29,7 @@ import {
   classifyTraceError,
   rawTraceErrorDetail,
 } from './trace-errors';
-import type { AttachmentTarget, MethodResult, ProjectionPage, RuntimeClientToolOccurrence, TraceRecord, TraceToolLocator } from '../../../protocol/app-server/v108';
+import type { AttachmentTarget, MethodResult, ProjectionPage, RuntimeClientToolOccurrence, TraceToolLocator } from '../../../protocol/app-server/v108';
 import { traceWindowReady } from './history-policy';
 import type { SessionLifecycles } from './session-lifecycle/system';
 import type { ClientView, ConnectionRequest, OperationAdmission, SessionView } from './contracts';
@@ -112,7 +115,7 @@ export class TraceReads {
       const live = this.port.state().views[id]?.tracePreview;
       if (!live || live.conversationId !== conversation || live.cache.epoch !== cache.epoch) return;
       const nextCache: TraceCache = {
-        ...prependTrace(live.cache, result.page),
+        ...prependTrace(live.cache, result.page, 'oldest'),
         fields: this.durableFields(id, node, conversation, current),
         contentCache: this.contentCache,
       };
@@ -202,7 +205,7 @@ export class TraceReads {
           publish(cache);
         }
         const visited = new Set<string>();
-        while (allowed() && cache.page.next_cursor != null && !traceWindowReady(cache.page.records)) {
+        while (allowed() && visited.size < TRACE_WINDOW_PAGES && cache.page.next_cursor != null && !traceWindowReady(cache.page.records)) {
           const before: string = cache.page.next_cursor;
           if (visited.has(before)) throw new Error('Historical Trace history did not advance.');
           visited.add(before);
@@ -213,7 +216,7 @@ export class TraceReads {
           if (result.page.next_cursor != null && result.page.next_cursor === before) throw new Error('Historical Trace history did not advance.');
           const live = this.port.state().views[id]?.tracePreview;
           if (!live || live.conversationId !== conversation || live.cache.epoch !== cache.epoch) return;
-          const merged = prependTrace(live.cache, result.page);
+          const merged = prependTrace(live.cache, result.page, 'oldest');
           cache = { ...merged, fields, loading: merged.page.next_cursor != null && !traceWindowReady(merged.page.records) };
           publish(cache);
         }
@@ -317,7 +320,8 @@ export class TraceReads {
         while (read.dirty && current()) {
           read.dirty = false;
           const authority = this.traceAuthorities.get(id);
-          const observed = this.port.state().views[id]?.snapshot;
+          const observed = this.port.state().views[id]?.checkpoint;
+          const head = observed?.snapshot.trace.read_cut?.through ?? observed?.read_cut.through;
           const interests = traceInterestBatches(this.port.state().views[id]?.trace).flat();
           let offset = 0, index = 0;
           do {
@@ -330,8 +334,8 @@ export class TraceReads {
             standaloneTraceCut(result.page, target.conversation_id);
             if (!Number.isInteger(result.refreshed) || result.refreshed < 0 || result.refreshed > records.length || (records.length > 0 && result.refreshed === 0)) throw new Error('Trace repair returned invalid progress.');
             if (current() && this.traceAuthorities.get(id) === authority) {
-              const latest = this.port.state().views[id]?.snapshot;
-              if (latest?.trace !== observed?.trace || latest?.trace_updates !== observed?.trace_updates) {
+              const latest = this.port.state().views[id]?.checkpoint;
+              if (head !== (latest?.snapshot.trace.read_cut?.through ?? latest?.read_cut.through)) {
                 read.dirty = true; break;
               }
               const previous = this.port.state().views[id]?.trace;
@@ -419,23 +423,15 @@ export class TraceReads {
         await this.refreshDomain(id);
         return;
       }
-      let next = cache;
-      const visited = new Set<string>();
-      const added: TraceRecord[] = [];
-      do {
-        const before = next.page.next_cursor!;
-        if (visited.has(before)) throw new Error('Native Trace history did not advance.');
-        visited.add(before);
+      const install = await readTraceWindow(cache, initial, async before => {
         const result = await this.port.request({ method: 'session/trace', params: { target, before, limit: TRACE_PAGE_SIZE } }, 'trace', undefined, current);
         if (!current()) return;
         standaloneTraceCut(result.page, target.conversation_id);
-        if (result.page.next_cursor != null && result.page.next_cursor === before) throw new Error('Native Trace history did not advance.');
-        added.push(...result.page.records);
-        next = prependTrace(next, result.page);
-      } while (next.page.next_cursor != null && !traceWindowReady(initial ? next.page.records : added));
+        return result.page;
+      });
       if (current()) {
         const live = this.port.state().views[id].trace!;
-        this.port.setSession(id, { trace: { ...prependTrace(live, next.page), loading: false } });
+        this.port.setSession(id, { trace: install(live) });
         await this.refreshDomain(id);
       }
     } catch (error) {
@@ -692,19 +688,11 @@ export class TraceReads {
         const inheritedCuts = Object.fromEntries(
           Object.entries(pageTraceCuts(result.page)).filter(([recordId]) => isComposedTraceId(recordId)),
         );
-        if (added.length === 0 && nextCursor != null) {
+        if (added.length === 0 && nextCursor != null && visited.size < TRACE_WINDOW_PAGES) {
           before = nextCursor;
           continue;
         }
-        this.port.setSession(id, {
-          trace: {
-            ...live,
-            loading: false,
-            readCuts: { ...live.readCuts, ...inheritedCuts },
-            lineageRecords: [...added, ...(live.lineageRecords ?? [])],
-            lineageCursor: nextCursor,
-          },
-        });
+        this.port.setSession(id, { trace: prependLineage(live, added, inheritedCuts, nextCursor) });
         return true;
       }
     } catch (error) {

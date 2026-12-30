@@ -63,5 +63,5 @@ conformance_scenarios!(
     agent_status_is_runtime_owned,
     capability_projection_is_deterministic,
     snapshot_and_cursor_linearize,
-    resync_required_and_snapshot_repair,
+    stale_subscription_converges_without_repair,
 );

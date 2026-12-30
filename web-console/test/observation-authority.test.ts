@@ -1,9 +1,6 @@
-import {traceRefreshed} from './fixture';
-import{traceReceipt}from'./fixture';
-import { checkpoint } from "./fixture";
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Request, RuntimeClientTranscriptEntry } from '../../protocol/app-server/v108';
-import { Server, snapshot } from './fixture';
+import { Server, checkpoint, interaction, snapshot, traceReceipt, traceRefreshed } from './fixture';
 import { tracePage, traceRecord, requestDetail } from './trace-fixture';
 const servers: Server[] = [];
 afterEach(() => { servers.forEach(s => s.client.disconnect()); vi.restoreAllMocks(); });
@@ -26,16 +23,19 @@ async function revoke(s: Server, kind: 'release' | 'switch') {
   expect(s.claims()).toHaveLength(1);
   return { request, work };
 }
-function event(s: Server, type: 'message' | 'trace' = 'message') {
-  s.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: s.target('A'), cursor: '1', event: type === 'trace' ? { type: 'trace_changed' } : { type: 'message_committed', attempt_id: 'attempt', transcript_cursor: '11', message: { id: 'obsolete', role: 'user', source: 'human', content: [] } } } });
+function obsoleteView(s: Server, type: 'message' | 'trace' = 'message') {
+  const next = snapshot();
+  if (type === 'message') next.messages.push({id:'obsolete',role:'user',source:'human',content:[]});
+  else next.trace.records.push(traceRecord(11));
+  s.socket.view(s.target('A'), checkpoint(next,type==='trace'?'2':'1'));
 }
-it.each(['release', 'switch'] as const)('%s revokes Runtime event publication before native cleanup settles', async kind => {
+it.each(['release', 'switch'] as const)('%s revokes view publication before native cleanup settles', async kind => {
   const s = await setup(), before = view(s), proof = before.attachmentObservation;
   const reconcile = vi.spyOn(s.client as unknown as { reconcile(id: string): void }, 'reconcile');
   const submissions = vi.spyOn(s.client as unknown as { settleSubmissions(id: string): void }, 'settleSubmissions');
   const closing = await revoke(s, kind); reconcile.mockClear(); submissions.mockClear();
-  event(s); event(s, 'trace');
-  s.socket.deliver({ jsonrpc: '2.0', method: 'session/resyncRequired', params: { target: s.target('A'), after_cursor: '0', earliest_serviceable: '1' } });
+  obsoleteView(s); obsoleteView(s, 'trace');
+
   expect(view(s).snapshot).toBe(kind === 'release' ? undefined : before.snapshot);
   expect(view(s).cursor).toBe(kind === 'release' ? undefined : before.cursor);
   expect(reconcile).not.toHaveBeenCalled(); expect(submissions).not.toHaveBeenCalled();
@@ -84,7 +84,7 @@ function published(s: Server, predicate: () => boolean) {
 it('resync keeps observation proof while controls wait for Snapshot and subscription ACK', async () => {
   const s = await setup(), proof = view(s).attachmentObservation, target = s.target('A');
   s.held.add('session/checkpoint'); s.held.add('session/subscribe');
-  s.socket.deliver({ jsonrpc: '2.0', method: 'session/resyncRequired', params: { target, after_cursor: '0', earliest_serviceable: '1' } });
+  const refresh = s.client.refresh('A');
   const read = await s.waitFor('session/checkpoint', 1);
   expect(view(s).attachment).toBe('resynchronizing'); expect(view(s).attachmentObservation).toBe(proof);
   expect(s.client.isAttachmentObservationCurrent('A', proof)).toBe(true);
@@ -93,10 +93,11 @@ it('resync keeps observation proof while controls wait for Snapshot and subscrip
   const subscription = await s.waitFor('session/subscribe', 1);
   expect(subscription.params).toEqual({ target, after_cursor: '20' });
   expect(view(s).cursor).toBe('20'); expect(s.client.isAttachmentControlCurrent('A', proof)).toBe(false);
-  s.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target, cursor: '21', event: { type: 'message_committed', attempt_id: 'attempt', transcript_cursor: '21', message: { id: 'current', role: 'user', source: 'human', content: [] } } } });
+  const next = checkpoint({...snapshot(), messages:[{id:'current',role:'user',source:'human',content:[]}]}, '21');
+  for (let n = 0; n < 33; n++) s.socket.view(target, {...next, cursor:String(900+n)}, 'obsolete');
   expect(view(s).cursor).toBe('20');expect(view(s).snapshot?.messages).toEqual([]);
-  const ready = published(s, () => view(s).attachment === 'attached'); s.reply(subscription); await ready;
-  s.socket.deliver({jsonrpc:'2.0',method:'session/event',params:{target,cursor:'21',event:{type:'message_committed',attempt_id:'attempt',transcript_cursor:'21',message:{id:'current',role:'user',source:'human',content:[]}}}});expect(view(s).cursor).toBe('21');
+  const ready = published(s, () => view(s).attachment === 'attached'); s.reply(subscription); await ready; await refresh;
+  s.socket.view(target, next); expect(view(s).cursor).toBe('21');
   expect(s.client.isAttachmentControlCurrent('A', proof)).toBe(true); expect(s.client.target('A')).toEqual(target);
   expect(count(s, 'session/checkpoint')).toBe(1); expect(count(s, 'session/subscribe')).toBe(1);
   expect(count(s, 'thread/resume')).toBe(1); expect(count(s, 'session/detach')).toBe(0); expect(s.claims()).toHaveLength(1);
@@ -142,6 +143,30 @@ it('old Snapshot completion cannot remove a fresh Attachment refresh worker', as
   expect(s.client.isAttachmentObservationCurrent('A', oldProof)).toBe(false); expect(s.client.isAttachmentObservationCurrent('A', proof)).toBe(true);
   expect(count(s, 'session/checkpoint')).toBe(4); expect(count(s, 'thread/resume')).toBe(2); expect(count(s, 'session/detach')).toBe(1); expect(s.claims()).toHaveLength(1); expect(s.maxClaims).toBe(1);
 });
+it('a reconnect in the same Runtime cannot enable controls against the previous question', async () => {
+  const s = new Server();
+  servers.push(s);
+  s.snapshots.set('A', { ...snapshot(), pending_interactions: [interaction('questionnaire')] });
+  await s.attached('A');
+  expect(view(s).snapshot?.pending_interactions).toHaveLength(1);
+  const previous = s.target('A');
+  await s.client.disconnect();
+  s.snapshots.set('A', snapshot());
+  s.requests.length = 0;
+  s.held.add('session/checkpoint');
+  await s.connect();
+  const opening = s.client.attach('A');
+  const read = await s.waitFor('session/checkpoint', 1);
+  expect(s.target('A').runtime_incarnation).toBe(previous.runtime_incarnation);
+  expect(s.target('A').attachment_id).not.toBe(previous.attachment_id);
+  expect(s.client.isAttachmentControlCurrent('A', view(s).attachmentObservation)).toBe(false);
+  expect(count(s, 'session/subscribe')).toBe(0);
+  s.socket.success(read, { type: 'checkpoint', checkpoint: checkpoint(snapshot(), '7') });
+  await opening;
+  expect(view(s).snapshot?.pending_interactions).toEqual([]);
+  expect(s.client.isAttachmentControlCurrent('A', view(s).attachmentObservation)).toBe(true);
+  expect(s.requests.find(row => row.request.method === 'session/subscribe')?.request.params).toMatchObject({ after_cursor: '7' });
+});
 it.each([false, true])('late Snapshot cannot enter restored generation (authority replacement=%s)', async replacement => {
   const s = await setup(), oldProof = view(s).attachmentObservation, socket = s.socket;
   s.held.add('session/checkpoint'); const old = s.client.refresh('A'); const failed = old.catch(error => error);
@@ -150,7 +175,7 @@ it.each([false, true])('late Snapshot cannot enter restored generation (authorit
   s.held.delete('session/checkpoint'); await s.connect(); if (!view(s)?.target) await s.client.attach('A');
   const current = view(s); socket.success(read, {type:'checkpoint', checkpoint:checkpoint(snapshot(),'900')});
   expect(view(s)).toBe(current); expect(s.client.isAttachmentObservationCurrent('A', oldProof)).toBe(false); expect(s.claims()).toHaveLength(1);
-  expect(count(s, 'thread/resume')).toBe(2); expect(count(s,'session/checkpoint')).toBe(replacement?2:1);
+  expect(count(s, 'thread/resume')).toBe(2); expect(count(s,'session/checkpoint')).toBe(2);
 });
 it('RPC capacity cannot dispatch a Snapshot after its observation proof is revoked', async () => {
   const s = await setup(); s.held.add('session/summary');
@@ -174,8 +199,8 @@ it('failed detach retains only cleanup ownership, and old notifications cannot t
   expect(retry.params).toEqual(closing.request.params);
   s.socket.deliver({ jsonrpc: '2.0', id: retry.id, error: { code: -32000, message: 'busy', data: { kind: 'operation_failed' } } });
   await expect(closing.work).rejects.toThrow('busy');
-  event(s); event(s, 'trace');
-  s.socket.deliver({ jsonrpc: '2.0', method: 'session/resyncRequired', params: { target: s.target('A'), after_cursor: '0', earliest_serviceable: '1' } });
+  obsoleteView(s); obsoleteView(s, 'trace');
+
   await s.client.refresh('A'); await s.client.loadTraceDetail('A', 'trace:10'); await s.client.readTurns('A');
   expect(view(s).snapshot).toBeUndefined();
   expect(view(s).cursor).toBeUndefined();
@@ -212,7 +237,7 @@ it.each([true, false])('inbox events preserve committed reads until release (Rel
   await s.client.readTurns('A'); s.held.add('session/history'); s.held.add('session/detach');
   const page = s.client.loadEarlier('A'), read = await s.waitForWindow(1);
   const before = view(s);
-  s.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: s.target('A'), cursor: '1', event: { type: 'pending_inbound_changed', pending: [] } } }); stop();
+  s.durableUpdate('A',{...s.snapshots.get('A')!,inbound:{pending:[]}}); stop();
   expect(view(s).cursor).toBe('1'); expect(view(s).snapshot?.inbound.pending).toEqual([]);
   expect(view(s).turnOutline).toBe(before.turnOutline);
   expect(view(s).history?.loading).toBe(true);
@@ -226,20 +251,20 @@ it.each([true, false])('inbox events preserve committed reads until release (Rel
   if (release) { s.reply(await s.waitFor('session/detach', 1)); await release; expect(s.claims()).toHaveLength(0); }
   else expect(s.claims()).toHaveLength(1);
 });
-it('pending inbound replay during resync observes without restoring control before subscribe ACK', async () => {
+it('pending inbound view waits without restoring control before subscribe ACK', async () => {
   const s = await setup(), proof = view(s).attachmentObservation, target = s.target('A');
   s.held.add('session/checkpoint'); s.held.add('session/subscribe');
-  s.socket.deliver({ jsonrpc: '2.0', method: 'session/resyncRequired', params: { target, after_cursor: '0', earliest_serviceable: '1' } });
+  const refresh = s.client.refresh('A');
   s.socket.success(await s.waitFor('session/checkpoint', 1), {type:'checkpoint', checkpoint:checkpoint(snapshot(),'20')});
   const subscription = await s.waitFor('session/subscribe', 1);
-  s.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target, cursor: '21', event: { type: 'pending_inbound_changed', pending: [] } } });
+  const next = checkpoint({...snapshot(),inbound:{pending:[]}},'21');
+  s.socket.view(target, next);
   expect(view(s).cursor).toBe('20');
   expect(s.client.isAttachmentObservationCurrent('A', proof)).toBe(true); expect(s.client.isAttachmentControlCurrent('A', proof)).toBe(false);
-  const ready = published(s, () => view(s).attachment === 'attached'); s.reply(subscription); await ready;
-  s.socket.deliver({jsonrpc:'2.0',method:'session/event',params:{target,cursor:'21',event:{type:'pending_inbound_changed',pending:[]}}});expect(view(s).cursor).toBe('21');expect(view(s).turnOutline?.error).toBeUndefined();
+  const ready = published(s, () => view(s).attachment === 'attached'); s.reply(subscription); await ready; await refresh;
+  s.socket.view(target, next);expect(view(s).cursor).toBe('21');expect(view(s).turnOutline?.error).toBeUndefined();
   expect(s.client.isAttachmentControlCurrent('A', proof)).toBe(true); expect(count(s, 'session/checkpoint')).toBe(1); expect(count(s, 'session/subscribe')).toBe(1); expect(s.claims()).toHaveLength(1);
 });
-
 
 it.each(['outline', 'navigation'] as const)('reentrant %s freshness cannot publish after releasing its observation', async kind => {
   const s = await setup();

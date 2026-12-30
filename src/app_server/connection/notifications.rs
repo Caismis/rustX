@@ -3,11 +3,11 @@ use std::sync::Arc;
 use super::{AppServerConnection, Route, release_route};
 use crate::app_server::protocol::{JsonRpcVersion, Method, Notification, NotificationMethod};
 use crate::local_runtime::configuration::application::ApplicationRead;
-use crate::runtime_client::host::EventDelivery;
+use crate::runtime_client::host::ViewDelivery;
 
 #[allow(clippy::large_enum_variant)]
 enum RoutedDelivery {
-    Projection(EventDelivery),
+    Projection(ViewDelivery),
     Auxiliary(crate::runtime::auxiliary::observer::AuxiliarySegment),
 }
 
@@ -413,15 +413,20 @@ impl AppServerConnection {
                 .into_iter()
                 .map(|route| {
                     Box::pin(async move {
-                        let (registration, subscription) =
+                        let (registration, subscription, next_frame) =
                             route.registration.wait_following().await;
                         let delivery = if route.client.validate().is_ok() {
                             tokio::select! {
-                                event = subscription.next() => RoutedDelivery::Projection(event),
+                                event = async {
+                                    if let Some(at) = next_frame && at > tokio::time::Instant::now() {
+                                        tokio::time::sleep_until(at).await;
+                                    }
+                                    subscription.next().await
+                                } => RoutedDelivery::Projection(event),
                                 segment = subscription.next_auxiliary() => RoutedDelivery::Auxiliary(segment),
                             }
                         } else {
-                            RoutedDelivery::Projection(EventDelivery::Closed)
+                            RoutedDelivery::Projection(ViewDelivery::Closed)
                         };
                         (route, delivery, Some(subscription), registration)
                     })
@@ -454,7 +459,7 @@ impl AppServerConnection {
         &self,
         route: &Arc<Route>,
         delivery: RoutedDelivery,
-        observed: Option<crate::runtime_client::host::EventSubscription>,
+        observed: Option<crate::runtime_client::host::ViewSubscription>,
         registration: crate::app_server::registration::Registration,
     ) -> Option<(
         Notification,
@@ -480,79 +485,38 @@ impl AppServerConnection {
                     segment,
                 }
             }
-            RoutedDelivery::Projection(EventDelivery::Event(event)) => {
-                for fact in event.event.facts() {
-                    match fact {
-                        crate::runtime_client::RuntimeClientEvent::InteractionPending {
-                            interaction,
-                        } => {
-                            if let Ok(owner) = route.attachment.operation_authority() {
-                                self.host.callbacks().interaction(
-                                    &target.conversation_id,
-                                    &interaction.interaction,
-                                    &owner,
-                                );
-                            }
-                        }
-                        crate::runtime_client::RuntimeClientEvent::InteractionSettled {
-                            interaction,
-                            ..
-                        }
-                        | crate::runtime_client::RuntimeClientEvent::InteractionRemoved {
-                            interaction,
-                        } => {
-                            self.host.callbacks().interaction_settled(interaction);
-                        }
-                        _ => {}
-                    }
-                }
+            RoutedDelivery::Projection(ViewDelivery::View(view)) => {
                 let registration_id = registration.id.clone();
-                publication = Some(registration.event(event.cursor));
-                NotificationMethod::Event {
+                publication = Some(registration.view(
+                    #[cfg(test)]
+                    view.cursor,
+                ));
+                NotificationMethod::View {
                     registration_id,
                     target,
-                    cursor: event.cursor,
-                    event: event.event,
+                    view,
                 }
             }
-            RoutedDelivery::Projection(EventDelivery::Unavailable { message }) => {
+            RoutedDelivery::Projection(ViewDelivery::Unavailable { message }) => {
                 let registration_id = registration.id.clone();
-                let (recovery, _) = registration.recovery();
-                publication = Some(recovery);
+                publication = Some(registration.recovery());
                 NotificationMethod::ObservationUnavailable {
                     registration_id,
                     target,
                     message: message.chars().take(512).collect(),
                 }
             }
-            RoutedDelivery::Projection(EventDelivery::ResyncRequired {
-                after_cursor: _,
-                earliest_serviceable,
-            }) => {
-                let registration_id = registration.id.clone();
-                let (recovery, after_cursor) = registration.recovery();
-                publication = Some(recovery);
-                NotificationMethod::ResyncRequired {
-                    registration_id,
-                    target,
-                    reason: crate::app_server::protocol::ResyncReason::ReplayUnavailable,
-                    checkpoint_required: true,
-                    failed_at_cursor: None,
-                    after_cursor,
-                    earliest_serviceable,
-                }
-            }
-            RoutedDelivery::Projection(EventDelivery::Closed)
+            RoutedDelivery::Projection(ViewDelivery::Closed)
                 if observed
                     .is_some_and(|subscription| route.attachment.superseded(&subscription)) =>
             {
                 return None;
             }
-            RoutedDelivery::Projection(EventDelivery::Closed | EventDelivery::Exhausted) => {
+            RoutedDelivery::Projection(ViewDelivery::Closed | ViewDelivery::Exhausted) => {
                 release_route(&self.host, &self.routes, route);
                 NotificationMethod::Closed { target }
             }
-            RoutedDelivery::Projection(EventDelivery::Pending) => {
+            RoutedDelivery::Projection(ViewDelivery::Pending) => {
                 unreachable!("async delivery never returns Pending")
             }
         };

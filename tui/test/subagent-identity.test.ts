@@ -13,7 +13,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { reduce, replaceFromSnapshot } from "../src/presentation/projection.ts";
+import { replaceFromSnapshot } from "../src/presentation/projection.ts";
 import {
   runtimeCursor,
   snapshot,
@@ -77,7 +77,7 @@ describe("subagent identity", () => {
       });
   });
 
-  it("carries the whole observation through a agent_updated upsert", () => {
+  it("replaces a child observation at the same identity", () => {
     let state = replaceFromSnapshot(
       { ...snapshot(), agents: [subagent("explore", "sha256:d1")] },
       runtimeCursor(1),
@@ -86,13 +86,7 @@ describe("subagent identity", () => {
       { type: "retrying_model", retry: 2 },
       { revision: "3", last_activity_at: "2026-09-02T10:01:00Z" },
     );
-    state = reduce(state, {
-      cursor: runtimeCursor(2),
-      event: {
-        type: "agent_updated", position:0,
-        agent: subagent("explore", "sha256:d1", "active", { observation }),
-      },
-    });
+    state = replaceFromSnapshot(snapshot({agents:[subagent("explore","sha256:d1","active",{observation})]}), runtimeCursor(2), state);
     assert.equal(state.agents.length, 1);
     assert.deepEqual(state.agents[0]?.observation, observation);
   });
@@ -102,13 +96,7 @@ describe("subagent identity", () => {
       { ...snapshot(), agents: [subagent("explore", "sha256:d1")] },
       runtimeCursor(1),
     );
-    state = reduce(state, {
-      cursor: runtimeCursor(2),
-      event: {
-        type: "agent_updated", position:0,
-        agent: subagent("explore", "sha256:d1", "inactive"),
-      },
-    });
+    state = replaceFromSnapshot(snapshot({agents:[subagent("explore","sha256:d1","inactive")]}), runtimeCursor(2), state);
     assert.equal(state.agents.length, 1);
     const [child] = state.agents;
     assert.ok(child);
@@ -127,32 +115,25 @@ describe("subagent identity", () => {
     assert.equal(state.agents[0]?.state, "inactive");
     assert.equal(state.agents[0]?.activation_state, "interrupted");
 
-    state = reduce(state, {
-      cursor: runtimeCursor(2),
-      event: {
-        type: "agent_updated", position:0,
-        agent: subagent("worker", "sha256:d1", "inactive", {
-          detail: "child outcome unknown",
-          activation_state: "interrupted",
-        }),
-      },
-    });
+    state = replaceFromSnapshot(snapshot({agents:[subagent("worker","sha256:d1","inactive", {
+      detail: "child outcome unknown", activation_state:"interrupted",
+    })]}),runtimeCursor(2),state);
     assert.equal(state.agents[0]?.state, "inactive");
     assert.equal(state.agents[0]?.activation_state, "interrupted");
     assert.equal(state.agents[0]?.detail, "child outcome unknown");
   });
 });
 
-it("incremental resync keeps Jobs and Agents at one cut and replay preserves earlier activation captures", () => {
+it("a later view replaces Jobs and Agents together and preserves earlier captures", () => {
   const original = subagent("worker", "digest");
   const base = { ...snapshot(), agents: [original], jobs: [{ handle: '1000', job_id: "job", tool_id: "bash", tool_name: "bash", state: "running" as const }] };
   const captured = replaceFromSnapshot(base, runtimeCursor(10));
-  let live = replaceFromSnapshot(base, runtimeCursor(10));
-  const transcript = live.transcript;
-  live = reduce(live, { cursor: runtimeCursor(11), event: { type: "agent_updated", position:0, agent: { ...original, activation_id: "later", current_activation: "later" } } });
-  live = reduce(live, { cursor: runtimeCursor(12), event: { type: "job_updated", position:0, job: { ...base.jobs[0]!, state: "succeeded" } } });
+  const live = replaceFromSnapshot({...base,
+    agents:[{...original,activation_id:"later",current_activation:"later"}],
+    jobs:[{...base.jobs[0]!,state:"succeeded"}],
+  },runtimeCursor(12),captured);
   assert.equal(live.agents[0]?.activation_id, "later");
   assert.equal(captured.agents[0]?.activation_id, original.activation_id);
   assert.equal(live.jobs[0]?.state, "succeeded");
-  assert.equal(live.transcript, transcript);
+  assert.deepEqual(live.transcript, captured.transcript);
 });

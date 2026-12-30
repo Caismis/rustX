@@ -241,6 +241,6 @@ export function tracePage(request: Request, records: TraceRecord[], revision = '
   if (request.method !== 'session/trace') throw new Error('Trace page requires its exact original request');
   return { records, read_cut: {
     conversation_id: request.params.target.conversation_id,
-    revision, through: revision, domain_revisions: {}, collection_cuts: {},
+    through: revision, domain_revisions: {}, collection_cuts: {},
   } };
 }

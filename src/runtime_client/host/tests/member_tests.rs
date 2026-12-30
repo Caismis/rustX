@@ -189,7 +189,7 @@ fn copied_member_host(
         );
     }
     let destination = Arc::new(crate::durable::SqliteConversationStore::open(id, &path).unwrap());
-    let host = RuntimeClientHost::new_durable(destination.clone(), None).unwrap();
+    let host = RuntimeClientHost::new_durable(destination.clone()).unwrap();
     (directory, host, destination)
 }
 

@@ -1,3 +1,4 @@
+import { viewSourcesKey } from '../../../protocol/app-server/content-identity';
 import { materializeApplication } from '../../../protocol/app-server/application-observation';
 import { sourceObservation } from '../../../protocol/app-server/source-observation';
 import { materializeFields } from '../../../protocol/app-server/field-observation';
@@ -35,7 +36,7 @@ export class SessionReads {
     if (!frontier || !current()) throw new Error('Profile collection is unavailable.');
     const page = await reader.page({...parent, domain}, offset);
     const end = offset + page.items.length;
-    if (!current() || page.domain !== domain || page.read_cut.revision !== parent.read_cut.revision
+    if (!current() || page.domain !== domain || viewSourcesKey(page.read_cut) !== viewSourcesKey(parent.read_cut)
       || page.total !== frontier.total || !page.items.length || end > Number(page.total)
       || page.items.some((item, index) => Number(item.offset) !== offset + index)
       || (end < Number(page.total) ? page.next_offset !== String(end) : page.next_offset != null)) {

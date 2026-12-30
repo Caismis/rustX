@@ -1,6 +1,6 @@
 use super::Size;
 use crate::observation::bounded::CHECKPOINT_TARGET_BYTES;
-use crate::observation::cut::CheckpointReadCut;
+use crate::observation::cut::ViewSources;
 use serde::{Deserialize, Serialize};
 
 /// The wire value and JSON schema remain an ordinary ordered object.
@@ -28,6 +28,13 @@ impl<V: Clone> std::ops::DerefMut for ReadCutMap<V> {
 }
 
 impl ReadCutMap<u64> {
+    #[must_use]
+    pub fn domain_revision(&self, domain: &str) -> u64 {
+        self.get(ViewSources::domain_owner(domain))
+            .copied()
+            .unwrap_or(0)
+    }
+
     pub fn advance_revision(&mut self, owner: &str) -> Option<u64> {
         let next = self.0.get(owner).copied().unwrap_or(0).checked_add(1)?;
         if let Some(revision) = self.0.get_mut(owner) {
@@ -59,18 +66,18 @@ struct Header<'a> {
     canonical_foreground: &'a Option<crate::observation::cut::CanonicalForegroundReadCut>,
     conversation_id: &'a rustx_types::runtime::identity::ConversationId,
     activation_id: &'a Option<rustx_types::runtime::identity::SubagentId>,
-    revision: u64,
+    live: &'a Option<crate::observation::cut::PublicationFrontier>,
     through: u64,
     source_cut: &'a Option<crate::observation::ObservationReadCut>,
 }
-impl CheckpointReadCut {
+impl ViewSources {
     #[must_use]
     pub fn size(&self) -> Size {
         let Self {
             canonical_foreground,
             conversation_id,
             activation_id,
-            revision,
+            live,
             through,
             source_cut,
             domain_revisions,
@@ -80,7 +87,7 @@ impl CheckpointReadCut {
             canonical_foreground,
             conversation_id,
             activation_id,
-            revision: *revision,
+            live,
             through: *through,
             source_cut,
         });

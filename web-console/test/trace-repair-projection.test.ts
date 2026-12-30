@@ -1,10 +1,10 @@
 import {expect,it} from 'vitest';
-import type {CheckpointReadCut,TraceLifecycle,TraceRecord} from '../../protocol/app-server/v108';
+import type {ViewSources,TraceLifecycle,TraceRecord} from '../../protocol/app-server/v108';
 import {traceAttemptKey,traceStepKey} from '../../protocol/app-server/trace-identity';
 import {beginTraceDetail,refreshTrace,replaceTrace,selectTrace} from '../src/client/trace';
 import {traceRecord,traceTool} from './trace-fixture';
 
-const cut=(revision:string):CheckpointReadCut=>({conversation_id:'original',revision,through:'10',domain_revisions:{},collection_cuts:{}});
+const cut=(revision:string):ViewSources=>({conversation_id:'original',through:revision,domain_revisions:{},collection_cuts:{}});
 const lifecycle=(r:TraceRecord):TraceLifecycle=>({id:r.id,location:r.location,fields:r.fields,collections:r.collections,state:r.state,timing:r.timing,message_id:r.message_id,attachments:r.attachments,truncated:r.truncated,
  request:r.request?{failure_kind:r.request.failure_kind,usage:r.request.usage,generation:r.request.generation}:null,
  tool:r.tool?{started:r.tool.started,outcome:r.tool.outcome,detail:r.tool.detail}:null});

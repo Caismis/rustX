@@ -14,7 +14,7 @@ use super::SnapshotCandidate;
 use super::views::inbound_item_view;
 use super::{
     LiveReadDomains, LiveReadError, ReadDomainCut, ReadDomainValues, ReadDomains,
-    RuntimeClientEvent, RuntimeClientProjection,
+    RuntimeClientProjection,
 };
 use crate::durable::ConversationStoreError;
 
@@ -127,6 +127,7 @@ impl RuntimeClientProjection {
 
     pub(crate) fn request_read_domains(&mut self) -> Option<(ReadDomainCut, bool)> {
         if self.exhausted
+            || self.snapshot.shutting_down
             || (!self.read_domains_dirty && self.read_failure.is_none())
             || self.validate_source_prefix().is_err()
         {
@@ -273,9 +274,6 @@ impl RuntimeClientProjection {
             || projection_head_changed
             || trace_changed
         {
-            if self.transcript_bindings.values() != transcript.content.as_slice() {
-                self.transcript_bindings = transcript.content.clone().into();
-            }
             self.transcript_head.replace(transcript_rows);
             self.snapshot.transcript.install(&transcript);
             if let Some(trace) = &mut trace {
@@ -297,13 +295,7 @@ impl RuntimeClientProjection {
                     .clone_from(&projection_head);
             }
             if publish {
-                self.publish(RuntimeClientEvent::ReadDomainsUpdated {
-                    projection_head,
-                    transcript: Box::new(transcript),
-                    trace: trace_changed.then_some(trace).flatten().map(Box::new),
-                    occupancy,
-                    todos: self.snapshot.todos.owned(),
-                });
+                self.publish();
             }
         }
         true

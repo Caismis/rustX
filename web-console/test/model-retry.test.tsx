@@ -6,7 +6,7 @@ import { useModelRetryFeedback } from '../src/app/agent/ModelRetry';
 import { modelRecovery, modelStepKey, retryMessageId, stoppedTurn } from '../src/bindings/model-retry';
 import { observeRetrySchedules, retryDeadline } from '../src/client/model-retry-timing';
 import { localeController } from '../src/locale/controller';
-import { Server, snapshot } from './fixture';
+import { checkpoint, Server, snapshot } from './fixture';
 
 const step = { conversation_id: 'conversation-A', attempt_id: 'attempt-a', step_id: '1' };
 const failure: ModelRetryEntry = {
@@ -99,11 +99,8 @@ it('anchors schedules only beyond the subscription Journal frontier', async () =
     const liveCursor = String(BigInt(replayCursor) + 1n);
     server.socket.success(receipt, { type: 'subscribed', after_cursor, journal_through: '10' });
     await attaching;
-    const deliver = (cursor: string, entries: ModelRetryEntry[]) => server.socket.deliver({
-      jsonrpc: '2.0', method: 'session/event', params: { target, cursor, event: {
-        type: 'read_domains_updated', transcript: retryPage(entries),
-      } },
-    });
+    const deliver = (cursor: string, entries: ModelRetryEntry[]) =>
+      server.socket.view(target, checkpoint({...snapshot(), transcript:retryPage(entries)},cursor));
     deliver(replayCursor, [replay]);
     expect(server.client.getSnapshot().views.A.snapshot?.transcript.model_recovery?.chains[0].entries).toEqual([replay]);
     expect(retryDeadline(step, replay)).toBeUndefined();

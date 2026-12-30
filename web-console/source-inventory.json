@@ -2781,7 +2781,7 @@
           "treatment": "Render recorded image results in the shared inline gallery."
         }
       ],
-      "local_sha256": "374955fd984782ec7cd353cda3821e7d4396cd021b718f0365e591239e1e09f3"
+      "local_sha256": "1e47b357540e08cdd342f48cf1e1bd17768cf9890159b3dc6ddb12e1f086b0b9"
     },
     {
       "commit": "477b4f420553e8a52c2fbccc464d7561b239c443",
@@ -3087,7 +3087,7 @@
       "excluded_dependencies": [
         "Harness Session controller, event stream and projection assembly"
       ],
-      "local_sha256": "0d679c314385d5032a038987b8a0b48da295ac385ff6bcfb15651a2cfb876d68",
+      "local_sha256": "2efa4e77717ed8a802ccc9cf1e6f4487df69f1cd98da42cdecebb0130ec8b742",
       "additional_sources": [
         {
           "upstream": "packages/api/session-controller/src/history.ts",

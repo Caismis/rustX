@@ -101,7 +101,7 @@ it('a lost initial receipt never enables effects from the retained prepared chec
     h.transport.respond(read.id, { type: 'checkpoint', checkpoint: checkpoint(snapshot({ attempt: attemptView() }), '2') });
     await nextRequest(h, 'session/subscribe'); assert.ok(prepared);
     const before = prepared.state;
-    h.transport.fail('input_eof'); await attaching;
+    h.transport.fail('input_eof'); await assert.rejects(attaching, {name:'TransportClosedError'});
     assert.equal(prepared.state, before); assert.equal(prepared.state.cursor, '2');
     const records = h.transport.log.requests.length;
     await refusedEffects(prepared); assert.equal(h.transport.log.requests.length, records);
@@ -109,3 +109,27 @@ it('a lost initial receipt never enables effects from the retained prepared chec
     assert.equal(h.transport.log.count('inbound/queue'), 0);
   } finally { h.client.close(); }
 });
+
+for (const action of ['resync', 'detach'] as const) {
+  it('rejects a late capability page after ' + action, async () => {
+    const h = await harness();
+    try {
+      const reading = h.session.capabilitiesPage();
+      const read = await nextRequest(h, 'resources/read');
+      const retire = h.session[action]();
+      if (action === 'detach') {
+        h.transport.respond((await nextRequest(h, 'session/detach')).id, { type: 'detached' });
+      } else {
+        h.transport.respond((await nextRequest(h, 'session/checkpoint')).id, {
+          type: 'checkpoint', checkpoint: checkpoint(snapshot(), '9'),
+        });
+        h.transport.respond((await nextRequest(h, 'session/subscribe')).id, {
+          type: 'subscribed', target: h.target, registration_id: 'replacement', after_cursor: '9',
+        });
+      }
+      await retire;
+      h.transport.respond(read.id, domainReceipt('capabilities', []));
+      await assert.rejects(reading, /replaced/);
+    } finally { h.client.close(); }
+  });
+}

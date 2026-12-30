@@ -1,6 +1,7 @@
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import type { ObservedTurn, ObservedTurnPage, RuntimeClientTranscriptEntry } from '../../protocol/app-server/v108';
-import { Server, snapshot } from './fixture';
+import { traceRecord } from './trace-fixture';
+import { Server, snapshot, checkpoint, traceRefreshed } from './fixture';
 import { HISTORY_PAGE_MAX_BYTES, turnKey } from '../src/client/transcript';
 const owner=(n:number)=>({attempt_id_source:null, final_message_locator:null,final_message_id_deferred:false,final_message_id_source:null,conversation_id:'conversation-A',attempt_id:`attempt-${n}`,control_cursor:String(n),message_count:1,tool_call_count:0,outcome:'completed' as const});
 const entry=(n:number):RuntimeClientTranscriptEntry=>({cursor:String(n),item:{type:'message',message:{role:'assistant',id:`m${n}`,content:[{type:'text',text:`answer-${n}`}]}},turn_process:owner(n)});
@@ -131,12 +132,12 @@ it('older gestures evict distant rows and can reread newer rows at the frozen cu
  expect(cursors()!.at(-1)).toBe(last + 32);
  expect(reads().at(-1)?.request.params).toMatchObject({at:{type:'newer',after:String(last),cut}});
 });
-for(const replacement of ['attachment','node','runtime','generation','resync'] as const)it(`${replacement} replacement fences navigation`,async()=>{
+for(const replacement of ['attachment','node','runtime','generation'] as const)it(`${replacement} replacement fences navigation`,async()=>{
  await ready();const work=server.client.navigateTurn('A',{turn:turn(1),cut});const request=await server.waitForWindow(1),socket=server.socket;
  if(replacement==='attachment'){await server.client.release('A');await server.client.attach('A');}
  if(replacement==='node'){await server.client.switchNode('A','another-node');await server.client.attach('A','another-node');}
  if(replacement==='runtime'||replacement==='generation')await server.connect();
- if(replacement==='resync'){socket.deliver({jsonrpc:'2.0',method:'session/resyncRequired',params:{target:server.target('A'),after_cursor:'0',earliest_serviceable:'1'}});await server.client.refresh('A');}
+
  const before=server.client.getSnapshot().views.A;socket.deliver(server.commit(request,socket));expect(await work).toBe(false);
  expect(server.client.getSnapshot().views.A.history).toBe(before.history);expect(server.client.getSnapshot().views.A.turnNavigation).toBe(before.turnNavigation);
 });
@@ -148,30 +149,29 @@ it('failed jump preserves the last valid presentation and explicit retry recover
 });
 it('an inbox edit keeps a held jump and its committed window',async()=>{
  await ready();const work=server.client.navigateTurn('A',{turn:turn(1),cut});const request=await server.waitForWindow(1);
- server.cursor++;server.socket.deliver({jsonrpc:'2.0',method:'session/event',params:{target:server.target('A'),cursor:String(server.cursor),event:{type:'pending_inbound_changed',pending:[]}}});
+ server.durableUpdate('A', server.snapshots.get('A')!);
  server.reply(request);expect(await work).toEqual(turn(1));
  const before=server.client.getSnapshot().views.A.history;
  expect(cursors()?.[0]).toBe(1);
- server.cursor++;server.socket.deliver({jsonrpc:'2.0',method:'session/event',params:{target:server.target('A'),cursor:String(server.cursor),event:{type:'pending_inbound_changed',pending:[]}}});
+ server.durableUpdate('A', server.snapshots.get('A')!);
  expect(server.client.getSnapshot().views.A.history).toBe(before);expect(reads()).toHaveLength(1);
 });
-it('outline read survives a transcript page but a resync retires it synchronously', async () => {
+it('outline read survives a transcript page but a release retires it synchronously', async () => {
  await ready();server.held.add('session/turns');const work=server.client.readTurns('A',64),req=await server.waitFor('session/turns',2);
  const older=server.client.loadEarlier('A');await finishWindow(older);
  server.socket.success(req,{type:'conversation_turns',page:{...outline,offset:64}});await work;
  expect(server.client.getSnapshot().views.A.turnOutline?.page?.offset).toBe(64);
  const pending=server.client.readTurns('A',128),old=await server.waitFor('session/turns',3);
- server.held.add('session/checkpoint');server.socket.deliver({jsonrpc:'2.0',method:'session/resyncRequired',params:{target:server.target('A'),after_cursor:'0',earliest_serviceable:'1'}});
+ const releasing=server.client.release('A');
  expect(server.client.getSnapshot().views.A.turnOutline).toBeUndefined();
  server.socket.success(old,{type:'conversation_turns',page:{...outline,offset:128}});await pending;
- expect(server.client.getSnapshot().views.A.turnOutline).toBeUndefined();
+ expect(server.client.getSnapshot().views.A.turnOutline).toBeUndefined(); await releasing;
 });
-it('resync retires a queued outline refresh; the old reply cannot retire new authority demand',async()=>{
+it('replacement retires a queued outline refresh; the old reply cannot retire new authority demand',async()=>{
  await ready();server.held.add('session/turns');
  const oldWork=server.client.readTurns('A'),old=await server.waitFor('session/turns',2);
  await server.client.refreshTurns('A');
- server.socket.deliver({jsonrpc:'2.0',method:'session/resyncRequired',params:{target:server.target('A'),after_cursor:'0',earliest_serviceable:'1'}});
- await server.client.refresh('A');
+ await server.client.release('A'); await server.client.attach('A');
  const newWork=server.client.readTurns('A'),fresh=await server.waitFor('session/turns',3);
  await server.client.refreshTurns('A');
  server.socket.success(old,{type:'conversation_turns',page:{...outline,cut:{...cut,journal:'599'}}});await oldWork;
@@ -346,11 +346,11 @@ it('coalesced automatic refresh survives canceled explicit reads and pending rep
  expect(server.requests.filter(row=>row.request.method==='session/turns')).toHaveLength(3);expect(reads()).toHaveLength(0);
 });
 
-it.each(['resync','attachment','disconnect'] as const)('%s retires active refresh, pending selection and queued refresh together',async reason=>{
+it.each(['attachment','disconnect'] as const)('%s retires active refresh, pending selection and queued refresh together',async reason=>{
  await ready();server.held.add('session/turns');
  const active=server.client.refreshTurns('A'),held=await server.waitFor('session/turns',2),socket=server.socket;
  const pending=server.client.navigateTurn('A',300);await server.client.refreshTurns('A');
- if(reason==='resync'){server.held.add('session/checkpoint');socket.deliver({jsonrpc:'2.0',method:'session/resyncRequired',params:{target:server.target('A'),after_cursor:'0',earliest_serviceable:'1'}});}
+
  if(reason==='attachment'){await server.client.release('A');await server.client.attach('A');}
  if(reason==='disconnect')server.client.disconnect();
  await active;expect(await pending).toBe(false);const before=server.client.getSnapshot().views.A;
@@ -516,7 +516,7 @@ it('a retained cache still fills the slide gap when hydration is re-judged',asyn
  expect(server.client.getSnapshot().views.A.history?.page.next_cursor).toBe('56');
  const before=reads().length;
  await server.client.loadInitialHistory('A');
- expect(reads().slice(before).map(row=>row.request.params)).toMatchObject([{at:{type:'older',before:'160'}}]);
+ expect(reads().slice(before).map(row=>row.request.params)).toMatchObject([{at:{type:'older',before:'160'}},{at:{type:'older',before:'128',cut}}]);
  expect(cursors()).toEqual(Array.from({length:112},(_,i)=>56+i));
 });
 
@@ -542,7 +542,7 @@ it('a slide during an in-flight hydration read is owed a re-judgement at settle'
  await server.waitForWindow(1);
  await server.update('A',{...snapshot(),transcript:{entries:Array.from({length:8},(_,i)=>entry(160+i)),next_cursor:'160'}});
  const rejudged=server.client.loadInitialHistory('A');
- for(let n=1;n<=3;n++)server.reply(await server.waitForWindow(n));
+ for(let n=1;n<=4;n++)server.reply(await server.waitForWindow(n));
  await work;await rejudged;
  expect(cursors()).toEqual(Array.from({length:112},(_,i)=>56+i));
  expect(server.client.getSnapshot().views.A.history?.page.next_cursor).toBe('56');
@@ -566,7 +566,88 @@ it('the final free page fills a visible gap before walking below the retained hi
   olderHistory(server);
   await server.update('A', { ...snapshot(), transcript: { entries: Array.from({ length: 32 }, (_, i) => entry(613 + i)), next_cursor: '613' } });
   await server.client.loadInitialHistory('A');
-  expect(reads().map(row => row.request.params)).toMatchObject([{ at: { before: '613' } }]);
+  expect(reads().map(row => row.request.params)).toMatchObject([{ at: { before: '613' } }, { at: { before: '581', cut } }]);
   expect(cursors()).toEqual(Array.from({ length: 512 }, (_, i) => 133 + i));
   expect(server.client.getSnapshot().views.A.history?.page.next_cursor).toBe('133');
+});
+
+it.each(['hidden', 'reconnect'])('keeps a reading window on the same branch after %s', async mode => {
+  await ready();
+  const jump = server.client.navigateTurn('A', { turn: turn(1), cut });
+  await serve();
+  await jump;
+  expect(cursors()?.[0]).toBe(1);
+  server.held.delete('session/history');
+  if (mode === 'hidden') await server.client.focusSession('B');
+  else {
+    await server.client.disconnect();
+    await server.connect();
+  }
+  await server.client.attach('A');
+  expect(cursors()?.[0]).toBe(1);
+  expect(server.client.getSnapshot().views.A.history?.window?.target_cursor).toBe('1');
+  expect(reads()).toHaveLength(1);
+});
+
+it('reselects the trace record from the fresh view on refocus', async () => {
+  server = new Server();
+  server.snapshots.set('A', { ...snapshot(), trace: { records: [traceRecord(10), traceRecord(11)] } });
+  await server.attached('A');
+  server.client.selectTrace('A', 'trace:10');
+  await server.client.focusSession('B');
+  await server.client.attach('A');
+  const trace = server.client.getSnapshot().views.A.trace!;
+  expect(trace.selection).toBe(trace.page.records.find(row => row.id === 'trace:10'));
+  expect(trace.selection?.id).toBe('trace:10');
+});
+
+it('restores the visible message after the hidden transcript cache evicts its page', async () => {
+  await ready();
+  const jump = server.client.navigateTurn('A', { turn: turn(1), cut });
+  await serve();
+  await jump;
+  await server.client.focusSession('B');
+  server.client['recentHistory'].clear();
+  server.held.delete('session/history');
+  await server.client.attach('A');
+  await vi.waitFor(() => expect(cursors()?.[0]).toBe(1));
+  expect(server.requests.filter(({ request }) =>
+    request.method === 'session/history' && request.params.at.type === 'message'
+  )).toHaveLength(1);
+});
+
+it.each(['hidden', 'reconnect'])('reselects an earlier trace after the tail moves while %s', async mode => {
+  server = new Server();
+  server.snapshots.set('A', { ...snapshot(), trace: { records: [traceRecord(10), traceRecord(11)] } });
+  await server.attached('A');
+  server.client.selectTrace('A', 'trace:10');
+  if (mode === 'hidden') await server.client.focusSession('B');
+  else {
+    await server.client.disconnect();
+    await server.connect();
+  }
+  server.snapshots.set('A', { ...snapshot(), trace: { records: [traceRecord(11), traceRecord(12)], next_cursor: 'trace:11' } });
+  server.handlers.set('session/trace', request => ({
+    type: 'trace', refreshed: traceRefreshed(request),
+    page: { read_cut: checkpoint(snapshot()).read_cut, records: [traceRecord(10)] },
+  }));
+  await server.client.attach('A');
+  await server.client.loadEarlierTrace('A');
+  expect(server.client.getSnapshot().views.A.trace?.selection?.id).toBe('trace:10');
+});
+
+it('keeps an evicted bookmark if the user switches away during restoration', async () => {
+  await ready();
+  const jump = server.client.navigateTurn('A', { turn: turn(1), cut });
+  await serve();
+  await jump;
+  await server.client.focusSession('B');
+  server.client['recentHistory'].clear();
+  await server.client.attach('A');
+  const restore = await server.waitForWindow(2);
+  await server.client.focusSession('B');
+  server.reply(restore);
+  server.held.delete('session/history');
+  await server.client.attach('A');
+  await vi.waitFor(() => expect(cursors()?.[0]).toBe(1));
 });

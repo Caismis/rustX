@@ -1,6 +1,6 @@
 use super::RuntimeClientError;
 use crate::durable::ConversationStore;
-use crate::observation::cut::CheckpointReadCut;
+use crate::observation::cut::ViewSources;
 use crate::observation::turn::InheritedAttemptIdentityKind as Kind;
 use crate::runtime_client::checkpoint::{CheckpointValueChunk, CheckpointValueRepresentation};
 
@@ -19,7 +19,7 @@ pub(crate) fn selection(domain: &str) -> Option<(Kind, u64)> {
 }
 pub(crate) fn value_read(
     store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     item_offset: u64,
     path: &[String],

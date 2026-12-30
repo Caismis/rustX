@@ -655,11 +655,9 @@ fn code_mode_preview_requires_the_exact_successful_child() {
         ),
         8,
     );
-    let host = crate::runtime_client::host::RuntimeClientHost::new_durable(
-        std::sync::Arc::new(store),
-        None,
-    )
-    .unwrap();
+    let host =
+        crate::runtime_client::host::RuntimeClientHost::new_durable(std::sync::Arc::new(store))
+            .unwrap();
     let parent = crate::observation::tool::RuntimeClientToolOccurrence {
         locator: crate::observation::content::CanonicalContentLocator::ByMessageId {
             message_id: MessageId::new("program"),
@@ -2146,7 +2144,6 @@ fn lifecycle_refresh_is_bounded_and_repeats_no_historical_input() {
         store.conversation_id().clone(),
         vec![],
         CapabilityView {
-            configured_tools: Vec::new(),
             revision: CapabilityRevision::new(1),
             tools: vec![],
             available_tools: vec![],
@@ -2154,7 +2151,6 @@ fn lifecycle_refresh_is_bounded_and_repeats_no_historical_input() {
             sources: vec![],
         },
         None,
-        16,
     )
     .snapshot()
     .unwrap()
@@ -2239,10 +2235,7 @@ fn trace_page_native_proof_matches_structural_admission_at_budget_boundaries() {
             "admission preserves complete structural bytes"
         );
         let decoded: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(
-            decoded["read_cut"]["revision"],
-            page.read_cut.as_ref().unwrap().revision.to_string()
-        );
+        assert!(decoded["read_cut"].get("revision").is_none());
         assert_eq!(
             decoded["next_cursor"],
             serde_json::to_value(&page.next_cursor).unwrap()
@@ -2285,13 +2278,13 @@ fn trace_page_bound_native_admission_preserves_full_width_cuts_and_escaped_capac
         .page(None, 32)
         .unwrap();
     let cut = page.read_cut.as_mut().unwrap();
-    cut.revision = u64::MAX;
+
     cut.through = u64::MAX;
     ensure_page_bound(&page).unwrap();
     let mut bytes = Vec::new();
     crate::observation::structural_json::to_writer(&mut bytes, &page).unwrap();
     let decoded: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(decoded["read_cut"]["revision"], u64::MAX.to_string());
+
     assert_eq!(decoded["read_cut"]["through"], u64::MAX.to_string());
     let limit = crate::observation::bounded::CHECKPOINT_TARGET_BYTES
         - crate::observation::bounded::CHECKPOINT_ITEM_BYTES;
@@ -2703,7 +2696,6 @@ fn live_labels_require_exact_runtime_identity_and_never_supply_timing() {
         store.conversation_id().clone(),
         vec![],
         CapabilityView {
-            configured_tools: Vec::new(),
             revision: CapabilityRevision::new(1),
             tools: vec![],
             available_tools: vec![],
@@ -2711,7 +2703,6 @@ fn live_labels_require_exact_runtime_identity_and_never_supply_timing() {
             sources: vec![],
         },
         None,
-        16,
     )
     .snapshot()
     .unwrap()
@@ -2815,7 +2806,6 @@ fn older_records_are_repaired_and_settle_by_identity() {
         store.conversation_id().clone(),
         vec![],
         CapabilityView {
-            configured_tools: Vec::new(),
             revision: CapabilityRevision::new(1),
             tools: vec![],
             available_tools: vec![],
@@ -2823,7 +2813,6 @@ fn older_records_are_repaired_and_settle_by_identity() {
             sources: vec![],
         },
         None,
-        16,
     )
     .snapshot()
     .unwrap()
@@ -4307,7 +4296,6 @@ fn quiet_snapshot(
         store.conversation_id().clone(),
         vec![],
         CapabilityView {
-            configured_tools: Vec::new(),
             revision: CapabilityRevision::new(1),
             tools: vec![],
             available_tools: vec![],
@@ -4315,7 +4303,6 @@ fn quiet_snapshot(
             sources: vec![],
         },
         None,
-        16,
     )
     .snapshot()
     .unwrap()

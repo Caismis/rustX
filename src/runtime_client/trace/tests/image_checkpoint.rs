@@ -105,7 +105,7 @@ fn exercise(requests: u32, count: u32, edge: u32) {
     let reopen = Instant::now();
     let store = Arc::new(SqliteConversationStore::open(id, &path).unwrap());
     take_page_read_work();
-    let host = RuntimeClientHost::new_durable(store.clone(), None).unwrap();
+    let host = RuntimeClientHost::new_durable(store.clone()).unwrap();
     let ready = reopen.elapsed();
     let mut times = Vec::new();
     for _ in 0..20 {

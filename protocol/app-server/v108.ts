@@ -966,7 +966,7 @@ export type Request1 =
       params: {
         session_id: SessionId;
         node_id?: SessionNodeId | null;
-        cut: CheckpointReadCut;
+        cut: ViewSources;
         domain: string;
         offset: number;
         limit: number;
@@ -977,7 +977,7 @@ export type Request1 =
       params: {
         session_id: SessionId;
         node_id?: SessionNodeId | null;
-        cut: CheckpointReadCut;
+        cut: ViewSources;
         domain: string;
         item_offset: number;
         /**
@@ -993,7 +993,7 @@ export type Request1 =
       params: {
         session_id: SessionId;
         node_id?: SessionNodeId | null;
-        cut: CheckpointReadCut;
+        cut: ViewSources;
         content_ref: ContentRef;
         offset: number;
         max_bytes: number;
@@ -1004,7 +1004,7 @@ export type Request1 =
       params: {
         session_id: SessionId;
         node_id?: SessionNodeId | null;
-        cut: CheckpointReadCut;
+        cut: ViewSources;
         run_id: WorkflowRunId;
       };
     }
@@ -1013,7 +1013,7 @@ export type Request1 =
       params: {
         session_id: SessionId;
         node_id?: SessionNodeId | null;
-        cut: CheckpointReadCut;
+        cut: ViewSources;
         run_id: WorkflowRunId;
         offset: number;
         limit: number;
@@ -1024,7 +1024,7 @@ export type Request1 =
       params: {
         session_id: SessionId;
         node_id?: SessionNodeId | null;
-        cut: CheckpointReadCut;
+        cut: ViewSources;
         instance: WorkflowNodeInstance;
       };
     }
@@ -1275,7 +1275,7 @@ export type Request1 =
       params: {
         target: AttachmentTarget;
         agent_id?: AgentId | null;
-        cut: CheckpointReadCut;
+        cut: ViewSources;
         domain: string;
         item_offset: number;
         /**
@@ -1291,7 +1291,7 @@ export type Request1 =
       params: {
         target: AttachmentTarget;
         agent_id?: AgentId | null;
-        cut: CheckpointReadCut;
+        cut: ViewSources;
         domain: string;
         offset: number;
         limit: number;
@@ -1302,7 +1302,7 @@ export type Request1 =
       params: {
         target: AttachmentTarget;
         agent_id?: AgentId | null;
-        cut?: CheckpointReadCut | null;
+        cut?: ViewSources | null;
         run_id: WorkflowRunId;
       };
     }
@@ -1311,7 +1311,7 @@ export type Request1 =
       params: {
         target: AttachmentTarget;
         agent_id?: AgentId | null;
-        cut?: CheckpointReadCut | null;
+        cut?: ViewSources | null;
         run_id: WorkflowRunId;
         offset: number;
         limit: number;
@@ -1322,7 +1322,7 @@ export type Request1 =
       params: {
         target: AttachmentTarget;
         agent_id?: AgentId | null;
-        cut: CheckpointReadCut;
+        cut: ViewSources;
         instance: WorkflowNodeInstance;
       };
     }
@@ -2115,25 +2115,9 @@ export type ToolExecutionId = string;
  */
 export type SubagentId = string;
 /**
- * The external cursor of the Runtime Client observation stream.
- *
- * A cursor identifies one position in the externally visible
- * `RuntimeClientEvent` sequence: cursor `C` means "every Runtime Client
- * event through event `C` has been applied to the snapshot". It is:
- *
- * - monotonic within the Runtime Client observation stream;
- * - **not** an alias of `u64`;
- * - **not** the mailbox [`InboundSequence`];
- * - **not** [`RuntimeEventEnvelope::sequence`](crate::events::types::RuntimeEventEnvelope);
- * - **not** any future Event Journal sequence;
- * - owned by the runtime observation stream, so it survives attachment
- *   detach/reconnect;
- * - independent of its numeric representation: protocol versioning never
- *   derives anything from cursor encoding.
- *
- * Cursor allocation is committed by exactly one linearization owner (the
- * Runtime Client projection) together with event publication; overflow
- * fails explicitly and never wraps.
+ * Version of a complete display view within one runtime incarnation.
+ * Versions advance monotonically and may skip intermediate publications.
+ * Only the projection assigns versions. Exhaustion closes observation.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "RuntimeClientCursor".
@@ -2402,6 +2386,22 @@ export type PluginRelease =
       kind: 'unversioned';
     };
 /**
+ * Identifies one user-facing publication stream (Issue #108, FND-03).
+ *
+ * A publication stream is the durable release plane of exactly one
+ * provider request: it is the identity under which committed-for-release
+ * frames are staged, under which the publication terminal marker
+ * commits, and under which the stream settles exactly once as canonical,
+ * unaccepted, or incomplete. It is deliberately distinct from
+ * [`RequestId`] (the provider execution fact) and from [`MessageId`]
+ * (the canonical conversation fact), because publication durability is
+ * a separate plane from both.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PublicationStreamId".
+ */
+export type PublicationStreamId = string;
+/**
  * The identity of one exact historical Conversation Surface state.
  *
  * A revision is a monotonic counter in its own identity domain. The empty
@@ -2462,22 +2462,6 @@ export type CanonicalContentComponent =
  * via the `definition` "PublicationContentComponent".
  */
 export type PublicationContentComponent = 'payload' | 'block_metadata';
-/**
- * Identifies one user-facing publication stream (Issue #108, FND-03).
- *
- * A publication stream is the durable release plane of exactly one
- * provider request: it is the identity under which committed-for-release
- * frames are staged, under which the publication terminal marker
- * commits, and under which the stream settles exactly once as canonical,
- * unaccepted, or incomplete. It is deliberately distinct from
- * [`RequestId`] (the provider execution fact) and from [`MessageId`]
- * (the canonical conversation fact), because publication durability is
- * a separate plane from both.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "PublicationStreamId".
- */
-export type PublicationStreamId = string;
 /**
  * Identifies one turn within an attempt.
  *
@@ -3749,7 +3733,7 @@ export type MethodResult =
     }
   | {
       conversation_id: ConversationId;
-      read_cut: CheckpointReadCut;
+      read_cut: ViewSources;
       statistics: ConversationStatistics;
       occupancy?: RuntimeClientContextOccupancy | null;
       type: 'session_statistics';
@@ -5848,10 +5832,8 @@ export type AgentObservation =
       type: 'checkpoint';
     }
   | {
-      after: AgentObservationCursor;
       cursor: AgentObservationCursor;
-      events: RuntimeClientProtocolEvent[];
-      type: 'events';
+      type: 'unchanged';
     }
   | {
       agent_id: AgentId;
@@ -6693,1044 +6675,6 @@ export type RuntimeClientGoalOrigin =
       kind: 'runtime_control';
     };
 /**
- * One externally visible Runtime Client observation.
- *
- * The stable `type` discriminator is the protocol contract; unknown
- * fields are rejected.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "RuntimeClientEvent".
- */
-export type RuntimeClientEvent =
-  | {
-      events: RuntimeClientEvent[];
-      metadata: ProjectionMetadata;
-      type: 'projection_transition';
-    }
-  | {
-      events: RuntimeClientEvent[];
-      metadata: MetadataDelta;
-      type: 'projection_delta';
-    }
-  | {
-      projection_head?: RuntimeClientProjectionHeadView | null;
-      transcript: TranscriptDelta;
-      trace?: TracePage | null;
-      occupancy?: RuntimeClientContextOccupancy | null;
-      todos?: TodoSnapshot | null;
-      type: 'read_domains_patched';
-    }
-  | {
-      attempt_id?: AttemptId | null;
-      descriptor: RuntimeClientMessageDescriptor;
-      head: ListDelta6;
-      transcript_cursor?: RuntimeClientTranscriptCursor | null;
-      evicted_message_id?: MessageId | null;
-      type: 'message_descriptor_patched';
-    }
-  | {
-      transition: string;
-      checkpoint: CheckpointDelta;
-      type: 'checkpoint_patched';
-    }
-  | {
-      transition: string;
-      checkpoint: RuntimeClientCheckpoint;
-      type: 'checkpoint_advanced';
-    }
-  | {
-      position: number;
-      attempt_id: AttemptId;
-      message_id: MessageId;
-      block_index: ContentBlockIndex;
-      kind: string;
-      base_length: string;
-      end_length: string;
-      content_revision: string;
-      inline_delta?: string | null;
-      content_ref: ContentRef;
-      type: 'block_content_advanced';
-    }
-  | {
-      projection_head?: RuntimeClientProjectionHeadView | null;
-      transcript: RuntimeClientTranscriptPage;
-      /**
-       * A supplied native Trace head replaces the loaded cache. None leaves
-       * its issued cut/pins intact; native facts advertise independent Trace reads.
-       */
-      trace?: TracePage | null;
-      occupancy?: RuntimeClientContextOccupancy | null;
-      todos?: TodoSnapshot | null;
-      type: 'read_domains_updated';
-    }
-  | {
-      type: 'trace_changed';
-    }
-  | {
-      view: RuntimeClientGoalView;
-      type: 'goal_changed';
-    }
-  | {
-      workflows: WorkflowSnapshot1;
-      type: 'workflows_updated';
-    }
-  | {
-      /**
-       * Identifies one attempt to execute an agent manifest.
-       */
-      attempt_id: string;
-      /**
-       * The immutable model snapshot the attempt froze at admission.
-       */
-      model?: AttemptModelView | null;
-      /**
-       * Native frozen admission evidence, absent when unavailable.
-       */
-      execution_settings?: AdmittedSettings | null;
-      type: 'attempt_started';
-    }
-  | {
-      /**
-       * Identifies one attempt to execute an agent manifest.
-       */
-      attempt_id: string;
-      /**
-       * The platform-level settlement.
-       */
-      outcome:
-        | {
-            /**
-             * The normalized finish reason.
-             */
-            finish_reason:
-              | {
-                  type: 'stop';
-                }
-              | {
-                  type: 'tool_calls';
-                }
-              | {
-                  type: 'length';
-                }
-              | {
-                  type: 'content_filter';
-                }
-              | {
-                  type: 'refusal';
-                }
-              | {
-                  /**
-                   * The original provider reason, preserved for diagnostics.
-                   */
-                  reason: string;
-                  type: 'other';
-                };
-            /**
-             * The original reason exceeds its finite inline preview.
-             */
-            finish_reason_deferred?: boolean;
-            /**
-             * Exact allowlisted reason bytes at the published native cut.
-             */
-            finish_reason_source?: JournalFieldRef | null;
-            type: 'completed';
-          }
-        | {
-            /**
-             * Why an operation was cancelled.
-             */
-            reason:
-              | 'user_requested'
-              | 'runtime_shutdown'
-              | 'parent_cancelled'
-              | 'subagent_execution_deadline_exceeded';
-            type: 'cancelled';
-          }
-        | {
-            type: 'timed_out';
-          }
-        | {
-            /**
-             * Which limit was exceeded.
-             */
-            limit: 'max_turns' | 'max_tool_calls' | 'max_runtime_seconds';
-            type: 'limit_exceeded';
-          }
-        | {
-            /**
-             * The normalized client-visible failure of one attempt.
-             *
-             * This is the external projection of the internal [`AttemptFailure`](rustx_types::events::types::AttemptFailure): provider-specific fields
-             * (such as the raw provider error code) never appear here.
-             */
-            error:
-              | {
-                  /**
-                   * Error classes the runtime distinguishes for retry/termination decisions.
-                   * Provider SDK error structs never cross this boundary.
-                   */
-                  kind:
-                    | 'invalid_request'
-                    | 'authentication'
-                    | 'rate_limit'
-                    | 'timeout'
-                    | 'transport'
-                    | 'provider_error'
-                    | 'context_window_exceeded'
-                    | 'cancelled'
-                    | 'unsupported'
-                    | 'native_format_unsupported'
-                    | 'structured_output_contract_violation'
-                    | 'malformed_tool_proposal'
-                    | 'generation_degenerated'
-                    | 'generation_budget_exceeded';
-                  /**
-                   * The normalized human-readable message.
-                   */
-                  message: string;
-                  /**
-                   * The retry hint, when the provider reported one.
-                   */
-                  retry_after_ms?: string | null;
-                  type: 'model';
-                }
-              | {
-                  /**
-                   * The normalized runtime error.
-                   */
-                  error:
-                    | {
-                        /**
-                         * Human-readable diagnostic message.
-                         */
-                        message: string;
-                        type: 'internal';
-                      }
-                    | {
-                        /**
-                         * Human-readable diagnostic message.
-                         */
-                        message: string;
-                        type: 'invalid_state';
-                      }
-                    | {
-                        /**
-                         * Human-readable diagnostic message.
-                         */
-                        message: string;
-                        type: 'unsupported';
-                      }
-                    | {
-                        type: 'missing_workflow_output';
-                      }
-                    | {
-                        /**
-                         * The consecutive malformed tool batches that ended the attempt.
-                         */
-                        batches: number;
-                        type: 'malformed_tool_call_limit';
-                      }
-                    | {
-                        /**
-                         * Human-readable diagnostic message.
-                         */
-                        message: string;
-                        type: 'durable_store';
-                      }
-                    | {
-                        /**
-                         * Human-readable diagnostic message.
-                         */
-                        message: string;
-                        type: 'contract_violation';
-                      }
-                    | {
-                        /**
-                         * Human-readable diagnostic message.
-                         */
-                        message: string;
-                        type: 'context_preparation_failed';
-                      }
-                    | {
-                        /**
-                         * Human-readable diagnostic message.
-                         */
-                        message: string;
-                        type: 'context_compaction_failed';
-                      }
-                    | {
-                        /**
-                         * The policy's bounded rejection reason.
-                         */
-                        reason: string;
-                        type: 'pre_step_rejected';
-                      }
-                    | {
-                        /**
-                         * Human-readable diagnostic message.
-                         */
-                        message: string;
-                        type: 'pre_step_policy_failed';
-                      }
-                    | {
-                        /**
-                         * Human-readable diagnostic message.
-                         */
-                        message: string;
-                        type: 'tool_result_observation_failed';
-                      }
-                    | {
-                        /**
-                         * The bounded recovery diagnostic: which durable evidence settled
-                         * the attempt and what remained indeterminate.
-                         */
-                        message: string;
-                        type: 'restart_interrupted';
-                      }
-                    | {
-                        /**
-                         * Human-readable diagnostic message.
-                         */
-                        message: string;
-                        type: 'deferred_context_rejected';
-                      };
-                  type: 'runtime';
-                };
-            /**
-             * The normalized diagnostic exceeds its finite inline preview.
-             */
-            error_deferred?: boolean;
-            /**
-             * Normalized diagnostic source; never a raw provider error.
-             */
-            error_source?: JournalFieldRef | null;
-            type: 'failed';
-          };
-      type: 'attempt_settled';
-    }
-  | {
-      /**
-       * Identifies one attempt to execute an agent manifest.
-       */
-      attempt_id: string;
-      /**
-       * The exact folded number of completed turns.
-       */
-      turn: number;
-      type: 'attempt_turn_updated';
-    }
-  | {
-      /**
-       * Identifies one attempt to execute an agent manifest.
-       */
-      attempt_id: string;
-      usage: ModelUsage1;
-      type: 'attempt_usage_updated';
-    }
-  | {
-      owner: string;
-      cut: ObservationCollectionCut;
-      head: RuntimeClientInteractionHeader[];
-      type: 'pending_head_changed';
-    }
-  | {
-      interaction: RuntimeClientInteractionHeader1;
-      type: 'interaction_pending';
-    }
-  | {
-      interaction: InteractionRef1;
-      /**
-       * The exact terminal rendezvous outcome.
-       */
-      outcome:
-        | {
-            kind: ToolDeadlineKind;
-            type: 'deadline_expired';
-          }
-        | {
-            /**
-             * The accepted response.
-             */
-            response:
-              | {
-                  response: ReviewResponse;
-                  type: 'review';
-                }
-              | {
-                  /**
-                   * The finite approval decision.  It has no tool arguments.
-                   */
-                  decision:
-                    | {
-                        type: 'allow';
-                      }
-                    | {
-                        /**
-                         * A bounded client-facing reason.
-                         */
-                        reason: string;
-                        type: 'deny';
-                      };
-                  type: 'approval';
-                }
-              | {
-                  /**
-                   * A submitted answer set or explicit decline.
-                   */
-                  response:
-                    | {
-                        type: 'submitted';
-                        value: QuestionnaireSubmission2;
-                      }
-                    | {
-                        type: 'declined';
-                      };
-                  type: 'questionnaire';
-                };
-            type: 'responded';
-          }
-        | {
-            /**
-             * Why an operation was cancelled.
-             */
-            reason:
-              | 'user_requested'
-              | 'runtime_shutdown'
-              | 'parent_cancelled'
-              | 'subagent_execution_deadline_exceeded';
-            type: 'cancelled';
-          };
-      type: 'interaction_settled';
-    }
-  | {
-      interaction: InteractionRef2;
-      type: 'interaction_removed';
-    }
-  | {
-      audit: RuntimeClientTranscriptInteractionRequested;
-      /**
-       * The cursor domain of durable transcript paging.
-       */
-      transcript_cursor: string;
-      type: 'interaction_audit_requested';
-    }
-  | {
-      audit: RuntimeClientTranscriptInteractionSettled;
-      /**
-       * The cursor domain of durable transcript paging.
-       */
-      transcript_cursor: string;
-      type: 'interaction_audit_settled';
-    }
-  | {
-      item: RuntimeClientTranscriptConfigurationApplied;
-      /**
-       * The cursor domain of durable transcript paging.
-       */
-      transcript_cursor: string;
-      type: 'configuration_applied';
-    }
-  | {
-      context: RuntimeClientContextView1;
-      type: 'context_compaction_operation_updated';
-    }
-  | {
-      context: RuntimeClientContextView2;
-      /**
-       * The owning attempt for automatic compaction; absent for manual
-       * idle maintenance.
-       */
-      attempt_id?: AttemptId | null;
-      type: 'context_compaction_started';
-    }
-  | {
-      context: RuntimeClientContextView1;
-      attempt_id?: AttemptId | null;
-      type: 'context_compaction_progressed';
-    }
-  | {
-      context: RuntimeClientContextView1;
-      attempt_id?: AttemptId | null;
-      type: 'context_compaction_cancelled';
-    }
-  | {
-      context: RuntimeClientContextView1;
-      attempt_id?: AttemptId | null;
-      type: 'context_compaction_skipped';
-    }
-  | {
-      context: RuntimeClientContextView3;
-      /**
-       * The owning attempt for automatic compaction; absent for manual
-       * idle maintenance.
-       */
-      attempt_id?: AttemptId | null;
-      /**
-       * The runtime-owned failure diagnostic.
-       */
-      error: string;
-      type: 'context_compaction_failed';
-    }
-  | {
-      /**
-       * The owning attempt for automatic compaction; absent for manual
-       * idle maintenance.
-       */
-      attempt_id?: AttemptId | null;
-      context: RuntimeClientContextView4;
-      type: 'context_compacted';
-    }
-  | {
-      /**
-       * Identifies one actual provider-neutral model request.
-       *
-       * A request identity is distinct from an attempt, turn, retry ordinal,
-       * and Event Journal sequence. Primary requests derive the `request:`
-       * namespace from immutable [`RequestIdentity`](crate::model::snapshot::RequestIdentity).
-       * Auxiliary requests allocate the separate `req_` `UUIDv7` namespace with
-       * [`RequestId::generate_auxiliary`]. Each physical retry is a distinct
-       * request. Identity alone grants no execution permission.
-       */
-      request_id: string;
-      /**
-       * Identifies one attempt to execute an agent manifest.
-       */
-      attempt_id: string;
-      /**
-       * Identifies a committed canonical message block.
-       */
-      message_id: string;
-      type: 'assistant_message_started';
-    }
-  | {
-      position: number;
-      foreground_position: number;
-      /**
-       * Identifies one attempt to execute an agent manifest.
-       */
-      attempt_id: string;
-      /**
-       * Identifies a committed canonical message block.
-       */
-      message_id: string;
-      /**
-       * A stable index identifying one content block within the ordered content
-       * list of the canonical message being assembled.
-       *
-       * Streaming facts (text deltas, reasoning deltas, provider continuation
-       * state, tool-call content) reference the block they belong to by this
-       * index, so interleaved and multiple blocks remain unambiguous without
-       * exposing any provider-specific block id type.
-       */
-      block_index: number;
-      call: RuntimeClientToolCall;
-      type: 'tool_call_started';
-    }
-  | {
-      position: number;
-      foreground_position: number;
-      /**
-       * Exact native assembled representation; clients must not reserialize JSON numbers.
-       */
-      arguments_json: string;
-      /**
-       * Identifies one attempt to execute an agent manifest.
-       */
-      attempt_id: string;
-      /**
-       * Identifies a committed canonical message block.
-       */
-      message_id: string;
-      /**
-       * A stable index identifying one content block within the ordered content
-       * list of the canonical message being assembled.
-       *
-       * Streaming facts (text deltas, reasoning deltas, provider continuation
-       * state, tool-call content) reference the block they belong to by this
-       * index, so interleaved and multiple blocks remain unambiguous without
-       * exposing any provider-specific block id type.
-       */
-      block_index: number;
-      call: RuntimeClientToolCall1;
-      arguments_ref?: ContentRef | null;
-      type: 'tool_call_assembled';
-    }
-  | {
-      attempt_id: AttemptId;
-      message_id: MessageId;
-      request_id: RequestId;
-      type: 'assistant_message_discarded';
-    }
-  | {
-      attempt_id: AttemptId;
-      previous_locator: CanonicalContentLocator;
-      occurrence: RuntimeClientToolOccurrence;
-      metadata_ref?: ContentRef | null;
-      type: 'tool_occurrence_rebound';
-    }
-  | {
-      attempt_id: AttemptId;
-      occurrence: RuntimeClientToolOccurrence;
-      result: ToolExecutionResult;
-      result_deferred: boolean;
-      result_metadata_ref?: ContentRef | null;
-      type: 'tool_result_committed';
-    }
-  | {
-      /**
-       * Identifies one attempt to execute an agent manifest.
-       */
-      attempt_id: string;
-      occurrence?: RuntimeClientToolOccurrence | null;
-      metadata_ref?: ContentRef | null;
-      /**
-       * The logical tool-call identity.
-       */
-      tool_call_id?: ToolCallId | null;
-      /**
-       * The canonical tool identity.
-       */
-      tool_id?: ToolId | null;
-      type: 'tool_execution_started';
-    }
-  | {
-      /**
-       * Identifies one attempt to execute an agent manifest.
-       */
-      attempt_id: string;
-      occurrence?: RuntimeClientToolOccurrence | null;
-      metadata_ref?: ContentRef | null;
-      /**
-       * The logical tool-call identity.
-       */
-      tool_call_id?: ToolCallId | null;
-      /**
-       * The canonical tool identity.
-       */
-      tool_id?: ToolId | null;
-      /**
-       * The detached runtime execution instance for background work;
-       * `None` for foreground executions (no fake id is invented).
-       */
-      execution_id?: ToolExecutionId | null;
-      progress: ToolProgress1;
-      type: 'tool_execution_progress';
-    }
-  | {
-      /**
-       * Identifies one attempt to execute an agent manifest.
-       */
-      attempt_id: string;
-      occurrence?: RuntimeClientToolOccurrence | null;
-      metadata_ref?: ContentRef | null;
-      /**
-       * The logical tool-call identity.
-       */
-      tool_call_id?: ToolCallId | null;
-      /**
-       * The canonical tool identity.
-       */
-      tool_id?: ToolId | null;
-      result: ToolExecutionResult3;
-      result_source?: JournalFieldRef | null;
-      result_metadata_ref?: ContentRef | null;
-      type: 'tool_execution_settled';
-    }
-  | {
-      attempt_id?: AttemptId | null;
-      descriptor: RuntimeClientMessageDescriptor;
-      head: RuntimeClientMessageDescriptor[];
-      transcript_cursor?: RuntimeClientTranscriptCursor | null;
-      evicted_message_id?: MessageId | null;
-      type: 'message_descriptor_committed';
-    }
-  | {
-      /**
-       * Exact display-head eviction; canonical history remains authoritative and readable.
-       */
-      evicted_message_id?: MessageId | null;
-      /**
-       * The committing attempt, when one is active.
-       */
-      attempt_id?: AttemptId | null;
-      /**
-       * The canonical conversation message.
-       *
-       * The `role` discriminator is stable: `user`, `assistant`, `tool`.
-       * No additional top-level role exists.
-       */
-      message:
-        | (UserMessageBlock & {
-            role: 'user';
-          })
-        | (AssistantMessageBlock & {
-            role: 'assistant';
-          })
-        | (ToolMessageBlock & {
-            role: 'tool';
-          });
-      /**
-       * The durable transcript position, absent for hidden Context facts.
-       */
-      transcript_cursor?: RuntimeClientTranscriptCursor | null;
-      type: 'message_committed';
-    }
-  | {
-      /**
-       * Identifies one attempt to execute an agent manifest.
-       */
-      attempt_id: string;
-      /**
-       * The turn number of the request preparation.
-       */
-      turn: number;
-      status: AgentStatusView1;
-      /**
-       * The composition this admission pushed out of the bounded window,
-       * when the window was already full.
-       *
-       * `None` when nothing left the window — including for a replayed
-       * observation of a composition the window already holds, which
-       * admits nothing and therefore evicts nothing. A client removes
-       * exactly this identity before applying the identity-keyed
-       * admission, so replay stays idempotent and can never displace an
-       * unrelated composition.
-       */
-      evicted_status_message_id?: MessageId | null;
-      evicted_status_locator?: CanonicalContentLocator | null;
-      type: 'agent_status_composed';
-    }
-  | {
-      /**
-       * Complete committed pending projection, in durable sequence order.
-       */
-      pending: InboundItemView[];
-      /**
-       * Bounded Followup head in native admission order.
-       */
-      followups?: InboundItemView[];
-      /**
-       * Total pending Followups, including those outside the head.
-       */
-      followup_total?: string;
-      type: 'pending_inbound_changed';
-    }
-  | {
-      /**
-       * A conversation-scoped inbound sequence number.
-       *
-       * The sequence identifies one item of the conversation's inbound ordering
-       * domain. It is **not**
-       * [`RuntimeEventEnvelope`](rustx_types::events::types::RuntimeEventEnvelope)`::sequence`
-       * and is never allocated from the Event Journal sequence; the durable
-       * Pending Inbound Inbox owns allocation, and the first successful
-       * acceptance of a conversation receives `1`.
-       */
-      sequence: string;
-      message: UserMessageBlock2;
-      /**
-       * Pending messages have no transcript position.
-       */
-      transcript_cursor?: RuntimeClientTranscriptCursor | null;
-      type: 'inbound_enqueued';
-    }
-  | {
-      /**
-       * A conversation-scoped inbound sequence number.
-       *
-       * The sequence identifies one item of the conversation's inbound ordering
-       * domain. It is **not**
-       * [`RuntimeEventEnvelope`](rustx_types::events::types::RuntimeEventEnvelope)`::sequence`
-       * and is never allocated from the Event Journal sequence; the durable
-       * Pending Inbound Inbox owns allocation, and the first successful
-       * acceptance of a conversation receives `1`.
-       */
-      watermark: string;
-      /**
-       * The number of drained items.
-       */
-      count: number;
-      /**
-       * The drained message identities in inbound sequence order.
-       */
-      message_ids: MessageId[];
-      type: 'inbound_drained';
-    }
-  | {
-      domain: string;
-      cut: ObservationCollectionCut;
-      type: 'collection_changed';
-    }
-  | {
-      position: number;
-      evicted_job_id?: ToolExecutionId | null;
-      job: RuntimeClientJob1;
-      type: 'job_updated';
-    }
-  | {
-      position: number;
-      evicted_agent_id?: AgentId | null;
-      agent: RuntimeClientAgent1;
-      type: 'agent_updated';
-    }
-  | {
-      capabilities: CapabilityView2;
-      type: 'capability_updated';
-    }
-  | {
-      plugins?: EffectivePlugins | null;
-      model?: SessionModelView | null;
-      model_status: RuntimeClientModelStatus;
-      approval_mode: ExecutionPermissionMode;
-      capabilities: CapabilityView3;
-      resources: RuntimeClientResourcesView2;
-      type: 'resource_generation_updated';
-    }
-  | {
-      /**
-       * The redacted session model state after the update.
-       */
-      model?: SessionModelView | null;
-      model_status: RuntimeClientModelStatus;
-      type: 'session_model_changed';
-    }
-  | {
-      type: 'runtime_shutdown';
-    }
-  | {
-      /**
-       * The operation that failed persistently.
-       */
-      operation: string;
-      /**
-       * The human-readable failure diagnostic.
-       */
-      diagnostic: string;
-      type: 'runtime_durability_failed';
-    };
-/**
- * The explicit Runtime Client transcript vocabulary.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "RuntimeClientTranscriptItem".
- */
-export type RuntimeClientTranscriptItem =
-  | {
-      turn: TurnProcessView;
-      type: 'attempt_terminal';
-    }
-  | {
-      /**
-       * The canonical or durably accepted message.
-       */
-      message:
-        | (UserMessageBlock & {
-            role: 'user';
-          })
-        | (AssistantMessageBlock & {
-            role: 'assistant';
-          })
-        | (ToolMessageBlock & {
-            role: 'tool';
-          });
-      type: 'message';
-    }
-  | {
-      /**
-       * Identifies one durable runtime event.
-       */
-      event_id: string;
-      /**
-       * Event timestamp.
-       */
-      timestamp: string;
-      /**
-       * Owning Attempt; absent for native Scheduled work.
-       */
-      attempt_id?: AttemptId | null;
-      /**
-       * Owning turn; absent for native Scheduled work.
-       */
-      turn_id?: TurnId | null;
-      /**
-       * Interaction identity.
-       */
-      interaction_id: string;
-      /**
-       * Bounded durable subject.
-       */
-      subject:
-        | {
-            review: ReviewSpecification;
-            type: 'review';
-          }
-        | {
-            /**
-             * Caller correlation for one native invocation. Capability source is
-             * independently represented by [`ToolOrigin`].
-             */
-            invocation_id:
-              | {
-                  call_id: ToolCallId;
-                  caller: 'agent';
-                }
-              | {
-                  node: WorkflowNodeInstance;
-                  /**
-                   * Which call of the visit: 0, then one more per retry, so each call
-                   * is its own invocation with its own approval and events.
-                   */
-                  retry?: number;
-                  caller: 'workflow';
-                }
-              | {
-                  attempt_id: AttemptId;
-                  parent: ToolCallOccurrenceRef;
-                  child_sequence: number;
-                  caller: 'programmatic';
-                };
-            /**
-             * Identifies a tool definition in the capability set.
-             */
-            tool_id: string;
-            /**
-             * The model-facing tool name.
-             */
-            tool_name: string;
-            /**
-             * The digest of the canonical model-issued arguments.
-             */
-            arguments_digest: string;
-            /**
-             * The bounded policy explanation shown to the client.
-             */
-            reason: string;
-            type: 'approval';
-          }
-        | {
-            invocation_id: ToolInvocationId;
-            requester: InteractionRequester;
-            questionnaire: QuestionnaireSpecification1;
-            type: 'questionnaire';
-          };
-      type: 'interaction_requested';
-    }
-  | {
-      /**
-       * Identifies one durable runtime event.
-       */
-      event_id: string;
-      /**
-       * Event timestamp.
-       */
-      timestamp: string;
-      /**
-       * Owning Attempt; absent for native Scheduled work.
-       */
-      attempt_id?: AttemptId | null;
-      /**
-       * Owning turn; absent for native Scheduled work.
-       */
-      turn_id?: TurnId | null;
-      /**
-       * Interaction identity.
-       */
-      interaction_id: string;
-      /**
-       * Bounded durable settlement.
-       */
-      settlement:
-        | {
-            response: ReviewResponse;
-            type: 'reviewed';
-          }
-        | {
-            kind: ToolDeadlineKind;
-            type: 'deadline_expired';
-          }
-        | {
-            type: 'approved';
-          }
-        | {
-            /**
-             * The bounded client-facing denial reason.
-             */
-            reason: string;
-            type: 'denied';
-          }
-        | {
-            submission: QuestionnaireSubmission1;
-            type: 'questionnaire_submitted';
-          }
-        | {
-            type: 'questionnaire_declined';
-          }
-        | {
-            /**
-             * Why an operation was cancelled.
-             */
-            reason:
-              | 'user_requested'
-              | 'runtime_shutdown'
-              | 'parent_cancelled'
-              | 'subagent_execution_deadline_exceeded';
-            type: 'cancelled';
-          };
-      type: 'interaction_settled';
-    }
-  | {
-      sequence: number;
-      invocation: ToolInvocationId;
-      after_nodes: number;
-      head: RuntimeClientDeliveryHead;
-      type: 'workflow_delivery';
-    }
-  | {
-      /**
-       * Identifies one durable runtime event.
-       */
-      event_id: string;
-      /**
-       * Event timestamp.
-       */
-      timestamp: string;
-      change: ConfigurationChange1;
-      type: 'configuration_applied';
-    };
-/**
- * The externally meaningful state of one foreground tool execution.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ForegroundToolState".
- */
-export type ForegroundToolState =
-  | {
-      /**
-       * The assembled JSON arguments.
-       */
-      arguments: string;
-      type: 'assembled';
-    }
-  | {
-      /**
-       * The assembled JSON arguments.
-       */
-      arguments: string;
-      /**
-       * The latest bounded progress, when any.
-       */
-      progress?: ToolProgress | null;
-      type: 'running';
-    }
-  | {
-      /**
-       * The assembled JSON arguments.
-       */
-      arguments: string;
-      result: ToolExecutionResult1;
-      type: 'settled';
-    };
-/**
  * A copied label never claims that generation ran in the destination.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -8544,9 +7488,6 @@ export type ErrorData =
       kind: 'host_upload_rejected';
     }
   | {
-      kind: 'resync_required';
-    }
-  | {
       kind: 'peer_uncertain';
     }
   | {
@@ -8638,7 +7579,7 @@ export type Notification1 =
     }
   | {
       method: 'fs/changed';
-      params: Changed46;
+      params: Changed;
     }
   | {
       method: 'thread/status/changed';
@@ -8692,12 +7633,11 @@ export type Notification1 =
       };
     }
   | {
-      method: 'session/event';
+      method: 'session/view';
       params: {
         registration_id: string;
         target: AttachmentTarget;
-        cursor: RuntimeClientCursor;
-        event: RuntimeClientEvent;
+        view: RuntimeClientCheckpoint;
       };
     }
   | {
@@ -8706,18 +7646,6 @@ export type Notification1 =
         registration_id: string;
         target: AttachmentTarget;
         message: string;
-      };
-    }
-  | {
-      method: 'session/resyncRequired';
-      params: {
-        registration_id: string;
-        target: AttachmentTarget;
-        reason: ResyncReason;
-        checkpoint_required: boolean;
-        failed_at_cursor?: RuntimeClientCursor | null;
-        after_cursor: RuntimeClientCursor;
-        earliest_serviceable: RuntimeClientCursor;
       };
     }
   | {
@@ -8762,11 +7690,6 @@ export type AuxiliarySegment =
       text: string;
       kind: 'text';
     };
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ResyncReason".
- */
-export type ResyncReason = 'replay_unavailable' | 'record_too_large';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "ServerMessage".
@@ -10270,6 +9193,228 @@ export type RuntimeError =
  */
 export type ToolCancellationPhase = 'before_start' | 'during_execution';
 /**
+ * The externally meaningful state of one foreground tool execution.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ForegroundToolState".
+ */
+export type ForegroundToolState =
+  | {
+      /**
+       * The assembled JSON arguments.
+       */
+      arguments: string;
+      type: 'assembled';
+    }
+  | {
+      /**
+       * The assembled JSON arguments.
+       */
+      arguments: string;
+      /**
+       * The latest bounded progress, when any.
+       */
+      progress?: ToolProgress | null;
+      type: 'running';
+    }
+  | {
+      /**
+       * The assembled JSON arguments.
+       */
+      arguments: string;
+      result: ToolExecutionResult1;
+      type: 'settled';
+    };
+/**
+ * The explicit Runtime Client transcript vocabulary.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "RuntimeClientTranscriptItem".
+ */
+export type RuntimeClientTranscriptItem =
+  | {
+      turn: TurnProcessView;
+      type: 'attempt_terminal';
+    }
+  | {
+      /**
+       * The canonical or durably accepted message.
+       */
+      message:
+        | (UserMessageBlock & {
+            role: 'user';
+          })
+        | (AssistantMessageBlock & {
+            role: 'assistant';
+          })
+        | (ToolMessageBlock & {
+            role: 'tool';
+          });
+      type: 'message';
+    }
+  | {
+      /**
+       * Identifies one durable runtime event.
+       */
+      event_id: string;
+      /**
+       * Event timestamp.
+       */
+      timestamp: string;
+      /**
+       * Owning Attempt; absent for native Scheduled work.
+       */
+      attempt_id?: AttemptId | null;
+      /**
+       * Owning turn; absent for native Scheduled work.
+       */
+      turn_id?: TurnId | null;
+      /**
+       * Interaction identity.
+       */
+      interaction_id: string;
+      /**
+       * Bounded durable subject.
+       */
+      subject:
+        | {
+            review: ReviewSpecification;
+            type: 'review';
+          }
+        | {
+            /**
+             * Caller correlation for one native invocation. Capability source is
+             * independently represented by [`ToolOrigin`].
+             */
+            invocation_id:
+              | {
+                  call_id: ToolCallId;
+                  caller: 'agent';
+                }
+              | {
+                  node: WorkflowNodeInstance;
+                  /**
+                   * Which call of the visit: 0, then one more per retry, so each call
+                   * is its own invocation with its own approval and events.
+                   */
+                  retry?: number;
+                  caller: 'workflow';
+                }
+              | {
+                  attempt_id: AttemptId;
+                  parent: ToolCallOccurrenceRef;
+                  child_sequence: number;
+                  caller: 'programmatic';
+                };
+            /**
+             * Identifies a tool definition in the capability set.
+             */
+            tool_id: string;
+            /**
+             * The model-facing tool name.
+             */
+            tool_name: string;
+            /**
+             * The digest of the canonical model-issued arguments.
+             */
+            arguments_digest: string;
+            /**
+             * The bounded policy explanation shown to the client.
+             */
+            reason: string;
+            type: 'approval';
+          }
+        | {
+            invocation_id: ToolInvocationId;
+            requester: InteractionRequester;
+            questionnaire: QuestionnaireSpecification1;
+            type: 'questionnaire';
+          };
+      type: 'interaction_requested';
+    }
+  | {
+      /**
+       * Identifies one durable runtime event.
+       */
+      event_id: string;
+      /**
+       * Event timestamp.
+       */
+      timestamp: string;
+      /**
+       * Owning Attempt; absent for native Scheduled work.
+       */
+      attempt_id?: AttemptId | null;
+      /**
+       * Owning turn; absent for native Scheduled work.
+       */
+      turn_id?: TurnId | null;
+      /**
+       * Interaction identity.
+       */
+      interaction_id: string;
+      /**
+       * Bounded durable settlement.
+       */
+      settlement:
+        | {
+            response: ReviewResponse;
+            type: 'reviewed';
+          }
+        | {
+            kind: ToolDeadlineKind;
+            type: 'deadline_expired';
+          }
+        | {
+            type: 'approved';
+          }
+        | {
+            /**
+             * The bounded client-facing denial reason.
+             */
+            reason: string;
+            type: 'denied';
+          }
+        | {
+            submission: QuestionnaireSubmission1;
+            type: 'questionnaire_submitted';
+          }
+        | {
+            type: 'questionnaire_declined';
+          }
+        | {
+            /**
+             * Why an operation was cancelled.
+             */
+            reason:
+              | 'user_requested'
+              | 'runtime_shutdown'
+              | 'parent_cancelled'
+              | 'subagent_execution_deadline_exceeded';
+            type: 'cancelled';
+          };
+      type: 'interaction_settled';
+    }
+  | {
+      sequence: number;
+      invocation: ToolInvocationId;
+      after_nodes: number;
+      head: RuntimeClientDeliveryHead;
+      type: 'workflow_delivery';
+    }
+  | {
+      /**
+       * Identifies one durable runtime event.
+       */
+      event_id: string;
+      /**
+       * Event timestamp.
+       */
+      timestamp: string;
+      change: ConfigurationChange1;
+      type: 'configuration_applied';
+    };
+/**
  * Typed kind of inbound information.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -10976,6 +10121,18 @@ export type SubagentWaitReason =
       type: 'questionnaire';
     };
 /**
+ * A monotonic revision counter for the capability set observed by an attempt.
+ *
+ * A running attempt snapshots one immutable `CapabilityRevision` when it
+ * starts and keeps it for its entire lifetime. The revision is a counter,
+ * not a provider-specific string: every capability mutation atomically swaps
+ * the whole capability set and increments the revision.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "CapabilityRevision".
+ */
+export type CapabilityRevision = string;
+/**
  * Who owns one execution of a tool.
  *
  * This axis decides ownership and settlement, never batch scheduling:
@@ -11006,18 +10163,6 @@ export type ToolExecutionPolicy = 'foreground_only' | 'background_only';
  * via the `definition` "ToolReplayPolicy".
  */
 export type ToolReplayPolicy = 'never' | 'idempotent';
-/**
- * A monotonic revision counter for the capability set observed by an attempt.
- *
- * A running attempt snapshots one immutable `CapabilityRevision` when it
- * starts and keeps it for its entire lifetime. The revision is a counter,
- * not a provider-specific string: every capability mutation atomically swaps
- * the whole capability set and increments the revision.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "CapabilityRevision".
- */
-export type CapabilityRevision = string;
 /**
  * Identifies a skill bound to the runtime.
  *
@@ -11186,70 +10331,6 @@ export type AuxiliaryProfileSelection =
        */
       id: string;
       mode: 'explicit';
-    };
-/**
- * The terminal outcome delivered to the semantic waiter.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "InteractionOutcome".
- */
-export type InteractionOutcome =
-  | {
-      kind: ToolDeadlineKind;
-      type: 'deadline_expired';
-    }
-  | {
-      /**
-       * The accepted response.
-       */
-      response:
-        | {
-            response: ReviewResponse;
-            type: 'review';
-          }
-        | {
-            /**
-             * The finite approval decision.  It has no tool arguments.
-             */
-            decision:
-              | {
-                  type: 'allow';
-                }
-              | {
-                  /**
-                   * A bounded client-facing reason.
-                   */
-                  reason: string;
-                  type: 'deny';
-                };
-            type: 'approval';
-          }
-        | {
-            /**
-             * A submitted answer set or explicit decline.
-             */
-            response:
-              | {
-                  type: 'submitted';
-                  value: QuestionnaireSubmission2;
-                }
-              | {
-                  type: 'declined';
-                };
-            type: 'questionnaire';
-          };
-      type: 'responded';
-    }
-  | {
-      /**
-       * Why an operation was cancelled.
-       */
-      reason:
-        | 'user_requested'
-        | 'runtime_shutdown'
-        | 'parent_cancelled'
-        | 'subagent_execution_deadline_exceeded';
-      type: 'cancelled';
     };
 /**
  * Whether the native compiler admits the candidate's structure.
@@ -11951,13 +11032,13 @@ export interface SessionInputReference {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "CheckpointReadCut".
+ * via the `definition` "ViewSources".
  */
-export interface CheckpointReadCut {
+export interface ViewSources {
   canonical_foreground?: CanonicalForegroundReadCut | null;
   conversation_id: ConversationId;
   activation_id?: SubagentId | null;
-  revision: string;
+  live?: PublicationFrontier | null;
   through: string;
   /**
    * Immutable durable descriptor frontier captured with this display cut.
@@ -11977,6 +11058,14 @@ export interface CheckpointReadCut {
 export interface CanonicalForegroundReadCut {
   locator: CanonicalContentLocator;
   total: number;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PublicationFrontier".
+ */
+export interface PublicationFrontier {
+  stream_id: PublicationStreamId;
+  revision: string;
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -13942,7 +13031,7 @@ export interface TraceText {
  * via the `definition` "TracePage".
  */
 export interface TracePage {
-  read_cut?: CheckpointReadCut | null;
+  read_cut?: ViewSources | null;
   /**
    * Current-cut repairs for explicitly requested loaded identities.
    */
@@ -13953,7 +13042,7 @@ export interface TracePage {
    * named here resolves through `read_cut`.
    */
   record_cuts?: {
-    [k: string]: CheckpointReadCut;
+    [k: string]: ViewSources;
   };
   next_cursor?: TraceCursor | null;
 }
@@ -16755,8 +15844,7 @@ export interface CheckpointPage {
    * Nested advancing domain frontiers represented by this exact page cut.
    */
   collections?: CollectionFrontier[];
-  cursor: RuntimeClientCursor;
-  read_cut: CheckpointReadCut;
+  read_cut: ViewSources;
   domain: string;
   total: string;
   items: CheckpointPageItem[];
@@ -16917,9 +16005,9 @@ export interface BashPresentation {
  * via the `definition` "RuntimeClientCheckpoint".
  */
 export interface RuntimeClientCheckpoint {
-  snapshot: RuntimeClientSnapshot;
   cursor: RuntimeClientCursor;
-  read_cut: CheckpointReadCut;
+  snapshot: RuntimeClientSnapshot;
+  read_cut: ViewSources;
   content: ContentBinding[];
   collections: CollectionFrontier[];
 }
@@ -17031,16 +16119,6 @@ export interface RuntimeClientSnapshot {
    * retracts nor relocates an earlier one. A client that wants "the
    * latest" takes the last element; it never needs a second field that
    * could disagree with this order.
-   *
-   * The window is bounded by [`AGENT_STATUS_WINDOW`], and that bound is
-   * owned **here, in the projection, and nowhere else**. A client folding
-   * [`RuntimeClientEvent::AgentStatusComposed`](super::RuntimeClientEvent)
-   * incrementally never applies a retention rule of its own: each event
-   * carries the eviction this exact projection transition performed, so
-   * the fold reproduces the window rather than re-deciding it. Two
-   * retention owners would be two policies, and after the bound was
-   * crossed a snapshot repair would silently drop compositions a
-   * continuously subscribed client still believed in.
    *
    * The canonical Agent Status Context message is request-scoped model
    * history and never enters the durable transcript, so unlike a
@@ -17310,6 +16388,7 @@ export interface RuntimeClientMessageDescriptor {
   inbound?: RuntimeClientInboundReceipt | null;
   deliveries?: RuntimeClientDeliveryHead | null;
   identity?: MessageId | null;
+  transcript_cursor?: RuntimeClientTranscriptCursor | null;
   locator: CanonicalContentLocator;
   role: string;
   kind: string;
@@ -17374,7 +16453,7 @@ export interface RuntimeClientTranscriptPage1 {
  * One finite page of bounded summary records, oldest first.
  */
 export interface TracePage1 {
-  read_cut?: CheckpointReadCut | null;
+  read_cut?: ViewSources | null;
   /**
    * Current-cut repairs for explicitly requested loaded identities.
    */
@@ -17385,7 +16464,7 @@ export interface TracePage1 {
    * named here resolves through `read_cut`.
    */
   record_cuts?: {
-    [k: string]: CheckpointReadCut;
+    [k: string]: ViewSources;
   };
   next_cursor?: TraceCursor | null;
 }
@@ -18829,10 +17908,6 @@ export interface SummaryGenerationRef {
  */
 export interface CapabilityView {
   /**
-   * Tools selected for this capability generation, in registry order.
-   */
-  configured_tools: RuntimeClientTool[];
-  /**
    * The active monotonic capability revision.
    */
   revision: string;
@@ -18878,12 +17953,7 @@ export interface RuntimeClientTool {
    * The human-readable description.
    */
   description: string;
-  /**
-   * The canonical JSON Schema of accepted arguments.
-   */
-  input_schema: {
-    [k: string]: unknown;
-  };
+  input_schema?: unknown;
   /**
    * Programmatic result contract, omitted when the source declares none.
    */
@@ -19502,2790 +18572,6 @@ export interface RuntimeClientGoalFieldRef {
   path: string[];
 }
 /**
- * One Runtime Client event pushed on the observation stream.
- *
- * The envelope carries the cursor the event was published at, so a client
- * resuming after a cursor always knows the exact stream position of every
- * observation. Notifications structurally carry no request id.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "RuntimeClientProtocolEvent".
- */
-export interface RuntimeClientProtocolEvent {
-  /**
-   * The external cursor of the Runtime Client observation stream.
-   *
-   * A cursor identifies one position in the externally visible
-   * `RuntimeClientEvent` sequence: cursor `C` means "every Runtime Client
-   * event through event `C` has been applied to the snapshot". It is:
-   *
-   * - monotonic within the Runtime Client observation stream;
-   * - **not** an alias of `u64`;
-   * - **not** the mailbox [`InboundSequence`];
-   * - **not** [`RuntimeEventEnvelope::sequence`](crate::events::types::RuntimeEventEnvelope);
-   * - **not** any future Event Journal sequence;
-   * - owned by the runtime observation stream, so it survives attachment
-   *   detach/reconnect;
-   * - independent of its numeric representation: protocol versioning never
-   *   derives anything from cursor encoding.
-   *
-   * Cursor allocation is committed by exactly one linearization owner (the
-   * Runtime Client projection) together with event publication; overflow
-   * fails explicitly and never wraps.
-   */
-  cursor: string;
-  /**
-   * The typed external event payload.
-   */
-  event:
-    | {
-        events: RuntimeClientEvent[];
-        metadata: ProjectionMetadata;
-        type: 'projection_transition';
-      }
-    | {
-        events: RuntimeClientEvent[];
-        metadata: MetadataDelta;
-        type: 'projection_delta';
-      }
-    | {
-        projection_head?: RuntimeClientProjectionHeadView | null;
-        transcript: TranscriptDelta;
-        trace?: TracePage | null;
-        occupancy?: RuntimeClientContextOccupancy | null;
-        todos?: TodoSnapshot | null;
-        type: 'read_domains_patched';
-      }
-    | {
-        attempt_id?: AttemptId | null;
-        descriptor: RuntimeClientMessageDescriptor;
-        head: ListDelta6;
-        transcript_cursor?: RuntimeClientTranscriptCursor | null;
-        evicted_message_id?: MessageId | null;
-        type: 'message_descriptor_patched';
-      }
-    | {
-        transition: string;
-        checkpoint: CheckpointDelta;
-        type: 'checkpoint_patched';
-      }
-    | {
-        transition: string;
-        checkpoint: RuntimeClientCheckpoint;
-        type: 'checkpoint_advanced';
-      }
-    | {
-        position: number;
-        attempt_id: AttemptId;
-        message_id: MessageId;
-        block_index: ContentBlockIndex;
-        kind: string;
-        base_length: string;
-        end_length: string;
-        content_revision: string;
-        inline_delta?: string | null;
-        content_ref: ContentRef;
-        type: 'block_content_advanced';
-      }
-    | {
-        projection_head?: RuntimeClientProjectionHeadView | null;
-        transcript: RuntimeClientTranscriptPage;
-        /**
-         * A supplied native Trace head replaces the loaded cache. None leaves
-         * its issued cut/pins intact; native facts advertise independent Trace reads.
-         */
-        trace?: TracePage | null;
-        occupancy?: RuntimeClientContextOccupancy | null;
-        todos?: TodoSnapshot | null;
-        type: 'read_domains_updated';
-      }
-    | {
-        type: 'trace_changed';
-      }
-    | {
-        view: RuntimeClientGoalView;
-        type: 'goal_changed';
-      }
-    | {
-        workflows: WorkflowSnapshot1;
-        type: 'workflows_updated';
-      }
-    | {
-        /**
-         * Identifies one attempt to execute an agent manifest.
-         */
-        attempt_id: string;
-        /**
-         * The immutable model snapshot the attempt froze at admission.
-         */
-        model?: AttemptModelView | null;
-        /**
-         * Native frozen admission evidence, absent when unavailable.
-         */
-        execution_settings?: AdmittedSettings | null;
-        type: 'attempt_started';
-      }
-    | {
-        /**
-         * Identifies one attempt to execute an agent manifest.
-         */
-        attempt_id: string;
-        /**
-         * The platform-level settlement.
-         */
-        outcome:
-          | {
-              /**
-               * The normalized finish reason.
-               */
-              finish_reason:
-                | {
-                    type: 'stop';
-                  }
-                | {
-                    type: 'tool_calls';
-                  }
-                | {
-                    type: 'length';
-                  }
-                | {
-                    type: 'content_filter';
-                  }
-                | {
-                    type: 'refusal';
-                  }
-                | {
-                    /**
-                     * The original provider reason, preserved for diagnostics.
-                     */
-                    reason: string;
-                    type: 'other';
-                  };
-              /**
-               * The original reason exceeds its finite inline preview.
-               */
-              finish_reason_deferred?: boolean;
-              /**
-               * Exact allowlisted reason bytes at the published native cut.
-               */
-              finish_reason_source?: JournalFieldRef | null;
-              type: 'completed';
-            }
-          | {
-              /**
-               * Why an operation was cancelled.
-               */
-              reason:
-                | 'user_requested'
-                | 'runtime_shutdown'
-                | 'parent_cancelled'
-                | 'subagent_execution_deadline_exceeded';
-              type: 'cancelled';
-            }
-          | {
-              type: 'timed_out';
-            }
-          | {
-              /**
-               * Which limit was exceeded.
-               */
-              limit: 'max_turns' | 'max_tool_calls' | 'max_runtime_seconds';
-              type: 'limit_exceeded';
-            }
-          | {
-              /**
-               * The normalized client-visible failure of one attempt.
-               *
-               * This is the external projection of the internal [`AttemptFailure`](rustx_types::events::types::AttemptFailure): provider-specific fields
-               * (such as the raw provider error code) never appear here.
-               */
-              error:
-                | {
-                    /**
-                     * Error classes the runtime distinguishes for retry/termination decisions.
-                     * Provider SDK error structs never cross this boundary.
-                     */
-                    kind:
-                      | 'invalid_request'
-                      | 'authentication'
-                      | 'rate_limit'
-                      | 'timeout'
-                      | 'transport'
-                      | 'provider_error'
-                      | 'context_window_exceeded'
-                      | 'cancelled'
-                      | 'unsupported'
-                      | 'native_format_unsupported'
-                      | 'structured_output_contract_violation'
-                      | 'malformed_tool_proposal'
-                      | 'generation_degenerated'
-                      | 'generation_budget_exceeded';
-                    /**
-                     * The normalized human-readable message.
-                     */
-                    message: string;
-                    /**
-                     * The retry hint, when the provider reported one.
-                     */
-                    retry_after_ms?: string | null;
-                    type: 'model';
-                  }
-                | {
-                    /**
-                     * The normalized runtime error.
-                     */
-                    error:
-                      | {
-                          /**
-                           * Human-readable diagnostic message.
-                           */
-                          message: string;
-                          type: 'internal';
-                        }
-                      | {
-                          /**
-                           * Human-readable diagnostic message.
-                           */
-                          message: string;
-                          type: 'invalid_state';
-                        }
-                      | {
-                          /**
-                           * Human-readable diagnostic message.
-                           */
-                          message: string;
-                          type: 'unsupported';
-                        }
-                      | {
-                          type: 'missing_workflow_output';
-                        }
-                      | {
-                          /**
-                           * The consecutive malformed tool batches that ended the attempt.
-                           */
-                          batches: number;
-                          type: 'malformed_tool_call_limit';
-                        }
-                      | {
-                          /**
-                           * Human-readable diagnostic message.
-                           */
-                          message: string;
-                          type: 'durable_store';
-                        }
-                      | {
-                          /**
-                           * Human-readable diagnostic message.
-                           */
-                          message: string;
-                          type: 'contract_violation';
-                        }
-                      | {
-                          /**
-                           * Human-readable diagnostic message.
-                           */
-                          message: string;
-                          type: 'context_preparation_failed';
-                        }
-                      | {
-                          /**
-                           * Human-readable diagnostic message.
-                           */
-                          message: string;
-                          type: 'context_compaction_failed';
-                        }
-                      | {
-                          /**
-                           * The policy's bounded rejection reason.
-                           */
-                          reason: string;
-                          type: 'pre_step_rejected';
-                        }
-                      | {
-                          /**
-                           * Human-readable diagnostic message.
-                           */
-                          message: string;
-                          type: 'pre_step_policy_failed';
-                        }
-                      | {
-                          /**
-                           * Human-readable diagnostic message.
-                           */
-                          message: string;
-                          type: 'tool_result_observation_failed';
-                        }
-                      | {
-                          /**
-                           * The bounded recovery diagnostic: which durable evidence settled
-                           * the attempt and what remained indeterminate.
-                           */
-                          message: string;
-                          type: 'restart_interrupted';
-                        }
-                      | {
-                          /**
-                           * Human-readable diagnostic message.
-                           */
-                          message: string;
-                          type: 'deferred_context_rejected';
-                        };
-                    type: 'runtime';
-                  };
-              /**
-               * The normalized diagnostic exceeds its finite inline preview.
-               */
-              error_deferred?: boolean;
-              /**
-               * Normalized diagnostic source; never a raw provider error.
-               */
-              error_source?: JournalFieldRef | null;
-              type: 'failed';
-            };
-        type: 'attempt_settled';
-      }
-    | {
-        /**
-         * Identifies one attempt to execute an agent manifest.
-         */
-        attempt_id: string;
-        /**
-         * The exact folded number of completed turns.
-         */
-        turn: number;
-        type: 'attempt_turn_updated';
-      }
-    | {
-        /**
-         * Identifies one attempt to execute an agent manifest.
-         */
-        attempt_id: string;
-        usage: ModelUsage1;
-        type: 'attempt_usage_updated';
-      }
-    | {
-        owner: string;
-        cut: ObservationCollectionCut;
-        head: RuntimeClientInteractionHeader[];
-        type: 'pending_head_changed';
-      }
-    | {
-        interaction: RuntimeClientInteractionHeader1;
-        type: 'interaction_pending';
-      }
-    | {
-        interaction: InteractionRef1;
-        /**
-         * The exact terminal rendezvous outcome.
-         */
-        outcome:
-          | {
-              kind: ToolDeadlineKind;
-              type: 'deadline_expired';
-            }
-          | {
-              /**
-               * The accepted response.
-               */
-              response:
-                | {
-                    response: ReviewResponse;
-                    type: 'review';
-                  }
-                | {
-                    /**
-                     * The finite approval decision.  It has no tool arguments.
-                     */
-                    decision:
-                      | {
-                          type: 'allow';
-                        }
-                      | {
-                          /**
-                           * A bounded client-facing reason.
-                           */
-                          reason: string;
-                          type: 'deny';
-                        };
-                    type: 'approval';
-                  }
-                | {
-                    /**
-                     * A submitted answer set or explicit decline.
-                     */
-                    response:
-                      | {
-                          type: 'submitted';
-                          value: QuestionnaireSubmission2;
-                        }
-                      | {
-                          type: 'declined';
-                        };
-                    type: 'questionnaire';
-                  };
-              type: 'responded';
-            }
-          | {
-              /**
-               * Why an operation was cancelled.
-               */
-              reason:
-                | 'user_requested'
-                | 'runtime_shutdown'
-                | 'parent_cancelled'
-                | 'subagent_execution_deadline_exceeded';
-              type: 'cancelled';
-            };
-        type: 'interaction_settled';
-      }
-    | {
-        interaction: InteractionRef2;
-        type: 'interaction_removed';
-      }
-    | {
-        audit: RuntimeClientTranscriptInteractionRequested;
-        /**
-         * The cursor domain of durable transcript paging.
-         */
-        transcript_cursor: string;
-        type: 'interaction_audit_requested';
-      }
-    | {
-        audit: RuntimeClientTranscriptInteractionSettled;
-        /**
-         * The cursor domain of durable transcript paging.
-         */
-        transcript_cursor: string;
-        type: 'interaction_audit_settled';
-      }
-    | {
-        item: RuntimeClientTranscriptConfigurationApplied;
-        /**
-         * The cursor domain of durable transcript paging.
-         */
-        transcript_cursor: string;
-        type: 'configuration_applied';
-      }
-    | {
-        context: RuntimeClientContextView1;
-        type: 'context_compaction_operation_updated';
-      }
-    | {
-        context: RuntimeClientContextView2;
-        /**
-         * The owning attempt for automatic compaction; absent for manual
-         * idle maintenance.
-         */
-        attempt_id?: AttemptId | null;
-        type: 'context_compaction_started';
-      }
-    | {
-        context: RuntimeClientContextView1;
-        attempt_id?: AttemptId | null;
-        type: 'context_compaction_progressed';
-      }
-    | {
-        context: RuntimeClientContextView1;
-        attempt_id?: AttemptId | null;
-        type: 'context_compaction_cancelled';
-      }
-    | {
-        context: RuntimeClientContextView1;
-        attempt_id?: AttemptId | null;
-        type: 'context_compaction_skipped';
-      }
-    | {
-        context: RuntimeClientContextView3;
-        /**
-         * The owning attempt for automatic compaction; absent for manual
-         * idle maintenance.
-         */
-        attempt_id?: AttemptId | null;
-        /**
-         * The runtime-owned failure diagnostic.
-         */
-        error: string;
-        type: 'context_compaction_failed';
-      }
-    | {
-        /**
-         * The owning attempt for automatic compaction; absent for manual
-         * idle maintenance.
-         */
-        attempt_id?: AttemptId | null;
-        context: RuntimeClientContextView4;
-        type: 'context_compacted';
-      }
-    | {
-        /**
-         * Identifies one actual provider-neutral model request.
-         *
-         * A request identity is distinct from an attempt, turn, retry ordinal,
-         * and Event Journal sequence. Primary requests derive the `request:`
-         * namespace from immutable [`RequestIdentity`](crate::model::snapshot::RequestIdentity).
-         * Auxiliary requests allocate the separate `req_` `UUIDv7` namespace with
-         * [`RequestId::generate_auxiliary`]. Each physical retry is a distinct
-         * request. Identity alone grants no execution permission.
-         */
-        request_id: string;
-        /**
-         * Identifies one attempt to execute an agent manifest.
-         */
-        attempt_id: string;
-        /**
-         * Identifies a committed canonical message block.
-         */
-        message_id: string;
-        type: 'assistant_message_started';
-      }
-    | {
-        position: number;
-        foreground_position: number;
-        /**
-         * Identifies one attempt to execute an agent manifest.
-         */
-        attempt_id: string;
-        /**
-         * Identifies a committed canonical message block.
-         */
-        message_id: string;
-        /**
-         * A stable index identifying one content block within the ordered content
-         * list of the canonical message being assembled.
-         *
-         * Streaming facts (text deltas, reasoning deltas, provider continuation
-         * state, tool-call content) reference the block they belong to by this
-         * index, so interleaved and multiple blocks remain unambiguous without
-         * exposing any provider-specific block id type.
-         */
-        block_index: number;
-        call: RuntimeClientToolCall;
-        type: 'tool_call_started';
-      }
-    | {
-        position: number;
-        foreground_position: number;
-        /**
-         * Exact native assembled representation; clients must not reserialize JSON numbers.
-         */
-        arguments_json: string;
-        /**
-         * Identifies one attempt to execute an agent manifest.
-         */
-        attempt_id: string;
-        /**
-         * Identifies a committed canonical message block.
-         */
-        message_id: string;
-        /**
-         * A stable index identifying one content block within the ordered content
-         * list of the canonical message being assembled.
-         *
-         * Streaming facts (text deltas, reasoning deltas, provider continuation
-         * state, tool-call content) reference the block they belong to by this
-         * index, so interleaved and multiple blocks remain unambiguous without
-         * exposing any provider-specific block id type.
-         */
-        block_index: number;
-        call: RuntimeClientToolCall1;
-        arguments_ref?: ContentRef | null;
-        type: 'tool_call_assembled';
-      }
-    | {
-        attempt_id: AttemptId;
-        message_id: MessageId;
-        request_id: RequestId;
-        type: 'assistant_message_discarded';
-      }
-    | {
-        attempt_id: AttemptId;
-        previous_locator: CanonicalContentLocator;
-        occurrence: RuntimeClientToolOccurrence;
-        metadata_ref?: ContentRef | null;
-        type: 'tool_occurrence_rebound';
-      }
-    | {
-        attempt_id: AttemptId;
-        occurrence: RuntimeClientToolOccurrence;
-        result: ToolExecutionResult;
-        result_deferred: boolean;
-        result_metadata_ref?: ContentRef | null;
-        type: 'tool_result_committed';
-      }
-    | {
-        /**
-         * Identifies one attempt to execute an agent manifest.
-         */
-        attempt_id: string;
-        occurrence?: RuntimeClientToolOccurrence | null;
-        metadata_ref?: ContentRef | null;
-        /**
-         * The logical tool-call identity.
-         */
-        tool_call_id?: ToolCallId | null;
-        /**
-         * The canonical tool identity.
-         */
-        tool_id?: ToolId | null;
-        type: 'tool_execution_started';
-      }
-    | {
-        /**
-         * Identifies one attempt to execute an agent manifest.
-         */
-        attempt_id: string;
-        occurrence?: RuntimeClientToolOccurrence | null;
-        metadata_ref?: ContentRef | null;
-        /**
-         * The logical tool-call identity.
-         */
-        tool_call_id?: ToolCallId | null;
-        /**
-         * The canonical tool identity.
-         */
-        tool_id?: ToolId | null;
-        /**
-         * The detached runtime execution instance for background work;
-         * `None` for foreground executions (no fake id is invented).
-         */
-        execution_id?: ToolExecutionId | null;
-        progress: ToolProgress1;
-        type: 'tool_execution_progress';
-      }
-    | {
-        /**
-         * Identifies one attempt to execute an agent manifest.
-         */
-        attempt_id: string;
-        occurrence?: RuntimeClientToolOccurrence | null;
-        metadata_ref?: ContentRef | null;
-        /**
-         * The logical tool-call identity.
-         */
-        tool_call_id?: ToolCallId | null;
-        /**
-         * The canonical tool identity.
-         */
-        tool_id?: ToolId | null;
-        result: ToolExecutionResult3;
-        result_source?: JournalFieldRef | null;
-        result_metadata_ref?: ContentRef | null;
-        type: 'tool_execution_settled';
-      }
-    | {
-        attempt_id?: AttemptId | null;
-        descriptor: RuntimeClientMessageDescriptor;
-        head: RuntimeClientMessageDescriptor[];
-        transcript_cursor?: RuntimeClientTranscriptCursor | null;
-        evicted_message_id?: MessageId | null;
-        type: 'message_descriptor_committed';
-      }
-    | {
-        /**
-         * Exact display-head eviction; canonical history remains authoritative and readable.
-         */
-        evicted_message_id?: MessageId | null;
-        /**
-         * The committing attempt, when one is active.
-         */
-        attempt_id?: AttemptId | null;
-        /**
-         * The canonical conversation message.
-         *
-         * The `role` discriminator is stable: `user`, `assistant`, `tool`.
-         * No additional top-level role exists.
-         */
-        message:
-          | (UserMessageBlock & {
-              role: 'user';
-            })
-          | (AssistantMessageBlock & {
-              role: 'assistant';
-            })
-          | (ToolMessageBlock & {
-              role: 'tool';
-            });
-        /**
-         * The durable transcript position, absent for hidden Context facts.
-         */
-        transcript_cursor?: RuntimeClientTranscriptCursor | null;
-        type: 'message_committed';
-      }
-    | {
-        /**
-         * Identifies one attempt to execute an agent manifest.
-         */
-        attempt_id: string;
-        /**
-         * The turn number of the request preparation.
-         */
-        turn: number;
-        status: AgentStatusView1;
-        /**
-         * The composition this admission pushed out of the bounded window,
-         * when the window was already full.
-         *
-         * `None` when nothing left the window — including for a replayed
-         * observation of a composition the window already holds, which
-         * admits nothing and therefore evicts nothing. A client removes
-         * exactly this identity before applying the identity-keyed
-         * admission, so replay stays idempotent and can never displace an
-         * unrelated composition.
-         */
-        evicted_status_message_id?: MessageId | null;
-        evicted_status_locator?: CanonicalContentLocator | null;
-        type: 'agent_status_composed';
-      }
-    | {
-        /**
-         * Complete committed pending projection, in durable sequence order.
-         */
-        pending: InboundItemView[];
-        /**
-         * Bounded Followup head in native admission order.
-         */
-        followups?: InboundItemView[];
-        /**
-         * Total pending Followups, including those outside the head.
-         */
-        followup_total?: string;
-        type: 'pending_inbound_changed';
-      }
-    | {
-        /**
-         * A conversation-scoped inbound sequence number.
-         *
-         * The sequence identifies one item of the conversation's inbound ordering
-         * domain. It is **not**
-         * [`RuntimeEventEnvelope`](rustx_types::events::types::RuntimeEventEnvelope)`::sequence`
-         * and is never allocated from the Event Journal sequence; the durable
-         * Pending Inbound Inbox owns allocation, and the first successful
-         * acceptance of a conversation receives `1`.
-         */
-        sequence: string;
-        message: UserMessageBlock2;
-        /**
-         * Pending messages have no transcript position.
-         */
-        transcript_cursor?: RuntimeClientTranscriptCursor | null;
-        type: 'inbound_enqueued';
-      }
-    | {
-        /**
-         * A conversation-scoped inbound sequence number.
-         *
-         * The sequence identifies one item of the conversation's inbound ordering
-         * domain. It is **not**
-         * [`RuntimeEventEnvelope`](rustx_types::events::types::RuntimeEventEnvelope)`::sequence`
-         * and is never allocated from the Event Journal sequence; the durable
-         * Pending Inbound Inbox owns allocation, and the first successful
-         * acceptance of a conversation receives `1`.
-         */
-        watermark: string;
-        /**
-         * The number of drained items.
-         */
-        count: number;
-        /**
-         * The drained message identities in inbound sequence order.
-         */
-        message_ids: MessageId[];
-        type: 'inbound_drained';
-      }
-    | {
-        domain: string;
-        cut: ObservationCollectionCut;
-        type: 'collection_changed';
-      }
-    | {
-        position: number;
-        evicted_job_id?: ToolExecutionId | null;
-        job: RuntimeClientJob1;
-        type: 'job_updated';
-      }
-    | {
-        position: number;
-        evicted_agent_id?: AgentId | null;
-        agent: RuntimeClientAgent1;
-        type: 'agent_updated';
-      }
-    | {
-        capabilities: CapabilityView2;
-        type: 'capability_updated';
-      }
-    | {
-        plugins?: EffectivePlugins | null;
-        model?: SessionModelView | null;
-        model_status: RuntimeClientModelStatus;
-        approval_mode: ExecutionPermissionMode;
-        capabilities: CapabilityView3;
-        resources: RuntimeClientResourcesView2;
-        type: 'resource_generation_updated';
-      }
-    | {
-        /**
-         * The redacted session model state after the update.
-         */
-        model?: SessionModelView | null;
-        model_status: RuntimeClientModelStatus;
-        type: 'session_model_changed';
-      }
-    | {
-        type: 'runtime_shutdown';
-      }
-    | {
-        /**
-         * The operation that failed persistently.
-         */
-        operation: string;
-        /**
-         * The human-readable failure diagnostic.
-         */
-        diagnostic: string;
-        type: 'runtime_durability_failed';
-      };
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "MetadataDelta".
- */
-export interface MetadataDelta {
-  base_cursor: RuntimeClientCursor;
-  read_cut: ReadCutDelta;
-  content?: ListDelta | null;
-  collections?: ListDelta2 | null;
-}
-/**
- * Scope remains explicit on each record. Every other unchanged cut component
- * is inherited only from the cursor-checked baseline in that same scope.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ReadCutDelta".
- */
-export interface ReadCutDelta {
-  conversation_id: ConversationId;
-  activation_id?: SubagentId | null;
-  revision: string;
-  through?: string | null;
-  source_cut?: Changed | null;
-  source_cut_patch?: ObservationCutDelta | null;
-  canonical_foreground?: Changed5 | null;
-  domain_revisions?: MapDelta | null;
-  collection_cuts?: MapDelta2 | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed".
- */
-export interface Changed {
-  value?: ObservationReadCut | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ObservationCutDelta".
- */
-export interface ObservationCutDelta {
-  ledger_through?: Changed2 | null;
-  transcript_total?: Changed2 | null;
-  surface_revision?: Changed3 | null;
-  inherited_through?: Changed4 | null;
-  read?: ReadEvidenceDelta | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed2".
- */
-export interface Changed2 {
-  value: string;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed3".
- */
-export interface Changed3 {
-  value: SurfaceRevision;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed4".
- */
-export interface Changed4 {
-  value: TranscriptCursor;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ReadEvidenceDelta".
- */
-export interface ReadEvidenceDelta {
-  through?: Changed2 | null;
-  journal?: Changed2 | null;
-  transcript?: Changed2 | null;
-  mutation_revision?: Changed2 | null;
-  ledger_through?: Changed2 | null;
-  surface_revision?: Changed3 | null;
-  transcript_total?: Changed2 | null;
-  pending_through?: Changed2 | null;
-  pending_total?: Changed2 | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed5".
- */
-export interface Changed5 {
-  value?: CanonicalForegroundReadCut | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "MapDelta".
- */
-export interface MapDelta {
-  removed: string[];
-  values: {
-    [k: string]: string;
-  };
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "MapDelta2".
- */
-export interface MapDelta2 {
-  removed: string[];
-  values: {
-    [k: string]: ObservationCollectionCut;
-  };
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ListDelta".
- */
-export interface ListDelta {
-  slots: number[];
-  values: ContentBinding[];
-  patches?: ListItemDelta[];
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ListItemDelta".
- */
-export interface ListItemDelta {
-  base: number;
-  delta: BindingDelta;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "BindingDelta".
- */
-export interface BindingDelta {
-  path?: Changed6 | null;
-  deferred?: Changed7 | null;
-  content_ref?: RefDelta | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed6".
- */
-export interface Changed6 {
-  value: string[];
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed7".
- */
-export interface Changed7 {
-  value: boolean;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "RefDelta".
- */
-export interface RefDelta {
-  content_revision?: SafeQuantity | null;
-  readable_end?: SafeQuantity | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SafeQuantity".
- */
-export interface SafeQuantity {
-  value: number;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ListDelta2".
- */
-export interface ListDelta2 {
-  slots: number[];
-  values: CollectionFrontier[];
-  patches?: ListItemDelta2[];
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ListItemDelta2".
- */
-export interface ListItemDelta2 {
-  base: number;
-  delta: FrontierDelta;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "FrontierDelta".
- */
-export interface FrontierDelta {
-  revision?: Changed2 | null;
-  total?: Changed2 | null;
-  loaded?: Changed2 | null;
-  next_offset?: Changed8 | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed8".
- */
-export interface Changed8 {
-  value?: string | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "TranscriptDelta".
- */
-export interface TranscriptDelta {
-  page: RuntimeClientTranscriptPage2;
-  content: ListDelta;
-  collections: ListDelta2;
-  deferred_entries: ListDelta3;
-  entries: ListDelta4;
-}
-/**
- * One bounded newest-or-older page of derived transcript history.
- */
-export interface RuntimeClientTranscriptPage2 {
-  /**
-   * Logical model steps and retained drafts at the page Journal cut.
-   */
-  model_recovery?: ModelRecoveryView | null;
-  /**
-   * The exact native source cut from which bodies and evidence were read.
-   */
-  source_cut?: ObservationReadCut | null;
-  /**
-   * Deferred bytes remain explicitly recoverable on older historical pages.
-   */
-  content?: ContentBinding[];
-  collections?: CollectionFrontier[];
-  /**
-   * Native items whose structural display requires bounded further reading.
-   */
-  deferred_entries?: CheckpointPageItem[];
-  /**
-   * Last native transcript position inherited by this lineage; zero for an empty prefix.
-   */
-  inherited_through?: RuntimeClientTranscriptCursor | null;
-  /**
-   * Native whole-conversation totals, independent of this page.
-   */
-  statistics?: ConversationStatistics | null;
-  /**
-   * Items in chronological order within this page.
-   */
-  entries?: RuntimeClientTranscriptEntry[];
-  /**
-   * The exclusive cursor for the next older page.
-   */
-  next_cursor?: RuntimeClientTranscriptCursor | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ListDelta3".
- */
-export interface ListDelta3 {
-  slots: number[];
-  values: CheckpointPageItem[];
-  patches?: ListItemDelta3[];
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ListItemDelta3".
- */
-export interface ListItemDelta3 {
-  base: number;
-  delta: null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ListDelta4".
- */
-export interface ListDelta4 {
-  slots: number[];
-  values: RuntimeClientTranscriptEntry[];
-  patches?: ListItemDelta4[];
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ListItemDelta4".
- */
-export interface ListItemDelta4 {
-  base: number;
-  delta: EntryDelta;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "EntryDelta".
- */
-export interface EntryDelta {
-  input_id?: Changed9 | null;
-  inbound?: Changed10 | null;
-  turn_process?: Changed11 | null;
-  response_pending?: Changed7 | null;
-  completed_response?: Changed12 | null;
-  cursor?: Changed13 | null;
-  item?: Changed14 | null;
-  tool_calls?: ListDelta5 | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed9".
- */
-export interface Changed9 {
-  value?: string | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed10".
- */
-export interface Changed10 {
-  value?: RuntimeClientInboundReceipt | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed11".
- */
-export interface Changed11 {
-  value?: TurnProcessView | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed12".
- */
-export interface Changed12 {
-  value?: CompletedResponseView | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed13".
- */
-export interface Changed13 {
-  value: RuntimeClientTranscriptCursor;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed14".
- */
-export interface Changed14 {
-  value: RuntimeClientTranscriptItem;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ListDelta5".
- */
-export interface ListDelta5 {
-  slots: number[];
-  values: ForegroundToolExecution[];
-  patches?: ListItemDelta5[];
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ListItemDelta5".
- */
-export interface ListItemDelta5 {
-  base: number;
-  delta: ToolDelta;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ToolDelta".
- */
-export interface ToolDelta {
-  occurrence?: Changed15 | null;
-  message_id?: Changed16 | null;
-  block_index?: Changed17 | null;
-  call_id?: Changed18 | null;
-  metadata_ref?: Changed19 | null;
-  assembly_complete?: Changed7 | null;
-  result_source?: Changed20 | null;
-  result_metadata_ref?: Changed19 | null;
-  committed_result?: Changed21 | null;
-  committed_result_deferred?: Changed7 | null;
-  code_mode?: Changed22 | null;
-  tool_id?: Changed23 | null;
-  name?: Changed24 | null;
-  state?: Changed25 | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed15".
- */
-export interface Changed15 {
-  value: RuntimeClientToolOccurrence;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed16".
- */
-export interface Changed16 {
-  value?: MessageId | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed17".
- */
-export interface Changed17 {
-  value: ContentBlockIndex;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed18".
- */
-export interface Changed18 {
-  value?: ToolCallId | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed19".
- */
-export interface Changed19 {
-  value?: ContentRef | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed20".
- */
-export interface Changed20 {
-  value?: JournalFieldRef | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed21".
- */
-export interface Changed21 {
-  value?: ToolExecutionResult | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed22".
- */
-export interface Changed22 {
-  value?: CodeModeObservation | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed23".
- */
-export interface Changed23 {
-  value?: ToolId | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed24".
- */
-export interface Changed24 {
-  value: string;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed25".
- */
-export interface Changed25 {
-  value: ForegroundToolState;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ListDelta6".
- */
-export interface ListDelta6 {
-  slots: number[];
-  values: RuntimeClientMessageDescriptor[];
-  patches?: ListItemDelta6[];
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ListItemDelta6".
- */
-export interface ListItemDelta6 {
-  base: number;
-  delta: DescriptorDelta;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "DescriptorDelta".
- */
-export interface DescriptorDelta {
-  peer?: Changed26 | null;
-  source_label?: Changed9 | null;
-  agent_id?: Changed27 | null;
-  input_id?: Changed9 | null;
-  inbound?: Changed10 | null;
-  deliveries?: Changed28 | null;
-  identity?: Changed16 | null;
-  locator?: Changed29 | null;
-  role?: Changed24 | null;
-  kind?: Changed24 | null;
-  block_count?: Changed2 | null;
-  tool_call_count?: Changed2 | null;
-  turn_process?: Changed11 | null;
-  completed_response?: Changed12 | null;
-  tool_calls?: ListDelta5 | null;
-  content?: ListDelta | null;
-  collections?: ListDelta2 | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed26".
- */
-export interface Changed26 {
-  value?: RuntimeClientPeer | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed27".
- */
-export interface Changed27 {
-  value?: AgentId | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed28".
- */
-export interface Changed28 {
-  value?: RuntimeClientDeliveryHead | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed29".
- */
-export interface Changed29 {
-  value: CanonicalContentLocator;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "CheckpointDelta".
- */
-export interface CheckpointDelta {
-  snapshot: SnapshotDelta;
-  cursor: RuntimeClientCursor;
-  read_cut: CheckpointReadCut;
-  content: ContentBinding[];
-  collections: CollectionFrontier[];
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SnapshotDelta".
- */
-export interface SnapshotDelta {
-  settings_evidence?: Changed30 | null;
-  effective_plugins?: Changed31 | null;
-  workflows?: Changed32 | null;
-  conversation_id?: Changed33 | null;
-  shutting_down?: Changed7 | null;
-  effective_approval_mode?: Changed34 | null;
-  durability_failure?: Changed35 | null;
-  trace?: Changed36 | null;
-  attempt?: Changed37 | null;
-  inbound?: Changed38 | null;
-  context?: Changed39 | null;
-  capabilities?: Changed40 | null;
-  resources?: Changed41 | null;
-  model?: Changed42 | null;
-  model_status?: Changed43 | null;
-  todos?: Changed44 | null;
-  goal?: Changed45 | null;
-  messages?: ListDelta7 | null;
-  message_descriptors?: ListDelta6 | null;
-  trace_updates?: ListDelta8 | null;
-  pending_interactions?: ListDelta9 | null;
-  jobs?: ListDelta10 | null;
-  agents?: ListDelta11 | null;
-  statuses?: ListDelta12 | null;
-  transcript?: TranscriptDelta | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed30".
- */
-export interface Changed30 {
-  value: SettingsEvidence;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed31".
- */
-export interface Changed31 {
-  value?: EffectivePlugins | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed32".
- */
-export interface Changed32 {
-  value: WorkflowSnapshot1;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "WorkflowSnapshot".
- */
-export interface WorkflowSnapshot1 {
-  revision: string;
-  runs: WorkflowRunView[];
-  omitted_runs: number;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed33".
- */
-export interface Changed33 {
-  value: ConversationId;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed34".
- */
-export interface Changed34 {
-  value: ExecutionPermissionMode;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed35".
- */
-export interface Changed35 {
-  value?: RuntimeDurabilityFailure | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed36".
- */
-export interface Changed36 {
-  value: TracePage;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed37".
- */
-export interface Changed37 {
-  value?: RuntimeClientAttempt | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed38".
- */
-export interface Changed38 {
-  value: InboundDiagnostics1;
-}
-/**
- * The inbound mailbox diagnostics of the Runtime Client projection.
- *
- * A read-only view of authoritative mailbox state: it validates the
- * Issue #22 ordering contract and supports reconnect, and it can never
- * drain or mutate the mailbox.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "InboundDiagnostics".
- */
-export interface InboundDiagnostics1 {
-  /**
-   * The currently pending inbound items in runtime-assigned inbound
-   * sequence order.
-   */
-  pending?: InboundItemView[];
-  /**
-   * Bounded Followup head in native admission order.
-   */
-  followups?: InboundItemView[];
-  /**
-   * Total pending Followups, including those outside the head.
-   */
-  followup_total?: string;
-  /**
-   * The latest observed finite drain boundary, when any drain occurred.
-   */
-  last_drain?: InboundDrainView | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed39".
- */
-export interface Changed39 {
-  value: RuntimeClientContextView1;
-}
-/**
- * The context diagnostics carried by the Runtime Client snapshot.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "RuntimeClientContextView".
- */
-export interface RuntimeClientContextView1 {
-  /**
-   * Independent current historical projection, including inherited activations.
-   */
-  projection_head?: RuntimeClientProjectionHeadView | null;
-  /**
-   * Latest manual operation admitted in this runtime incarnation. Never inferred
-   * from a newer canonical checkpoint. Absence is insufficient evidence.
-   */
-  manual_compaction?: RuntimeClientManualCompaction | null;
-  /**
-   * Latest pre-commit diagnostic; cleared when the next compaction starts.
-   */
-  compaction_error?: string | null;
-  /**
-   * Latest native measured request or committed compacted-context estimate.
-   */
-  occupancy?: RuntimeClientContextOccupancy | null;
-  /**
-   * At most two most recently admitted asynchronous compaction operations.
-   */
-  compaction_operations?: RuntimeClientCompactionOperation[];
-  /**
-   * Latest accepted fragment, scoped to the currently active operation.
-   */
-  compaction_progress?: RuntimeClientCompactionProgress | null;
-  /**
-   * Whether the runtime currently owns a context-compaction operation.
-   * This is live operation state, not inferred from token usage.
-   */
-  compaction_in_progress: boolean;
-  /**
-   * Runtime Client projection statistic: the number of committed
-   * compaction completions folded into this read model. The compaction
-   * generation remains the conversation-owned identity.
-   */
-  compaction_count: number;
-  /**
-   * The latest committed compaction metadata, when compaction occurred.
-   */
-  latest_compaction?: RuntimeClientCompactionView | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed40".
- */
-export interface Changed40 {
-  value: CapabilityView1;
-}
-/**
- * The deterministic capability projection.
- *
- * Projected from the active [`CapabilitySnapshot`]
- * ([`crate::capabilities::CapabilitySnapshot`]) plus the
- * coordinator-owned availability state (Issue #81): the revision, the
- * active Tool catalog, the complete available Tool catalog, the deterministic
- * model-visible Skill catalog, and the typed per-source availability. No
- * executors, environment paths, package-manager state, or private dependency
- * internals appear.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "CapabilityView".
- */
-export interface CapabilityView1 {
-  /**
-   * Tools selected for this capability generation, in registry order.
-   */
-  configured_tools: RuntimeClientTool[];
-  /**
-   * The active monotonic capability revision.
-   */
-  revision: string;
-  /**
-   * The active Tool catalog in registry order.
-   */
-  tools?: RuntimeClientTool[];
-  /**
-   * The complete available Tool catalog, including inactive Tools. The
-   * active set above is an explicit subset; availability never implies
-   * model activation.
-   */
-  available_tools?: RuntimeClientTool[];
-  /**
-   * The deterministic model-visible Skill catalog ordered by Skill name.
-   * Skills hidden by `disable-model-invocation` remain runtime-owned but
-   * are omitted here. Every entry includes the canonical absolute host
-   * path of its `SKILL.md`.
-   */
-  skills?: RuntimeClientSkill[];
-  /**
-   * The typed availability of every evaluated optional capability
-   * source, in deterministic source-identity order (Issue #81).
-   */
-  sources?: CapabilitySourceView[];
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed41".
- */
-export interface Changed41 {
-  value: RuntimeClientResourcesView1;
-}
-/**
- * The client-visible projection of one immutable runtime resource
- * generation.
- *
- * It carries identity and provenance, never content: a client that wants
- * the text of a project context file reads the file, exactly as it would
- * read a `SKILL.md`. Publishing the bytes here would create a second copy
- * of request input inside a conversation projection.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "RuntimeClientResourcesView".
- */
-export interface RuntimeClientResourcesView1 {
-  /**
-   * Facts copied from the same immutable generation as this revision.
-   * Deferred inspection facts are loaded through finite native field pages.
-   */
-  inspection?: CapabilityInspection | null;
-  /**
-   * Identifies one immutable process-local runtime resource generation.
-   *
-   * This is deliberately separate from `ContextGeneration` (one context
-   * assembly provenance set) and `CapabilityRevision` (one executable
-   * capability set). A resource-only change may advance this revision while
-   * retaining an identical capability revision.
-   */
-  revision?: string;
-  /**
-   * The runtime-loaded project instruction files, root-most to
-   * workspace, in the exact order the runtime concatenated them.
-   */
-  context_files?: RuntimeClientContextFile[];
-  /**
-   * Whether an immutable agent profile/persona is frozen into this
-   * generation. The persona text itself is runtime-owned request input.
-   */
-  agent_profile?: boolean;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed42".
- */
-export interface Changed42 {
-  value?: SessionModelView | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed43".
- */
-export interface Changed43 {
-  value?: RuntimeClientModelStatus | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed44".
- */
-export interface Changed44 {
-  value?: TodoSnapshot | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed45".
- */
-export interface Changed45 {
-  value?: RuntimeClientGoalView | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ListDelta7".
- */
-export interface ListDelta7 {
-  slots: number[];
-  values: MessageBlock[];
-  patches?: ListItemDelta3[];
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ListDelta8".
- */
-export interface ListDelta8 {
-  slots: number[];
-  values: TraceLifecycle[];
-  patches?: ListItemDelta3[];
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ListDelta9".
- */
-export interface ListDelta9 {
-  slots: number[];
-  values: RuntimeClientInteractionHeader[];
-  patches?: ListItemDelta3[];
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ListDelta10".
- */
-export interface ListDelta10 {
-  slots: number[];
-  values: RuntimeClientJob[];
-  patches?: ListItemDelta3[];
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ListDelta11".
- */
-export interface ListDelta11 {
-  slots: number[];
-  values: RuntimeClientAgent[];
-  patches?: ListItemDelta3[];
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ListDelta12".
- */
-export interface ListDelta12 {
-  slots: number[];
-  values: AgentStatusView[];
-  patches?: ListItemDelta3[];
-}
-/**
- * Providers do not expose identical token metrics; this is the stable
- * common core. Provider SDK usage objects never appear here.
- * Missing provider metrics remain absent; a reported zero is `Some(0)`.
- * These are native u64 quantities, not byte offsets. Observation transports
- * use the existing exact decimal codec without narrowing provider evidence.
- */
-export interface ModelUsage1 {
-  /**
-   * Input tokens consumed by the request.
-   */
-  input_tokens?: string | null;
-  /**
-   * Output tokens produced by the response.
-   */
-  output_tokens?: string | null;
-  /**
-   * Total tokens, where the provider reports or can derive them.
-   */
-  total_tokens?: string | null;
-  /**
-   * Optional normalized usage details.
-   */
-  details?: UsageDetails | null;
-}
-/**
- * Finite display identity of an actionable native request. A missing body is
- * an explicit deferred source, never an empty or reconstructed Questionnaire.
- */
-export interface RuntimeClientInteractionHeader1 {
-  /**
-   * Exact native source offset, stable for this pending lifetime.
-   */
-  source_offset: number;
-  interaction: InteractionRef;
-  source: InteractionSource;
-  request_id: InteractionId;
-  conversation_id: ConversationId;
-  execution: InteractionExecution;
-  kind: RuntimeClientInteractionKind;
-  approval?: RuntimeClientApprovalSummary | null;
-  body?: InteractionRequest | null;
-  body_complete: boolean;
-  workflow_node?: WorkflowNodeInstance | null;
-  workflow_node_deferred: boolean;
-  workflow_node_path?: string[] | null;
-}
-/**
- * The root-facing address of a conversation-local interaction.
- *
- * `InteractionId` is allocated inside one conversation/attempt domain and is
- * intentionally not globally unique. The pair is the only identity that
- * crosses a Runtime Client or parent/child routing boundary.
- */
-export interface InteractionRef1 {
-  /**
-   * The conversation-owned semantic interaction domain.
-   */
-  conversation_id: string;
-  /**
-   * The interaction identity allocated by that conversation's coordinator.
-   */
-  interaction_id: string;
-}
-/**
- * The submitted decisions for one questionnaire. Omitted questions are
- * intentionally allowed so a user may submit a partial questionnaire.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "QuestionnaireSubmission".
- */
-export interface QuestionnaireSubmission2 {
-  /**
-   * At most one entry per answered question.
-   */
-  answers: QuestionnaireAnswerEntry[];
-}
-/**
- * The root-facing address of a conversation-local interaction.
- *
- * `InteractionId` is allocated inside one conversation/attempt domain and is
- * intentionally not globally unique. The pair is the only identity that
- * crosses a Runtime Client or parent/child routing boundary.
- */
-export interface InteractionRef2 {
-  /**
-   * The conversation-owned semantic interaction domain.
-   */
-  conversation_id: string;
-  /**
-   * The interaction identity allocated by that conversation's coordinator.
-   */
-  interaction_id: string;
-}
-/**
- * The bounded requested audit projection.
- */
-export interface RuntimeClientTranscriptInteractionRequested {
-  /**
-   * Identifies one durable runtime event.
-   */
-  event_id: string;
-  /**
-   * Event timestamp.
-   */
-  timestamp: string;
-  /**
-   * Owning Attempt; absent for native Scheduled work.
-   */
-  attempt_id?: AttemptId | null;
-  /**
-   * Owning turn; absent for native Scheduled work.
-   */
-  turn_id?: TurnId | null;
-  /**
-   * Identifies one process-owned native human interaction.
-   *
-   * Interaction identities are derived from the conversation runtime's
-   * non-reused [`AttemptId`] domain plus an ordinal owned by the
-   * interaction coordinator.  They are deliberately not allocated from
-   * a process-local counter alone: a response retained by a client from a
-   * crashed process can therefore never name a different interaction in a
-   * restarted runtime.
-   */
-  interaction_id: string;
-  /**
-   * Bounded durable subject.
-   */
-  subject:
-    | {
-        review: ReviewSpecification;
-        type: 'review';
-      }
-    | {
-        /**
-         * Caller correlation for one native invocation. Capability source is
-         * independently represented by [`ToolOrigin`].
-         */
-        invocation_id:
-          | {
-              call_id: ToolCallId;
-              caller: 'agent';
-            }
-          | {
-              node: WorkflowNodeInstance;
-              /**
-               * Which call of the visit: 0, then one more per retry, so each call
-               * is its own invocation with its own approval and events.
-               */
-              retry?: number;
-              caller: 'workflow';
-            }
-          | {
-              attempt_id: AttemptId;
-              parent: ToolCallOccurrenceRef;
-              child_sequence: number;
-              caller: 'programmatic';
-            };
-        /**
-         * Identifies a tool definition in the capability set.
-         */
-        tool_id: string;
-        /**
-         * The model-facing tool name.
-         */
-        tool_name: string;
-        /**
-         * The digest of the canonical model-issued arguments.
-         */
-        arguments_digest: string;
-        /**
-         * The bounded policy explanation shown to the client.
-         */
-        reason: string;
-        type: 'approval';
-      }
-    | {
-        invocation_id: ToolInvocationId;
-        requester: InteractionRequester;
-        questionnaire: QuestionnaireSpecification1;
-        type: 'questionnaire';
-      };
-}
-/**
- * The bounded settled audit projection.
- */
-export interface RuntimeClientTranscriptInteractionSettled {
-  /**
-   * Identifies one durable runtime event.
-   */
-  event_id: string;
-  /**
-   * Event timestamp.
-   */
-  timestamp: string;
-  /**
-   * Owning Attempt; absent for native Scheduled work.
-   */
-  attempt_id?: AttemptId | null;
-  /**
-   * Owning turn; absent for native Scheduled work.
-   */
-  turn_id?: TurnId | null;
-  /**
-   * Identifies one process-owned native human interaction.
-   *
-   * Interaction identities are derived from the conversation runtime's
-   * non-reused [`AttemptId`] domain plus an ordinal owned by the
-   * interaction coordinator.  They are deliberately not allocated from
-   * a process-local counter alone: a response retained by a client from a
-   * crashed process can therefore never name a different interaction in a
-   * restarted runtime.
-   */
-  interaction_id: string;
-  /**
-   * Bounded durable settlement.
-   */
-  settlement:
-    | {
-        response: ReviewResponse;
-        type: 'reviewed';
-      }
-    | {
-        kind: ToolDeadlineKind;
-        type: 'deadline_expired';
-      }
-    | {
-        type: 'approved';
-      }
-    | {
-        /**
-         * The bounded client-facing denial reason.
-         */
-        reason: string;
-        type: 'denied';
-      }
-    | {
-        submission: QuestionnaireSubmission1;
-        type: 'questionnaire_submitted';
-      }
-    | {
-        type: 'questionnaire_declined';
-      }
-    | {
-        /**
-         * Why an operation was cancelled.
-         */
-        reason:
-          | 'user_requested'
-          | 'runtime_shutdown'
-          | 'parent_cancelled'
-          | 'subagent_execution_deadline_exceeded';
-        type: 'cancelled';
-      };
-}
-/**
- * The bounded configuration change item.
- */
-export interface RuntimeClientTranscriptConfigurationApplied {
-  /**
-   * Identifies one durable runtime event.
-   */
-  event_id: string;
-  /**
-   * Event timestamp.
-   */
-  timestamp: string;
-  change: ConfigurationChange2;
-  instructions: ContentRef1;
-  catalog: ContentRef2;
-}
-/**
- * The typed semantic summary of one actual configuration commit.
- *
- * Recorded once per commit that changed something; never for preparation,
- * a file notification or a commit with no effective semantic change. It
- * names what changed, not the bodies: the exact prompt and Tool schemas a
- * request used remain in that request's own immutable snapshot.
- */
-export interface ConfigurationChange2 {
-  reason: ConfigurationChangeReason;
-  /**
-   * The Session binding revision this commit replaced.
-   */
-  previous_binding_revision: string;
-  /**
-   * The Session binding revision this commit installed.
-   */
-  binding_revision: string;
-  /**
-   * The changed domains, in their stable order.
-   */
-  domains: ConfigurationDomain[];
-  tools: NamedChanges;
-  skills: NamedChanges;
-  /**
-   * The byte length of the effective system instructions this commit
-   * installed. The fact retains them exactly, readable in bounded ranges
-   * even when no request ever used them.
-   */
-  instructions_bytes: string;
-  /**
-   * The byte length of the retained JSON catalog of every Tool and Skill
-   * this commit added, changed or removed, with their before and after
-   * states.
-   */
-  catalog_bytes: string;
-}
-/**
- * The exact effective instructions the commit installed, read in
- * bounded ranges through `content_read`.
- */
-export interface ContentRef1 {
-  conversation_id: ConversationId;
-  source: ContentSource;
-  representation: ContentRepresentation;
-  /**
-   * Immutable sources use revision 1. For `LivePublicationPrefix` this is
-   * the committed frame sequence plus one, with exact H verified against
-   * the retained staging frontier index and projection release cut.
-   */
-  content_revision: number;
-  readable_end: number;
-}
-/**
- * The JSON catalog of the Tools and Skills the commit affected (before
- * and after),
- * read in bounded ranges through `content_read`.
- */
-export interface ContentRef2 {
-  conversation_id: ConversationId;
-  source: ContentSource;
-  representation: ContentRepresentation;
-  /**
-   * Immutable sources use revision 1. For `LivePublicationPrefix` this is
-   * the committed frame sequence plus one, with exact H verified against
-   * the retained staging frontier index and projection release cut.
-   */
-  content_revision: number;
-  readable_end: number;
-}
-/**
- * The context diagnostics carried by the Runtime Client snapshot.
- */
-export interface RuntimeClientContextView2 {
-  /**
-   * Independent current historical projection, including inherited activations.
-   */
-  projection_head?: RuntimeClientProjectionHeadView | null;
-  /**
-   * Latest manual operation admitted in this runtime incarnation. Never inferred
-   * from a newer canonical checkpoint. Absence is insufficient evidence.
-   */
-  manual_compaction?: RuntimeClientManualCompaction | null;
-  /**
-   * Latest pre-commit diagnostic; cleared when the next compaction starts.
-   */
-  compaction_error?: string | null;
-  /**
-   * Latest native measured request or committed compacted-context estimate.
-   */
-  occupancy?: RuntimeClientContextOccupancy | null;
-  /**
-   * At most two most recently admitted asynchronous compaction operations.
-   */
-  compaction_operations?: RuntimeClientCompactionOperation[];
-  /**
-   * Latest accepted fragment, scoped to the currently active operation.
-   */
-  compaction_progress?: RuntimeClientCompactionProgress | null;
-  /**
-   * Whether the runtime currently owns a context-compaction operation.
-   * This is live operation state, not inferred from token usage.
-   */
-  compaction_in_progress: boolean;
-  /**
-   * Runtime Client projection statistic: the number of committed
-   * compaction completions folded into this read model. The compaction
-   * generation remains the conversation-owned identity.
-   */
-  compaction_count: number;
-  /**
-   * The latest committed compaction metadata, when compaction occurred.
-   */
-  latest_compaction?: RuntimeClientCompactionView | null;
-}
-/**
- * The context diagnostics carried by the Runtime Client snapshot.
- */
-export interface RuntimeClientContextView3 {
-  /**
-   * Independent current historical projection, including inherited activations.
-   */
-  projection_head?: RuntimeClientProjectionHeadView | null;
-  /**
-   * Latest manual operation admitted in this runtime incarnation. Never inferred
-   * from a newer canonical checkpoint. Absence is insufficient evidence.
-   */
-  manual_compaction?: RuntimeClientManualCompaction | null;
-  /**
-   * Latest pre-commit diagnostic; cleared when the next compaction starts.
-   */
-  compaction_error?: string | null;
-  /**
-   * Latest native measured request or committed compacted-context estimate.
-   */
-  occupancy?: RuntimeClientContextOccupancy | null;
-  /**
-   * At most two most recently admitted asynchronous compaction operations.
-   */
-  compaction_operations?: RuntimeClientCompactionOperation[];
-  /**
-   * Latest accepted fragment, scoped to the currently active operation.
-   */
-  compaction_progress?: RuntimeClientCompactionProgress | null;
-  /**
-   * Whether the runtime currently owns a context-compaction operation.
-   * This is live operation state, not inferred from token usage.
-   */
-  compaction_in_progress: boolean;
-  /**
-   * Runtime Client projection statistic: the number of committed
-   * compaction completions folded into this read model. The compaction
-   * generation remains the conversation-owned identity.
-   */
-  compaction_count: number;
-  /**
-   * The latest committed compaction metadata, when compaction occurred.
-   */
-  latest_compaction?: RuntimeClientCompactionView | null;
-}
-/**
- * The context diagnostics carried by the Runtime Client snapshot.
- */
-export interface RuntimeClientContextView4 {
-  /**
-   * Independent current historical projection, including inherited activations.
-   */
-  projection_head?: RuntimeClientProjectionHeadView | null;
-  /**
-   * Latest manual operation admitted in this runtime incarnation. Never inferred
-   * from a newer canonical checkpoint. Absence is insufficient evidence.
-   */
-  manual_compaction?: RuntimeClientManualCompaction | null;
-  /**
-   * Latest pre-commit diagnostic; cleared when the next compaction starts.
-   */
-  compaction_error?: string | null;
-  /**
-   * Latest native measured request or committed compacted-context estimate.
-   */
-  occupancy?: RuntimeClientContextOccupancy | null;
-  /**
-   * At most two most recently admitted asynchronous compaction operations.
-   */
-  compaction_operations?: RuntimeClientCompactionOperation[];
-  /**
-   * Latest accepted fragment, scoped to the currently active operation.
-   */
-  compaction_progress?: RuntimeClientCompactionProgress | null;
-  /**
-   * Whether the runtime currently owns a context-compaction operation.
-   * This is live operation state, not inferred from token usage.
-   */
-  compaction_in_progress: boolean;
-  /**
-   * Runtime Client projection statistic: the number of committed
-   * compaction completions folded into this read model. The compaction
-   * generation remains the conversation-owned identity.
-   */
-  compaction_count: number;
-  /**
-   * The latest committed compaction metadata, when compaction occurred.
-   */
-  latest_compaction?: RuntimeClientCompactionView | null;
-}
-/**
- * The tool-call identity and metadata known at start.
- */
-export interface RuntimeClientToolCall {
-  id?: ToolCallId | null;
-  tool_id?: ToolId | null;
-  name: string;
-  arguments?: unknown;
-  metadata_ref?: ContentRef | null;
-}
-/**
- * The fully assembled tool call.
- */
-export interface RuntimeClientToolCall1 {
-  id?: ToolCallId | null;
-  tool_id?: ToolId | null;
-  name: string;
-  arguments?: unknown;
-  metadata_ref?: ContentRef | null;
-}
-/**
- * A bounded structured progress notification of one tool execution.
- *
- * Progress is an execution fact, never canonical message history. All
- * fields are optional; an empty `ToolProgress` is a bare tick. The progress
- * message text is bounded by [`MAX_PROGRESS_MESSAGE_BYTES`].
- *
- * [`MAX_PROGRESS_MESSAGE_BYTES`]: crate::tools::limits::MAX_PROGRESS_MESSAGE_BYTES
- */
-export interface ToolProgress1 {
-  /**
-   * A short human-readable progress message, when there is one.
-   */
-  message?: string | null;
-  /**
-   * Completed units, when a total is known.
-   */
-  completed?: number | null;
-  /**
-   * Total units, when known.
-   */
-  total?: number | null;
-}
-/**
- * The normalized outcome of one tool execution.
- *
- * `ToolMessageBlock` composes this type instead of duplicating its fields,
- * keeping one source of truth for tool results.
- */
-export interface ToolExecutionResult3 {
-  /**
-   * Accepted Todo replacements in native child admission order. Persisted
-   * as message metadata, outside tool-owned model content.
-   */
-  todo_effects?: TodoEffect[];
-  /**
-   * Immutable native Workflow identity on the existing outer result.
-   * Historical identity only: no execution state or continuation authority.
-   * Its retention is exactly that of this result, never a separate registry.
-   */
-  workflow?: WorkflowToolReceipt | null;
-  /**
-   * Typed execution status, including unknown external outcomes.
-   */
-  status:
-    | {
-        type: 'success';
-      }
-    | {
-        /**
-         * Human-readable error message.
-         */
-        error: string;
-        type: 'failed';
-      }
-    | {
-        /**
-         * The policy or human-readable approval reason.
-         */
-        reason: string;
-        type: 'denied';
-      }
-    | {
-        /**
-         * Why an operation was cancelled.
-         */
-        reason:
-          | 'user_requested'
-          | 'runtime_shutdown'
-          | 'parent_cancelled'
-          | 'subagent_execution_deadline_exceeded';
-        /**
-         * Whether cancellation won before executor start or while execution
-         * was already in flight.
-         */
-        phase: 'before_start' | 'during_execution';
-        type: 'cancelled';
-      }
-    | {
-        type: 'timed_out';
-      }
-    | {
-        /**
-         * A producer-owned diagnostic describing why certainty is
-         * unavailable. It is rendered into the bounded model-facing
-         * projection and is never parsed to decide semantics; the typed
-         * variant itself is the certainty claim.
-         */
-        detail: string;
-        type: 'outcome_unknown';
-      };
-  /**
-   * Tool-owned result content.
-   *
-   * This content is TOOL-OWNED: [`ToolResultContent::Json`] is arbitrary
-   * tool-owned structured data, and the runtime never infers semantics
-   * from its property names. rustX reserves no ordinary JSON field names;
-   * runtime-owned facts live in the typed fields of this struct. A
-   * provider-independent, bounded model-facing representation is produced
-   * by [`Self::model_facing_projection`]; producers do not append runtime
-   * status or managed-output continuation text here.
-   */
-  content?: ToolResultContent[];
-  /**
-   * Execution duration in integer milliseconds (stable for persistence).
-   */
-  duration_ms: string;
-  /**
-   * Process exit code where the tool executed a process.
-   */
-  exit_code?: number | null;
-  /**
-   * Immutable managed Artifact references produced by the execution.
-   */
-  artifacts?: FileReference[];
-  /**
-   * Sealed Present deliveries, including successful child invocations retained
-   * by their canonical outer result even when that outer call fails.
-   */
-  deliveries?: SessionFileReference[];
-  /**
-   * Truncation metadata where output was truncated.
-   */
-  truncation?: TruncationState | null;
-  /**
-   * Runtime-owned managed textual-output continuation metadata: where
-   * the complete — or honestly partial — textual output of this result
-   * lives in the conversation's managed tool-output store (Issue #86).
-   * Absent for results whose output fits the model-facing content.
-   *
-   * This is the one typed source of truth for complete-vs-partial
-   * managed output; producers never encode these facts as magic
-   * properties of tool-owned JSON, and generic runtime publication code
-   * consumes only this typed field, never arbitrary JSON keys.
-   */
-  managed_output?: ManagedOutputContinuation | null;
-}
-/**
- * The structured Agent Status view of one composition.
- *
- * Derived from the exact composed status the model path consumed: the
- * structured sections and the canonical rendered representation originate
- * from the same composition, so a client never parses the rendered text
- * to recover structure and never triggers a second composition.
- *
- * The view also carries the runtime facts that place the composition in
- * conversation order: the eligible
- * [`opportunities`](Self::opportunities), each with the durable identity it
- * was established against. Placement is a runtime fact because only the
- * runtime knows it, and it is frozen where it is determined rather than
- * reconstructed downstream; how a client draws a status at that place is
- * presentation and stays entirely outside this type.
- */
-export interface AgentStatusView1 {
-  /**
-   * Identifies one attempt to execute an agent manifest.
-   */
-  attempt_id: string;
-  /**
-   * The turn number of the request preparation.
-   */
-  turn: number;
-  /**
-   * The canonical Agent Status User message described by this view. It is
-   * the stable identity of the composition: observing the same
-   * `status_message_id` twice describes one composition, never two.
-   */
-  status_message_id?: MessageId | null;
-  source_locator?: CanonicalContentLocator | null;
-  request_id?: RequestId | null;
-  rendered_ref?: ContentRef | null;
-  opportunities: AgentStatusOpportunityView;
-  /**
-   * The ordered structured sections.
-   */
-  sections: RuntimeClientStatusSection[];
-  /**
-   * The canonical rendered representation, derived from the same
-   * composition as the sections.
-   *
-   * It exists for diagnostics and for proving that a client and the model
-   * saw one composition. It is **not** a presentation source: a client
-   * renders [`sections`](Self::sections) and never parses this text back
-   * into structure.
-   */
-  rendered: string;
-}
-/**
- * Inbound information supplied to the current agent.
- *
- * A `UserMessageBlock` does not necessarily mean a human spoke: it is the
- * canonical home for anything inbound, including messages from other agents
- * (with [`UserSource::Agent`] provenance). Compaction summaries instead belong
- * to immutable model-context checkpoints. An inbound block
- * must never become `AssistantMessageBlock` or `ToolMessageBlock`, which are
- * reserved for output and actions of the current agent.
- */
-export interface UserMessageBlock2 {
-  /**
-   * Identifies a committed canonical message block.
-   */
-  id: string;
-  /**
-   * The inbound content.
-   */
-  content: UserContentBlock[];
-  /**
-   * Provenance: who supplied the inbound information.
-   */
-  source:
-    | 'human'
-    | {
-        agent: {
-          /**
-           * Identifies an Agent independently of its finite activations.
-           * For a continuable child, this is the durable Agent-domain identity of
-           * its child Conversation and remains unchanged across resume.
-           */
-          agent_id: string;
-        };
-      }
-    | {
-        session: {
-          session_id: string;
-          name: string;
-        };
-      }
-    | 'fleet'
-    | 'external_system'
-    | 'runtime'
-    | {
-        extension: {
-          /**
-           * The stable logical key of one certified extension.
-           *
-           * Package/content attestation is intentionally not part of this type.  A
-           * package may be upgraded while preserving its logical ordering identity;
-           * the assembly generation records the attestation separately.
-           */
-          contributor: string;
-        };
-      };
-  /**
-   * Typed kind of inbound information.
-   */
-  kind?:
-    | 'actionable'
-    | 'inject'
-    | 'required_result'
-    | 'queued_message'
-    | {
-        goal_continuation: GoalRef;
-      }
-    | 'message'
-    | {
-        context: ContextKind;
-      };
-  /**
-   * The persisted UTC instant associated with the inbound message, when
-   * the producer supplied one.
-   *
-   * An ordinary asynchronously delivered inbound message
-   * ([`InboundKind::Message`]) carries the persisted instant of its
-   * delivery; the producer supplies the original timestamp explicitly and
-   * no wall-clock time is fabricated. Messages without a producer timestamp
-   * remain representable: the field
-   * defaults to `None` on deserialization and is omitted from the
-   * canonical encoding while absent.
-   */
-  timestamp?: string | null;
-}
-/**
- * The external background execution read model.
- *
- * Projected from the authoritative [`ConversationBackgroundRegistry`](crate::tools::background::ConversationBackgroundRegistry); the
- * container shape belongs to the Runtime Client protocol while the
- * lifecycle, progress, and result leaf types are stable runtime-owned
- * value contracts. No internal task handles or process ids ever appear.
- */
-export interface RuntimeClientJob1 {
-  deferred_fields?: string[][];
-  /**
-   * Native Bash presentation, derived from the canonical invocation.
-   */
-  bash?: BashPresentation | null;
-  /**
-   * The detached runtime execution identity.
-   */
-  job_id: string;
-  /**
-   * Session handle for supervised output and stop operations.
-   */
-  handle: string;
-  /**
-   * The canonical tool identity.
-   */
-  tool_id?: ToolId | null;
-  /**
-   * The model-facing tool name.
-   */
-  tool_name: string;
-  /**
-   * The authoritative lifecycle state.
-   */
-  state:
-    | 'starting'
-    | 'running'
-    | 'cancelling'
-    | 'publishing_terminal'
-    | 'succeeded'
-    | 'failed'
-    | 'denied'
-    | 'cancelled'
-    | 'timed_out'
-    | 'outcome_unknown';
-  /**
-   * The latest bounded progress, when any was reported.
-   */
-  progress?: ToolProgress | null;
-  /**
-   * The bounded terminal result, when terminal.
-   */
-  result?: ToolExecutionResult | null;
-}
-/**
- * One durable child Agent, keyed by `agent_id` across every activation.
- *
- * The registry owns lifecycle arbitration. Journal ownership facts rebuild
- * identity and activation correlation; canonical child history owns content.
- * `activation_id` identifies the latest activation, while `current_activation`
- * is absent when inactive or reserving the next activation. Neither replaces
- * the stable Agent identity. Activity is bounded observation, never authority.
- */
-export interface RuntimeClientAgent1 {
-  once?: boolean;
-  deferred_fields?: string[][];
-  title: string;
-  parent_agent_id: AgentId;
-  /**
-   * Identifies one finite activation owned by an Agent, or one finite
-   * Workflow child execution.
-   *
-   * Repeated native Agent activations have distinct `SubagentId`s while
-   * retaining the same durable `AgentId`. This is not an OS pid: process
-   * identity or PID reuse can never establish durable ownership or proof
-   * of physical settlement.
-   */
-  activation_id: string;
-  /**
-   * Identifies an Agent independently of its finite activations.
-   * For a continuable child, this is the durable Agent-domain identity of
-   * its child Conversation and remains unchanged across resume.
-   */
-  agent_id: string;
-  /**
-   * The child's own durable conversation identity.
-   */
-  child_conversation_id: string;
-  /**
-   * The canonical named-agent identity frozen at start (Issue #144).
-   */
-  agent: string;
-  /**
-   * The deterministic definition digest frozen at start (Issue #144).
-   *
-   * A client observing an already-running child sees the definition it
-   * actually started with, so a later configuration adoption that redefines the
-   * same agent name can never be mistaken for a change to that child.
-   */
-  definition_digest: string;
-  /**
-   * The deterministic **effective execution profile** digest frozen at
-   * child start (Issue #258).
-   *
-   * It distinguishes two children of one named agent that an authorized
-   * invocation override specialized differently — the same
-   * `definition_digest`, different effective tools, Skills, or extensions.
-   * It is committed with durable ownership, so it survives a restart
-   * unchanged and a recovery-projected child reports the same value a live
-   * one does.
-   *
-   * It is a bounded correlation identity and nothing more: no effective
-   * selection, prompt, Skill body, or materialization detail is projected
-   * with it, and no authority decision reads it.
-   */
-  profile_digest: string;
-  /**
-   * The authoritative lifecycle state.
-   */
-  state: ('admitting' | 'active' | 'stopping' | 'inactive') | 'unavailable';
-  current_activation?: SubagentId | null;
-  activation_state: SubagentState;
-  /**
-   * The bounded terminal failure/cancellation diagnostic, once known.
-   *
-   * A successful child's answer content never appears here (Issue
-   * #178): the durable terminal inbound publication is the one result
-   * channel.
-   */
-  detail?: string | null;
-  observation: SubagentObservation;
-  /**
-   * The redacted execution profile frozen at child start (Issue #178);
-   * `None` for recovery-projected records. Named `execution_profile`
-   * on the wire: the bare `profile` key was the obsolete pre-#144
-   * profile-name field and stays retired.
-   */
-  execution_profile?: SubagentExecutionProfile | null;
-  /**
-   * When the ownership committed; clients derive elapsed time from it.
-   */
-  started_at: string;
-  /**
-   * The Session execution binding this Agent froze at creation.
-   */
-  workspace: string;
-}
-/**
- * The deterministic capability projection.
- *
- * Projected from the active [`CapabilitySnapshot`]
- * ([`crate::capabilities::CapabilitySnapshot`]) plus the
- * coordinator-owned availability state (Issue #81): the revision, the
- * active Tool catalog, the complete available Tool catalog, the deterministic
- * model-visible Skill catalog, and the typed per-source availability. No
- * executors, environment paths, package-manager state, or private dependency
- * internals appear.
- */
-export interface CapabilityView2 {
-  /**
-   * Tools selected for this capability generation, in registry order.
-   */
-  configured_tools: RuntimeClientTool[];
-  /**
-   * The active monotonic capability revision.
-   */
-  revision: string;
-  /**
-   * The active Tool catalog in registry order.
-   */
-  tools?: RuntimeClientTool[];
-  /**
-   * The complete available Tool catalog, including inactive Tools. The
-   * active set above is an explicit subset; availability never implies
-   * model activation.
-   */
-  available_tools?: RuntimeClientTool[];
-  /**
-   * The deterministic model-visible Skill catalog ordered by Skill name.
-   * Skills hidden by `disable-model-invocation` remain runtime-owned but
-   * are omitted here. Every entry includes the canonical absolute host
-   * path of its `SKILL.md`.
-   */
-  skills?: RuntimeClientSkill[];
-  /**
-   * The typed availability of every evaluated optional capability
-   * source, in deterministic source-identity order (Issue #81).
-   */
-  sources?: CapabilitySourceView[];
-}
-/**
- * The deterministic capability projection.
- *
- * Projected from the active [`CapabilitySnapshot`]
- * ([`crate::capabilities::CapabilitySnapshot`]) plus the
- * coordinator-owned availability state (Issue #81): the revision, the
- * active Tool catalog, the complete available Tool catalog, the deterministic
- * model-visible Skill catalog, and the typed per-source availability. No
- * executors, environment paths, package-manager state, or private dependency
- * internals appear.
- */
-export interface CapabilityView3 {
-  /**
-   * Tools selected for this capability generation, in registry order.
-   */
-  configured_tools: RuntimeClientTool[];
-  /**
-   * The active monotonic capability revision.
-   */
-  revision: string;
-  /**
-   * The active Tool catalog in registry order.
-   */
-  tools?: RuntimeClientTool[];
-  /**
-   * The complete available Tool catalog, including inactive Tools. The
-   * active set above is an explicit subset; availability never implies
-   * model activation.
-   */
-  available_tools?: RuntimeClientTool[];
-  /**
-   * The deterministic model-visible Skill catalog ordered by Skill name.
-   * Skills hidden by `disable-model-invocation` remain runtime-owned but
-   * are omitted here. Every entry includes the canonical absolute host
-   * path of its `SKILL.md`.
-   */
-  skills?: RuntimeClientSkill[];
-  /**
-   * The typed availability of every evaluated optional capability
-   * source, in deterministic source-identity order (Issue #81).
-   */
-  sources?: CapabilitySourceView[];
-}
-/**
- * The client-visible projection of one immutable runtime resource
- * generation.
- *
- * It carries identity and provenance, never content: a client that wants
- * the text of a project context file reads the file, exactly as it would
- * read a `SKILL.md`. Publishing the bytes here would create a second copy
- * of request input inside a conversation projection.
- */
-export interface RuntimeClientResourcesView2 {
-  /**
-   * Facts copied from the same immutable generation as this revision.
-   * Deferred inspection facts are loaded through finite native field pages.
-   */
-  inspection?: CapabilityInspection | null;
-  /**
-   * Identifies one immutable process-local runtime resource generation.
-   *
-   * This is deliberately separate from `ContextGeneration` (one context
-   * assembly provenance set) and `CapabilityRevision` (one executable
-   * capability set). A resource-only change may advance this revision while
-   * retaining an identical capability revision.
-   */
-  revision?: string;
-  /**
-   * The runtime-loaded project instruction files, root-most to
-   * workspace, in the exact order the runtime concatenated them.
-   */
-  context_files?: RuntimeClientContextFile[];
-  /**
-   * Whether an immutable agent profile/persona is frozen into this
-   * generation. The persona text itself is runtime-owned request input.
-   */
-  agent_profile?: boolean;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ProjectionMetadata".
- */
-export interface ProjectionMetadata {
-  read_cut: CheckpointReadCut;
-  collections: CollectionFrontier[];
-  content: ContentBinding[];
-}
-/**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "AgentStatistics".
  */
@@ -22582,7 +18868,7 @@ export interface RuntimeClientSessionDeletePreview {
  */
 export interface CheckpointValueChunk {
   representation: CheckpointValueRepresentation;
-  cut: CheckpointReadCut;
+  cut: ViewSources;
   domain: string;
   item_offset: number;
   path: string[];
@@ -24075,9 +20361,9 @@ export interface OutputDelta {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "Changed46".
+ * via the `definition` "Changed".
  */
-export interface Changed46 {
+export interface Changed {
   watchId: string;
   changedPaths: string[];
   resyncRequired: boolean;
@@ -25020,7 +21306,7 @@ export interface RuntimeClientModelName {
  * via the `definition` "RoutedInteraction".
  */
 export interface RoutedInteraction {
-  interaction: InteractionRef3;
+  interaction: InteractionRef1;
   /**
    * Presentation metadata for the root interaction surface.
    *
@@ -25067,7 +21353,7 @@ export interface RoutedInteraction {
  * intentionally not globally unique. The pair is the only identity that
  * crosses a Runtime Client or parent/child routing boundary.
  */
-export interface InteractionRef3 {
+export interface InteractionRef1 {
   /**
    * The conversation-owned semantic interaction domain.
    */
@@ -25317,6 +21603,19 @@ export interface InteractionRequester2 {
       };
 }
 /**
+ * The submitted decisions for one questionnaire. Omitted questions are
+ * intentionally allowed so a user may submit a partial questionnaire.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "QuestionnaireSubmission".
+ */
+export interface QuestionnaireSubmission2 {
+  /**
+   * At most one entry per answered question.
+   */
+  answers: QuestionnaireAnswerEntry[];
+}
+/**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "HostToolResponse".
  */
@@ -25379,6 +21678,15 @@ export interface ObservedResponseOrigin1 {
   closing_message_id?: MessageId | null;
 }
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkflowSnapshot".
+ */
+export interface WorkflowSnapshot1 {
+  revision: string;
+  runs: WorkflowRunView[];
+  omitted_runs: number;
+}
+/**
  * The semantic capability set of a model, an adapter/protocol, or the
  * runtime.
  *
@@ -25410,6 +21718,35 @@ export interface ModelCapabilities4 {
    * An omitted claim is conservative; ordinary text requests never opt in implicitly.
    */
   jsonSchemaOutput?: boolean;
+}
+/**
+ * The inbound mailbox diagnostics of the Runtime Client projection.
+ *
+ * A read-only view of authoritative mailbox state: it validates the
+ * Issue #22 ordering contract and supports reconnect, and it can never
+ * drain or mutate the mailbox.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "InboundDiagnostics".
+ */
+export interface InboundDiagnostics1 {
+  /**
+   * The currently pending inbound items in runtime-assigned inbound
+   * sequence order.
+   */
+  pending?: InboundItemView[];
+  /**
+   * Bounded Followup head in native admission order.
+   */
+  followups?: InboundItemView[];
+  /**
+   * Total pending Followups, including those outside the head.
+   */
+  followup_total?: string;
+  /**
+   * The latest observed finite drain boundary, when any drain occurred.
+   */
+  last_drain?: InboundDrainView | null;
 }
 /**
  * The latest live-activity projection of one subagent child.
@@ -25520,203 +21857,132 @@ export interface SubagentActivityCounters1 {
   tool_executions: number;
 }
 /**
- * One live-published requested interaction audit projection.
+ * The context diagnostics carried by the Runtime Client snapshot.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "RuntimeClientTranscriptInteractionRequested".
+ * via the `definition` "RuntimeClientContextView".
  */
-export interface RuntimeClientTranscriptInteractionRequested1 {
+export interface RuntimeClientContextView1 {
   /**
-   * Identifies one durable runtime event.
+   * Independent current historical projection, including inherited activations.
    */
-  event_id: string;
+  projection_head?: RuntimeClientProjectionHeadView | null;
   /**
-   * Event timestamp.
+   * Latest manual operation admitted in this runtime incarnation. Never inferred
+   * from a newer canonical checkpoint. Absence is insufficient evidence.
    */
-  timestamp: string;
+  manual_compaction?: RuntimeClientManualCompaction | null;
   /**
-   * Owning Attempt; absent for native Scheduled work.
+   * Latest pre-commit diagnostic; cleared when the next compaction starts.
    */
-  attempt_id?: AttemptId | null;
+  compaction_error?: string | null;
   /**
-   * Owning turn; absent for native Scheduled work.
+   * Latest native measured request or committed compacted-context estimate.
    */
-  turn_id?: TurnId | null;
+  occupancy?: RuntimeClientContextOccupancy | null;
   /**
-   * Identifies one process-owned native human interaction.
+   * At most two most recently admitted asynchronous compaction operations.
+   */
+  compaction_operations?: RuntimeClientCompactionOperation[];
+  /**
+   * Latest accepted fragment, scoped to the currently active operation.
+   */
+  compaction_progress?: RuntimeClientCompactionProgress | null;
+  /**
+   * Whether the runtime currently owns a context-compaction operation.
+   * This is live operation state, not inferred from token usage.
+   */
+  compaction_in_progress: boolean;
+  /**
+   * Runtime Client projection statistic: the number of committed
+   * compaction completions folded into this read model. The compaction
+   * generation remains the conversation-owned identity.
+   */
+  compaction_count: number;
+  /**
+   * The latest committed compaction metadata, when compaction occurred.
+   */
+  latest_compaction?: RuntimeClientCompactionView | null;
+}
+/**
+ * The deterministic capability projection.
+ *
+ * Projected from the active [`CapabilitySnapshot`]
+ * ([`crate::capabilities::CapabilitySnapshot`]) plus the
+ * coordinator-owned availability state (Issue #81): the revision, the
+ * active Tool catalog, the complete available Tool catalog, the deterministic
+ * model-visible Skill catalog, and the typed per-source availability. No
+ * executors, environment paths, package-manager state, or private dependency
+ * internals appear.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "CapabilityView".
+ */
+export interface CapabilityView1 {
+  /**
+   * The active monotonic capability revision.
+   */
+  revision: string;
+  /**
+   * The active Tool catalog in registry order.
+   */
+  tools?: RuntimeClientTool[];
+  /**
+   * The complete available Tool catalog, including inactive Tools. The
+   * active set above is an explicit subset; availability never implies
+   * model activation.
+   */
+  available_tools?: RuntimeClientTool[];
+  /**
+   * The deterministic model-visible Skill catalog ordered by Skill name.
+   * Skills hidden by `disable-model-invocation` remain runtime-owned but
+   * are omitted here. Every entry includes the canonical absolute host
+   * path of its `SKILL.md`.
+   */
+  skills?: RuntimeClientSkill[];
+  /**
+   * The typed availability of every evaluated optional capability
+   * source, in deterministic source-identity order (Issue #81).
+   */
+  sources?: CapabilitySourceView[];
+}
+/**
+ * The client-visible projection of one immutable runtime resource
+ * generation.
+ *
+ * It carries identity and provenance, never content: a client that wants
+ * the text of a project context file reads the file, exactly as it would
+ * read a `SKILL.md`. Publishing the bytes here would create a second copy
+ * of request input inside a conversation projection.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "RuntimeClientResourcesView".
+ */
+export interface RuntimeClientResourcesView1 {
+  /**
+   * Facts copied from the same immutable generation as this revision.
+   * Deferred inspection facts are loaded through finite native field pages.
+   */
+  inspection?: CapabilityInspection | null;
+  /**
+   * Identifies one immutable process-local runtime resource generation.
    *
-   * Interaction identities are derived from the conversation runtime's
-   * non-reused [`AttemptId`] domain plus an ordinal owned by the
-   * interaction coordinator.  They are deliberately not allocated from
-   * a process-local counter alone: a response retained by a client from a
-   * crashed process can therefore never name a different interaction in a
-   * restarted runtime.
+   * This is deliberately separate from `ContextGeneration` (one context
+   * assembly provenance set) and `CapabilityRevision` (one executable
+   * capability set). A resource-only change may advance this revision while
+   * retaining an identical capability revision.
    */
-  interaction_id: string;
+  revision?: string;
   /**
-   * Bounded durable subject.
+   * The runtime-loaded project instruction files, root-most to
+   * workspace, in the exact order the runtime concatenated them.
    */
-  subject:
-    | {
-        review: ReviewSpecification;
-        type: 'review';
-      }
-    | {
-        /**
-         * Caller correlation for one native invocation. Capability source is
-         * independently represented by [`ToolOrigin`].
-         */
-        invocation_id:
-          | {
-              call_id: ToolCallId;
-              caller: 'agent';
-            }
-          | {
-              node: WorkflowNodeInstance;
-              /**
-               * Which call of the visit: 0, then one more per retry, so each call
-               * is its own invocation with its own approval and events.
-               */
-              retry?: number;
-              caller: 'workflow';
-            }
-          | {
-              attempt_id: AttemptId;
-              parent: ToolCallOccurrenceRef;
-              child_sequence: number;
-              caller: 'programmatic';
-            };
-        /**
-         * Identifies a tool definition in the capability set.
-         */
-        tool_id: string;
-        /**
-         * The model-facing tool name.
-         */
-        tool_name: string;
-        /**
-         * The digest of the canonical model-issued arguments.
-         */
-        arguments_digest: string;
-        /**
-         * The bounded policy explanation shown to the client.
-         */
-        reason: string;
-        type: 'approval';
-      }
-    | {
-        invocation_id: ToolInvocationId;
-        requester: InteractionRequester;
-        questionnaire: QuestionnaireSpecification1;
-        type: 'questionnaire';
-      };
-}
-/**
- * One live-published settled interaction audit projection.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "RuntimeClientTranscriptInteractionSettled".
- */
-export interface RuntimeClientTranscriptInteractionSettled1 {
+  context_files?: RuntimeClientContextFile[];
   /**
-   * Identifies one durable runtime event.
+   * Whether an immutable agent profile/persona is frozen into this
+   * generation. The persona text itself is runtime-owned request input.
    */
-  event_id: string;
-  /**
-   * Event timestamp.
-   */
-  timestamp: string;
-  /**
-   * Owning Attempt; absent for native Scheduled work.
-   */
-  attempt_id?: AttemptId | null;
-  /**
-   * Owning turn; absent for native Scheduled work.
-   */
-  turn_id?: TurnId | null;
-  /**
-   * Identifies one process-owned native human interaction.
-   *
-   * Interaction identities are derived from the conversation runtime's
-   * non-reused [`AttemptId`] domain plus an ordinal owned by the
-   * interaction coordinator.  They are deliberately not allocated from
-   * a process-local counter alone: a response retained by a client from a
-   * crashed process can therefore never name a different interaction in a
-   * restarted runtime.
-   */
-  interaction_id: string;
-  /**
-   * Bounded durable settlement.
-   */
-  settlement:
-    | {
-        response: ReviewResponse;
-        type: 'reviewed';
-      }
-    | {
-        kind: ToolDeadlineKind;
-        type: 'deadline_expired';
-      }
-    | {
-        type: 'approved';
-      }
-    | {
-        /**
-         * The bounded client-facing denial reason.
-         */
-        reason: string;
-        type: 'denied';
-      }
-    | {
-        submission: QuestionnaireSubmission1;
-        type: 'questionnaire_submitted';
-      }
-    | {
-        type: 'questionnaire_declined';
-      }
-    | {
-        /**
-         * Why an operation was cancelled.
-         */
-        reason:
-          | 'user_requested'
-          | 'runtime_shutdown'
-          | 'parent_cancelled'
-          | 'subagent_execution_deadline_exceeded';
-        type: 'cancelled';
-      };
-}
-/**
- * One live-published Session configuration change projection.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "RuntimeClientTranscriptConfigurationApplied".
- */
-export interface RuntimeClientTranscriptConfigurationApplied1 {
-  /**
-   * Identifies one durable runtime event.
-   */
-  event_id: string;
-  /**
-   * Event timestamp.
-   */
-  timestamp: string;
-  change: ConfigurationChange2;
-  instructions: ContentRef1;
-  catalog: ContentRef2;
-}
-/**
- * Finite proposal metadata; exact provider identifiers and arguments can be deferred.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "RuntimeClientToolCall".
- */
-export interface RuntimeClientToolCall2 {
-  id?: ToolCallId | null;
-  tool_id?: ToolId | null;
-  name: string;
-  arguments?: unknown;
-  metadata_ref?: ContentRef | null;
+  agent_profile?: boolean;
 }
 /**
  * The identity one upload candidate belongs to. The Server callback

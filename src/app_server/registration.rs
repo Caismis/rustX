@@ -7,12 +7,16 @@
 //! Replacement acquires neither Socket nor the carrier fence. Teardown releases
 //! the carrier fence before closing routes. No await occurs in a slot.
 use super::protocol::RequestId;
-use crate::runtime_client::{host::EventSubscription, types::RuntimeClientCursor};
+use crate::runtime_client::host::ViewSubscription;
+#[cfg(test)]
+use crate::runtime_client::types::RuntimeClientCursor;
 use std::{
     io,
     sync::{Arc, Mutex},
     task::Poll,
 };
+
+const DISPLAY_FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_millis(33);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum State {
@@ -24,18 +28,22 @@ pub(crate) enum State {
 struct Current {
     id: String,
     state: State,
-    native: EventSubscription,
+    native: ViewSubscription,
+    next_frame: Option<tokio::time::Instant>,
+    #[cfg(test)]
     accepted: RuntimeClientCursor,
 }
 #[derive(Default)]
-pub(crate) struct Slot(
-    Mutex<Option<Current>>,
-    tokio::sync::Notify,
-    futures_util::task::AtomicWaker,
-    #[cfg(test)] Mutex<Option<tokio::sync::watch::Sender<bool>>>,
-);
-#[derive(Clone)]
+pub(crate) struct Slot {
+    current: Mutex<Option<Current>>,
+    changed: tokio::sync::Notify,
+    writer: futures_util::task::AtomicWaker,
+    delivery: Arc<tokio::sync::Mutex<()>>,
+    #[cfg(test)]
+    probe: Mutex<Option<tokio::sync::watch::Sender<bool>>>,
+}
 pub(crate) struct Registration {
+    delivery_guard: Option<tokio::sync::OwnedMutexGuard<()>>,
     slot: Arc<Slot>,
     pub(crate) id: String,
 }
@@ -43,10 +51,11 @@ pub(super) enum Kind {
     Receipt {
         superseded: String,
     },
-    Event {
+    View {
+        #[cfg(test)]
         cursor: RuntimeClientCursor,
     },
-    Resync,
+    Unavailable,
     Auxiliary {
         access: tokio_util::sync::CancellationToken,
         route: Arc<super::connection::Route>,
@@ -66,7 +75,7 @@ pub(crate) enum Acceptance<T> {
 impl Slot {
     #[cfg(test)]
     pub(crate) fn accepted_cursor(&self) -> Option<RuntimeClientCursor> {
-        self.0
+        self.current
             .lock()
             .expect("registration")
             .as_ref()
@@ -75,59 +84,69 @@ impl Slot {
     #[cfg(test)]
     pub(crate) fn install_wait_probe(&self) -> tokio::sync::watch::Receiver<bool> {
         let (send, receive) = tokio::sync::watch::channel(false);
-        *self.3.lock().expect("registration probe") = Some(send);
+        *self.probe.lock().expect("registration probe") = Some(send);
         receive
     }
     pub(crate) fn replace(
         self: &Arc<Self>,
-        install: impl FnOnce() -> Result<EventSubscription, super::protocol::RpcError>,
-        after: RuntimeClientCursor,
+        install: impl FnOnce() -> Result<ViewSubscription, super::protocol::RpcError>,
+        #[cfg(test)] after: RuntimeClientCursor,
     ) -> Result<Registration, super::protocol::RpcError> {
         #[cfg(test)]
-        if self.0.try_lock().is_err()
-            && let Some(probe) = self.3.lock().expect("registration test probe").as_ref()
+        if self.current.try_lock().is_err()
+            && let Some(probe) = self.probe.lock().expect("registration test probe").as_ref()
         {
             probe.send_replace(true);
         }
-        let mut current = self.0.lock().expect("registration");
+        let mut current = self.current.lock().expect("registration");
         let native = install()?;
-        if let Some(old) = current.as_mut() {
-            old.state = State::Retired;
-        }
         let id = uuid::Uuid::new_v4().to_string();
         *current = Some(Current {
             id: id.clone(),
             state: State::PendingReceipt,
             native,
+            next_frame: None,
+            #[cfg(test)]
             accepted: after,
         });
-        self.1.notify_waiters();
-        self.2.wake();
+        self.changed.notify_waiters();
+        self.writer.wake();
         Ok(Registration {
+            delivery_guard: None,
             slot: self.clone(),
             id,
         })
     }
-    pub(crate) fn following(self: &Arc<Self>) -> Option<(Registration, EventSubscription)> {
-        let current = self.0.lock().expect("registration");
+    pub(crate) fn following(
+        self: &Arc<Self>,
+    ) -> Option<(Registration, ViewSubscription, Option<tokio::time::Instant>)> {
+        let current = self.current.lock().expect("registration");
         let current = current
             .as_ref()
             .filter(|value| value.state == State::Following)?;
         Some((
             Registration {
+                delivery_guard: None,
                 slot: self.clone(),
                 id: current.id.clone(),
             },
             current.native.clone(),
+            current.next_frame,
         ))
     }
-    pub(crate) async fn wait_following(self: &Arc<Self>) -> (Registration, EventSubscription) {
+    pub(crate) async fn wait_following(
+        self: &Arc<Self>,
+    ) -> (Registration, ViewSubscription, Option<tokio::time::Instant>) {
         loop {
-            let wake = self.1.notified();
+            let wake = self.changed.notified();
             tokio::pin!(wake);
             wake.as_mut().enable();
-            if let Some(value) = self.following() {
-                return value;
+            {
+                let delivery = self.delivery.clone().lock_owned().await;
+                if let Some((mut registration, native, next_frame)) = self.following() {
+                    registration.delivery_guard = Some(delivery);
+                    return (registration, native, next_frame);
+                }
             }
             wake.await;
         }
@@ -138,17 +157,18 @@ impl Slot {
         id: &RequestId,
     ) -> io::Result<Publication> {
         Registration {
+            delivery_guard: None,
             slot: self.clone(),
             id: registration_id.to_owned(),
         }
         .receipt(id)
     }
     pub(crate) fn retire(&self) {
-        if let Some(current) = self.0.lock().expect("registration").as_mut() {
+        if let Some(current) = self.current.lock().expect("registration").as_mut() {
             current.state = State::Retired;
         }
-        self.1.notify_waiters();
-        self.2.wake();
+        self.changed.notify_waiters();
+        self.writer.wake();
     }
 }
 impl Registration {
@@ -162,10 +182,13 @@ impl Registration {
             kind: Kind::Receipt { superseded },
         })
     }
-    pub(crate) fn event(self, cursor: RuntimeClientCursor) -> Publication {
+    pub(crate) fn view(self, #[cfg(test)] cursor: RuntimeClientCursor) -> Publication {
         Publication {
             registration: self,
-            kind: Kind::Event { cursor },
+            kind: Kind::View {
+                #[cfg(test)]
+                cursor,
+            },
         }
     }
     pub(super) fn auxiliary(
@@ -183,45 +206,40 @@ impl Registration {
             },
         }
     }
-    pub(crate) fn recovery(self) -> (Publication, RuntimeClientCursor) {
-        let mut slot = self.slot.0.lock().expect("registration");
-        let after = if let Some(current) = slot.as_mut().filter(|current| current.id == self.id) {
-            if current.state == State::Following {
-                current.state = State::RecoveryRequired;
-            }
-            current.accepted
-        } else {
-            RuntimeClientCursor::new(0)
-        };
+    pub(crate) fn recovery(self) -> Publication {
+        let mut slot = self.slot.current.lock().expect("registration");
+        if let Some(current) = slot
+            .as_mut()
+            .filter(|current| current.id == self.id && current.state == State::Following)
+        {
+            current.state = State::RecoveryRequired;
+        }
         drop(slot);
-        self.slot.2.wake();
-        (
-            Publication {
-                registration: self,
-                kind: Kind::Resync,
-            },
-            after,
-        )
+        self.slot.writer.wake();
+        Publication {
+            registration: self,
+            kind: Kind::Unavailable,
+        }
     }
 }
 impl Publication {
-    pub(crate) fn oversized(self) -> (Self, RuntimeClientCursor) {
+    pub(crate) fn oversized(self) -> Self {
         self.registration.recovery()
     }
 
     pub(crate) fn discarded(&self, cx: &std::task::Context<'_>) -> bool {
-        self.registration.slot.2.register(cx.waker());
-        let slot = self.registration.slot.0.lock().expect("registration");
+        self.registration.slot.writer.register(cx.waker());
+        let slot = self.registration.slot.current.lock().expect("registration");
         let current = slot
             .as_ref()
             .filter(|current| current.id == self.registration.id);
         match (&self.kind, current) {
             (Kind::Receipt { .. }, _) => false,
-            (Kind::Event { .. }, Some(current)) => current.state != State::Following,
+            (Kind::View { .. }, Some(current)) => current.state != State::Following,
             (Kind::Auxiliary { access, .. }, Some(current)) => {
                 access.is_cancelled() || current.state != State::Following
             }
-            (Kind::Resync, Some(current)) => current.state != State::RecoveryRequired,
+            (Kind::Unavailable, Some(current)) => current.state != State::RecoveryRequired,
             _ => true,
         }
     }
@@ -251,19 +269,19 @@ impl Publication {
         record: &str,
         accept: impl FnOnce(&str) -> Poll<io::Result<T>>,
     ) -> Acceptance<T> {
-        let mut slot = self.registration.slot.0.lock().expect("registration");
+        let mut slot = self.registration.slot.current.lock().expect("registration");
         let current = slot
             .as_mut()
             .filter(|current| current.id == self.registration.id);
         let replacement = match (&self.kind, current.as_ref()) {
             (Kind::Receipt { .. }, Some(current)) if current.state == State::PendingReceipt => None,
             (Kind::Receipt { superseded }, _) => Some(superseded.as_str()),
-            (Kind::Event { .. } | Kind::Auxiliary { .. }, Some(current))
+            (Kind::View { .. } | Kind::Auxiliary { .. }, Some(current))
                 if current.state == State::Following =>
             {
                 None
             }
-            (Kind::Resync, Some(current)) if current.state == State::RecoveryRequired => None,
+            (Kind::Unavailable, Some(current)) if current.state == State::RecoveryRequired => None,
             _ => return Acceptance::Discarded,
         };
         match accept(replacement.unwrap_or(record)) {
@@ -271,15 +289,25 @@ impl Publication {
             Poll::Ready(Err(error)) => Acceptance::Failed(error),
             Poll::Ready(Ok(value)) => {
                 if let Some(current) = current {
-                    match &self.kind {
-                        Kind::Receipt { .. } if current.state == State::PendingReceipt => {
-                            current.state = State::Following;
+                    if matches!(self.kind, Kind::Receipt { .. })
+                        && current.state == State::PendingReceipt
+                    {
+                        current.state = State::Following;
+                    }
+                    if let Kind::View {
+                        #[cfg(test)]
+                        cursor,
+                    } = self.kind
+                    {
+                        current.next_frame =
+                            Some(tokio::time::Instant::now() + DISPLAY_FRAME_INTERVAL);
+                        #[cfg(test)]
+                        {
+                            current.accepted = cursor;
                         }
-                        Kind::Event { cursor } => current.accepted = *cursor,
-                        _ => {}
                     }
                 }
-                self.registration.slot.1.notify_waiters();
+                self.registration.slot.changed.notify_waiters();
                 Acceptance::Accepted(replacement.map(str::to_owned), value)
             }
         }

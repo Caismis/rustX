@@ -301,8 +301,7 @@ mod scale {
     use super::*;
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn admitted_immutable_trace_detail_survives_4097_publications_after_public_receipt_expires()
-     {
+    async fn trace_and_unchanged_pending_page_survive_4097_unrelated_publications() {
         let (fixture, checkpoint, original_page, original) = completed_trace_fixture().await;
         let reference = original_content_reference(&checkpoint, &original);
         let inner = Arc::clone(&fixture.host.inner);
@@ -311,6 +310,10 @@ mod scale {
             .await
             .unwrap()
             .unwrap();
+        let pending_page = inner
+            .checkpoint_page(&original_page.read_cut, "inbound.pending", 0, 32)
+            .unwrap();
+        assert_eq!(pending_page.total, 0);
         let before = inner.lock_published_state().projection.cursor();
         for _ in 0..4_097 {
             commit_display(&inner.state, &inner.publication_gate, |projection| {
@@ -320,12 +323,10 @@ mod scale {
         {
             let state = inner.lock_published_state();
             assert_eq!(state.projection.cursor().get(), before.get() + 4_097);
-            assert!(matches!(
-                state
-                    .projection
-                    .validate_checkpoint_cut(&original_page.read_cut),
-                Err(RuntimeClientError::ReadCutExpired)
-            ));
+            state
+                .projection
+                .validate_scope(&original_page.read_cut)
+                .unwrap();
         }
         assert_eq!(
             inner
@@ -336,8 +337,8 @@ mod scale {
         assert_eq!(
             inner
                 .checkpoint_page(&original_page.read_cut, "inbound.pending", 0, 32)
-                .unwrap_err(),
-            RuntimeClientError::ReadCutExpired
+                .unwrap(),
+            pending_page
         );
         release.send(()).unwrap();
         assert_eq!(pending.await.unwrap().unwrap(), original_page);
@@ -398,8 +399,8 @@ async fn trace_only_page_fault_defers_to_explicit_reads_and_same_cut_retry_succe
         .host
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .unwrap();
-    let subscription = attachment.subscribe_events(checkpoint.cursor).unwrap();
-    assert!(matches!(subscription.try_next(), EventDelivery::Pending));
+    let subscription = attachment.subscribe_view(checkpoint.cursor).unwrap();
+    assert!(matches!(subscription.try_next(), ViewDelivery::Pending));
     for _ in 0..2 {
         assert_eq!(
             inner.trace_page(None, 32, Vec::new()).unwrap_err(),

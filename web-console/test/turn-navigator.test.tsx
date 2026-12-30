@@ -346,7 +346,7 @@ it('overlapping unloaded clicks retain only the newest page demand and navigatio
 it('queue updates refresh the current turn outline without a recovery alert',async()=>{
  const {ui}=await thousandTurns();
  expect(scroller(ui).scrollTop).toBeGreaterThan(9000);
- await act(async()=>{server.cursor++;server.socket.deliver({jsonrpc:'2.0',method:'session/event',params:{target:server.target('A'),cursor:String(server.cursor),event:{type:'pending_inbound_changed',pending:[]}}});});
+ await act(async()=>server.durableUpdate('A',server.snapshots.get('A')!));
  expect(ui.queryByRole('alert')).toBeNull();
  expect(scroller(ui).scrollTop).toBeGreaterThan(9000);
  expect(ui.getByRole('button',{name:'Jump to turn 1000'}).getAttribute('aria-current')).toBe('true');

@@ -584,7 +584,7 @@ export interface TrajectoryInspectorProps {
   facet: TrajectoryFacet;
   onFacet: (facet: TrajectoryFacet) => void;
   detail?: TraceDetail | undefined;
-  inputCut?:import('../../../../protocol/app-server/v108').CheckpointReadCut;
+  inputCut?:import('../../../../protocol/app-server/v108').ViewSources;
   inputReader?:import('../../client/trace').TraceFieldReader;
   detailPage?:import('../../../../protocol/app-server/v108').CheckpointPage;
   detailReader?:import('../../client/trace').TraceFieldReader;
@@ -705,7 +705,7 @@ export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailRe
   const [programOpen, setProgramOpen] = useState(false);
   const programRun = useCodeModeRun({
     identity: JSON.stringify([detailReader?.scope, record.id]),
-    revision: detailPage?.read_cut.revision,
+    revision: detailPage?.read_cut.through,
     children: programOpen,
     cut: detailPage?.read_cut,
     domain: programDomain ?? undefined,

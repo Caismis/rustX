@@ -156,14 +156,13 @@ recovery response, reconnect observes `session/deletePreview` for the target bef
 reattachment; only a fresh committed observation restores recovery. Neither mutation
 is replayed. A recovery notice remains available when another Session is focused.
 
-Each Session has its own target tuple (SessionId, ConversationId, runtime
-incarnation, attachment ID), Applied cursor and bounded checkpoint. A/B notifications
-cannot share a projection. Successful attach yields an identity receipt, followed
-by an independent checkpoint and receipt-gated subscription. Cursor-contiguous
-events deterministically fold the same read model below React. Bounded checkpoints
-initialize, recover or explicitly reconcile. Gaps and `resyncRequired` retire incremental continuation,
-coalesce an authoritative read, then subscribe after its cursor. Native bounded
-replay owns checkpoint overlap; no browser event log exists. See [CHAT.md](CHAT.md).
+Each visible Session has one display owner. An attachment identifies the
+Session, conversation, runtime incarnation and attachment ID. The client
+installs a checkpoint and subscribes after its version. Only a newer
+`session/view` with the exact target and registration can replace that state.
+History fills from durable transcript pages. A returning tab can display a
+bounded history preview during attachment. Preview data cannot enable controls.
+See [CHAT.md](CHAT.md).
 
 The Sidebar owns Session selection. Its row menu closes a view and View options
 can close all views. `openViews` preserves navigation order across reloads.

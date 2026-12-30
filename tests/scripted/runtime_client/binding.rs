@@ -12,8 +12,7 @@ use rustx::runtime::conversation_runtime::{
 };
 use rustx::runtime::identity::AgentId;
 use rustx::runtime_client::{
-    RuntimeClientEvent, RuntimeClientHost, RuntimeClientHostConfig, RuntimeClientRequest,
-    RuntimeClientResult,
+    RuntimeClientHost, RuntimeClientHostConfig, RuntimeClientRequest, RuntimeClientResult,
 };
 use rustx::tools::executor::ToolRegistry;
 use rustx::tools::runtime::ConversationToolRuntime;
@@ -100,7 +99,6 @@ fn try_config(
         conversation_runtime.clone(),
         RuntimeClientHostConfig {
             runtime: conversation_runtime,
-            replay_limit: None,
         },
     ))
 }
@@ -368,7 +366,7 @@ async fn the_host_conversation_identity_is_the_tool_runtime_identity() {
         .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
     let subscription = attachment
-        .subscribe_events(rustx::runtime_client::RuntimeClientCursor::new(0))
+        .subscribe_view(rustx::runtime_client::RuntimeClientCursor::new(0))
         .expect("subscribe");
     let (snapshot, _) = host
         .checkpoint()
@@ -399,14 +397,16 @@ async fn the_host_conversation_identity_is_the_tool_runtime_identity() {
         let delivery = tokio::time::timeout(std::time::Duration::from_mins(2), subscription.next())
             .await
             .expect("the stream must not stall");
-        let rustx::runtime_client::EventDelivery::Event(event) = delivery else {
+        let rustx::runtime_client::ViewDelivery::View(event) = delivery else {
             panic!("subscription stays open, got {delivery:?}");
         };
-        if let Some(attempt_id) = event.event.facts().iter().find_map(|fact| match fact {
-            RuntimeClientEvent::AttemptSettled { attempt_id, .. } => Some(attempt_id.clone()),
-            _ => None,
-        }) {
-            break attempt_id;
+        if let Some(attempt) = &event.snapshot.attempt
+            && matches!(
+                attempt.phase,
+                rustx::runtime_client::RuntimeClientAttemptPhase::Settled { .. }
+            )
+        {
+            break attempt.attempt_id.clone().unwrap();
         }
     };
     assert_eq!(

@@ -24,7 +24,7 @@ it.each(['live','history','child','descriptor','agent'] as const)('%s Chat reads
   expect(request.params.domain).toBe(deferred?'messages.ledger:17.blocks':'messages.message:upload-message.blocks');
   if(mode==='child')expect(request.params).toMatchObject({agent_id:'worker'});
   const items=blocks.slice(offset,offset+32).map((value,index)=>({offset:String(offset+index),identity:value.type,value,content:[],deferred:false}));
-  return {type:'checkpoint_page',page:{read_cut:cut,cursor:cut.revision,domain:request.params.domain,total:'33',items,next_offset:offset+items.length<33?String(offset+items.length):null,collections:[]}};
+  return {type:'checkpoint_page',page:{read_cut:cut,domain:request.params.domain,total:'33',items,next_offset:offset+items.length<33?String(offset+items.length):null,collections:[]}};
  });
  const current={...base,messages:deferred?[]:[message],message_descriptors:mode==='history'?[]:[descriptor],transcript:page};
  const ui=render(<JournalSourceProvider source={mode==='history'?{client:server.client,sessionId:'A',historyCut:native,cut:()=>undefined,owned:()=>true}:{client:server.client,target:server.target('A'),agentId:mode==='child'?'worker':undefined,cut:()=>cut,owned:()=>true}} messages={current.messages} transcript={page} history={page}><AgentTranscript snapshot={current} history={mode==='history'?{epoch:1,page}:undefined}/></JournalSourceProvider>);
@@ -51,7 +51,7 @@ it.each(['live','history'] as const)('%s assistant blocks after the header conti
  const method=mode==='history'?'session/historyPage':'session/tracePage';
  server.handlers.set(method,request=>{
   if(request.method!=='session/tracePage'&&request.method!=='session/historyPage')throw Error('page');const offset=request.params.offset,items=blocks.slice(offset,offset+32).map((value,index)=>({offset:String(offset+index),identity:value.type,value,content:[],deferred:false}));
-  const page:CheckpointPage={read_cut:cut,cursor:cut.revision,domain:request.params.domain,total:'98',items,next_offset:offset+items.length<98?String(offset+items.length):null,collections:[]};
+  const page:CheckpointPage={read_cut:cut,domain:request.params.domain,total:'98',items,next_offset:offset+items.length<98?String(offset+items.length):null,collections:[]};
   return {type:'checkpoint_page',page};
  });
  const page={source_cut:history,entries:[{cursor:'17',item:{type:'message' as const,message}}],collections:descriptor.collections};
@@ -81,15 +81,15 @@ it.each([false,true])('a failed message stays selected across publications and r
  const ui=render(view()),expired=await server.waitFor('session/tracePage',1);
  await act(async()=>server.socket.deliver({jsonrpc:'2.0',id:expired.id,error:{code:-32000,message:'read_cut_expired'}}));
  await ui.findByRole('alert');expect(server.requests.filter(row=>row.request.method==='session/tracePage')).toHaveLength(1);
- cut={...cut,revision:'1'};ui.rerender(view());
+ cut={...cut,through: '1'};ui.rerender(view());
  expect(server.requests.filter(row=>row.request.method==='session/tracePage')).toHaveLength(1);
  const retryButton=ui.getByRole('alert').querySelector('button')!;
  fireEvent.click(retryButton);
  const retry=await server.waitFor('session/tracePage',2);
  expect(retry.params).toMatchObject({cut,offset:32});
- await act(async()=>server.socket.success(retry,{type:'checkpoint_page',page:{read_cut:cut,cursor:cut.revision,domain:'messages.message:admitted.blocks',total:'33',next_offset:null,collections:[],items:[{offset:'32',identity:'text',value:{type:'text',text:'Recovered instruction'},content:[],deferred:false}]}}));
+ await act(async()=>server.socket.success(retry,{type:'checkpoint_page',page:{read_cut:cut,domain:'messages.message:admitted.blocks',total:'33',next_offset:null,collections:[],items:[{offset:'32',identity:'text',value:{type:'text',text:'Recovered instruction'},content:[],deferred:false}]}}));
  const body=await ui.findByText('Recovered instruction');await waitFor(()=>expect(ui.queryByRole('alert')).toBeNull());
- cut={...cut,revision:'2'};ui.rerender(view());expect(ui.getByText('Recovered instruction')).toBe(body);
+ cut={...cut,through: '2'};ui.rerender(view());expect(ui.getByText('Recovered instruction')).toBe(body);
  expect(server.requests.filter(row=>row.request.method==='session/tracePage')).toHaveLength(2);
 });
 
@@ -101,7 +101,7 @@ it.each(['hidden','reopened'] as const)('child continuation resumes after Chat r
  const current={...base,messages:[message],message_descriptors:[descriptor],transcript:{entries:[{cursor:'17',item:{type:'message' as const,message}}]}};
  let active=true;const source={client:server.client,target:server.target('A'),agentId:'worker',cut:()=>cut,owned:()=>active};
  const view=()=> <div hidden={!active}><JournalSourceProvider source={source} messages={[message]} transcript={current.transcript}><AgentTranscript snapshot={current}/></JournalSourceProvider></div>;
- const answer=(request:Awaited<ReturnType<Server['waitFor']>>,text:string)=>server.socket.success(request,{type:'checkpoint_page',page:{read_cut:cut,cursor:cut.revision,domain:'messages.message:child-instruction.blocks',total:'33',next_offset:null,collections:[],items:[{offset:'32',identity:'text',value:{type:'text',text},content:[],deferred:false}]}});
+ const answer=(request:Awaited<ReturnType<Server['waitFor']>>,text:string)=>server.socket.success(request,{type:'checkpoint_page',page:{read_cut:cut,domain:'messages.message:child-instruction.blocks',total:'33',next_offset:null,collections:[],items:[{offset:'32',identity:'text',value:{type:'text',text},content:[],deferred:false}]}});
  server.held.add('conversation/checkpointPage');
  const ui=render(view()),first=await server.waitFor('conversation/checkpointPage',1);
  active=false;ui.rerender(view());
@@ -127,8 +127,8 @@ it.each([false,true])('frozen child continuation keeps C0 when the independent l
  const page={source_cut:history,entries:[{cursor:'17',item:{type:'message' as const,message}}],collections:[frontier]};
  server.handlers.set('conversation/checkpointPage',request=>{
   if(request.method!=='conversation/checkpointPage')throw Error('page');
-  expect(request.params).toMatchObject({agent_id:'worker',cut:{conversation_id:history.read.conversation_id,activation_id:'worker-activation',revision:'0',through:history.read.journal,source_cut:history,domain_revisions:{},collection_cuts:{}},offset:32});
-  return {type:'checkpoint_page',page:{read_cut:{canonical_foreground:null,...request.params.cut},cursor:'0',domain:request.params.domain,total:'33',next_offset:null,collections:[],items:[{offset:'32',identity:'text',value:{type:'text',text:'Original C0 historical suffix'},content:[],deferred:false}]}};
+  expect(request.params).toMatchObject({agent_id:'worker',cut:{conversation_id:history.read.conversation_id,activation_id:'worker-activation',through:history.read.journal,source_cut:history,domain_revisions:{},collection_cuts:{}},offset:32});
+  return {type:'checkpoint_page',page:{read_cut:{canonical_foreground:null,...request.params.cut},domain:request.params.domain,total:'33',next_offset:null,collections:[],items:[{offset:'32',identity:'text',value:{type:'text',text:'Original C0 historical suffix'},content:[],deferred:false}]}};
  });
  const ui=render(<JournalSourceProvider historical source={{client:server.client,target:server.target('A'),agentId:'worker',cut:()=>live,owned:()=>true}} messages={[message]} transcript={page} history={page}><AgentTranscript snapshot={{...base,messages:[message],transcript:page}} history={{epoch:1,page}}/></JournalSourceProvider>);
  await ui.findByText('Original C0 historical suffix');
@@ -147,8 +147,8 @@ it.each([1,33])('a frozen child window with %i old blocks keeps live-tail contin
  const page={source_cut:native,entries:[{cursor:'17',item:{type:'message' as const,message:old}}],collections:oldCount===33?[{domain:'messages.ledger:17.blocks',revision:'1',total:'33',loaded:'32',next_offset:'32'}]:[]};
  server.handlers.set('conversation/checkpointPage',request=>{
   if(request.method!=='conversation/checkpointPage')throw Error('page');const past=request.params.domain.includes(old.id);
-  const cut=past?{conversation_id:native.read.conversation_id,activation_id:'worker-activation',revision:'0',through:native.read.journal,source_cut:native,domain_revisions:{},collection_cuts:{}}:liveCut;
-  return {type:'checkpoint_page',page:{read_cut:{canonical_foreground:null,...cut},cursor:cut.revision,domain:request.params.domain,total:'33',next_offset:null,collections:[],items:[{offset:'32',identity:'text',value:{type:'text',text:past?'Original historical ending':'Independent live ending'},content:[],deferred:false}]}};
+  const cut=past?{conversation_id:native.read.conversation_id,activation_id:'worker-activation',through:native.read.journal,source_cut:native,domain_revisions:{},collection_cuts:{}}:liveCut;
+  return {type:'checkpoint_page',page:{read_cut:{canonical_foreground:null,...cut},domain:request.params.domain,total:'33',next_offset:null,collections:[],items:[{offset:'32',identity:'text',value:{type:'text',text:past?'Original historical ending':'Independent live ending'},content:[],deferred:false}]}};
  });
  const ui=render(<JournalSourceProvider historical source={{client:server.client,target:server.target('A'),agentId:'worker',cut:()=>liveCut,owned:()=>true}} messages={[recent]} transcript={{entries:[{cursor:'1001',item:{type:'message',message:recent}}]}} history={page}><AgentTranscript snapshot={{...base,messages:[recent],message_descriptors:[descriptor],transcript:{entries:[{cursor:'1001',item:{type:'message',message:recent}}]}}} history={{epoch:1,page,window:{cut:native.read,page,newer_cursor:'17'}}}/></JournalSourceProvider>);
  await ui.findByText('Independent live ending');

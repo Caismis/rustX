@@ -50,7 +50,6 @@ pub(super) fn client_error(error: RuntimeClientError) -> RpcError {
             ErrorData::InteractionAuditFailed { interaction }
         }
         RuntimeClientError::NotAttached => ErrorData::StaleAttachment,
-        RuntimeClientError::ResyncRequired { .. } => ErrorData::ResyncRequired,
         RuntimeClientError::ObservationUnavailable { message } => {
             let mut end = message.len().min(512);
             while !message.is_char_boundary(end) {

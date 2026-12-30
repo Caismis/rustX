@@ -145,10 +145,9 @@ impl Outbound {
             }),
             Err(error) if error.kind() == io::ErrorKind::FileTooLarge => {
                 let (
-                    super::protocol::NotificationMethod::Event {
+                    super::protocol::NotificationMethod::View {
                         registration_id,
                         target,
-                        cursor,
                         ..
                     },
                     Some(registration),
@@ -156,17 +155,13 @@ impl Outbound {
                 else {
                     return Err(error);
                 };
-                let (registration, after_cursor) = registration.oversized();
+                let registration = registration.oversized();
                 let notification = super::protocol::Notification {
                     jsonrpc: super::protocol::JsonRpcVersion::V2,
-                    notification: super::protocol::NotificationMethod::ResyncRequired {
+                    notification: super::protocol::NotificationMethod::ObservationUnavailable {
                         registration_id,
                         target,
-                        reason: super::protocol::ResyncReason::RecordTooLarge,
-                        checkpoint_required: true,
-                        failed_at_cursor: Some(cursor),
-                        after_cursor,
-                        earliest_serviceable: cursor,
+                        message: "current view exceeds the transport frame limit".into(),
                     },
                 };
                 Ok(Outbound {
@@ -491,13 +486,13 @@ fn serialize_envelope_record(value: &impl super::wire::Envelope) -> io::Result<S
 }
 
 #[cfg(test)]
-pub(crate) fn event_notification_work(
-    event: &crate::runtime_client::RuntimeClientProtocolEvent,
+pub(crate) fn view_notification_work(
+    view: &std::sync::Arc<crate::runtime_client::checkpoint::RuntimeClientCheckpoint>,
 ) -> (usize, usize) {
     use super::protocol::{AttachmentTarget, JsonRpcVersion, Notification, NotificationMethod};
     let notification = Notification {
         jsonrpc: JsonRpcVersion::V2,
-        notification: NotificationMethod::Event {
+        notification: NotificationMethod::View {
             registration_id: "turn-work-registration".into(),
             target: AttachmentTarget {
                 session_id: crate::local_runtime::session::SessionId::new(
@@ -509,15 +504,14 @@ pub(crate) fn event_notification_work(
                 runtime_incarnation: serde_json::from_str("1").unwrap(),
                 attachment_id: crate::runtime_client::types::AttachmentId::new("turn-work"),
             },
-            cursor: event.cursor,
-            event: event.event.clone(),
+            view: view.clone(),
         },
     };
     super::wire::take_native_passes();
     let record = serialize_control_record_limit(&notification, MAX_MESSAGE_BYTES).unwrap();
     assert_eq!(super::wire::take_native_passes(), 1);
     let value: serde_json::Value = serde_json::from_str(&record).unwrap();
-    let payload_bytes = serde_json::to_vec(&value["params"]["event"]).unwrap().len();
+    let payload_bytes = serde_json::to_vec(&value["params"]["view"]).unwrap().len();
     (record.len(), payload_bytes)
 }
 
@@ -627,24 +621,16 @@ pub(crate) mod notification_fault {
     pub(super) fn serialize(
         notification: &super::super::protocol::Notification,
     ) -> io::Result<String> {
-        use crate::runtime_client::RuntimeClientEvent;
-        let super::super::protocol::NotificationMethod::Event {
+        let super::super::protocol::NotificationMethod::View {
             registration_id,
-            event,
+            view,
             ..
         } = &notification.notification
         else {
             return serialize_control_record_limit(notification, MAX_MESSAGE_BYTES);
         };
-        let canonical_user = event.facts().iter().any(|fact| match fact {
-            RuntimeClientEvent::MessageCommitted { message, .. } => {
-                matches!(message, crate::message::MessageBlock::User(user) if user.kind == crate::message::InboundKind::Message)
-            }
-            RuntimeClientEvent::MessageDescriptorCommitted { descriptor, .. } => {
-                descriptor.role == "user" && descriptor.kind == "message"
-            }
-            _ => false,
-        });
+        let canonical_user = view.snapshot.messages.iter().any(|message| matches!(message, crate::message::MessageBlock::User(user) if user.kind == crate::message::InboundKind::Message))
+            || view.snapshot.message_descriptors.iter().any(|descriptor| descriptor.role == "user" && descriptor.kind == "message");
         if !canonical_user {
             return serialize_control_record_limit(notification, MAX_MESSAGE_BYTES);
         }

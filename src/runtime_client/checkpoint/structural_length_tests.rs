@@ -89,16 +89,10 @@ fn structural_length_preserves_native_and_opaque_integer_domains() {
 }
 
 #[test]
-fn structural_length_matches_event_and_escaped_budget_boundaries() {
+fn structural_length_matches_identity_and_escaped_budget_boundaries() {
     use crate::runtime::identity::AttemptId;
-    use crate::runtime_client::event::RuntimeClientEvent;
-
-    matches_buffered(&RuntimeClientEvent::TraceChanged);
     for turn in [0, 1, u32::MAX] {
-        matches_buffered(&RuntimeClientEvent::AttemptTurnUpdated {
-            attempt_id: AttemptId::new("escaped\"\\\n\u{0}水"),
-            turn,
-        });
+        matches_buffered(&(turn, AttemptId::new("escaped\"\\\n\u{0}水")));
     }
     for extra in [0, 1, 2] {
         let value = "x".repeat(CHECKPOINT_TARGET_BYTES - 2 + extra);

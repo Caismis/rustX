@@ -90,7 +90,7 @@ export function deriveSessionProductState(tx: Translate, state: Pick<ClientView,
     }
   }
   if (view && !view.error && (view.observationState === 'attached' || view.observationState === 'checkpointLoading' || view.observationState === 'subscribePending')) return { status: 'connecting', severity: 'quiet' };
-  if (view?.error || view?.observationState === 'unavailable' || view?.observationState === 'resyncRequired') return { status: 'unavailable', severity: 'warning', label: tx('common:session-product.observation-unavailable') };
+  if (view?.error || view?.observationState === 'unavailable') return { status: 'unavailable', severity: 'warning', label: tx('common:session-product.observation-unavailable') };
   return { status: 'unavailable', severity: 'quiet' };
 
 }

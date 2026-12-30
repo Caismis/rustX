@@ -1109,7 +1109,6 @@ impl LocalConversationCore {
     pub(crate) fn into_bound(self) -> Result<LocalConversationRuntime, LocalRuntimeError> {
         let host = RuntimeClientHost::new(RuntimeClientHostConfig {
             runtime: self.runtime.clone(),
-            replay_limit: None,
         })?;
 
         Ok(LocalConversationRuntime { core: self, host })

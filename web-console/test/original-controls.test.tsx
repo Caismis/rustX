@@ -5,7 +5,8 @@ import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
 import { Tool } from '../src/app/agent/Tool';
 import { CopyMessage } from '../src/app/agent/TurnTail';
 import type { AppServerClient } from '../src/client/app-server';
-import { checkpoint, contentAdvance, snapshot } from './fixture';
+import { streamRef } from '../../protocol/app-server/test-support/stream';
+import { checkpoint, snapshot } from './fixture';
 
 afterEach(cleanup);
 function fixture(code: boolean) {
@@ -31,7 +32,7 @@ function fixture(code: boolean) {
   const request = vi.fn(async ({method,params:{domain,offset,content_ref:reference}}) => {
     if (method === 'session/traceContentRead') return {chunk:await readContent(null,null,reference,offset)};
     expect(method).toBe('session/tracePage');
-    const page = {domain, read_cut:cut, cursor:cut.revision};
+    const page = {domain, read_cut:cut, cursor:cut.through};
     if (domain.endsWith('.tools')) return {page:{...page,total:'1',items:[{offset:'0',value:tool,content:[binding]}],
       collections:[{domain:'messages.ledger:2.blocks',total:'33',loaded:'0',revision:'1'}]}};
     if (!domain.endsWith('.blocks')) return {page:{...page,total:'1',items:[{offset:'0',value:{}}]}};
@@ -72,7 +73,7 @@ it('pages Code Mode results beyond block 32 and retains the oversized block view
 it('opens each large copy block without competing for the two content slots', async () => {
   const {source,readContent} = fixture(false);
   const delta = 'x'.repeat(131073);
-  const refs = [0,1,2].map(block_index => contentAdvance({attempt_id:'a',message_id:'msg',block_index,kind:'text',delta}).content_ref);
+  const refs = [0,1,2].map(block_index => streamRef('conversation-A','a','msg',block_index,delta));
   source.content = refs.map(content_ref => ({path:['state','arguments'],content_ref,deferred:true}));
   source.messages[0]!.content = refs.map(() => ({type:'text' as const,text:''}));
   readContent.mockImplementation(async (_target,_agent,ref,offset) => ({ content_ref:ref, offset, end_offset:65536, readable_end:delta.length, complete:false, next_offset:65536, data_base64:btoa(delta.slice(0,65536)) }));

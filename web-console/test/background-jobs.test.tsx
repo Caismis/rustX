@@ -298,6 +298,8 @@ it('keeps deferred task output during refresh and rejects a late read after sour
     expect(screen.queryByRole('button', { name: 'Load task details' })).toBeNull();
     server.held.add('conversation/checkpointValueRead');
     await act(async () => server.update('A', { ...snapshot(), jobs: [structuredClone(header)] }));
+    expect(reads).toBe(2);
+    await act(async () => server.update('A', { ...snapshot(), jobs: [{ ...header, deferred_fields: [['result'], ['bash']] }] }));
     expect(screen.getByText(/Retained output Retained output/)).toBeTruthy();
     expect(document.querySelector('[data-session-panel]')!.textContent).not.toContain('Loading');
     const pending = await server.waitFor('conversation/checkpointValueRead', 2);

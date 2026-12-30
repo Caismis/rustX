@@ -1,7 +1,7 @@
 import { materializeSource } from '../../../protocol/app-server/source-observation';
-import type { AttachmentTarget, RuntimeClientEvent, SourceTarget } from '../../../protocol/app-server/v108';
-import { ObservationChain } from '../../../protocol/app-server/observation';
-import { checkpointSnapshot, foldRuntimeEvent } from '../../../protocol/app-server/projection';
+import type { AttachmentTarget, RuntimeClientCheckpoint, SourceTarget } from '../../../protocol/app-server/v108';
+import { ViewSubscription } from '../../../protocol/app-server/observation';
+import { checkpointSnapshot } from '../../../protocol/app-server/projection';
 import { materializeEffective } from '../../../protocol/app-server/effective-observation';
 import { materializeApplication } from '../../../protocol/app-server/application-observation';
 import type { AppServerHost } from '../../../tui/src/app-server/host';
@@ -41,19 +41,17 @@ export async function readApplication(remote: AppServerHost, session_id: string)
 export async function followRoot(remote: AppServerHost, target: AttachmentTarget, options: { measure?: boolean } = {}) {
   const { checkpoint } = await remote.client.call('session/checkpoint', { target }, 'checkpoint');
   let snapshot = checkpointSnapshot(checkpoint);
-  const observation = new ObservationChain<RuntimeClientEvent>();
-  observation.installCheckpoint(checkpoint.cursor);
-  observation.beginSubscription(checkpoint.cursor);
+  const observation = new ViewSubscription(target,checkpoint.cursor);
   let waiting: { attempt?: string; resolve: () => void; reject: (error: Error) => void } | undefined;
-  let received: { registrationId: string; method: string; cursor?: string; result?: string } | undefined;
+  let received: { registrationId: string; method: string; cursor?: string } | undefined;
   const profile = options.measure ? {
-    notifications: 0, notificationMs: 0, foldCalls: 0, foldMs: 0,
+    notifications: 0, notificationMs: 0, installCalls: 0, installMs: 0,
     settlements: 0, lastSettlementAt: 0, maxTranscriptEntries: 0, maxMessageDescriptors: 0,
   } : undefined;
-  const fold = (event: RuntimeClientEvent) => {
+  const install = (view: RuntimeClientCheckpoint) => {
     const started = profile ? performance.now() : undefined;
     try {
-      snapshot = foldRuntimeEvent(snapshot, event);
+      snapshot = checkpointSnapshot(view);
       if (profile) {
         profile.maxTranscriptEntries = Math.max(profile.maxTranscriptEntries, snapshot.transcript.entries?.length ?? 0);
         profile.maxMessageDescriptors = Math.max(profile.maxMessageDescriptors, snapshot.message_descriptors.length);
@@ -72,28 +70,27 @@ export async function followRoot(remote: AppServerHost, target: AttachmentTarget
       }
       else current.reject(new Error(`Native Attempt failed: ${JSON.stringify(attempt.phase.outcome)}`));
     } finally {
-      if (profile && started !== undefined) { profile.foldCalls++; profile.foldMs += performance.now() - started; }
+      if (profile && started !== undefined) { profile.installCalls++; profile.installMs += performance.now() - started; }
     }
   };
   const stop = remote.client.onNotification(note => {
-    if ((note.method !== 'session/event' && note.method !== 'session/resyncRequired' && note.method !== 'session/observationUnavailable') || JSON.stringify(note.params.target) !== JSON.stringify(target)) return;
+    if ((note.method !== 'session/view' && note.method !== 'session/observationUnavailable') ||
+        JSON.stringify(note.params.target) !== JSON.stringify(target) || !observation.follows(note.params.registration_id)) return;
     const started = profile ? performance.now() : undefined;
     try {
-      received = { registrationId: note.params.registration_id, method: note.method, cursor: note.method === 'session/event' ? note.params.cursor : undefined };
-      const result = observation.deliver(note.method === 'session/event'
-        ? { registrationId: note.params.registration_id, cursor: note.params.cursor, event: note.params.event }
-        : note.method === 'session/observationUnavailable' ? {registrationId:note.params.registration_id,unavailable:true}
-        : { registrationId: note.params.registration_id, resync: true }, fold);
-      received.result = result;
-      if (result === 'unavailable') { waiting?.reject(new Error('Native preparation source is unavailable.')); waiting = undefined; }
-      if (result === 'recovery') { waiting?.reject(new Error('Native preparation observation requires recovery.')); waiting = undefined; }
+      received = { registrationId: note.params.registration_id, method: note.method, cursor: note.method === 'session/view' ? note.params.view.cursor : undefined };
+      if (note.method === 'session/observationUnavailable') {
+        observation.markUnavailable();
+        waiting?.reject(new Error(note.params.message));
+        waiting = undefined;
+      } else observation.deliver(note.params.registration_id, note.params.view, install);
     } finally {
       if (profile && started !== undefined) { profile.notifications++; profile.notificationMs += performance.now() - started; }
     }
   });
   try {
-    const receipt = await remote.client.call('session/subscribe', { target, after_cursor: checkpoint.cursor }, 'subscribed');
-    if (!observation.acceptReceipt(receipt.registration_id, receipt.after_cursor)) throw new Error('Native subscription receipt does not match its checkpoint.');
+    await remote.client.call('session/subscribe', { target, after_cursor: checkpoint.cursor }, 'subscribed', receipt => observation.accept(receipt));
+    if (observation.phase !== 'following') throw new Error('Native subscription unavailable.');
   } catch (error) { stop(); throw error; }
   return {
     profile() { return profile ? { ...profile } : undefined; },

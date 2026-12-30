@@ -14,9 +14,7 @@ test('large native write remains expandable after settlement and reload', async 
     socket.onMessage(message => server.send(message));
     server.onMessage(message => {
       const value = JSON.parse(String(message));
-      if (value.params?.event?.type === 'projection_transition') {
-        for (const event of value.params.event.events) if (event.type === 'message_descriptor_committed') evidence.push(event.descriptor);
-      }
+      if (value.method === 'session/view') evidence.push(value.params.view.snapshot.message_descriptors);
       socket.send(message);
     });
   });

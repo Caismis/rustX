@@ -141,7 +141,7 @@ async fn t08_t12_t14_t19_cold_host_giant_owner_uses_original_inherited_identity_
     }
     let store =
         Arc::new(SqliteConversationStore::open_existing(conversation.clone(), &path).unwrap());
-    let host = RuntimeClientHost::new_durable(store.clone(), None).unwrap();
+    let host = RuntimeClientHost::new_durable(store.clone()).unwrap();
     let checkpoint = host.checkpoint().unwrap();
     assert_eq!(checkpoint.cursor.get(), 0);
     assert_eq!(checkpoint.read_cut.through, 0);
@@ -220,7 +220,7 @@ async fn t08_t12_t14_t19_cold_host_response_only_giant_owner_uses_original_ident
     }
     let store =
         Arc::new(SqliteConversationStore::open_existing(conversation.clone(), &path).unwrap());
-    let host = RuntimeClientHost::new_durable(store.clone(), None).unwrap();
+    let host = RuntimeClientHost::new_durable(store.clone()).unwrap();
     let checkpoint = host.checkpoint().unwrap();
     assert_eq!(checkpoint.cursor.get(), 0);
     assert_eq!(checkpoint.read_cut.through, 0);
@@ -283,7 +283,7 @@ async fn t08_t12_t14_t19_cold_giant_turn_page_navigates_by_native_ordinal() {
     }
     let store =
         Arc::new(SqliteConversationStore::open_existing(conversation.clone(), &path).unwrap());
-    let host = RuntimeClientHost::new_durable(store.clone(), None).unwrap();
+    let host = RuntimeClientHost::new_durable(store.clone()).unwrap();
     let checkpoint = host.checkpoint().unwrap();
     let page = store.observation_turns(None, Some(0), 1).unwrap();
     assert_eq!(
@@ -425,7 +425,7 @@ fn t08_t12_t14_t19_cold_local_giant_j_owner_keeps_recorded_terminal_and_original
     let started_cut = writer.observation_read_cut().unwrap();
     let started_store =
         Arc::new(SqliteConversationStore::open_existing(cid.clone(), &path).unwrap());
-    let started_host = RuntimeClientHost::new_durable(started_store, None).unwrap();
+    let started_host = RuntimeClientHost::new_durable(started_store).unwrap();
     let started = started_host.checkpoint().unwrap();
     assert_eq!(started.read_cut.source_cut.as_ref(), Some(&started_cut));
     assert_eq!(started.cursor.get(), 0);
@@ -483,7 +483,7 @@ fn t08_t12_t14_t19_cold_local_giant_j_owner_keeps_recorded_terminal_and_original
     let original_c = writer.load_canonical().unwrap();
     let store = Arc::new(SqliteConversationStore::open_existing(cid, &path).unwrap());
     SqliteConversationStore::trace_read_work();
-    let host = RuntimeClientHost::new_durable(store.clone(), None).unwrap();
+    let host = RuntimeClientHost::new_durable(store.clone()).unwrap();
     let checkpoint = host.checkpoint().unwrap();
     let (rows, bytes) = SqliteConversationStore::trace_read_work();
     assert!(
@@ -551,12 +551,12 @@ fn t08_t14_t19_standalone_trace_keeps_the_attached_constructor_cut_after_later_c
             },
         ))
         .unwrap();
-    let host = RuntimeClientHost::new_durable(writer.clone(), None).unwrap();
+    let host = RuntimeClientHost::new_durable(writer.clone()).unwrap();
     let checkpoint = host.checkpoint().unwrap();
     let (attachment, _) = host
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .unwrap();
-    let subscription = attachment.subscribe_events(checkpoint.cursor).unwrap();
+    let subscription = attachment.subscribe_view(checkpoint.cursor).unwrap();
     let RuntimeClientResult::TracePage { page: before, .. } =
         host.inner.trace_page(None, 32, Vec::new()).unwrap()
     else {
@@ -611,8 +611,8 @@ fn t08_t14_t19_standalone_trace_keeps_the_attached_constructor_cut_after_later_c
     selected_checkpoint.read_cut = returned;
     read_local_owner(&host, &selected_checkpoint, &original);
     assert_eq!(host.checkpoint().unwrap(), checkpoint);
-    assert!(matches!(subscription.try_next(), EventDelivery::Pending));
-    let fresh = RuntimeClientHost::new_durable(writer.clone(), None).unwrap();
+    assert!(matches!(subscription.try_next(), ViewDelivery::Pending));
+    let fresh = RuntimeClientHost::new_durable(writer.clone()).unwrap();
     let RuntimeClientResult::TracePage { page: current, .. } =
         fresh.inner.trace_page(None, 32, Vec::new()).unwrap()
     else {
@@ -629,5 +629,5 @@ fn t08_t14_t19_standalone_trace_keeps_the_attached_constructor_cut_after_later_c
         fresh_cut.source_cut.unwrap().ledger_through
             > checkpoint.read_cut.source_cut.unwrap().ledger_through
     );
-    assert!(matches!(subscription.try_next(), EventDelivery::Pending));
+    assert!(matches!(subscription.try_next(), ViewDelivery::Pending));
 }
