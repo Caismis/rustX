@@ -1,6 +1,6 @@
 # Group existing Sessions in a Fleet
 
-The [per-agent context proposal](fleet/context-engineering.md) describes planned handoffs and review flows. This guide covers the current behavior.
+The [Fleet architecture decisions](fleet/decisions.md) explain Session identity and membership. The [per-agent context proposal](fleet/context-engineering.md) describes planned handoffs and review flows. This guide covers the current behavior.
 
 Board history uses an explicit AgentCard name or a manually assigned Session name, then the Session ID. Generated titles and first-message previews stay private. A `fleet_task_rejected` error confirms a stored rejection. Other failures during a retry cannot settle an earlier lost response. Reuse the original operation ID when checking that task again.
 
