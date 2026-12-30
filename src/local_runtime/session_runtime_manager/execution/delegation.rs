@@ -97,7 +97,7 @@ impl ChildExecutionGrant {
             stdio_mcp: std::sync::OnceLock::from(stdio_mcp),
             user_skill_flights: super::skill_sync::SyncFlights::default(),
             plugins: Mutex::default(),
-            plugin_pair_revision: Mutex::new(uuid::Uuid::new_v4()),
+            pair_revision: Mutex::new(uuid::Uuid::new_v4()),
             bash_outputs: Mutex::default(),
             #[cfg(test)]
             plugin_io: super::package_sync::PluginIo::default(),

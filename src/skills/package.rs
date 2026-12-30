@@ -30,6 +30,7 @@ use rustx_confined_fs::{FileMetadata, PackageDirectory};
 use rustx_execution_protocol::EntryKind;
 
 use super::tree::{Client, Native, SkillTree, SkillWatchObservation};
+use super::workspace::Marker;
 use std::path::{Path, PathBuf};
 
 use crate::runtime::identity::{SkillId, SkillVersionId};
@@ -118,14 +119,14 @@ impl std::error::Error for SkillPackageError {}
 pub struct SkillPackage {
     id: SkillId,
     version_id: SkillVersionId,
-    definition: Frontmatter,
+    definition: std::sync::Arc<Frontmatter>,
     plugin: Option<PluginProvenance>,
     location: String,
     offered_source: PathBuf,
     instruction_source: PathBuf,
     source: SkillSource,
     marker_revision: Option<FileMetadata>,
-    pub(crate) client_revision: Option<String>,
+    pub(crate) client_revision: Option<rustx_execution_protocol::ResourceRevision>,
     enabled_by_host: bool,
     client_lease:
         Option<std::sync::Arc<crate::local_runtime::session_runtime_manager::UserSkillLease>>,
@@ -181,7 +182,7 @@ impl SkillPackage {
         Some(Self {
             id: SkillId::new(runtime_name),
             version_id,
-            definition: frontmatter,
+            definition: frontmatter.into(),
             plugin: Some(provenance.clone()),
             location,
             offered_source: marker.clone(),
@@ -618,10 +619,10 @@ impl SkillDiscovery {
             }
             user_sync = Some(endpoint.sync_user_skills(home, &self.cancellation, deadline)?);
         }
-        let client = Client::new(endpoint, &self.cancellation).with_deadline(deadline);
+        let client = Client::new(endpoint, &self.config, &self.cancellation, deadline)?;
         let outcome =
             self.discover_with(Some(&client), user_sync.as_ref().map(|sync| &sync.capture));
-        let paths = client.into_observations();
+        let paths = client.finish(outcome.is_ok())?;
         *observed = Some(SkillWatchObservation {
             paths: paths.clone(),
             complete: outcome.is_ok(),
@@ -672,9 +673,10 @@ impl SkillDiscovery {
                 &self.cancellation,
             )?);
         }
-        let client = Client::new(endpoint, &self.cancellation);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        let client = Client::new(endpoint, &self.config, &self.cancellation, deadline)?;
         let mut outcome = self.discover_with(Some(&client), user_capture.as_ref())?;
-        outcome.observed_workspace = client.into_observations();
+        outcome.observed_workspace = client.finish(true)?;
         Ok(outcome)
     }
 
@@ -714,11 +716,12 @@ impl SkillDiscovery {
                     root,
                     &mut diagnostics,
                     &self.cancellation,
-                    tree,
-                    match (client.is_some(), source) {
-                        (false, _) => CollectionView::Native,
-                        (true, SkillSource::Workspace) => CollectionView::BoundWorkspace,
-                        (true, SkillSource::User) => CollectionView::BoundUser,
+                    match (client, source) {
+                        (None, _) => CollectionView::Native,
+                        (Some(client), SkillSource::Workspace) => {
+                            CollectionView::BoundWorkspace(client)
+                        }
+                        (Some(_), SkillSource::User) => CollectionView::BoundUser,
                     },
                 )?);
             }
@@ -768,7 +771,6 @@ pub(crate) fn capture_user_skills(
         &source,
         &mut diagnostics,
         cancellation,
-        &Native,
         CollectionView::BoundUser,
     )?;
     Ok(UserSkillCapture {
@@ -924,11 +926,16 @@ fn invalid_collection(
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CollectionView {
+#[derive(Clone, Copy)]
+enum CollectionView<'a> {
     Native,
-    BoundWorkspace,
+    BoundWorkspace(&'a Client<'a>),
     BoundUser,
+}
+
+enum Inspection<'a> {
+    Header(Vec<u8>, Option<FileMetadata>),
+    Checked(&'a Marker),
 }
 
 #[allow(
@@ -939,10 +946,14 @@ fn collect_automatic_source(
     root: &AutomaticSkillRoot,
     diagnostics: &mut Vec<SkillDiagnostic>,
     cancellation: &crate::runtime::CancellationSignal,
-    tree: &dyn SkillTree,
-    view: CollectionView,
+    view: CollectionView<'_>,
 ) -> io::Result<Vec<Candidate>> {
-    let bound = view == CollectionView::BoundWorkspace;
+    let bound = matches!(view, CollectionView::BoundWorkspace(_));
+    let user = matches!(view, CollectionView::BoundUser);
+    let (tree, capture): (&dyn SkillTree, _) = match view {
+        CollectionView::BoundWorkspace(client) => (client, client.capture.as_ref()),
+        _ => (&Native, None),
+    };
     let source = root.source;
     tree.observe(&root.root);
     let collection = match tree.entry(&root.root) {
@@ -1015,7 +1026,7 @@ fn collect_automatic_source(
             }
         };
         tree.observe(&canonical);
-        if view != CollectionView::BoundUser && seen.get(&canonical)?.is_some() {
+        if !user && seen.get(&canonical)?.is_some() {
             continue;
         }
         let Some(key) = (if file
@@ -1031,7 +1042,7 @@ fn collect_automatic_source(
         let fallback_name = key.to_string_lossy().into_owned();
         // Bound User locations cross filesystem namespaces. Retain only their
         // collection-relative spelling in the catalog until Client projection.
-        let logical = if view == CollectionView::BoundUser {
+        let logical = if user {
             file.strip_prefix(&collection_root)
                 .map_err(io::Error::other)?
         } else {
@@ -1040,11 +1051,15 @@ fn collect_automatic_source(
         let location = logical.display().to_string();
         let location_for_tools = if bound { &canonical } else { logical };
         let mut client_revision = None;
-        let inspected = if view == CollectionView::BoundUser {
+        let markers = capture.filter(|_| canonical == file);
+        let inspected = if let Some(marker) = markers.and_then(|cache| cache.marker(&file)) {
+            Ok(Inspection::Checked(marker))
+        } else if user {
             bound_user_frontmatter(&file, cancellation)
+                .map(|(header, stamp)| Inspection::Header(header, stamp))
         } else {
             tree.frontmatter(&canonical, cancellation, &mut client_revision)
-                .map(|header| (header, None))
+                .map(|header| Inspection::Header(header, None))
         };
         let inspected = match inspected {
             Err(error)
@@ -1067,13 +1082,16 @@ fn collect_automatic_source(
         if !seen.insert(&identity, &[])? {
             continue;
         }
-        if let Ok((header, _)) = &inspected {
-            let Some(rest) = remaining.checked_sub(header.len() as u64) else {
-                diagnostics.push(invalid_collection(root, "Skill metadata budget exceeded"));
-                return Ok(Vec::new());
-            };
-            remaining = rest;
-        }
+        let bytes = match &inspected {
+            Ok(Inspection::Checked(marker)) => marker.bytes,
+            Ok(Inspection::Header(header, _)) => header.len() as u64,
+            Err(_) => 0,
+        };
+        let Some(rest) = remaining.checked_sub(bytes) else {
+            diagnostics.push(invalid_collection(root, "Skill metadata budget exceeded"));
+            return Ok(Vec::new());
+        };
+        remaining = rest;
         let mut candidate = Candidate {
             source,
             name: fallback_name.clone(),
@@ -1084,7 +1102,11 @@ fn collect_automatic_source(
             bound,
         };
         let result = match inspected {
-            Ok((header, revision)) => discover_package(
+            Ok(Inspection::Checked(marker)) => {
+                candidate.name.clone_from(&marker.package.definition.name);
+                Ok((marker.package.clone(), marker.warnings.clone()))
+            }
+            Ok(Inspection::Header(header, revision)) => discover_package(
                 location_for_tools,
                 &file,
                 &canonical,
@@ -1113,6 +1135,16 @@ fn collect_automatic_source(
         };
         match result {
             Ok((package, warnings)) => {
+                if let Some(markers) = markers {
+                    markers.retain(
+                        &file,
+                        Marker {
+                            package: package.clone(),
+                            warnings: warnings.clone(),
+                            bytes,
+                        },
+                    );
+                }
                 diagnostics.extend(warnings.into_iter().map(|detail| {
                     SkillDiagnostic::PackageWarning {
                         source,
@@ -1126,7 +1158,7 @@ fn collect_automatic_source(
                 source,
                 package: location,
                 revision: if bound {
-                    client_revision
+                    client_revision.map(|proof| proof.revision)
                 } else {
                     marker_stamp(&canonical)
                 },
@@ -1192,7 +1224,7 @@ fn discover_package(
             id: SkillId::new(frontmatter.name.clone()),
             version_id,
             plugin: None,
-            definition: frontmatter,
+            definition: frontmatter.into(),
             location,
             offered_source: offered.to_owned(),
             instruction_source: canonical.to_path_buf(),

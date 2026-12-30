@@ -68,7 +68,17 @@ shared Client context, including before Session creation. `rustx.toml`,
 capture resolves contained links on the Client and watches their dependencies.
 Machine enrollment, workspace registration, and Session admission are independent. See the [machine Client ADR](execution-client-machine-model.md).
 
-Execution protocol revision 27 uses `MachineRequest::Workspace` on the
+Workspace Skill verification uses `CheckResourceRevisions` on the Session
+data lane with `DirectoryMetadata` and `ReadRange`. Each batch carries at most
+32 relative paths and covers at most 2 MiB of file prefixes. The Client checks
+the regular file's revision and computes SHA-256 over the same number of raw
+bytes read during discovery, including read-ahead. An absent leaf requires an
+accessible parent and a missing name. The Client follows no links for either
+check. It returns one boolean per path in order. Any unconfirmed path used by
+discovery goes through ordinary Client resolution, including link dependencies.
+The Server retires a connection that returns the wrong number of results.
+
+Execution protocol revision 28 uses `MachineRequest::Workspace` on the
 authenticated machine lane. `Inspect` returns the authored relative paths,
 a SHA-256 digest covering the Python omission flag, paths, executable bits and bytes, and the Workspace
 configuration for private native validation. The Product Host receives the

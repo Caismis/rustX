@@ -2800,6 +2800,11 @@ ownership commits. Global invocation policies remain global, not profile prose.
 
 ### Skills and frozen resources
 
+- A Workspace marker may reuse an unfiltered definition only after Client
+  confirmation of its revision and header bytes in the same Workspace, root configuration
+  and connection generation. Ignore rules, directory membership, links, byte
+  budgets and caller policy still apply. A failed check cannot publish an old
+  definition. Cancellation releases the scan so another caller can proceed.
 - **Definitions and authorization are frozen; resource bytes are live.** The
   parent freezes the selected Skill IDs, normalized frontmatter versions, catalog
   metadata and effective source/location bindings. Children install them without
@@ -4407,6 +4412,10 @@ Tool execution may be parallel. Runtime completion events may reflect actual com
   a status section.
 
 ## MCP liveness, connection generations, and recovery (Issue #205)
+
+- A directory digest belongs to one immutable catalog snapshot. Every caller
+  rechecks exposure. Restricted subsets never populate the full digest slot.
+  A schema or digest grants no invocation authority.
 
 MCP is a Tool executor and transport adapter. It owns MCP-specific physical
 execution, external-effect certainty, connection health, protocol
@@ -6933,6 +6942,10 @@ runtime supervision/quiescence contract.
 The model plane converts between canonical `ModelRequest`/`ModelEvent`
 contracts and provider protocols. These invariants are frozen by M2:
 
+- A stored continuation may reuse an earlier semantic digest only at its
+  exact covered length while the current immutable input still includes the
+  entire cached prefix. Editing, branching or compacting across that prefix
+  invalidates it. Model, tool and media admission still run on every request.
 - One adapter invocation is exactly one provider request attempt. Runtime
   policy owns retries; adapters perform no automatic retry, no reconnect,
   and no failover, and return a normalized `ModelError` instead. The OpenAI

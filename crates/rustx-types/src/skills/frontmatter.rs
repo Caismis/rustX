@@ -5,7 +5,8 @@ use std::path::Path;
 use crate::runtime::CancellationSignal;
 
 /// Bound the metadata read independently of the size of the body.
-pub const MAX_FRONTMATTER_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_FRONTMATTER_BYTES: usize =
+    rustx_execution_protocol::MAX_RESOURCE_CHECK_BYTES as usize;
 pub const DEFAULT_DISABLED_KEY: &str = "rustx-default-disabled";
 pub const BUFFER_BYTES: usize = 4096;
 

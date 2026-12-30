@@ -573,7 +573,7 @@ impl UserConfigManager {
     ) -> PluginCatalogs {
         let incarnation = endpoint.map_or_else(
             || "authored".to_owned(),
-            |endpoint| endpoint.plugin_pair_revision().to_string(),
+            |endpoint| endpoint.pair_revision().to_string(),
         );
         self.capture_plugin_catalogs(workspace, endpoint, Some(&incarnation), false)
     }

@@ -1,3 +1,5 @@
+mod measurement;
+
 use std::sync::Arc;
 
 use crate::message::types::{
@@ -147,6 +149,56 @@ fn provider_requests_separate_runtime_archive_from_identical_child_text() {
             parts[1]["text"],
             "[Runtime archive instructions]\nsame wording"
         );
+    }
+}
+
+#[test]
+fn admission_counts_input_images_and_checks_assistant_modality() {
+    use crate::message::types::UserContentBlock;
+    use crate::model::Modality;
+    use crate::tools::types::ToolResultContent;
+
+    let mut cache = super::RequestCache::default();
+    let mut request = request();
+    append(&mut request, 0, false, false);
+    let image = crate::message::content::ImageReference {
+        artifact_id: crate::runtime::identity::ArtifactId::new("photo"),
+        alt: None,
+    };
+    let ModelInputMessage::Canonical(MessageBlock::Assistant(assistant)) = &mut request.messages[1]
+    else {
+        unreachable!()
+    };
+    assistant
+        .content
+        .push(AssistantContentBlock::Image(image.clone()));
+    let (modalities, images) = cache.admission(&request.messages);
+    assert!(modalities.contains(&Modality::Image));
+    assert_eq!(images, 0);
+
+    let start = request.messages.len();
+    append(&mut request, 1, true, false);
+    let ModelInputMessage::Canonical(MessageBlock::User(user)) = &mut request.messages[start]
+    else {
+        unreachable!()
+    };
+    user.content.extend([
+        UserContentBlock::Image(image.clone()),
+        UserContentBlock::Image(image.clone()),
+    ]);
+    let ModelInputMessage::Canonical(MessageBlock::Tool(tool)) = &mut request.messages[start + 2]
+    else {
+        unreachable!()
+    };
+    Arc::make_mut(&mut tool.result)
+        .content
+        .push(ToolResultContent::Image(image));
+    assert_eq!(
+        crate::model::images::image_count(request.messages.iter()),
+        3
+    );
+    for _ in 0..2 {
+        assert_eq!(cache.admission(&request.messages), (modalities.clone(), 3));
     }
 }
 

@@ -95,6 +95,13 @@ pub fn take_prefix_work() -> (usize, usize) {
     PREFIX_WORK.with(|work| work.replace((0, 0)))
 }
 #[cfg(any(test, feature = "test-fixtures"))]
+fn record_prefix_node() {
+    PREFIX_WORK.with(|work| {
+        let (nodes, leaves) = work.get();
+        work.set((nodes + 1, leaves));
+    });
+}
+#[cfg(any(test, feature = "test-fixtures"))]
 impl SelectedModelInput {
     /// Test seam: expose the shared manifest for work-bound assertions.
     #[must_use]
@@ -310,20 +317,22 @@ fn prefix_equal(
     let (Some(current), Some(measured)) = (current, measured) else {
         return false;
     };
+    if Arc::ptr_eq(current, measured) {
+        #[cfg(any(test, feature = "test-fixtures"))]
+        record_prefix_node();
+        return count <= current.count;
+    }
     let mut a = vec![current.as_ref()];
     let mut b = vec![measured.as_ref()];
     let mut remaining = count;
     while remaining > 0 {
         #[cfg(any(test, feature = "test-fixtures"))]
-        PREFIX_WORK.with(|work| {
-            let (nodes, leaves) = work.get();
-            work.set((nodes + 1, leaves));
-        });
+        record_prefix_node();
         let (Some(x), Some(y)) = (a.pop(), b.pop()) else {
             return false;
         };
-        if std::ptr::eq(x, y) && x.count <= remaining {
-            remaining -= x.count;
+        if std::ptr::eq(x, y) {
+            remaining = remaining.saturating_sub(x.count);
             continue;
         }
         if x.count == 1 && y.count == 1 {
@@ -953,12 +962,37 @@ struct ContinuationIndex {
     prefix: crate::model::adapter::correlation::Prefix,
     positions: imbl::HashMap<crate::runtime::identity::MessageId, imbl::Vector<usize>>,
 }
+impl ContinuationIndex {
+    fn record(&mut self, index: usize, message: &ModelInputMessage) {
+        use crate::message::types::AssistantContentBlock;
+        let super::projected::ModelMessageView::Assistant(content) = message.view() else {
+            return;
+        };
+        if !content.iter().any(|block| matches!(
+            block, AssistantContentBlock::Reasoning(reasoning) if reasoning.provider_state.is_some()
+        )) {
+            return;
+        }
+        if let Some(canonical) = message.canonical_id() {
+            self.positions
+                .entry(canonical.clone())
+                .or_default()
+                .push_back(index);
+        } else if let ModelInputMessage::Derived(derived) = message
+            && !derived.sources.is_empty()
+        {
+            self.derived.push_back(index);
+        }
+    }
+}
+
 /// Incremental SHA-256 of the semantic encoding, carried forward across
 /// appends instead of rehashing the covered prefix.
 #[derive(Default)]
 struct SemanticPrefix {
     prefix: crate::model::adapter::correlation::Prefix,
     sha: Sha256,
+    previous: Option<(usize, Sha256)>,
 }
 /// Provider-independent incremental state carried by a selected input's
 /// lineage (`range`, `messages_with_preparation`): the continuation candidate
@@ -1018,20 +1052,7 @@ impl SelectedModelInput {
             .shared_iter()
             .enumerate()
         {
-            let index = index + cache.prefix.len();
-            let message = message.as_ref();
-            if let Some(canonical) = message.canonical_id() {
-                cache
-                    .positions
-                    .entry(canonical.clone())
-                    .or_default()
-                    .push_back(index);
-            }
-            if let ModelInputMessage::Derived(derived) = message
-                && !derived.sources.is_empty()
-            {
-                cache.derived.push_back(index);
-            }
+            cache.record(index + cache.prefix.len(), &message);
         }
         cache.prefix = crate::model::adapter::correlation::Prefix::capture(self);
         let mut candidates = cache.positions.get(id).cloned().unwrap_or_default();
@@ -1042,16 +1063,41 @@ impl SelectedModelInput {
     /// SHA-256 of the semantic encoding of the first `count` items.
     #[must_use]
     pub(crate) fn prefix_semantic_fingerprint(&self, count: usize) -> String {
-        let prefix = self.range(0..count);
         let mut preparation = self.1.lock().expect("input preparation cache");
-        let cache = &mut preparation.semantic;
-        if !cache.prefix.matches(&prefix) {
+        let InputPreparation {
+            semantic: cache,
+            continuation,
+            ..
+        } = &mut *preparation;
+        if !cache.prefix.matches(self) {
+            *cache = SemanticPrefix::default();
+        } else if count < cache.prefix.len() {
+            if let Some((covered, sha)) = &cache.previous
+                && *covered == count
+            {
+                return format!("{:x}", sha.clone().finalize());
+            }
             *cache = SemanticPrefix::default();
         }
-        for message in prefix.range(cache.prefix.len()..prefix.len()).shared_iter() {
-            crate::model::types::append_semantic_message(&mut cache.sha, &message);
+        let start = cache.prefix.len();
+        if start < count {
+            cache.previous = (start != 0).then(|| (start, cache.sha.clone()));
+            let index = continuation.prefix.len() == start && continuation.prefix.matches(self);
+            for (offset, message) in self.range(start..count).shared_iter().enumerate() {
+                if index {
+                    continuation.record(start + offset, &message);
+                }
+                crate::model::types::append_semantic_message(&mut cache.sha, &message);
+            }
+            cache.prefix = if count == self.len() {
+                crate::model::adapter::correlation::Prefix::capture(self)
+            } else {
+                crate::model::adapter::correlation::Prefix::capture(&self.range(0..count))
+            };
+            if index {
+                continuation.prefix.clone_from(&cache.prefix);
+            }
         }
-        cache.prefix = crate::model::adapter::correlation::Prefix::capture(&prefix);
         format!("{:x}", cache.sha.clone().finalize())
     }
 
@@ -1800,6 +1846,30 @@ mod selected_input_tests {
                 text: format!("body {id}"),
             })],
         })
+    }
+
+    #[test]
+    fn alternating_continuation_and_request_hashes_reuse_the_covered_input() {
+        let mut input: SelectedModelInput = (0..200)
+            .map(|i| ModelInputMessage::from(original(&format!("history-{i}"))))
+            .collect::<Vec<_>>()
+            .into();
+        let covered = input.len();
+        let before = input.prefix_semantic_fingerprint(covered);
+        input.push(original("accepted").into());
+        input.push(original("follow-up").into());
+        let after = input.prefix_semantic_fingerprint(input.len());
+        take_hash_work();
+        for _ in 0..3 {
+            assert_eq!(input.prefix_semantic_fingerprint(covered), before);
+            assert_eq!(input.prefix_semantic_fingerprint(input.len()), after);
+        }
+        assert_eq!(take_hash_work(), (0, 0));
+        let mut edited = input.clone();
+        edited.replace(0, original("edited").into());
+        assert_ne!(edited.prefix_semantic_fingerprint(covered), before);
+        assert_ne!(edited.prefix_semantic_fingerprint(edited.len()), after);
+        assert_eq!(input.prefix_semantic_fingerprint(covered), before);
     }
 
     #[test]

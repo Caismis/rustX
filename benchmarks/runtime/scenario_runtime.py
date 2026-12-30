@@ -11,7 +11,12 @@ CAPACITY = runpy.run_path(str(Path(__file__).with_name("app-server-capacity.py")
 
 
 @asynccontextmanager
-async def app(binary, out, workspaces, scenario):
+async def app(binary, out, workspaces, scenario, *, protocol="openai_chat_completions"):
+    compat = (
+        '[models."fixture/preparation".compat]\nchat_reasoning_replay = "omit"'
+        if protocol == "openai_chat_completions"
+        else ""
+    )
     async with AsyncExitStack() as stack:
         state = ScenarioRun(scenario)
         fake = ProviderServer(state)
@@ -23,7 +28,7 @@ async def app(binary, out, workspaces, scenario):
     [agent.model]
     model = "fixture/preparation"
     [providers.fixture]
-    protocol = "openai_chat_completions"
+    protocol = "{protocol}"
     base_url = "http://127.0.0.1:{port}/v1"
     api_key = "$RUSTX_CAPACITY_KEY"
     [models."fixture/preparation"]
@@ -34,8 +39,7 @@ async def app(binary, out, workspaces, scenario):
     [models."fixture/preparation".capabilities]
     input_modalities = ["text"]
     output_modalities = ["text"]
-    [models."fixture/preparation".compat]
-    chat_reasoning_replay = "omit"
+    {compat}
     [app_server]
     max_resident_runtimes = 8
     idle_grace_seconds = 1

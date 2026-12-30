@@ -58,12 +58,16 @@ impl ManagementCatalog {
         cancelled: impl Fn() -> bool,
     ) -> Result<Self, McpError> {
         if index.bytes <= BYTE_BUDGET {
-            let snapshot = McpCatalogSnapshot::new(Arc::new(McpDiscoveryOutcome {
-                instructions: instructions.clone(),
-                server: server.clone(),
-                capabilities,
-                tools: index.declarations(&cancelled)?,
-            }));
+            let (tools, tool_bytes) = index.declarations(&cancelled)?;
+            let snapshot = McpCatalogSnapshot::with_tool_bytes(
+                Arc::new(McpDiscoveryOutcome {
+                    instructions: instructions.clone(),
+                    server: server.clone(),
+                    capabilities,
+                    tools,
+                }),
+                tool_bytes,
+            );
             if snapshot.encoded_bytes <= BYTE_BUDGET {
                 return Ok(Self::Hot(snapshot));
             }

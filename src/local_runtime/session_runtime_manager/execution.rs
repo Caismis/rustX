@@ -103,7 +103,7 @@ pub struct LocalExecutionEndpoint {
     stdio_mcp: std::sync::OnceLock<bool>,
     user_skill_flights: skill_sync::SyncFlights,
     plugins: Mutex<std::collections::BTreeMap<String, std::sync::Weak<RetainedPlugin>>>,
-    plugin_pair_revision: Mutex<uuid::Uuid>,
+    pair_revision: Mutex<uuid::Uuid>,
     /// Client-verified Bash logs of this admission, by published path. The
     /// compact random path carries no identity; only this binding resolves it.
     bash_outputs: Mutex<
@@ -282,6 +282,7 @@ enum EndpointAuthority {
         id: rustx_execution_protocol::machine::ContextId,
         lane: Mutex<rustx_execution_server::ControlHandle>,
         workspace_id: uuid::Uuid,
+        workspace_skills: Arc<crate::skills::WorkspaceSkills>,
         workspace_identity: rustx_execution_protocol::machine::DirectoryIdentity,
         endpoint: std::sync::Weak<LocalExecutionEndpoint>,
     },
@@ -293,7 +294,16 @@ enum EndpointAuthority {
     },
 }
 
+type SkillScopes = std::collections::BTreeMap<
+    (
+        uuid::Uuid,
+        rustx_execution_protocol::machine::DirectoryIdentity,
+    ),
+    std::sync::Weak<crate::skills::WorkspaceSkills>,
+>;
+
 struct ReservedExecutionEndpoint {
+    skill_scopes: Mutex<SkillScopes>,
     binding: Binding,
     context: rustx_execution_protocol::Admission,
 
@@ -369,6 +379,7 @@ impl LocalExecutionEndpoint {
         Ok(Self::from_reservation(
             workspace,
             ReservedExecutionEndpoint {
+                skill_scopes: Mutex::default(),
                 binding,
                 context,
                 listener: ExecutionListener::Unix(listener),
@@ -415,6 +426,7 @@ impl LocalExecutionEndpoint {
         Ok(Self::from_reservation(
             workspace,
             ReservedExecutionEndpoint {
+                skill_scopes: Mutex::default(),
                 binding,
                 context,
                 listener: ExecutionListener::WebSocket(listener),
@@ -455,7 +467,7 @@ impl LocalExecutionEndpoint {
             stdio_mcp: std::sync::OnceLock::new(),
             user_skill_flights: skill_sync::SyncFlights::default(),
             plugins: Mutex::default(),
-            plugin_pair_revision: Mutex::new(uuid::Uuid::nil()),
+            pair_revision: Mutex::new(uuid::Uuid::nil()),
             bash_outputs: Mutex::default(),
             #[cfg(test)]
             plugin_io: package_sync::PluginIo::default(),
@@ -626,10 +638,7 @@ impl LocalExecutionEndpoint {
                     .stdio_mcp
                     .set(connection.supports(Capability::StdioMcp));
                 let _ = self.user_root.set(connection.user_root().to_owned());
-                *self
-                    .plugin_pair_revision
-                    .lock()
-                    .expect("plugin pair revision") = uuid::Uuid::new_v4();
+                *self.pair_revision.lock().expect("execution pair revision") = uuid::Uuid::new_v4();
                 let retired = slot.replace(connection);
                 drop(slot);
                 drop(retired);
@@ -1080,14 +1089,20 @@ impl LocalExecutionEndpoint {
         }
     }
 
-    pub(crate) fn plugin_pair_revision(&self) -> uuid::Uuid {
-        if let EndpointAuthority::Context { machine, .. } = &self.authority {
-            return machine.plugin_pair_revision();
+    pub(crate) fn workspace_skills(&self) -> Option<&crate::skills::WorkspaceSkills> {
+        match &self.authority {
+            EndpointAuthority::Context {
+                workspace_skills, ..
+            } => Some(workspace_skills),
+            _ => None,
         }
-        *self
-            .plugin_pair_revision
-            .lock()
-            .expect("plugin pair revision")
+    }
+
+    pub(crate) fn pair_revision(&self) -> uuid::Uuid {
+        if let EndpointAuthority::Context { machine, .. } = &self.authority {
+            return machine.pair_revision();
+        }
+        *self.pair_revision.lock().expect("execution pair revision")
     }
 
     pub(crate) fn read_workspace_source<T>(

@@ -46,24 +46,37 @@ fn fingerprint(value: impl serde::Serialize) -> String {
 }
 
 fn catalog_contract(snapshot: &McpCatalogSnapshot, policy: &SourcePolicyDocument) -> String {
-    let methods = snapshot
-        .discovery
-        .tools
-        .iter()
-        .filter(|tool| policy.exposure_for(&tool.name) != SourceExposure::Disabled)
-        .map(|tool| {
-            (
-                &tool.name,
-                fingerprint((
-                    &tool.input_schema,
-                    &tool.output_schema,
-                    &tool.annotations,
-                    &tool.app_uri,
-                )),
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
-    fingerprint(methods)
+    let tools = &snapshot.discovery.tools;
+    let visible = |name: &str| policy.exposure_for(name) != SourceExposure::Disabled;
+    let build = || {
+        let contracts = snapshot.tool_contracts.get_or_init(|| {
+            std::iter::repeat_with(std::sync::OnceLock::new)
+                .take(tools.len())
+                .collect()
+        });
+        let methods = tools
+            .iter()
+            .zip(contracts.iter())
+            .filter(|(tool, _)| visible(&tool.name))
+            .map(|(tool, slot)| {
+                let contract = slot.get_or_init(|| {
+                    fingerprint((
+                        &tool.input_schema,
+                        &tool.output_schema,
+                        &tool.annotations,
+                        &tool.app_uri,
+                    ))
+                });
+                (&tool.name, contract)
+            })
+            .collect::<BTreeMap<_, _>>();
+        fingerprint(methods)
+    };
+    if tools.iter().all(|tool| visible(&tool.name)) {
+        snapshot.all_tools_contract.get_or_init(build).clone()
+    } else {
+        build()
+    }
 }
 
 fn source_entry((id, policy, binding, runtime): super::GrantRef<'_>) -> Entry {
@@ -187,3 +200,6 @@ fn guidance<'a>(
     }
     directory.bounded()
 }
+
+#[cfg(test)]
+mod measurement;

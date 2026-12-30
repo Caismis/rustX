@@ -62,7 +62,7 @@ fn marker_revision(
     endpoint: Option<&LocalExecutionEndpoint>,
 ) -> Option<String> {
     let stamp = if endpoint.is_some() && package.source() == SkillSource::Workspace {
-        package.client_revision.clone()?
+        package.client_revision.as_ref()?.revision.clone()
     } else {
         crate::skills::package::marker_stamp(package.instruction_source())?
     };

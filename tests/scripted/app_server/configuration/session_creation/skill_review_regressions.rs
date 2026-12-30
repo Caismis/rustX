@@ -712,3 +712,116 @@ async fn measure_real_client_eager_cold_and_hit_readiness() {
         if let Some(path) = std::env::var_os("RUSTX_SKILL_BIND_MEASUREMENT_OUT") { std::fs::write(path, serde_json::to_vec_pretty(&result).unwrap()).unwrap(); }
     })).await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workspace_refresh_checks_plain_markers_ignores_and_retargeted_links() {
+    use crate::skills::{SkillDiscovery, SkillDiscoveryConfig};
+
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 1).await;
+        let root = fixture.workspaces[0].join(".agents/skills");
+        let guide = root.join("guide");
+        std::fs::create_dir_all(&guide).unwrap();
+        let marker = guide.join("SKILL.md");
+        let tips = root.join("tips.md");
+        std::fs::write(&marker, GUIDE).unwrap();
+        std::fs::write(&tips, TIPS).unwrap();
+        let mut client = fixture.start_execution(0).await;
+        let endpoint = fixture
+            .manager
+            .execution_endpoint(&fixture.sessions[0].id)
+            .unwrap();
+        tokio::task::spawn_blocking(move || {
+            let discovery = SkillDiscovery::with_config(SkillDiscoveryConfig::workspace_root(root));
+            let cold = discovery.discover_bound(&endpoint).unwrap();
+            let warm = discovery.verify_bound(&endpoint).unwrap();
+            assert_eq!(cold.packages.len(), 2);
+            assert_eq!(warm, cold);
+            for (first, second) in cold.packages.iter().zip(&warm.packages) {
+                assert!(std::ptr::eq(first.metadata(), second.metadata()));
+            }
+
+            std::fs::write(&tips, TIPS.replace("Standalone", "Edited")).unwrap();
+            let changed = discovery.verify_bound(&endpoint).unwrap();
+            assert_eq!(changed.packages[1].description(), "Edited tips");
+            assert!(std::ptr::eq(
+                cold.packages[0].metadata(),
+                changed.packages[0].metadata()
+            ));
+            assert_ne!(changed.revision(), cold.revision());
+
+            let ignore = guide.join(".fdignore");
+            std::fs::write(&ignore, "SKILL.md\n").unwrap();
+            let hidden = discovery.verify_bound(&endpoint).unwrap();
+            assert_eq!(hidden.packages, changed.packages[1..]);
+            std::fs::remove_file(&ignore).unwrap();
+            assert_eq!(
+                discovery.verify_bound(&endpoint).unwrap().packages,
+                changed.packages
+            );
+
+            let target = guide.join("other");
+            std::fs::write(&target, GUIDE.replace("Shared", "Linked")).unwrap();
+            std::fs::remove_file(&marker).unwrap();
+            std::os::unix::fs::symlink("other", &marker).unwrap();
+            let linked = discovery.verify_bound(&endpoint).unwrap();
+            assert_eq!(linked.packages[0].description(), "Linked guide");
+            std::fs::remove_file(&target).unwrap();
+            assert_eq!(
+                discovery.verify_bound(&endpoint).unwrap().packages,
+                hidden.packages
+            );
+            std::fs::write(&target, "malformed").unwrap();
+            let invalid = discovery.verify_bound(&endpoint).unwrap();
+            assert_eq!(invalid.packages, hidden.packages);
+            assert_eq!(invalid.invalid.len(), 1);
+        })
+        .await
+        .unwrap();
+        fixture.close().await;
+        let _ = client.kill().await;
+    }))
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workspace_capture_rejects_a_marker_replaced_after_a_cache_hit() {
+    Box::pin(bounded(async {
+        let fixture = Fixture::with_session_count(None, 1).await;
+        let workspace = fixture.workspaces[0].clone();
+        let guide = workspace.join(".agents/skills/guide");
+        std::fs::create_dir_all(&guide).unwrap();
+        std::fs::write(guide.join("SKILL.md"), GUIDE).unwrap();
+        let mut client = fixture.start_execution(0).await;
+        let endpoint = fixture
+            .manager
+            .execution_endpoint(&fixture.sessions[0].id)
+            .unwrap();
+        let manager = fixture.manager.clone();
+        tokio::task::spawn_blocking(move || {
+            let input = crate::local_runtime::configuration::SessionConfigInput::new(workspace);
+            let capture = || {
+                manager
+                    .configuration
+                    .capture_session_application(&input, &manager.credentials, Some(&endpoint))
+                    .unwrap()
+            };
+            assert!(capture().context.is_ok());
+            manager
+                .configuration
+                .test_hooks
+                .insert("before_resource_verification", move || {
+                    std::fs::write(guide.join("next"), GUIDE.replace("Shared", "New")).unwrap();
+                    std::fs::rename(guide.join("next"), guide.join("SKILL.md")).unwrap();
+                });
+            let changed = capture();
+            assert!(changed.context.is_err());
+            assert!(capture().context.is_ok());
+        })
+        .await
+        .unwrap();
+        fixture.close().await;
+        let _ = client.kill().await;
+    }))
+    .await;
+}

@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use rustx_execution_protocol::{FileStamp, MAX_DIRECTORY_PAGE_ENTRIES};
+use sha2::{Digest, Sha256};
 
 use crate::local_runtime::session_runtime_manager::LocalExecutionEndpoint;
 use crate::runtime::CancellationSignal;
@@ -19,6 +20,8 @@ pub(crate) struct SkillWatchObservation {
 }
 
 pub(super) struct Client<'a> {
+    pub(super) capture: Option<super::workspace::Capture<'a>>,
+    listed: std::cell::RefCell<Option<(PathBuf, rustx_execution_protocol::EntryKind)>>,
     observations: std::cell::RefCell<ObservedSkillDirectories>,
     resolved_links: std::cell::RefCell<std::collections::BTreeMap<PathBuf, PathBuf>>,
     endpoint: &'a LocalExecutionEndpoint,
@@ -29,19 +32,25 @@ pub(super) struct Client<'a> {
 impl<'a> Client<'a> {
     pub(super) fn new(
         endpoint: &'a LocalExecutionEndpoint,
+        config: &super::SkillDiscoveryConfig,
         signal: &'a CancellationSignal,
-    ) -> Self {
-        Self {
+        deadline: Instant,
+    ) -> io::Result<Self> {
+        let capture = endpoint
+            .workspace_skills()
+            .map(|skills| skills.capture(endpoint, config, deadline, signal))
+            .transpose()?;
+        Ok(Self {
+            capture,
+            listed: std::cell::RefCell::default(),
             observations: std::cell::RefCell::default(),
             resolved_links: std::cell::RefCell::default(),
             endpoint,
-            deadline: Instant::now() + Duration::from_secs(120),
+            deadline,
             signal,
-        }
+        })
     }
-}
 
-impl Client<'_> {
     pub(super) fn user_skill_collection(&self) -> io::Result<PathBuf> {
         Ok(self.endpoint.client_user_root()?.join(".agents/skills"))
     }
@@ -50,13 +59,12 @@ impl Client<'_> {
         self.deadline.min(Instant::now() + Duration::from_secs(5))
     }
 
-    pub(super) fn with_deadline(mut self, deadline: Instant) -> Self {
-        self.deadline = self.deadline.min(deadline);
-        self
-    }
-
-    pub(super) fn into_observations(self) -> ObservedSkillDirectories {
-        self.observations.into_inner()
+    pub(super) fn finish(self, complete: bool) -> io::Result<ObservedSkillDirectories> {
+        if complete && let Some(capture) = self.capture {
+            crate::package_io::check_cancelled(self.signal)?;
+            capture.publish(self.endpoint)?;
+        }
+        Ok(self.observations.into_inner())
     }
 }
 
@@ -72,6 +80,18 @@ impl SkillTree for Client<'_> {
 
     fn entry(&self, path: &Path) -> io::Result<Option<Entry>> {
         crate::package_io::check_cancelled(self.signal)?;
+        if let Some((listed, kind)) = self.listed.take()
+            && listed == path
+        {
+            return Ok(Some(Entry { kind, link: false }));
+        }
+        if let Some(kind) = self
+            .capture
+            .as_ref()
+            .and_then(|capture| capture.checked.get(path))
+        {
+            return Ok(kind.map(|kind| Entry { kind, link: false }));
+        }
         let deadline = self.read_deadline();
         match self
             .endpoint
@@ -128,7 +148,15 @@ impl SkillTree for Client<'_> {
                     })?;
             let complete = page.entries.len() < MAX_DIRECTORY_PAGE_ENTRIES;
             for entry in page.entries {
-                visit(path.join(&entry.name))?;
+                let child = path.join(&entry.name);
+                if physical == path
+                    && entry.metadata.kind != rustx_execution_protocol::EntryKind::Symlink
+                {
+                    self.listed
+                        .replace(Some((child.clone(), entry.metadata.kind)));
+                }
+                visit(child)?;
+                self.listed.take();
                 after = Some(entry.name);
             }
             if complete {
@@ -154,17 +182,26 @@ impl SkillTree for Client<'_> {
         &self,
         path: &Path,
         signal: &CancellationSignal,
-        revision: &mut Option<String>,
+        revision: &mut Option<rustx_execution_protocol::ResourceRevision>,
     ) -> io::Result<Vec<u8>> {
         let reader = ClientFile {
             source: self,
             path,
             stamp: None,
             offset: Some(0),
+            digest: Sha256::new(),
+            prefix_bytes: 0,
         };
         let mut reader = BufReader::with_capacity(super::frontmatter::BUFFER_BYTES, reader);
         let result = super::frontmatter::prefix(&mut reader, signal);
-        *revision = reader.into_inner().stamp.map(|stamp| stamp.revision);
+        let read = reader.into_inner();
+        *revision = read
+            .stamp
+            .map(|stamp| rustx_execution_protocol::ResourceRevision {
+                revision: stamp.revision,
+                prefix_bytes: read.prefix_bytes,
+                prefix_sha256: read.digest.finalize().into(),
+            });
         result.map(|(bytes, _)| bytes)
     }
 
@@ -192,6 +229,8 @@ struct ClientFile<'a> {
     path: &'a Path,
     stamp: Option<FileStamp>,
     offset: Option<u64>,
+    digest: Sha256,
+    prefix_bytes: u32,
 }
 
 impl Read for ClientFile<'_> {
@@ -237,6 +276,8 @@ impl Read for ClientFile<'_> {
                 "Client Skill changed while reading its definition",
             ));
         }
+        self.digest.update(&page.bytes);
+        self.prefix_bytes += u32::try_from(page.bytes.len()).expect("bounded read-ahead");
         self.stamp = Some(page.metadata);
         self.offset = page.next_offset;
         buffer[..page.bytes.len()].copy_from_slice(&page.bytes);

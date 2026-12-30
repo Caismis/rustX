@@ -456,8 +456,8 @@ async fn only_discovery_includes_output_metadata() {
         name:"fetch".into(), title:None, icons:vec![], description:"Fetch.".into(),
         annotations: None,
         app_uri: None,
-        input_schema:json!({"type":"object"}),
-        output_schema:Some(json!({"type":"object","properties":{"count":{"$ref":"#/$defs/Amount"}},"required":["count"],"$defs":{"Amount":{"type":"integer"}}})),
+        input_schema:json!({"type":"object"}).into(),
+        output_schema:Some(json!({"type":"object","properties":{"count":{"$ref":"#/$defs/Amount"}},"required":["count"],"$defs":{"Amount":{"type":"integer"}}}).into()),
     }.programmatic_schema().into());
     let id = prepared.definition.id.clone();
     let dir = directory([prepared, remote("docs", "update")]);

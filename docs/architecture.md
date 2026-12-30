@@ -2551,6 +2551,18 @@ Skills use the ordered rustX collections described in
 advertises selected names, descriptions, and instruction paths. Instructions
 are read through an available file-reading tool when a task matches.
 
+Sessions on one machine share parsed Workspace Skill headers while their
+registration and physical directory identity match. Each scan checks the live
+pair and configured roots, traverses current directories and batches Client
+checks for previous markers and absent ignore files. A hit requires the same
+file revision and the same bytes over the range used to read the header.
+This covers edits through a writable mapping that leave the file timestamps
+unchanged. The Client resolves links
+and changed paths individually. The snapshot carries each successful header's
+byte cost, revision and warnings. The last context releases it. A Session
+applies precedence, pauses and caller visibility to its own result. Final
+verification before publication uses the same checks again.
+
 MCP and Python discovery is inert. Root-selected demand prepares at composition;
 child demand prepares at child admission. Workflow demand is owned by Workflow
 admission. Definitions and source credentials are frozen together; no lower
@@ -3658,6 +3670,21 @@ before that commit preserves the pointer. Transient retries reuse the frozen
 snapshot semantics; overflow only moves the request-only value down its
 full → reduced → metadata-only → omitted ladder.
 
+#### Request preparation across turns
+
+`SelectedModelInput` carries the semantic digest at the current and preceding
+append boundaries. The same pass indexes Assistant outputs with native
+continuation state. Stored Responses can verify the accepted prefix and then
+freeze a longer input without rereading that history. Reuse requires the same
+immutable prefix. A changed prefix starts a new digest. Modality admission
+also counts User and Tool image references in its suffix pass. An Assistant
+image requires image support without consuming an input binding. Providers
+that require complete history still receive a full encoded request.
+
+The [preparation fixtures](../benchmarks/runtime/preparation/README.md)
+compare encoded bodies with independent cold construction and measure the
+wire separately through the local fake provider.
+
 #### OpenAI adapters
 
 Chat Completions and Responses serialize separate borrowed wire views. Plain
@@ -3890,6 +3917,13 @@ generation still own waiting for physical settlement and reporting its failure;
 neither validation rejection nor a dropped execution lease proves cleanup.
 
 #### MCP liveness, connection generations, and recovery (Issue #205)
+
+An immutable MCP catalog shares its input and output schemas with registry
+and execution bindings. Hot pages use byte lengths from the ordered catalog
+index. Code Mode computes the complete invocation contract once per snapshot.
+It checks the current selection and exposure first and hashes a restricted
+view separately, reusing only the selected methods' digests. Replacement and reconnect follow the existing publication
+tickets and connection generation. Calls always use the live binding.
 
 MCP is a Tool executor and transport adapter. The shared native invocation
 lifecycle (extracted from Issue #204 by WF-02) is the generic deadline and
@@ -7482,7 +7516,7 @@ the original bytes at settlement and shortens the preview. Short private
 commands that fit both limits avoid allocating a Session artifact.
 
 For a promised log, the Server reads one sealed text range at a time, at most
-512 KiB per exchange in Execution Protocol 27. Workflow stdout has a separate
+512 KiB per exchange in Execution Protocol 28. Workflow stdout has a separate
 binary contract. Each path reserves one native artifact per result.
 The writer checks the Client digest while sealing 64 KiB chunks from the
 stored file. Its native version identifies the ordered chunk hashes and

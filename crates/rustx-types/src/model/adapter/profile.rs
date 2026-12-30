@@ -66,7 +66,6 @@ struct Context {
 pub enum Phase {
     Validate,
     Modalities,
-    ImageCount,
     Continuation,
     RequestCorrelation,
     Tools,

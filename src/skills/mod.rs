@@ -41,7 +41,9 @@ pub(crate) use rustx_types::skills::identity;
 pub(crate) mod package;
 pub use rustx_types::skills::source;
 mod tree;
+mod workspace;
 pub(crate) use tree::SkillWatchObservation;
+pub(crate) use workspace::WorkspaceSkills;
 
 pub use catalog::{SkillCatalogEntry, SkillReadTool, SkillSnapshot, render_skill_catalog};
 pub use diagnostics::{ShadowedSkill, SkillDiagnostic, SkillDiagnosticSeverity, SkillProvenance};

@@ -25,7 +25,7 @@ enum WorkspaceDocument<'a> {
         endpoint: &'a LocalExecutionEndpoint,
         path: PathBuf,
         captured: WorkspaceDocumentSnapshot,
-        plugin_pair_revision: uuid::Uuid,
+        pair_revision: uuid::Uuid,
     },
 }
 
@@ -266,7 +266,7 @@ impl UserConfigManager {
         after: &str,
     ) -> Option<application::CapturedApplication> {
         let path = endpoint.workspace().join("rustx.toml");
-        if previous.workflow_client != Some(endpoint.plugin_pair_revision())
+        if previous.workflow_client != Some(endpoint.pair_revision())
             || previous.source_revisions.get(&path)? != before
         {
             return None;
@@ -559,13 +559,13 @@ impl UserConfigManager {
         let workspace_document = match endpoint {
             None => WorkspaceDocument::Authored(admit_source(&project_path)?),
             Some(endpoint) => {
-                let plugin_pair_revision = endpoint.plugin_pair_revision();
+                let pair_revision = endpoint.pair_revision();
                 let captured = read_bound_document(endpoint, &project_path, "rustx.toml")?;
                 WorkspaceDocument::Bound {
                     endpoint,
                     path: project_path.clone(),
                     captured,
-                    plugin_pair_revision,
+                    pair_revision,
                 }
             }
         };
@@ -681,10 +681,7 @@ impl UserConfigManager {
         }
         let incarnation = match &workspace_document {
             WorkspaceDocument::Authored(_) => "authored".to_owned(),
-            WorkspaceDocument::Bound {
-                plugin_pair_revision,
-                ..
-            } => plugin_pair_revision.to_string(),
+            WorkspaceDocument::Bound { pair_revision, .. } => pair_revision.to_string(),
         };
         let plugin_catalogs =
             self.capture_plugins(Some(&locations.workspace), endpoint, Some(&incarnation));
@@ -771,14 +768,14 @@ impl UserConfigManager {
         }
         if let WorkspaceDocument::Bound {
             endpoint,
-            plugin_pair_revision,
+            pair_revision,
             ..
         } = documents.workspace
             && (!checked_plugins.user.installations.is_empty()
                 || checked_plugins
                     .workspace
                     .is_some_and(|catalog| !catalog.installations.is_empty()))
-            && endpoint.plugin_pair_revision() != plugin_pair_revision
+            && endpoint.pair_revision() != pair_revision
         {
             return Err("plugin execution Client changed during capture; rescan to retry".into());
         }
@@ -1086,7 +1083,7 @@ impl UserConfigManager {
             ),
             ResourceSource::Bound(endpoint) => (Some(endpoint), None),
         };
-        let workflow_client = workspace_endpoint.map(|endpoint| endpoint.plugin_pair_revision());
+        let workflow_client = workspace_endpoint.map(|endpoint| endpoint.pair_revision());
         let authored_workspace = authored_identity.map(|_| locations.workspace.as_path());
         let bound_definitions = workspace_endpoint
             .map(|endpoint| BoundDefinitions::capture(endpoint))
@@ -1398,7 +1395,7 @@ impl UserConfigManager {
             revisions.extend(definitions.revisions());
         }
         if workspace_endpoint
-            .is_some_and(|endpoint| Some(endpoint.plugin_pair_revision()) != workflow_client)
+            .is_some_and(|endpoint| Some(endpoint.pair_revision()) != workflow_client)
         {
             return Err("Workflow execution Client changed during capture; rescan to retry".into());
         }

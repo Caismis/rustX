@@ -219,12 +219,16 @@ mod tests {
                 "properties": {"type": {"const": "object", "default": "object"}},
                 "dependencies": {"type": ["other"]},
                 "x-object": {"type": "object", "const": 10}
-            }),
-            output_schema: Some(json!({
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "object",
-                "properties": {"type": {"type": "array", "prefixItems": [{"const": "object"}]}}
-            })),
+            })
+            .into(),
+            output_schema: Some(
+                json!({
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "type": "object",
+                    "properties": {"type": {"type": "array", "prefixItems": [{"const": "object"}]}}
+                })
+                .into(),
+            ),
         };
         let snapshot = crate::tools::mcp::catalog_store::McpCatalogSnapshot::new(
             std::sync::Arc::new(McpDiscoveryOutcome {

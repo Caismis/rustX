@@ -1363,7 +1363,7 @@ async fn frozen_fixture_tool(
         id: ToolId::new(format!("mcp:{server_id}:{name}")),
         name: tool.name,
         description: tool.description,
-        input_schema: tool.input_schema.into(),
+        input_schema: tool.input_schema,
         execution_policy: binding.policy.execution,
         replay_policy: ToolReplayPolicy::Never,
         origin: ToolOrigin::Mcp {

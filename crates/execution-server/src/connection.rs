@@ -2395,6 +2395,40 @@ impl LocalConnection {
         Ok(metadata)
     }
 
+    /// Checks direct file revisions and missing leaves under the admitted Workspace.
+    ///
+    /// # Errors
+    /// Rejects an oversized batch and retires a mismatched response.
+    pub fn check_resource_revisions_until(
+        &mut self,
+        entries: Vec<(PathBuf, Option<rustx_execution_protocol::ResourceRevision>)>,
+        deadline: Instant,
+    ) -> io::Result<Vec<bool>> {
+        if !self.supports(Capability::DirectoryMetadata) || !self.supports(Capability::ReadRange) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let count = entries.len();
+        if !rustx_execution_protocol::valid_resource_checks(&entries)
+            || entries.iter().any(|(path, revision)| {
+                path.as_os_str().len() > rustx_execution_protocol::MAX_RESOURCE_PATH_BYTES
+                    || revision
+                        .as_ref()
+                        .is_some_and(|revision| !valid_revision(&revision.revision))
+            })
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let request = ClientRequest::CheckResourceRevisions { entries };
+        match self.exchange_admitted(&request, Some(deadline), || Ok(()), || ())? {
+            ClientReply::Error { kind } => Err(read_error(kind)),
+            ClientReply::ResourceRevisions { matches } if matches.len() == count => Ok(matches),
+            _ => Err(self.retire(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid resource revision reply",
+            ))),
+        }
+    }
+
     /// Resolves a Workspace resource within the admitted Client directory.
     ///
     /// # Errors

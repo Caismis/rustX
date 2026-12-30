@@ -175,8 +175,8 @@ mod tests {
             icons: vec![],
             annotations: None,
             app_uri: None,
-            input_schema: json!({"type":"object"}),
-            output_schema: Some(json!({"type":"object","required":["approved"]})),
+            input_schema: json!({"type":"object"}).into(),
+            output_schema: Some(json!({"type":"object","required":["approved"]}).into()),
         };
         let digest = lifecycle::fingerprint(&contract);
         contract.app_uri = Some("ui://check/view".into());

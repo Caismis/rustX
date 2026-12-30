@@ -103,14 +103,16 @@ pub fn overlay_shallow(base: &mut RequestParams, overlay: &RequestParams) {
     }
 }
 
-pub fn append_content_modalities<'a>(
+/// Adds required modalities and returns the number of input image references.
+pub fn append_input_modalities<'a>(
     messages: impl IntoIterator<Item = &'a crate::model::input::ModelInputMessage>,
     required: &mut Vec<crate::model::capabilities::Modality>,
-) {
+) -> usize {
     use crate::message::types::{AssistantContentBlock, UserContentBlock};
     use crate::model::projected::ModelMessageView;
     use crate::tools::types::ToolResultContent;
 
+    let mut references = 0;
     let mut require = |modality: crate::model::capabilities::Modality| {
         if !required.contains(&modality) {
             required.push(modality);
@@ -127,6 +129,7 @@ pub fn append_content_modalities<'a>(
                             require(crate::model::capabilities::Modality::Text);
                         }
                         UserContentBlock::Image(_) => {
+                            references += 1;
                             require(crate::model::capabilities::Modality::Image);
                         }
                         UserContentBlock::File(_) => {
@@ -154,6 +157,7 @@ pub fn append_content_modalities<'a>(
                 for content in &result.content {
                     match content {
                         ToolResultContent::Image(_) => {
+                            references += 1;
                             require(crate::model::capabilities::Modality::Image);
                         }
                         ToolResultContent::File(_) => {
@@ -168,4 +172,5 @@ pub fn append_content_modalities<'a>(
             ModelMessageView::RequestOnly(_) => require(crate::model::capabilities::Modality::Text),
         }
     }
+    references
 }

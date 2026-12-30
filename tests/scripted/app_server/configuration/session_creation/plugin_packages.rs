@@ -623,7 +623,7 @@ async fn plug641_p3_nonversioned_reconnect_and_refresh_reload_once() {
             let catalogs = fixture.manager.configuration.capture_plugins(
                 None,
                 None,
-                Some(&endpoint.plugin_pair_revision().to_string()),
+                Some(&endpoint.pair_revision().to_string()),
             );
             let row = catalogs.user.installations.into_values().next().unwrap();
             (row.reference.unwrap(), row.cache_key.unwrap())

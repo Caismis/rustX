@@ -112,7 +112,7 @@ impl SkillDiscoveryOutcome {
 #[cfg(all(test, unix))]
 mod tests {
     use super::super::{
-        AutomaticSkillRoot, CollectionView, Native, collect_automatic_source,
+        AutomaticSkillRoot, CollectionView, collect_automatic_source,
         resolve_first_candidate_per_name,
     };
     use super::*;
@@ -139,7 +139,6 @@ mod tests {
             &root,
             &mut diagnostics,
             &crate::runtime::CancellationSignal::new(),
-            &Native,
             CollectionView::BoundUser,
         )
         .unwrap();
