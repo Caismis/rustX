@@ -36,6 +36,39 @@ EXPECTED = {
 }
 
 
+MAC_ONLY = ("test/deliveries.test.ts", "requests 0600 under an inherited macOS ACL, which Save neither strips nor rewrites")
+RESELECTION = "failed reconnect reselection: A and B retain separate structured receipt drafts"
+DEEP_EQUAL = "Expected values to be strictly deep-equal:"
+EMPTY = "a structured draft is executable even when its editable tail is empty"
+DRAFT_ASSERTIONS = {
+    **{
+        f"reconnect input intent: structured Queue keeps ordered blocks, {tail} tail, {first} first":
+            DEEP_EQUAL if tail == "nonempty" else "a Queue with confirmed blocks remains executable with an empty tail"
+        for tail in ("empty", "nonempty")
+        for first in ("intent", "repair")
+    },
+    "structured reconnect draft: held Attach, nonempty tail": DEEP_EQUAL,
+    "structured reconnect draft: held Attach, empty tail": EMPTY,
+    **{
+        f"structured reconnect draft: {action} restores ordered input, {tail}": message
+        for action in ("intent rejection", "attachment failure", "withdrawal")
+        for tail, message in (
+            ("nonempty tail", DEEP_EQUAL), ("nonempty tail, newer typing", DEEP_EQUAL), ("empty tail", EMPTY)
+        )
+    },
+    "focus metadata draft ownership: failed reconnect cannot carry its bound receipt into a newly selected Conversation":
+        "the original receipt stays recoverable only under its actual X draft",
+    "prepared draft ownership: navigating an edited restored upload draft does not validate Send":
+        "Expected values to be strictly equal:",
+    **{
+        f"prepared draft ownership: {action} ordered receipts{suffix}": "all retained input remains visible and editable"
+        for action in ("successful attach merges", "refused subscription retains")
+        for suffix in ("", " without laundering edited P")
+    },
+    "prepared draft ownership: refused subscription retains ordered receipts with unambiguous edits": EMPTY,
+}
+
+
 def schedule():
     rng = random.Random(757)
     for case in EXPECTED:
@@ -76,7 +109,7 @@ def audit(archive):
                 checked[key] = select(tree, *key)
             require(checked[key] == data["sources"][run["sources"]], f"changed TUI sources {key}")
     reference = None
-    skips = None
+    skips = Counter([MAC_ONLY])
     observed = {}
     for key, run in zip(schedule(), data["runs"], strict=True):
         require(tuple(run[k] for k in ("case", "mode", "repeat", "arm", "state")) == key, "schedule")
@@ -93,7 +126,6 @@ def audit(archive):
         skipped = Counter(tuple(c[:2]) for c in run["checks"] if c[2] == "skipped")
         if reference is None:
             reference = inventory.copy()
-            skips = skipped
         expected = reference.copy()
         if mode == "discovery":
             expected.subtract(
@@ -115,7 +147,20 @@ def audit(archive):
             if c[:2] == [file, name] and c[4] == "testCodeFailure" and diagnostic in (c[3] or "")
         ]
         if failures:
-            require(len(hits) == 1 and all(c[0] == file for c in failures), f"unclassified {key}")
+            require(mode == "retention" and len(hits) == 1, f"unclassified {key}")
+            seen = set()
+            for check in failures:
+                if check is hits[0]:
+                    continue
+                path, title, _, message, kind = check
+                if case == "uncertain":
+                    valid = (title, message, kind) == ("Session configuration status", "1 subtest failed", "subtestsFailed")
+                elif title == RESELECTION:
+                    valid = kind == "testTimeoutFailure" and message == "test timed out after 30000ms"
+                else:
+                    valid = kind == "testCodeFailure" and DRAFT_ASSERTIONS.get(title) == (message or "").partition("\n")[0]
+                require(path == file and valid and title not in seen, f"unclassified {key}: {title}")
+                seen.add(title)
         if state == "fault":
             observed.setdefault((case, mode, arm), []).append(bool(hits))
     for key, values in observed.items():

@@ -7,7 +7,7 @@ Both TUI suites detected both defects with their regressions. Neither suite dete
 | #503 draft | 2/2 | 2/2 | 0/2 | 0/2 |
 | #519 uncertain | 2/2 | 2/2 | 0/2 | 0/2 |
 
-All 16 clean controls passed. In retention each faulty draft run lost `confirmed-draft-token` from the captured submission. Each also reported one timeout in the structured reselection test. Those four timeouts receive no credit. The status failure showed `previous kept` after an uncertain write. The Node reporter also marked its parent suite failed. Count the underlying assertion once.
+All 16 clean controls passed. In retention each faulty draft run lost `confirmed-draft-token` from the captured submission. Each also reported 22 related draft assertion failures and one timeout in the structured reselection test. The [audit](../audit_tui.py) checks their test names and diagnostic signatures. Only the captured submission counts as a detection. The status failure showed `previous kept` after an uncertain write. The Node reporter also marked its parent suite failed. Count the underlying assertion once.
 
 The [raw archive](trials.json.gz) contains ordered per-test records including suite events, repeated names, diagnostics and skips. The reporter recorded 1,573 baseline and 1,575 combined events per retention run. One macOS-only test was skipped throughout. Discovery removed the same 35 draft or one status case on both arms. See the [removals](evidence.json). The only two extra checks exercise fast-check on delivery selection and number encoding. Baseline is therefore also the exact fast-check omission for this owner. There were no unique or reverse detections. No other tool in the study adds a check here.
 

@@ -44,16 +44,20 @@ def check_web(cases):
             )
             require(cell["locks"] == inputs["cells"][case + "-clean"]["locks"], key)
         faulty = arm in ("fault", "affected")
-        failed = [name for name, status in row["tests"].items() if status == "failed"]
-        title = (
-            "retry C reaches the wire with 2 outstanding releases"
-            if case == "web"
-            else "delivers a limit-sized frame regardless of the next frame sharing a read"
-        )
-        require(
-            row["exit"] == int(faulty) and failed == ([title] if faulty else []) and title in row["tests"],
-            key,
-        )
+        if case == "web":
+            title = "retry C reaches the wire with 2 outstanding releases"
+            controls = ["retry C reaches the wire with 1 outstanding releases"]
+        else:
+            title = "delivers a limit-sized frame regardless of the next frame sharing a read"
+            controls = [
+                "delivers ordered changes and retirement across UTF-8 partitions through the buffer limit",
+                "reports lost settlement after a change followed by an oversized unfinished frame",
+            ]
+            if arm in ("fault", "clean"):
+                controls.append("retires each operation independently across reordered, duplicate and late notifications")
+        tests = dict.fromkeys(controls, "passed")
+        tests[title] = "failed" if faulty else "passed"
+        require(row["exit"] == int(faulty) and row["tests"] == tests, f"{key} rep {row['rep']} tests")
         require(row["status"] == ("matched_failure" if faulty else "pass"), key)
         if faulty:
             diagnostic = "Client control capacity reached" if case == "web" else "file-界"
