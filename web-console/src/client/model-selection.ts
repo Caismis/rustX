@@ -45,9 +45,7 @@ export class ModelSelection {
         this.port.setSession(id, { modelIntent: { config: selection, phase: 'applying' } });
         await this.setAgentModel(id, selection);
         if (!current()) throw new Error('Model selection retired with its connection.');
-        await this.repairAgentModel(id);
-        if (!current()) throw new Error('Model selection retired with its connection.');
-        await this.confirmAgentModel(id, selection, current);
+        if (!await this.repairAgentModel(id)) throw new Error('Model selection retired with its connection.');
         if (!current()) throw new Error('Model selection retired with its connection.');
         this.port.setSession(id, { modelIntent: undefined });
         return selection;
@@ -66,8 +64,9 @@ export class ModelSelection {
   async setAgentModel(id: string, config: SessionModelConfig, recoverCarriedAuxiliary = false) {
     const target = this.port.target(id), generation = this.port.state().generation;
     if (this.port.state().views[id].modelMutation) throw new Error('Reread native model state before another mutation.');
-    const current = () => this.port.current(generation) && sameTarget(this.port.state().views[id]?.target, target);
     const operation = { generation, status: 'in-flight' as const };
+    const current = () => this.port.current(generation) && sameTarget(this.port.state().views[id]?.target, target)
+      && this.port.state().views[id]?.modelMutation === operation;
     this.port.setSession(id, { modelMutation: operation });
     try {
       const hasExplicitAuxiliary = config.auxiliary?.mode === 'explicit';
@@ -75,47 +74,59 @@ export class ModelSelection {
         target, config, ...(recoverCarriedAuxiliary && hasExplicitAuxiliary ? { recover_unavailable_auxiliary: true } : {}),
       } }, 'model_set');
       if (!current()) return;
-      this.port.setSession(id, { modelMutation: { generation, status: 'acknowledged' }, ...(this.port.state().views[id]?.modelIntent?.phase === 'failed' ? { modelIntent: undefined } : {}) });
+      this.port.setSession(id, { modelMutation: { generation, status: 'acknowledged', config }, ...(this.port.state().views[id]?.modelIntent?.phase === 'failed' ? { modelIntent: undefined } : {}) });
     } catch (error) {
       if (this.port.state().views[id]?.modelMutation === operation) this.port.setSession(id, { modelMutation: { generation, status: isOutcomeUncertain(error) ? 'uncertain' : 'acknowledged' } });
       throw error;
     }
   }
+  private repairs = new WeakMap<NonNullable<SessionView['modelMutation']>, ReturnType<ModelSelection['reread']>>();
+
   async repairAgentModel(id: string) {
-    const view = this.port.state().views[id], target = view?.target;
-    if (!target || !this.port.observe(id)) return;
-    const generation = this.port.state().generation, operation = view.modelMutation, intent = view.modelIntent;
-    if (operation?.status === 'in-flight') return;
-    await this.port.refresh(id);
-    const latest = this.port.state().views[id];
-    if (!this.port.current(generation) || !sameTarget(latest?.target, target)
-      || latest.modelMutation !== operation || latest.modelIntent !== intent
-      || latest.observationState !== 'following') return;
-    const observed = latest.snapshot?.model?.configured;
-    const confirmed = intent?.phase === 'failed' && observed?.model === intent.config.model
-      && (observed.profile ?? undefined) === (intent.config.profile ?? undefined);
-    if (operation || confirmed) this.port.setSession(id, { modelMutation: undefined, ...(confirmed ? { modelIntent: undefined } : {}) });
+    const view = this.port.state().views[id], operation = view?.modelMutation;
+    if (operation?.status === 'in-flight' || !view?.target || !this.port.observe(id)) return;
+    if (!operation) return this.reread(id, view, view.target);
+    const pending = this.repairs.get(operation);
+    if (pending) return pending;
+    const work = this.reread(id, view, view.target);
+    this.repairs.set(operation, work);
+    try { return await work; }
+    finally { this.repairs.delete(operation); }
   }
-  /** A binding change invalidates a deferred read, not an acknowledged gesture.
-   * Revalidate the new native revision without replaying the model mutation. */
-  async confirmAgentModel(id: string, config: SessionModelConfig, current: () => boolean = () => true) {
-    const target = this.port.state().views[id]?.target, generation = this.port.state().generation;
-    const owned = () => current() && this.port.current(generation) && sameTarget(this.port.state().views[id]?.target, target);
-    if (!target) return;
+
+  private async reread(id: string, view: SessionView, target: AttachmentTarget) {
+    const generation = this.port.state().generation, operation = view.modelMutation, intent = view.modelIntent;
+    const owned = () => {
+      const latest = this.port.state().views[id];
+      return this.port.current(generation) && sameTarget(latest?.target, target)
+        && latest.attachmentIntent === 'wanted' && !latest.deleting
+        && latest.modelMutation === operation && latest.modelIntent === intent;
+    };
+    await this.port.refresh(id);
     while (owned()) {
-      const snapshot = this.port.state().views[id]?.snapshot;
-      const revision = snapshot?.model_status?.binding_revision;
+      const latest = this.port.state().views[id];
+      if (latest.observationState !== 'following') throw new Error('Reread native model state before sending.');
+      const snapshot = latest.snapshot, revision = snapshot?.model_status?.binding_revision;
       let model: SessionModelView | undefined;
       try { model = snapshot?.model_status?.body_deferred ? await this.port.modelRead(target, owned) : snapshot?.model ?? undefined; }
       catch (error) {
         if (!owned()) return;
-        if (this.port.state().views[id]?.snapshot?.model_status?.binding_revision !== revision) continue;
+        if (this.port.state().views[id].snapshot?.model_status?.binding_revision !== revision) continue;
         throw error;
       }
       if (!owned()) return;
-      if (this.port.state().views[id]?.snapshot?.model_status?.binding_revision !== revision) continue;
-      if (model?.configured.model !== config.model || (model.configured.profile ?? undefined) !== (config.profile ?? undefined))
+      const observed = this.port.state().views[id];
+      if (observed.snapshot?.model_status?.binding_revision !== revision) continue;
+      if (observed.observationState !== 'following' || !model)
+        throw new Error('Reread native model state before sending.');
+      const matches = (config: SessionModelConfig) => model.configured.model === config.model
+        && (model.configured.profile ?? undefined) === (config.profile ?? undefined);
+      if (operation?.config && !matches(operation.config)) {
+        this.port.setSession(id, { modelMutation: { generation, status: 'acknowledged' } });
         throw new Error('Selected model has not been confirmed. Reread model configuration before sending.');
+      }
+      const confirmed = intent?.phase === 'failed' && matches(intent.config);
+      if (operation || confirmed) this.port.setSession(id, { modelMutation: undefined, ...(confirmed ? { modelIntent: undefined } : {}) });
       return { model, revision };
     }
   }

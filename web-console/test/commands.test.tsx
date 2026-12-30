@@ -621,6 +621,24 @@ describe('typed native operations and continuation fencing', () => {
     await act(() => server.update('A', { ...fixture.original, messages: [{ role: 'user', source: 'human', id: 'accepted-user', content: [{ type: 'text', text: 'accepted' }] }] }));
     expect(row).toHaveProperty('disabled', false);
   });
+  it('holds dependent sends until a command confirms the deferred model once', async () => {
+    const { scope } = await subject();
+    const apply = server.handlers.get('session/setModel')!;
+    server.handlers.set('session/setModel', request => {
+      const result = apply(request), next = server.snapshots.get('A')!;
+      next.model = undefined;
+      next.model_status = { available: true, body_deferred: true, binding_revision: '2' };
+      return result;
+    });
+    server.held.add('session/model');
+    const work = scope.setModel('fixture/second');
+    const body = await server.waitFor('session/model', 1);
+    await expect(server.client.send('A', 'before confirmation')).rejects.toThrow('Reread');
+    server.reply(body);
+    expect((await work)?.current.configured.model).toBe('fixture/second');
+    expect(methods().filter(method => method === 'session/model')).toHaveLength(1);
+    expect(server.client.getSnapshot().views.A.modelMutation).toBeUndefined();
+  });
   it('selects native model identities without any command-string RPC', async () => {
     const { scope, fixture } = await subject();
     expect((await scope.models()).catalog.models?.map(model => model.model)).toEqual(['fixture/first', 'fixture/second']);

@@ -49,19 +49,18 @@ export class CommandSession {
   private requireCurrent() { if (!this.current()) throw new Error('Obsolete command view. Inspect current authoritative state.'); }
   async models() {
     this.requireCurrent();
-    const [current, catalog] = await Promise.all([
-      this.client.reads.modelRead(this.target,this.current),
-      this.client.reads.modelCatalogRead(this.target,this.current),
-    ]);
+    const mutation = this.client.getSnapshot().views[this.sessionId]?.modelMutation;
+    const current = mutation
+      ? (await this.client.repairAgentModel(this.sessionId))?.model
+      : await this.client.reads.modelRead(this.target, this.current);
     this.requireCurrent();
-    if (this.client.getSnapshot().views[this.sessionId]?.modelMutation) await this.client.repairAgentModel(this.sessionId);
+    if (!current) throw new Error('Reread native model state before continuing.');
+    const catalog = await this.client.reads.modelCatalogRead(this.target, this.current);
     this.requireCurrent(); return { current, catalog: catalog.catalog, page:catalog.page };
   }
   async setModel(model: string, profile?: string) {
     this.requireCurrent();
     await selectSessionModel(this.client, this.sessionId, { model, ...(profile === undefined ? {} : { profile }) });
-    if (!this.current()) return;
-    await this.client.repairAgentModel(this.sessionId);
     if (this.current()) return this.models();
   }
   async boundaries(offset = 0) {

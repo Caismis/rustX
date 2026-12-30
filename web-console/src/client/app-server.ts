@@ -291,7 +291,7 @@ export class AppServerClient {
       } : {}),
       ...(changedNode ? { readingBookmark: undefined, selectedInteraction: undefined, questionnaireDraftKeys: undefined, threadStatus: undefined, snapshot: undefined, checkpoint: undefined, jobPreview: undefined, cursor: undefined, history: undefined, trace: undefined, preview: undefined, statisticsPreview: undefined, tracePreview: undefined } : {}),
       ...(opening ? { closed: undefined, modelIntent: undefined, cancellation: undefined, preview, statisticsPreview: undefined, tracePreview: undefined } : {}),
-      ...(facts.attachmentIntent === 'released' ? { modelIntent: undefined, cancellation: undefined } : {}),
+      ...(facts.attachmentIntent === 'released' ? { modelMutation: undefined, modelIntent: undefined, cancellation: undefined } : {}),
       ...(attached && result ? { threadStatus: undefined, snapshot: undefined, checkpoint: undefined, jobPreview: undefined, cursor: undefined, observationState: 'attached' as const,
         preview: view.preview?.conversationId === result.target.conversation_id ? view.preview : undefined, tracePreview: undefined,
         statisticsPreview: !changedNode && view.statisticsPreview?.conversationId === result.target.conversation_id ? view.statisticsPreview : undefined,
@@ -880,7 +880,6 @@ export class AppServerClient {
   prepareAgentModel(id: string, config: SessionModelConfig) { return this.models.prepareAgentModel(id, config); }
   setAgentModel(id: string, config: SessionModelConfig, recoverCarriedAuxiliary = false) { return this.models.setAgentModel(id, config, recoverCarriedAuxiliary); }
   repairAgentModel(id: string) { return this.models.repairAgentModel(id); }
-  confirmAgentModel(id: string, config: SessionModelConfig, current: () => boolean) { return this.models.confirmAgentModel(id, config, current); }
   private readonly interactions = new Interactions({
     request: (...args) => this.request(...args),
     callbacks: this.callbacks,

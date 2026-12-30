@@ -597,6 +597,25 @@ it.each(['original', 'edited', 'replacement'] as const)('acknowledged slash gest
  expect(count('session/setModel')).toBe(1); expect(count('turn/start')).toBe(0);
 });
 
+it('confirms the slash command when a new model binding invalidates an outstanding catalog', async () => {
+ const input = await slashFixture();
+ server.held.add('session/models');
+ await act(async () => fireEvent.click(screen.getByRole('option', { name: 'other' })));
+ await server.waitFor('session/setModel', 1);
+ const confirmed = {
+   ...server.snapshots.get('A')!,
+   model_status: { available: true, body_deferred: false, binding_revision: '2' },
+ };
+ await act(async () => server.durableUpdate('A', confirmed));
+ const outstanding = server.requests.filter(row => row.request.method === 'session/models').slice(1);
+ for (const { request } of outstanding) await act(async () => server.reply(request));
+ await waitFor(() => expect(server.client.getSnapshot().views.A.modelMutation).toBeUndefined());
+ expect(server.client.getSnapshot().views.A.snapshot?.model?.configured.model).toBe('other');
+ expect(input.value).toBe('');
+ expect(count('session/setModel')).toBe(1);
+ expect(count('session/models')).toBe(2);
+});
+
 it('a successful model receipt cannot consume its retained editor after another Session owns the view', async () => {
  modelFixture(); await server.attached('A', 'B'); server.held.add('session/models');
  const original = new ComposerDraft(), replacement = new ComposerDraft();
@@ -955,7 +974,7 @@ it('a catalog revision that drops a pinned Profile offers recovery while mounted
   expect(recovery).toHaveLength(1);
   expect(recovery[0].params).toEqual({ target: server.target('A'), config: { model: 'example/chat', maxOutputTokens: 256 } });
   expect(configuredProfile()).toBeUndefined();
-  expect(count('session/models')).toBe(reads + 3);
+  expect(count('session/models')).toBe(reads + 2);
 });
 
 it('the menu retry forces a catalog reread with cached choices and a retained rejected cold selection', async () => {
@@ -1008,7 +1027,7 @@ it('a new native catalog revision retains its current menu and rows until the fe
  expect(sent()).toEqual([]);
 });
 
-it('a deferred configuration reread never replaces the selected model with the Workspace default', async () => {
+async function deferredModelFixture() {
  modelFixture(); await server.attached('A');
  server.client.getSnapshot().views.A.settings = { cwd: '/workspace/A', model: { model: 'workspace-default' } };
  render(<Control/>); await openModels();
@@ -1023,15 +1042,54 @@ it('a deferred configuration reread never replaces the selected model with the W
    return result;
  });
  server.handlers.set('session/model', () => domainReceipt('model', [full])); server.held.add('session/model');
+ return trigger;
+}
+
+it('keeps model recovery available when the catalog arrives after a failed confirmation', async () => {
+ const trigger = await deferredModelFixture();
+ server.held.add('session/models');
  fireEvent.click(screen.getByRole('menuitem', { name: 'Model' }));
  await act(async () => fireEvent.click(screen.getByRole('menuitemradio', { name: 'other' })));
- await server.waitFor('session/model', 2);
+ const body = await server.waitFor('session/model', 1);
+ const catalog = await server.waitFor('session/models', 2);
+ await act(async () => server.socket.deliver({jsonrpc:'2.0', id:body.id, error:{code:-32000, message:'Model read expired'}}));
+ await act(async () => server.reply(catalog));
+ await expect(server.client.send('A', 'unconfirmed')).rejects.toThrow('Reread');
+ server.held.delete('session/models');
+ server.held.delete('session/model');
+ await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Reread models' })));
+ await waitFor(() => expect(trigger.textContent).toContain('other'));
+ await server.client.send('A', 'confirmed');
+ expect(count('turn/start')).toBe(1);
+ expect(count('session/setModel')).toBe(1);
+});
+
+it.each(['checkpoint', 'before receipt'] as const)('a deferred configuration reread never replaces the selected model with the Workspace default (%s)', async order => {
+ const trigger = await deferredModelFixture();
+ if (order === 'before receipt') server.held.add('session/setModel');
+ fireEvent.click(screen.getByRole('menuitem', { name: 'Model' }));
+ await act(async () => fireEvent.click(screen.getByRole('menuitemradio', { name: 'other' })));
+ if (order === 'before receipt') {
+   const mutation = await server.waitFor('session/setModel', 1);
+   const response = server.commit(mutation);
+   await act(() => server.client.refresh('A'));
+   expect(count('session/model')).toBe(0);
+   await expect(server.client.send('A', 'before receipt')).rejects.toThrow('Reread');
+   await act(async () => server.socket.deliver(response));
+ }
+ const body = await server.waitFor('session/model', 1);
+ const recovery = server.client.repairAgentModel('A');
+ expect(count('session/model')).toBe(1);
+ await expect(server.client.send('A', 'before confirmation')).rejects.toThrow('Reread');
  expect(screen.getByRole('menu')).toBeTruthy(); expect(trigger.getAttribute('aria-busy')).toBe('true');
  expect(trigger.textContent).toContain('exact/model');
  expect(trigger.textContent).not.toContain('workspace-default');
- await act(async () => { server.held.delete('session/model'); for (const row of server.requests.filter(row => row.request.method === 'session/model')) server.reply(row.request); });
+ await act(async () => { server.reply(body); await recovery; });
  await waitFor(() => expect(trigger.textContent).toContain('other'));
  await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+ expect(count('session/model')).toBe(1);
+ await server.client.send('A', 'confirmed');
+ expect(count('turn/start')).toBe(1);
  expect(sent()).toEqual([{ model: 'other' }]);
 });
 
@@ -1048,7 +1106,8 @@ it.each(['reply', 'expired'] as const)('revalidates a deferred selection when th
  server.handlers.set('session/model', () => domainReceipt('model', [full])); server.held.add('session/model');
  fireEvent.click(screen.getByRole('menuitem', { name: 'Model' }));
  await act(async () => fireEvent.click(screen.getByRole('menuitemradio', { name: 'other' })));
- await server.waitFor('session/model', 2);
+ await server.waitFor('session/model', 1);
+ expect(count('session/model')).toBe(1);
  const originalReads = server.requests.filter(row => row.request.method === 'session/model');
  for (const row of originalReads) server.commit(row.request);
  server.snapshots.get('A')!.model_status!.binding_revision = '3';
@@ -1058,6 +1117,8 @@ it.each(['reply', 'expired'] as const)('revalidates a deferred selection when th
    else server.reply(row.request);
  } });
  expect(screen.queryByRole('alert')).toBeNull();
+ expect(count('session/model')).toBe(2);
+ await expect(server.client.send('A', 'obsolete body')).rejects.toThrow('Reread');
  await act(async () => { server.held.delete('session/model'); for (const row of server.requests.filter(row => row.request.method === 'session/model')) server.reply(row.request); });
  await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
  expect(screen.getByRole('button', { name: 'Model and thinking effort' }).textContent).toContain('other');

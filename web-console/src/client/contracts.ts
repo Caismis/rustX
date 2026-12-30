@@ -4,7 +4,7 @@ import type { TraceCache } from './trace';
 import type { TranscriptCache } from './transcript';
 import type {
   AttachmentTarget, ConfigRepairReceipt, ConfigurationApplication, InteractionRef, MethodResult, ObservedTurnPage, PendingMutationOutcome,
-  Request1, RuntimeClientCursor, RuntimeClientSnapshot, ServerCapabilities, SessionPersistentState, SessionSummary as NativeSessionSummary, ThreadStatusEntry, SourceTarget, UserInputBlock,
+  Request1, RuntimeClientCursor, RuntimeClientSnapshot, ServerCapabilities, SessionModelConfig, SessionPersistentState, SessionSummary as NativeSessionSummary, ThreadStatusEntry, SourceTarget, UserInputBlock,
 } from '../../../protocol/app-server/v108';
 
 /** Optional only in the replaceable local view before a native status read. */
@@ -72,8 +72,8 @@ export interface SessionView extends Omit<LifecycleFacts, 'error' | 'attachmentI
   /** Current-generation turn/start or turn/steer requests awaiting an outcome.
    * Transport ownership only, including unsent requests in the bounded pipeline. */
   inboundRequests?: number;
-  modelIntent?: { config: import('../../../protocol/app-server/v108').SessionModelConfig; phase: 'waiting' | 'applying' | 'failed'; error?: string };
-  modelMutation?: { generation: number; status: 'in-flight' | 'acknowledged' | 'uncertain' };
+  modelIntent?: { config: SessionModelConfig; phase: 'waiting' | 'applying' | 'failed'; error?: string };
+  modelMutation?: { config?: SessionModelConfig; generation: number; status: 'in-flight' | 'acknowledged' | 'uncertain' };
   cancellation?: { attemptId?: string; status: 'in-flight' | 'acknowledged' | 'uncertain' };
   error?: string;
 }

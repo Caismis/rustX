@@ -49,20 +49,22 @@ export function AgentControls({ client, view, draft, coldSource, readingWorkspac
  };
  const read = async (at: number, previous?: CheckpointPage) => {
    if (!target || !current(at)) return;
-     const result = await client.reads.modelCatalogRead(target,()=>current(at),previous);
+   const selecting = selection.current?.scope === scope;
+   const result = await client.reads.modelCatalogRead(target,()=>current(at),previous);
+   if (!current(at)) return;
+   const mutation = client.getSnapshot().views[view!.id]?.modelMutation;
+   const repaired = mutation && !selecting ? await client.repairAgentModel(view!.id) : undefined;
+   if (!current(at)) return;
+   const observed = client.getSnapshot().views[view!.id];
+   if (observed?.snapshot?.model_status?.body_deferred && !selecting) {
+     const revision = observed.snapshot.model_status.binding_revision;
+     const value = repaired && repaired.revision === revision ? repaired.model : await client.reads.modelRead(target, () => current(at));
      if (!current(at)) return;
-     const mutation = client.getSnapshot().views[view!.id]?.modelMutation;
-     if (mutation && mutation.status !== 'in-flight') await client.repairAgentModel(view!.id);
-     if (!current(at)) return;
-     const observed = client.getSnapshot().views[view!.id];
-     if (observed?.snapshot?.model_status?.body_deferred) {
-       const revision = observed.snapshot.model_status.binding_revision;
-       const value = await client.reads.modelRead(target, () => current(at));
-       if (!current(at)) return;
-       setOriginalModel({scope,revision,value});
-     }
-     if (current(at)) { setCatalog(result.catalog); setCatalogPage(result.page); setProfileOffsets({}); setError(''); }
-   if (current(at)) setBlocked(false);
+     setOriginalModel({scope,revision,value});
+   }
+   setCatalog(result.catalog); setCatalogPage(result.page); setProfileOffsets({});
+   if (!selecting) setError('');
+   setBlocked(false);
  };
  const load = (refresh = false) => {
    if (!attached || guard.current || !refresh && catalog && !blocked) return;
@@ -76,7 +78,7 @@ export function AgentControls({ client, view, draft, coldSource, readingWorkspac
    return () => { ++epoch.current; };
  }, [scope, view?.snapshot?.resources?.revision, view?.snapshot?.model_status?.binding_revision]);
  useEffect(()=>{if(!draft&&view?.observationState==='following'&&blocked)load();},[view?.observationState]);
- const mutate = async (operation: () => Promise<unknown>, requested: SessionModelConfig) => {
+ const mutate = async (requested: SessionModelConfig) => {
    if (pending || guard.current || blocked || busy || !attached || selection.current?.scope === scope) return false;
    const owner = { scope }; selection.current = owner;
    const owns = () => {
@@ -86,12 +88,11 @@ export function AgentControls({ client, view, draft, coldSource, readingWorkspac
    };
    const at = epoch.current; guard.current = true; setBusy(true); setBlocked(true); setError(''); setSelectionError('');
    try {
-     await operation(); if (current(at)) await read(at);
+     await selectSessionModel(client, view!.id, requested);
      if (!owns()) return false;
-     if (client.getSnapshot().views[view!.id]?.modelMutation) await client.repairAgentModel(view!.id);
-     if (!owns()) return false;
-     const confirmed = await client.confirmAgentModel(view!.id, requested, owns);
+     const confirmed = await client.repairAgentModel(view!.id);
      if (!owns() || !confirmed) return false;
+     if (current(at)) setBlocked(false);
      const status = client.getSnapshot().views[view!.id].snapshot?.model_status;
      if (status?.body_deferred && status.binding_revision === confirmed.revision) setOriginalModel({ scope, revision: confirmed.revision, value: confirmed.model });
      return true;
@@ -152,7 +153,7 @@ export function AgentControls({ client, view, draft, coldSource, readingWorkspac
      void selectSessionModel(client, view!.id, selection).catch(() => {});
      return true;
    }
-   return !!await mutate(() => selectSessionModel(client, view!.id, selection), selection);
+   return !!await mutate(selection);
  };
  const sourceTotal = source && sourceObservation(source)?.collections.find(row=>row.field==='session_models')?.total;
  const sourceOffset = sourcePage?.next_offset ?? (sourcePage ? undefined : sourceTotal != null && Number(sourceTotal)>32 ? 32 : undefined);
