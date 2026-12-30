@@ -8,8 +8,11 @@ reported separately and never count as a pass or a detection.
 
 import argparse
 import datetime as dt
+import fnmatch
+import hashlib
 import json
 import re
+import shutil
 import subprocess as sp
 import sys
 import tempfile
@@ -33,7 +36,8 @@ EVIDENCE = (
 )
 HASH = re.compile(r"[-/][0-9a-f]{16}(?=::|$|/)")
 TEST_LINE = re.compile(r"^test (\S+)(?: - should panic)? \.\.\. (ok|FAILED|ignored)")
-SUITE = re.compile(r"^\s+Running .*?\(([^)]+)\)$")
+RUNNING = re.compile(r"^running \d+ tests?$")
+RESULT = re.compile(r"^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;")
 
 
 def normalize(key):
@@ -90,36 +94,97 @@ def rust_lanes(root):
     return lanes
 
 
+def first(root, pattern):
+    return next(iter(sorted(root.glob(pattern))), None)
+
+
+def member_binaries(receipt):
+    """Test binaries of a member receipt, in the order member_tests.py runs them."""
+    rows = [json.loads(line) for line in receipt.read_text().splitlines() if line.strip()]
+    return [
+        f"{','.join(row['target']['kind'])}:{HASH.sub('', Path(row['executable']).name)}"
+        for row in rows
+        if row.get("reason") == "compiler-artifact" and row.get("executable") and row["profile"]["test"]
+    ]
+
+
+def member_sections(text):
+    """Split a member log into one (tests, summary) section per binary run."""
+    sections, tests = [], None
+    for line in text.splitlines():
+        if tests is None:
+            if RUNNING.match(line):
+                tests = []
+            continue
+        match = TEST_LINE.match(line)
+        if match:
+            tests.append((match[1], match[2]))
+        result = RESULT.match(line)
+        if result:
+            sections.append((tests, result))
+            tests = None
+    return sections
+
+
 def member_logs(root):
-    results = {}
-    for log in sorted(root.glob("score-members/**/*.log")):
-        suite, harness = log.stem, ""
-        for line in log.read_text(errors="replace").splitlines():
-            running = SUITE.match(line)
-            if running:
-                harness = HASH.sub("", Path(running[1]).name)
-            match = TEST_LINE.match(line)
-            if match:
-                results.setdefault(f"{suite}/{harness}::{match[1]}", []).append(match[2])
-    return results
+    """Member results keyed by suite and binary, with completeness against the receipts.
+
+    member_tests.py runs each suite's binaries directly, in receipt order, and
+    stops at the first failing one, so the log carries no binary names. The
+    receipts it ran from, checked against the pack manifest, supply them.
+    """
+    results, problems = {}, []
+    manifest = first(root, "score-members/**/members-pack/manifest.json")
+    if manifest is None:
+        return None, results, problems
+    suites = json.loads(manifest.read_text())["suites"]
+    for suite in cells.MEMBER_SUITES:
+        receipt = first(root, f"score-members/**/{suite}.json")
+        if receipt is None or hashlib.sha256(receipt.read_bytes()).hexdigest() != suites[suite]["receipt"]:
+            problems.append(f"{suite}: receipt missing or differs from the pack manifest")
+            continue
+        binaries = member_binaries(receipt)
+        log = first(root, f"score-members/**/{suite}.log")
+        sections = member_sections(log.read_text(errors="replace")) if log else []
+        if len(sections) != len(binaries):
+            missing = binaries[len(sections):]
+            problems.append(f"{suite}: {len(sections)} of {len(binaries)} binaries reported"
+                            + (f", first missing {missing[0]}" if missing else ""))
+        for binary, (tests, result) in zip(binaries, sections):
+            counts = [sum(s == want for _, s in tests) for want in ("ok", "FAILED", "ignored")]
+            if counts != [int(result[i]) for i in (2, 3, 4)]:
+                problems.append(f"{suite}/{binary}: test lines {counts} differ from its summary")
+            for name, status in tests:
+                results.setdefault(f"{suite}/{binary}::{name}", []).append(status)
+    return "members", results, problems
 
 
 def vitest(root):
-    results = {}
-    for report in sorted(root.glob("score-vitest/**/vitest.json")):
-        data = json.loads(report.read_text())
-        for suite in data["testResults"]:
-            name = suite["name"].split("/web-console/", 1)[-1]
-            if suite["status"] == "failed" and not suite["assertionResults"]:
-                results.setdefault(f"vitest/{name}", []).append("FAILED")
-            for test in suite["assertionResults"]:
-                status = {"passed": "ok", "failed": "FAILED"}.get(test["status"], "ignored")
-                results.setdefault(f"vitest/{name} > {test['fullName']}", []).append(status)
-    return results
+    results, problems = {}, []
+    report = first(root, "score-vitest/**/vitest.json")
+    if report is None:
+        return None, results, problems
+    data = json.loads(report.read_text())
+    reported = sum(len(suite["assertionResults"]) for suite in data["testResults"])
+    if not data["testResults"] or reported != data.get("numTotalTests"):
+        problems.append(f"vitest: {reported} results for {data.get('numTotalTests')} tests")
+    for suite in data["testResults"]:
+        name = suite["name"].split("/web-console/", 1)[-1]
+        if suite["status"] == "failed" and not suite["assertionResults"]:
+            results.setdefault(f"vitest/{name}", []).append("FAILED")
+        for test in suite["assertionResults"]:
+            status = {"passed": "ok", "failed": "FAILED"}.get(test["status"], "ignored")
+            results.setdefault(f"vitest/{name} > {test['fullName']}", []).append(status)
+    return "vitest", results, problems
 
 
 def browser(root):
-    results = {}
+    """Browser results with completeness against the browser inventory."""
+    results, problems = {}, []
+    inventory = first(root, "browser-inventory/**/browser-inventory.json")
+    if inventory is None:
+        return None, results, problems
+    data = json.loads(inventory.read_text())
 
     def visit(suites):
         for suite in suites:
@@ -130,9 +195,22 @@ def browser(root):
                         results.setdefault(f"browser/{spec['id']}@{test['projectName']}", []).append(status)
             visit(suite.get("suites", []))
 
+    shards = []
     for report in sorted(root.glob("browser-shard-*/**/shard-report/report.json")):
+        identity = json.loads((report.parent / "identity.json").read_text()) if (report.parent / "identity.json").exists() else {}
+        shards.append(identity.get("shard"))
         visit(json.loads(report.read_text()).get("suites", []))
-    return results
+    expected = list(range(1, len(data["shards"]) + 1))
+    if sorted(s for s in shards if s is not None) != expected or None in shards:
+        problems.append(f"browser: shard reports {shards}, expected {expected}")
+    listed = {f"browser/{test['id']}" for test in data["tests"]}
+    never = sorted(listed - set(results))
+    if never:
+        problems.append(f"browser: {len(never)} inventory tests never reported, first {never[0]}")
+    extra = sorted(set(results) - listed)
+    if extra:
+        problems.append(f"browser: {len(extra)} unlisted tests reported, first {extra[0]}")
+    return "browser", results, problems
 
 
 def evidence(root):
@@ -152,15 +230,20 @@ def evidence(root):
         extra = sorted(set(data["results"]) - set(data["discovered"]) - set(data["ignored"]))
         if extra:
             problems.append(f"{lane}: {len(extra)} unlisted tests executed, first {extra[0]}")
-    for extra in (member_logs(root), vitest(root), browser(root)):
+    present = list(lanes)
+    for source in (member_logs, vitest, browser):
+        name, extra, issues = source(root)
+        if name:
+            present.append(name)
         results.update(extra)
+        problems += issues
     repeated = sorted(k for k, v in results.items() if len([s for s in v if s != "ignored"]) > 1)
     if repeated:
         problems.append(f"{len(repeated)} tests executed more than once, first {repeated[0]}")
     executed = sorted(k for k, v in results.items() if any(s != "ignored" for s in v))
     failed = sorted(k for k, v in results.items() if any(s not in ("ok", "ignored") for s in v))
     return {
-        "lanes": sorted(lanes),
+        "lanes": sorted(present),
         "discovered": sorted(discovered),
         "ignored": sorted(set(ignored) | {k for k, v in results.items() if set(v) == {"ignored"}}),
         "executed": executed,
@@ -171,7 +254,14 @@ def evidence(root):
 
 # Run classification ----------------------------------------------------------
 
-LANE_OWNERS = {"root": ("contracts", "boundaries")}
+# Evidence every owner needs. An owner without it is `infrastructure`.
+LANE_OWNERS = {
+    "root": ("contracts", "boundaries"),
+    "types": ("members",),
+    "execution": ("members",),
+    "durable": ("members",),
+    "web": ("vitest", "browser"),
+}
 
 
 def classify(jobs, found, owners, limits):
@@ -184,13 +274,13 @@ def classify(jobs, found, owners, limits):
             job["conclusion"] == "failure" and limit and spent >= limit * 60 - 30
         ):
             flags.append(f"timeout: {job['name']} after {round(spent)} s")
-    required = [lane for owner in owners for lane in LANE_OWNERS.get(owner, ())]
+    required = [lane for owner in owners for lane in LANE_OWNERS[owner]]
     absent = [lane for lane in required if lane not in found["lanes"]]
     if flags:
         return "timeout", flags
     if absent:
         failed = [j["name"] for j in jobs if j["conclusion"] not in ("success", "skipped")]
-        return "infrastructure", [f"no inventory for {', '.join(absent)}; failed jobs: {failed}"]
+        return "infrastructure", [f"no evidence for {', '.join(absent)}; failed jobs: {failed}"]
     if found["problems"]:
         return "incomplete", found["problems"]
     # With a complete inventory, a failing coverage or witness job is a check
@@ -209,7 +299,39 @@ def job_base(name, names):
     return None
 
 
-def fetch(run_id, tree, owners, work):
+def download(run_id, work):
+    """Download a completed run's evidence once. Return (directory, error).
+
+    The directory is cached only after every matching artifact downloaded, as
+    marked by `.complete`. A failed or partial download is discarded.
+    """
+    out = work / str(run_id)
+    if (out / ".complete").exists():
+        return out, None
+    listed = api(f"repos/{REPO}/actions/runs/{run_id}/artifacts?per_page=100")["artifacts"]
+    wanted = sorted({a["name"] for a in listed if any(fnmatch.fnmatchcase(a["name"], p) for p in EVIDENCE)})
+    expired = sorted(a["name"] for a in listed if a["name"] in wanted and a.get("expired"))
+    if expired:
+        return None, f"expired artifacts: {expired}"
+    partial = work / f"{run_id}.partial"
+    shutil.rmtree(partial, ignore_errors=True)
+    partial.mkdir()
+    if wanted:
+        # Patterns, unlike a single name, always extract into one directory per artifact.
+        names = [arg for name in wanted for arg in ("-p", name)]
+        proc = sp.run(["gh", "run", "download", str(run_id), "-R", REPO, "-D", str(partial), *names],
+                      stderr=sp.PIPE, text=True)
+        if proc.returncode:
+            shutil.rmtree(partial)
+            return None, "artifact download failed: " + proc.stderr.strip().replace("\n", "; ")[:300]
+    (partial / ".complete").write_text("\n".join(wanted) + "\n")
+    shutil.rmtree(out, ignore_errors=True)
+    partial.rename(out)
+    return out, None
+
+
+def fetch(run_id, tree, owners, work, others=()):
+    """Score one run. `others` are further runs of the same commit."""
     run = api(f"repos/{REPO}/actions/runs/{run_id}")
     jobs = api(f"repos/{REPO}/actions/runs/{run_id}/jobs?per_page=100")["jobs"]
     workflow = yaml.safe_load(sp.check_output(["git", "show", f"{tree}:{cells.WORKFLOW}"], text=True))
@@ -217,13 +339,20 @@ def fetch(run_id, tree, owners, work):
     limits = {k: v.get("timeout-minutes") for k, v in workflow["jobs"].items()}
     for job in jobs:
         job["base"] = job_base(job["name"], names)
-    out = work / str(run_id)
-    if not out.exists():
-        patterns = [arg for name in EVIDENCE for arg in ("-p", name)]
-        sp.run(["gh", "run", "download", str(run_id), "-R", REPO, "-D", str(out), *patterns], check=False)
-        out.mkdir(exist_ok=True)
-    found = evidence(out)
-    status, flags = classify(jobs, found, owners, limits) if run["status"] == "completed" else ("running", [])
+    found = {k: [] for k in ("discovered", "ignored", "executed", "failed")}
+    out, status, flags = None, "running", []
+    if run["status"] == "completed":
+        out, error = download(run_id, work)
+        if error:
+            status, flags = "infrastructure", [error]
+        else:
+            found = evidence(out)
+            status, flags = classify(jobs, found, owners, limits)
+        # A rerun or a second run of the same commit can replace a result, so neither counts.
+        ambiguous = ([f"attempt {run['run_attempt']}"] if run["run_attempt"] > 1 else []) + (
+            [f"other runs of this commit: {sorted(others)}"] if others else [])
+        if ambiguous:
+            status, flags = "ambiguous", [f"{status} on {'; '.join(ambiguous)}", *flags]
     runner = sum(seconds(j["started_at"], j["completed_at"]) or 0 for j in jobs)
     return {
         "run": run_id,
@@ -237,14 +366,14 @@ def fetch(run_id, tree, owners, work):
         "jobs": {j["name"]: j["conclusion"] for j in jobs},
         "counts": {k: len(found[k]) for k in ("discovered", "ignored", "executed", "failed")},
         "failed": found["failed"],
-        "evidence": str(out),
+        "evidence": out and str(out),
     }
 
 
-def find_run(branch, sha):
+def find_runs(branch, sha):
+    """Every push run of the commit on its branch, oldest first."""
     runs = api(f"repos/{REPO}/actions/runs?branch={branch}&event=push&per_page=50")["workflow_runs"]
-    matching = [r for r in runs if r["head_sha"] == sha]
-    return max(matching, key=lambda r: r["id"])["id"] if matching else None
+    return sorted(r["id"] for r in runs if r["head_sha"] == sha)
 
 
 # Scoring ---------------------------------------------------------------------
@@ -269,8 +398,20 @@ def score_cell(side, reps, expected=2):
     return {"verdict": verdict, "flags": flags, "signature": sorted(signatures.pop()) if len(signatures) == 1 else None}
 
 
+# Faults that span more than the qualified defect. Their fault-only failures
+# are listed with the note so a detection from the other part stays visible.
+FAULT_NOTES = {
+    "watch": "the fault also reverts 17d5a2e6e (the promotion wake), which qualification did not "
+             "reproduce on its own; check which part each fault-only failure exercises",
+}
+
+
 def score(rows):
-    """Score every (case, arm, mode) from its clean and fault cells."""
+    """Score every (case, arm, mode) from its clean and fault cells.
+
+    Fault-only failures are the failures of any fault run that no clean run
+    shares, whether or not the repetitions matched.
+    """
     groups = {}
     for row in rows:
         groups.setdefault((row["case"], row["arm"], row["mode"]), {})[row["side"]] = row
@@ -283,9 +424,9 @@ def score(rows):
         )
         pending = any(s and s["score"]["verdict"] == "pending" for s in (clean, fault))
         unique = None
-        if fault and clean and fault["score"]["signature"] is not None:
+        if fault and clean:
             clean_failed = {t for r in clean["runs"] if r for t in r["failed"]}
-            unique = sorted(set(fault["score"]["signature"]) - clean_failed)
+            unique = sorted({t for r in fault["runs"] if r for t in r["failed"]} - clean_failed)
         out.append({
             "case": case,
             "arm": arm,
@@ -293,6 +434,7 @@ def score(rows):
             "clean": clean and clean["score"],
             "fault": fault and fault["score"],
             "fault_only_failures": unique,
+            "fault_note": FAULT_NOTES.get(case),
             "detection": "detected" if detected else ("pending" if pending else "not detected"),
         })
     return out
@@ -318,8 +460,9 @@ def main():
             if source["rep"] > 1:
                 first = cells.rep_commit(source["tree"], source["branch"], 1)
             sha = cells.rep_commit(source["tree"], source["branch"], source["rep"], first)
-            run_id = find_run(source["branch"], sha)
-            result = fetch(run_id, source["tree"], tuple(source["owners"]), args.work) if run_id else None
+            found = find_runs(source["branch"], sha)
+            run_id = found[-1] if found else None
+            result = fetch(run_id, source["tree"], tuple(source["owners"]), args.work, found[:-1]) if run_id else None
             if result:
                 result |= {"rep": source["rep"], "commit": sha, "cell": source["key"]}
             runs[source["key"]] = result
@@ -351,8 +494,15 @@ def summary(report):
     for s in report["scores"]:
         lines.append(
             f"| {s['case']} | {s['arm']} | {s['mode']} | {s['clean'] and s['clean']['verdict']} | "
-            f"{s['fault'] and s['fault']['verdict']} | {', '.join(s['fault_only_failures'] or []) or '-'} | {s['detection']} |"
+            f"{s['fault'] and s['fault']['verdict']} | {len(s['fault_only_failures'] or []) or '-'} | {s['detection']} |"
         )
+    listed = [s for s in report["scores"] if s["fault_only_failures"] or s["fault_note"]]
+    if listed:
+        lines += ["", "Fault-only failures:", ""]
+    for s in listed:
+        note = f" Note: {s['fault_note']}." if s["fault_note"] else ""
+        ids = ", ".join(f"`{t}`" for t in s["fault_only_failures"] or []) or "none"
+        lines.append(f"- {s['case']} {s['arm']} {s['mode']}: {ids}.{note}")
     return "\n".join(lines)
 
 

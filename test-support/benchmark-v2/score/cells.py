@@ -52,6 +52,11 @@ OWNER_JOBS = {
     "durable": ("rust-contracts-post",),
     "web": ("web-client", "browser-report"),
 }
+MEMBER_SUITES = ("members", "supervisor", "client")
+MEMBER_EVIDENCE = (
+    *(f"${{{{ runner.temp }}}}/{suite}.json" for suite in MEMBER_SUITES),
+    "${{ runner.temp }}/members-pack/manifest.json",
+)
 FULL_BROWSER = '{"selection":"full","shards":[1,2,3,4,5,6],"specs":[],"presentation":false}'
 # Registered patches per case and kind: (path relative to the registration,
 # `git apply` flags). A missing kind falls back to drafts/<case>.<kind>.patch.
@@ -237,20 +242,22 @@ def rewrite_job(name, lines):
         )
         text = text.rstrip("\n") + "\n" + upload("score-vitest", "web-console/score-report/")
     if name == "rust-contracts-post":
-        text = text.rstrip("\n") + "\n" + upload("score-members", "${{ runner.temp }}/*.log")
+        # The receipts and the pack manifest name each binary in the order member_tests.py runs them.
+        text = text.rstrip("\n") + "\n" + upload("score-members", "${{ runner.temp }}/*.log", *MEMBER_EVIDENCE)
     if "needs.plan" in text or re.search(r"\bplan\b\]", text):
         raise ValueError(f"{name} still depends on the plan job")
     return text.rstrip("\n") + "\n\n"
 
 
-def upload(name, path):
+def upload(name, path, *more):
+    paths = f"{path}\n" if not more else "|\n" + "".join(f"            {p}\n" for p in (path, *more))
     return (
         "      - name: Upload per-test evidence for scoring\n"
         "        if: always()\n"
         "        uses: actions/upload-artifact@v7\n"
         "        with:\n"
         f"          name: {name}\n"
-        f"          path: {path}\n"
+        f"          path: {paths}"
         "          if-no-files-found: ignore\n"
     )
 
@@ -325,8 +332,9 @@ def apply(work, env, patch, flags=()):
         raise Unavailable("patch does not apply: " + proc.stderr.decode().strip().replace("\n", "; "))
 
 
-def patched_paths(patch, flags=()):
-    out = sp.run(["git", "apply", "--numstat", *flags, "-"], input=patch, stdout=sp.PIPE, check=True).stdout
+def patched_paths(patch, flags=(), cwd=None):
+    # Run outside the repository. Inside it, git prefixes the paths with the current subdirectory.
+    out = sp.run(["git", "apply", "--numstat", *flags, "-"], cwd=cwd, input=patch, stdout=sp.PIPE, check=True).stdout
     return [line.split("\t", 2)[2] for line in out.decode().splitlines()]
 
 
@@ -378,7 +386,8 @@ def build(cell):
             if data is None:
                 raise Unavailable(f"{cell.case} has no discovery patch")
             # The base arm can lack a check added after the baseline. Nothing to withhold there.
-            missing = [p for p in patched_paths(data, flags) if not (work / p).exists()]
+            # On the combined arm every path must exist, so a broken draft path fails to apply.
+            missing = [p for p in patched_paths(data, flags, work) if not (work / p).exists()] if cell.arm == "base" else []
             apply(work, env, data, (*flags, *(f"--exclude={p}" for p in missing)))
             inputs["discovery"] = {"path": path, "sha256": sha256(data), "absent": missing}
         if cell.side == "fault":

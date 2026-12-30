@@ -27,9 +27,9 @@ Restores the `928fbc1d0` test section, keeping `mod histories;`. Removed or rest
 
 | ID | Action | Derives from |
 | --- | --- | --- |
-| `watch::config::tests::replacement_before_fallback_registration_restores_recursive_coverage` | removed | `7f88f36f9` regression (the "replacement boundary regression") |
+| `watch::config::tests::replacement_before_fallback_registration_restores_recursive_coverage` | removed | `7f88f36f9` regression |
 | `watch::config::tests::target_created_while_arming_its_parent_wakes_the_subscriber` | removed | `17d5a2e6e` regression |
-| `watch::config::tests::real_native_watcher_handles_in_place_directory_replacement_and_atomic_file_saves` | restored to pre-fix assertions | `7f88f36f9` tightened it: `wait_for_change` requires a change under `.agents/skills/new-skill` and forbids `resync_required`; the old form accepts `resync_required \|\| change under .agents/skills` |
+| `watch::config::tests::real_native_watcher_handles_in_place_directory_replacement_and_atomic_file_saves` | restored to pre-fix assertions | `7f88f36f9` tightened it: `wait_for_change` requires a change under `.agents/skills/new-skill` and forbids `resync_required`; the old form accepts `resync_required \|\| change under .agents/skills`. Restoring the old form withholds an expectation the fix updated. |
 
 Helpers restored with them so nothing is left unused (CI runs
 `cargo clippy --workspace --all-targets [--all-features] -- -D warnings`, ci.yml:267,270):
@@ -47,10 +47,16 @@ exist at PORT (only `f6cbade13` touched the file after the fix).
 - Base arm (config.rs from BASE via `ci_experiment.baseline()`; histories.rs absent there): fault OK,
   discovery OK (hunks 9-10 at offset -2), combined OK. Result equals `928fbc1d0` config.rs exactly.
 
+## Scoring note
+
+The fault reverts both fixes, but qualification reproduced only the `7f88f36f9` defect. The
+`17d5a2e6e` promotion wake was never reproduced on its own. `aggregate.py` therefore lists each
+watch arm's fault-only failures separately with this note, so a detection that comes only from the
+promotion-wake half stays visible.
+
 ## Unresolved leakage / doubts
-- Qualification note says "Withhold ... its old expectation". I read it as the native test's
-  expectation updated by `7f88f36f9`, so I restored the pre-fix (weaker) form rather than deleting it.
-  If it means deleting the native test entirely, drop that test instead.
+- `qualification.md:129` ("Withhold the replacement boundary regression and its old expectation")
+  concerns the feed case, not watch. The watch withholding follows from the replay rules alone.
 - `histories.rs` `Replace` replaces `.agents/skills` in place with a direct `RenameMode::To` event;
   it does not exercise fallback promotion, so it probably does not detect the fault. Not verified (no build).
 - `missing_root_watches_nearest_ancestor_and_promotes_as_components_appear` predates the fix and

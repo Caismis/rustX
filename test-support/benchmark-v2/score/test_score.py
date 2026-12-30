@@ -1,3 +1,5 @@
+import contextlib
+import hashlib
 import json
 import sys
 import tempfile
@@ -148,6 +150,16 @@ class Plan(unittest.TestCase):
             (row,) = cells.manifest([cell])["cells"]
         self.assertEqual((row["status"], row["reason"]), ("unavailable", "watch has no fault patch"))
 
+    def test_combined_arm_rejects_a_discovery_path_it_lacks(self):
+        cell = cells.Cell("lock", ("root",), "combined", "discovery", "clean", 1)
+        # The registered withholding plus a hunk for a path the tree lacks.
+        patch = (cells.REGISTRATION / "ownership/lock.discovery.patch").read_bytes()
+        patch += b"--- a/no/such/file.rs\n+++ b/no/such/file.rs\n@@ -1 +1 @@\n-a\n+b\n"
+        drafts = lambda case, kind, arm="combined": ("drafts/x.patch", patch, ())  # noqa: E731
+        with mock.patch.object(cells, "patch_bytes", drafts):
+            with self.assertRaisesRegex(cells.Unavailable, "patch does not apply"):
+                cells.build(cell)
+
     def test_repetitions_are_distinct_commits_of_one_tree(self):
         tree = cells.git("rev-parse", f"{cells.PORT}^{{tree}}", cwd=cells.REPO)
         first = cells.rep_commit(tree, "score/x", 1)
@@ -200,15 +212,133 @@ class Evidence(unittest.TestCase):
     def test_member_logs_and_vitest(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            log = root / "score-members/client.log"
-            log.parent.mkdir(parents=True)
-            log.write_text("test watch::x ... ok\ntest watch::y ... FAILED\ntest z ... ignored\n")
-            write(root / "score-vitest/vitest.json", {"testResults": [{
-                "name": "/w/web-console/test/a.test.ts", "status": "failed",
-                "assertionResults": [{"fullName": "t", "status": "failed"}]}]})
+            members(root, {"client": [("lib", "rustx_execution_client", "test watch::x ... ok\n"
+                                       "test watch::y ... FAILED\ntest z ... ignored\n")]})
+            vitest_report(root, [{"name": "/w/web-console/test/a.test.ts", "status": "failed",
+                                  "assertionResults": [{"fullName": "t", "status": "failed"}]}])
             found = aggregate.evidence(root)
-        self.assertEqual(found["failed"], ["client/::watch::y", "vitest/test/a.test.ts > t"])
-        self.assertIn("client/::z", found["ignored"])
+        client = "client/lib:rustx_execution_client"
+        self.assertEqual(found["failed"], [f"{client}::watch::y", "vitest/test/a.test.ts > t"])
+        self.assertIn(f"{client}::z", found["ignored"])
+        self.assertEqual(found["problems"], [])
+
+    def test_member_ids_carry_their_binary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            members(root, {"members": [("lib", "rustx_types", "test tests::same ... ok\n"),
+                                       ("lib", "rustx_durable", "test tests::same ... FAILED\n")]})
+            found = aggregate.evidence(root)
+        self.assertEqual(found["problems"], [])
+        self.assertEqual(found["executed"], ["members/lib:rustx_durable::tests::same", "members/lib:rustx_types::tests::same"])
+        self.assertEqual(found["failed"], ["members/lib:rustx_durable::tests::same"])
+        self.assertEqual(aggregate.classify([], found, ("durable",), {})[0], "fail")
+
+    def test_member_suites_need_every_receipt_binary(self):
+        ok = "test a ... ok\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # member_tests.py stops at the first failing binary.
+            members(root, {"members": [("lib", "x", "test a ... FAILED\n"), ("lib", "y", None)]})
+            found = aggregate.evidence(root)
+            self.assertIn("members: 1 of 2 binaries reported, first missing lib:y", found["problems"])
+            self.assertEqual(aggregate.classify([], found, ("execution",), {})[0], "incomplete")
+            # A failed step before the client suite leaves no client log.
+            members(root, {"client": [("lib", "c", None)]})
+            found = aggregate.evidence(root)
+            self.assertIn("client: 0 of 1 binaries reported, first missing lib:c", found["problems"])
+            self.assertEqual(aggregate.classify([], found, ("execution", "root"), {})[0], "infrastructure")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            members(root, {"members": [("lib", "x", ok)]})
+            (root / "score-members/supervisor.log").write_text("running 1 test\n" + ok)
+            found = aggregate.evidence(root)
+            self.assertIn("supervisor: 0 of 1 binaries reported, first missing lib:supervisor", found["problems"])
+            (root / "score-members/members-pack/manifest.json").unlink()
+            # A failed check_test_lanes step uploads nothing the scorer can check against.
+            found = aggregate.evidence(root)
+        for owner in ("types", "execution", "durable"):
+            status, flags = aggregate.classify([job("Workspace member tests", "failure")], found, (owner,), {})
+            self.assertEqual(status, "infrastructure", owner)
+            self.assertIn("no evidence for members", flags[0])
+
+    def test_web_needs_vitest_and_every_browser_shard(self):
+        test = {"fullName": "t", "status": "passed"}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            browser_inventory(root, ["s1@chromium", "s2@chromium"], 2)
+            browser_shard(root, 1, ["s1@chromium"])
+            browser_shard(root, 2, ["s2@chromium"])
+            # Lint or typecheck failed before `vitest run` wrote its report.
+            found = aggregate.evidence(root)
+            self.assertEqual(aggregate.classify([job("Web client", "failure")], found, ("web",), {})[0], "infrastructure")
+            vitest_report(root, [{"name": "/w/web-console/test/a.test.ts", "status": "passed", "assertionResults": [test]}])
+            found = aggregate.evidence(root)
+            self.assertEqual(aggregate.classify([], found, ("web",), {}), ("pass", []))
+            vitest_report(root, [{"name": "/w/web-console/test/a.test.ts", "status": "passed", "assertionResults": [test]}], 2)
+            found = aggregate.evidence(root)
+            self.assertEqual(found["problems"], ["vitest: 1 results for 2 tests"])
+            self.assertEqual(aggregate.classify([], found, ("web",), {})[0], "incomplete")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vitest_report(root, [{"name": "/w/web-console/test/a.test.ts", "status": "passed", "assertionResults": [test]}])
+            found = aggregate.evidence(root)
+            self.assertEqual(aggregate.classify([], found, ("web",), {})[0], "infrastructure")
+            browser_inventory(root, ["s1@chromium", "s2@chromium"], 2)
+            browser_shard(root, 1, ["s1@chromium"])
+            found = aggregate.evidence(root)
+        self.assertEqual(found["problems"], ["browser: shard reports [1], expected [1, 2]",
+                                             "browser: 1 inventory tests never reported, first browser/s2@chromium"])
+        self.assertEqual(aggregate.classify([], found, ("web",), {})[0], "incomplete")
+
+
+def members(root, suites):
+    """Write member receipts, the pack manifest and logs. A None body is a binary that never ran."""
+    base = root / "score-members"
+    manifest = base / "members-pack/manifest.json"
+    data = json.loads(manifest.read_text()) if manifest.exists() else {"suites": {}}
+    for suite in ("members", "supervisor", "client"):
+        if suite not in suites and suite in data["suites"]:
+            continue
+        binaries = suites.get(suite, [("lib", suite, "")])
+        rows = [{"reason": "compiler-artifact", "executable": f"/w/target/debug/deps/{name}-0123456789abcdef",
+                 "profile": {"test": True}, "target": {"kind": [kind], "name": name}} for kind, name, _ in binaries]
+        receipt = "".join(json.dumps(r) + "\n" for r in rows + [{"reason": "build-finished", "success": True}])
+        (base / f"{suite}.json").parent.mkdir(parents=True, exist_ok=True)
+        (base / f"{suite}.json").write_text(receipt)
+        data["suites"][suite] = {"receipt": hashlib.sha256(receipt.encode()).hexdigest()}
+        log = ""
+        for _, _, body in binaries:
+            if body is None:
+                break
+            lines = body.splitlines()
+            counts = [sum(f"... {s}" in line for line in lines) for s in ("ok", "FAILED", "ignored")]
+            verdict = "FAILED" if counts[1] else "ok"
+            log += (f"\nrunning {len(lines)} tests\n{body}\ntest result: {verdict}. {counts[0]} passed; "
+                    f"{counts[1]} failed; {counts[2]} ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n")
+            if counts[1]:
+                break
+        if log or body is not None:
+            (base / f"{suite}.log").write_text(log)
+        else:
+            (base / f"{suite}.log").unlink(missing_ok=True)
+    write(manifest, data)
+
+
+def vitest_report(root, suites, total=None):
+    count = sum(len(s["assertionResults"]) for s in suites)
+    write(root / "score-vitest/vitest.json", {"numTotalTests": count if total is None else total, "testResults": suites})
+
+
+def browser_inventory(root, ids, shards):
+    write(root / "browser-inventory/browser-inventory.json", {
+        "tests": [{"id": i} for i in ids], "shards": [[] for _ in range(shards)]})
+
+
+def browser_shard(root, shard, ids):
+    report = {"suites": [{"specs": [{"id": i.split("@")[0], "tests": [
+        {"projectName": i.split("@")[1], "results": [{"status": "passed"}]}]} for i in ids]}]}
+    write(root / f"browser-shard-{shard}/shard-report/report.json", report)
+    write(root / f"browser-shard-{shard}/shard-report/identity.json", {"shard": shard, "total": 6})
 
 
 def job(name, conclusion, minutes=1):
@@ -242,6 +372,88 @@ class Classify(unittest.TestCase):
         self.assertIsNone(aggregate.job_base("Other", names))
 
 
+class FakeGitHub:
+    """Stands in for the GitHub API and `gh run download` of one or more runs."""
+
+    WORKFLOW = "jobs:\n  build:\n    name: build\n"
+
+    def __init__(self, runs, download_fails=False):
+        self.runs, self.download_fails, self.downloads = runs, download_fails, []
+
+    def api(self, path):
+        if path.startswith(f"repos/{aggregate.REPO}/actions/runs?branch="):
+            return {"workflow_runs": [{"id": i, "head_sha": r.get("sha", "sha")} for i, r in self.runs.items()]}
+        run_id = int(path.split("/actions/runs/")[1].split("/")[0].split("?")[0])
+        run = self.runs[run_id]
+        if path.endswith("/jobs?per_page=100"):
+            return {"jobs": [job("build", "success")]}
+        if path.endswith("/artifacts?per_page=100"):
+            return {"artifacts": [{"name": "rust-contracts-inventory", "expired": False},
+                                  {"name": "rust-contracts-shard-0", "expired": False},
+                                  {"name": "rust-contracts-shard-1", "expired": False}]}
+        return {"status": run["status"], "run_attempt": run.get("attempt", 1), "html_url": "u", "head_sha": "sha",
+                "run_started_at": "2026-12-30T00:00:00Z", "updated_at": "2026-12-30T00:01:00Z"}
+
+    def run(self, args, **kwargs):
+        self.downloads.append(args)
+        out = Path(args[args.index("-D") + 1])
+        Evidence.artifacts(None, out, {"a": "ok", "b": "ok"})
+        if self.download_fails:
+            return aggregate.sp.CompletedProcess(args, 1, stderr="connection reset")
+        return aggregate.sp.CompletedProcess(args, 0, stderr="")
+
+    @contextlib.contextmanager
+    def active(self):
+        with mock.patch.object(aggregate, "api", self.api), \
+                mock.patch.object(aggregate.sp, "run", self.run), \
+                mock.patch.object(aggregate.sp, "check_output", lambda *a, **k: self.WORKFLOW):
+            yield
+
+
+class Fetch(unittest.TestCase):
+    def test_running_runs_download_nothing(self):
+        github = FakeGitHub({7: {"status": "in_progress"}})
+        with tempfile.TemporaryDirectory() as tmp, github.active():
+            result = aggregate.fetch(7, "tree", (), Path(tmp))
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+        self.assertEqual((result["status"], github.downloads), ("running", []))
+
+    def test_failed_download_is_not_cached(self):
+        github = FakeGitHub({7: {"status": "completed"}}, download_fails=True)
+        with tempfile.TemporaryDirectory() as tmp, github.active():
+            work = Path(tmp)
+            failed = aggregate.fetch(7, "tree", (), work)
+            self.assertEqual(list(work.iterdir()), [])
+            github.download_fails = False
+            passed = aggregate.fetch(7, "tree", (), work)
+            again = aggregate.fetch(7, "tree", (), work)
+            self.assertTrue((work / "7/.complete").exists())
+        self.assertEqual(failed["status"], "infrastructure")
+        self.assertIn("artifact download failed: connection reset", failed["flags"][0])
+        self.assertEqual((passed["status"], again["status"], len(github.downloads)), ("pass", "pass", 2))
+
+    def test_rerun_is_flagged(self):
+        github = FakeGitHub({7: {"status": "completed", "attempt": 2}})
+        with tempfile.TemporaryDirectory() as tmp, github.active():
+            result = aggregate.fetch(7, "tree", (), Path(tmp))
+        self.assertEqual((result["status"], result["flags"]), ("ambiguous", ["pass on attempt 2"]))
+
+    def test_second_run_of_a_commit_is_flagged(self):
+        github = FakeGitHub({7: {"status": "completed"}, 9: {"status": "completed"}})
+        cell = {"case": "lock", "owners": [], "arm": "base", "mode": "discovery", "side": "clean", "rep": 1,
+                "key": "k", "branch": "score/k", "tree": "tree", "status": "planned"}
+        with tempfile.TemporaryDirectory() as tmp, github.active(), \
+                mock.patch.object(cells, "rep_commit", lambda *a: "sha"):
+            work = Path(tmp)
+            (work / "m.json").write_text(json.dumps({"cells": [cell]}))
+            argv = ["aggregate.py", str(work / "m.json"), "--reps", "1", "--work", str(work / "w"), "--out", str(work / "o.json")]
+            with mock.patch.object(sys, "argv", argv), mock.patch("builtins.print"):
+                aggregate.main()
+            run = json.loads((work / "o.json").read_text())["runs"]["k"]
+        self.assertEqual((run["run"], run["status"]), (9, "ambiguous"))
+        self.assertEqual(run["flags"], ["pass on other runs of this commit: [7]"])
+
+
 class Score(unittest.TestCase):
     def run_(self, rep, status, failed=()):
         return {"rep": rep, "status": status, "failed": list(failed)}
@@ -272,6 +484,17 @@ class Score(unittest.TestCase):
         self.assertEqual(result["detection"], "pending")
         (result,) = aggregate.score([row("clean", clean), row("fault", [self.run_(1, "pass"), self.run_(2, "pass")])])
         self.assertEqual(result["detection"], "not detected")
+
+    def test_fault_only_failures_are_listed_with_the_case_note(self):
+        clean = [self.run_(1, "pass"), self.run_(2, "fail", ["c"])]
+        fault = [self.run_(1, "fail", ["c", "x"]), self.run_(2, "fail", ["y"])]
+        rows = [{"case": "watch", "arm": "base", "mode": "discovery", "side": side, "runs": runs,
+                 "score": aggregate.score_cell(side, runs)} for side, runs in (("clean", clean), ("fault", fault))]
+        (result,) = aggregate.score(rows)
+        self.assertEqual((result["detection"], result["fault_only_failures"]), ("not detected", ["x", "y"]))
+        self.assertIn("17d5a2e6e", result["fault_note"])
+        text = aggregate.summary({"runs": {}, "scores": [result]})
+        self.assertIn("- watch base discovery: `x`, `y`. Note: the fault also reverts 17d5a2e6e", text)
 
 
 if __name__ == "__main__":
