@@ -3,6 +3,10 @@
 [Tracking issue](https://github.com/Caismis/rustX/issues/774) and
 [measurement plan](https://github.com/Caismis/rustX/issues/779).
 The [baseline](baseline.md) records failures, sample counts and costs.
+The [final report](final.md) compares the same workloads after integration,
+including idle tabs, active execution and recovery after failures.
+For a single large Session, see the [100,000-message comparison](history-reads.md),
+the [read path and its limits](resume.md) and the [write measurements](long-context.md).
 The [question comparison](interactions.md) tracks reads, delivery and recovery.
 The [acceptance checks](acceptance.md) follow commands and effects across restarts.
 The [history comparison](history.md) follows the original bytes across turns.

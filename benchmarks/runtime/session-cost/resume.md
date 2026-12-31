@@ -5,8 +5,9 @@ waits for when reopening a conversation, examining a request or changing
 course. The [write experiment](long-context.md) showed a tradeoff.
 Persisting a cut in place of a list of Original references reduced the
 bytes written on each turn. Expanding a cold cut of 100,000 messages cost
-roughly three seconds in the development build. Here we follow the reads
-that ask for that work.
+roughly three seconds in the development build. The [paired measurements](history-reads.md)
+separate opening the conversation, activating execution and reading an
+entire request. This page explains which steps each operation needs.
 
 ## What we borrowed
 
@@ -70,6 +71,15 @@ can cross more ancestors than one list page. It stops at the retained
 execution and uses that record's original cut.
 [Native tests](../../../tests/scripted/app_server/protocol/history.rs)
 hold execution loading and check which reads succeed with zero claims.
+
+An expanded [file preview](../../../web-console/src/app/preview-workspace.ts)
+needs a live attachment to read the file. A collapsed tab keeps its
+position without activating the runtime. If the panel closes before
+dispatch, the [Session actor](../../../web-console/src/client/session-lifecycle/machine.ts)
+can retain the observation for the same branch. A waiting Send must then
+pass admission itself. If a dispatched resume is refused for capacity,
+the selected history and Trace remain readable. Neither case repeats
+a submitted operation.
 
 The [statistics reader](../../../crates/rustx-durable/src/sqlite/observation_statistics.rs)
 uses a checkpoint every 64 journal entries plus the remaining local
@@ -197,6 +207,39 @@ inside an SQLite snapshot. A writer can commit between those two checks.
 Historical inspection cannot replace the predecessor used to admit the
 next request. None of these readers publishes a second durable history.
 
+### Request identity, comparisons and outcomes
+
+The [read transaction](../../../crates/rustx-durable/src/sqlite/observation/store.rs)
+validates the conversation, the primary Agent start and the journal
+bound before consulting the request layout. A complete request and a
+single field use the same reader. The start event and its document
+must agree. The [snapshot loader](../../../crates/rustx-durable/src/sqlite/request/snapshot.rs)
+uses the [journal decoder](../../../crates/rustx-durable/src/sqlite/journal.rs)
+to check the event against its stored identity. Both paths verify the
+stored selection. On an observed read the loader also checks the event
+digest, the requested sequence and the cumulative count of Trace anchors.
+That count must be one greater than the previous indexed count. A missing
+or damaged observation field can therefore prevent inspection without
+blocking native recovery of an otherwise valid request.
+
+The previous local request depends only on the current start within
+that branch. The inspector retains one result, including an empty
+result, for the validated start and database version. A request detail,
+a comparison and a single field on the preceding prompt or tools all
+use that result. The inherited predecessor still belongs to the
+frozen parent cut. It never enters the local slot.
+
+The first visible completion or failure has its own journal sequence.
+The inspector seeks it by the verified request ID and event kind.
+The [Trace event reader](../../../crates/rustx-durable/src/sqlite/observation_trace.rs)
+checks its digest, scope and position. The normalized fields share the
+request's lifetime. An earlier cut sees no terminal. A lookup before
+completion cannot make the request look unfinished at a later cut.
+A local write or another connection's commit retires the layouts,
+predecessor and prefix proof together. There is no timer or second
+invalidation path. See the [fragment measurements](history-reads.md#why-the-full-request-needed-another-fix)
+for the cost of repeated metadata reads.
+
 ## Which work a read performs
 
 - The timeline uses committed request summaries. For the request preview,
@@ -279,7 +322,6 @@ remote provider.
 - The same suite crosses an installed checkpoint and its suffix on a cold read. It also checks a skipped aborted answer and reads a tool field by ordinal before and after full inspection. The value, collections and truncation flag must agree.
 - The [initialization tests](../../../crates/rustx-durable/src/sqlite/canonical/tests/initialization_state.rs) exercise complete and partial ancestor seeds, duplicate positions and a missing final ordinal outside the requested page. An index count alone would miss the last case.
 
-
 ### What the browser tests establish
 
 [SessionLifecycle](../../../.agents/skills/verify-session-lifecycle/model)
@@ -295,6 +337,19 @@ check which branch retains the text and files and count uploads and sends.
 The [model tests](../../../web-console/test/conversation-residency.test.tsx)
 hold a model change during attachment. Confirmation allows one send.
 Rejection leaves the text in place.
+
+A replacement model selection can fail while the Session is opening.
+The [client](../../../web-console/src/client/model-selection.ts) keeps
+the latest rejected model and profile until a current, available
+configuration confirms them. Acknowledgement alone cannot release a
+pending send. Refresh registers the in-flight read before notifying
+listeners. An overlapping refresh can supersede the response and
+request another checkpoint without launching a second reader.
+The [cold selection tests](../../../web-console/test/cold-model.test.ts)
+exercise both publication boundaries. The [menu tests](../../../web-console/test/agent.test.tsx)
+also cover a deferred configuration and a rejected retry. Restoration
+never replays the original selection or the user's message.
+
 The [navigation tests](../../../web-console/test/reading-navigation.test.ts)
 deliver an older page after a jump or a return to the latest message.
 The [status test](../../../web-console/test/agent-status.test.tsx) checks

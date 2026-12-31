@@ -1,0 +1,8 @@
+{"run":"active","width":1,"first_settled_ms":72.653,"first_idle_ms":74.088,"second_began_ms":75.27,"second_settled_ms":148.559}
+{"run":"active","width":5,"first_settled_ms":216.502,"first_idle_ms":1429.855,"second_began_ms":1431.564,"second_settled_ms":1639.728}
+{"run":"active","width":20,"first_settled_ms":773.87,"first_idle_ms":785.597,"second_began_ms":792.767,"second_settled_ms":1545.529}
+{"run":"active","width":50,"first_settled_ms":1988.706,"first_idle_ms":2013.747,"second_began_ms":2034.113,"second_settled_ms":3981.428}
+{"run":"profile50","width":1,"first_settled_ms":110.103,"first_idle_ms":111.843,"second_began_ms":112.837,"second_settled_ms":212.209}
+{"run":"profile50","width":5,"first_settled_ms":188.342,"first_idle_ms":200.958,"second_began_ms":203.454,"second_settled_ms":442.292}
+{"run":"profile50","width":20,"first_settled_ms":775.56,"first_idle_ms":777.073,"second_began_ms":783.587,"second_settled_ms":1527.951}
+{"run":"profile50","width":50,"first_settled_ms":2029.622,"first_idle_ms":2031.417,"second_began_ms":2047.594,"second_settled_ms":4015.716}
