@@ -478,7 +478,7 @@ impl RuntimeInner {
         }
         if matches!(
             state.foreground.recovered_continuation,
-            Some(AttemptProvenance::RecoveredStop(_) | AttemptProvenance::RecoveredTools(_))
+            Some(AttemptProvenance::RecoveredTurn(_) | AttemptProvenance::RecoveredTools(_))
         ) {
             self.admit_continuation(state);
             return;
@@ -865,7 +865,7 @@ impl RuntimeInner {
         start_events: Option<[crate::events::types::RuntimeEventEnvelope; 2]>,
         staged: Option<crate::runtime::inbound::InboundBatch>,
     ) {
-        let attempt_id = if let AttemptProvenance::RecoveredStop(id)
+        let attempt_id = if let AttemptProvenance::RecoveredTurn(id)
         | AttemptProvenance::RecoveredTools(id) = &provenance
         {
             id.clone()
@@ -881,7 +881,7 @@ impl RuntimeInner {
         Arc::make_mut(&mut capability).permission_mode = state.config.effective_approval_mode;
         if !matches!(
             provenance,
-            AttemptProvenance::RecoveredStop(_) | AttemptProvenance::RecoveredTools(_)
+            AttemptProvenance::RecoveredTurn(_) | AttemptProvenance::RecoveredTools(_)
         ) {
             match capability.with_collaboration(&self.role, &self.tool_runtime, &attempt_id) {
                 Ok(Some(snapshot)) => capability = Arc::new(snapshot),

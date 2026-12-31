@@ -16,7 +16,15 @@ import { useCatalogRead } from '../tool-catalog';
 import { parseRequestParams } from '../settings/forms/request-params';
 import { useNavigationGuard } from '../settings/forms/guard';
 
-const phases: HookPhase[] = ['session_start', 'user_prompt_submit', 'pre_tool_use', 'post_tool_use', 'stop'];
+const phases: HookPhase[] = [
+  'session_start',
+  'user_prompt_submit',
+  'before_model_request',
+  'pre_tool_use',
+  'post_tool_use',
+  'stop',
+  'after_run',
+];
 const field = 'grid min-w-0 gap-1.5 text-sm font-medium';
 const pair = 'grid min-w-0 gap-4 @md:grid-cols-2';
 function bindings(text: string, sensitive: boolean): Record<string, string> | undefined {

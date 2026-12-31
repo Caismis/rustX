@@ -1,4 +1,4 @@
-import {validateCanonicalInspectionPage} from '../../protocol/app-server/trace-inspection.ts';
+import {traceInspectionHead,validateCanonicalInspectionPage} from '../../protocol/app-server/trace-inspection.ts';
 import assert from 'node:assert/strict';
 import { plainText } from '../src/ui/theme.ts';
 import { it } from 'node:test';
@@ -18,6 +18,17 @@ function page(head:TraceInspectionHead,revision='12',conversation=snapshot().con
  return {domain:`trace.records.${sequence}.detail`,cursor:revision,read_cut:checkpoint({...snapshot(),conversation_id:conversation},revision).read_cut,total:'1',items:[{offset:'0',identity:head.id,value:head,content:[],deferred:true,body_complete:false}],next_offset:null};
 }
 function toolHead(id='trace:9',source=definition):TraceInspectionHead{return {id,kind:'tool',record:record(id),content:{type:'tool',definition:{type:'available',field:source}}};}
+
+it('opens request and completion observer records at the original trace cut', () => {
+  for (const phase of ['before_model_request', 'after_run'] as const) {
+    const id = 'trace:9';
+    const head: TraceInspectionHead = {
+      id, kind: 'hook', record: record(id, 'hook'),
+      content: { type: 'hook', run: { phase, run_id: 'run', scoped_rule_id: 'user:memory' } },
+    };
+    assert.deepEqual(traceInspectionHead(page(head), id), head);
+  }
+});
 
 it('lists deferred Trace fields at the returned page cut without changing the checkpoint', async () => {
   const h = await harness();

@@ -77,9 +77,11 @@
       "enum": [
         "session_start",
         "user_prompt_submit",
+        "before_model_request",
         "pre_tool_use",
         "post_tool_use",
-        "stop"
+        "stop",
+        "after_run"
       ],
       "type": "string"
     },

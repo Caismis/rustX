@@ -248,6 +248,14 @@ impl RuntimeInner {
         }
         execution.observe(&observer);
         execution.next_turn_started = first_turn_started;
+        if let crate::runtime::recovery::ResumeDisposition::ResumeRequest {
+            attempt_id: owner,
+            turn,
+        } = self.recovery.resume()
+            && owner == attempt_id
+        {
+            execution.resume_request_turn(turn);
+        }
         execution.staged_inbound = staged.map(crate::agent::execution::StagedInbound::Initial);
         let settled = execution.run_to_settlement().await;
         {
@@ -448,7 +456,19 @@ impl ConversationRuntime {
             .as_attempt()
             .ok_or(CancelAttemptError::NoCurrentAttempt)?;
         let attempt_id = current.attempt_id.clone();
+        let steering = self
+            .inner
+            .mailbox
+            .steering
+            .lock()
+            .expect("steering admission");
+        let closed = steering.active.as_ref() == Some(&attempt_id) && !steering.open;
+        drop(steering);
         let cancellation = current.cancellation.clone();
+        if closed {
+            let _ = cancellation.request_cancel(CancellationReason::UserRequested);
+            return Ok(attempt_id);
+        }
         let stop = self.inner.store.stop_admission();
         let pause = match &current.provenance {
             AttemptProvenance::GoalContinuation(expected)

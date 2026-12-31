@@ -30,6 +30,7 @@ pub(crate) struct LifecycleHooks {
     credentials: CredentialSnapshot,
     scope: Option<SessionExecutionScope>,
     workspace: std::path::PathBuf,
+    pub(crate) after_run_shutdown: CancellationSignal,
     pub(crate) parent: Option<crate::runtime::subagent::ipc::jobs::Client>,
 }
 
@@ -152,6 +153,7 @@ impl LifecycleHooks {
         workspace: std::path::PathBuf,
     ) -> Self {
         Self {
+            after_run_shutdown: CancellationSignal::new(),
             parent: None,
             verified: RwLock::default(),
             policy: Arc::new(RwLock::new(policy)),
@@ -370,7 +372,14 @@ impl LifecycleHooks {
             .copied()
             .unwrap_or(rustx_types::Seconds::from_secs(30));
         let admission_deadline = Instant::now() + budget.duration().min(Duration::from_secs(3600));
-        let mut rules = Vec::new();
+        let mut plan = HookOccurrence {
+            key: identity.key,
+            phase: identity.phase,
+            attempt_id: identity.attempt.cloned(),
+            turn_id: identity.turn,
+            phase_budget_seconds: budget,
+            rules: Vec::new(),
+        };
         for input in inputs {
             for rule in policy.hooks.iter().filter(|r| {
                 r.enabled
@@ -398,6 +407,13 @@ impl LifecycleHooks {
                 if let Some(attempt) = identity.attempt {
                     event["attempt_id"] = json!(attempt);
                 }
+                if matches!(
+                    identity.phase,
+                    HookPhase::BeforeModelRequest | HookPhase::AfterRun
+                ) {
+                    event["turn_id"] = json!(plan.turn_id);
+                    event["run_id"] = json!(plan.run_id(identity.conversation, plan.rules.len()));
+                }
                 if let Some(call) = &input.call_id {
                     event["tool_call_id"] = json!(call);
                 }
@@ -412,7 +428,7 @@ impl LifecycleHooks {
                 {
                     event = json!({"omitted":"input_size"});
                 }
-                rules.push(FrozenHook {
+                plan.rules.push(FrozenHook {
                     document: rule.document.clone(),
                     document_revision: rule.document_revision.clone(),
                     ledger_anchor: identity.ledger_anchor.cloned(),
@@ -426,14 +442,7 @@ impl LifecycleHooks {
                 });
             }
         }
-        (!rules.is_empty()).then(|| HookOccurrence {
-            key: identity.key,
-            phase: identity.phase,
-            attempt_id: identity.attempt.cloned(),
-            turn_id: identity.turn,
-            phase_budget_seconds: budget,
-            rules,
-        })
+        (!plan.rules.is_empty()).then_some(plan)
     }
 
     pub(crate) async fn dispatch(
@@ -496,6 +505,9 @@ impl LifecycleHooks {
         let deferred = phase == HookPhase::SessionStart && rule.target["await_binding"] == true;
         if !deferred && rule.target["digest"].as_str().is_none() {
             return fail("hook target unavailable at admission");
+        }
+        if phase == HookPhase::AfterRun {
+            self.await_client(deadline, &cancel).await;
         }
         let operation = match CommandOperation::prepare(
             scope,
@@ -609,28 +621,50 @@ impl LifecycleHooks {
                 })
             });
         if needs_client {
-            let readiness = async {
-                while self
-                    .scope
-                    .as_ref()
-                    .and_then(|scope| scope.endpoint().ok())
-                    .and_then(|endpoint| endpoint.admission().cloned())
-                    .is_none()
-                {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-            };
-            tokio::select! {
-                biased;
-                ()=cancel.cancelled()=>{},
-                _=tokio::time::timeout(Duration::from_millis(remaining),readiness)=>{},
-            }
+            self.await_client(started + Duration::from_millis(remaining), &cancel)
+                .await;
         }
         let decision = self
             .chain_owned(store, &plan, None, started, cancel, &owner)
             .await
             .map_err(|e| e.to_string())?;
         decision.deny.map_or(Ok(()), Err)
+    }
+
+    pub(crate) async fn resume_after_run(
+        &self,
+        store: &dyn ConversationStore,
+        plan: &HookOccurrence,
+    ) -> Result<(), ConversationStoreError> {
+        let owner = uuid::Uuid::new_v4().to_string();
+        store.recover_hook_owner(&plan.key, &owner)?;
+        self.chain_owned(
+            store,
+            plan,
+            None,
+            Instant::now(),
+            self.after_run_shutdown.clone(),
+            &owner,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn await_client(&self, deadline: Instant, cancel: &CancellationSignal) {
+        while self
+            .scope
+            .as_ref()
+            .and_then(|scope| scope.endpoint().ok())
+            .and_then(|endpoint| endpoint.admission().cloned())
+            .is_none()
+        {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => break,
+                () = tokio::time::sleep_until(deadline.into()) => break,
+                () = tokio::time::sleep(Duration::from_millis(20)) => {}
+            }
+        }
     }
 
     pub(crate) async fn chain(
@@ -684,52 +718,63 @@ impl LifecycleHooks {
         let rule = &plan.rules[ordinal];
         let elapsed = || u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let claim_time = Instant::now();
-        let (outcome, fence) =
-            match store.claim_hook_run(&plan.key, ordinal, owner, Utc::now(), elapsed())? {
-                HookClaimResult::Claimed(claim) => {
-                    let deadline = claim_time
-                        + claim
-                            .deadline_seconds
-                            .duration()
-                            .min(Duration::from_secs(3600));
-                    let outcome = self
-                        .dispatch(rule, plan.phase, deadline, cancel.clone())
-                        .await;
-                    store.record_hook_evidence(
-                        &claim.fence,
-                        &outcome.outcome,
-                        outcome.evidence.as_ref(),
-                        elapsed(),
-                    )?;
-                    (outcome.outcome, Some(claim.fence))
-                }
-                HookClaimResult::BudgetExhausted => (HookOutcome::PhaseBudgetExhausted, None),
-                HookClaimResult::AlreadyClaimed => {
-                    let rows = store.read_hook_runs(&plan.key)?;
-                    let row = &rows[ordinal];
-                    if !matches!(
-                        row.state,
-                        HookRunState::ResultRecorded | HookRunState::Settled
-                    ) {
-                        return Err(ConversationStoreError::TransactionInvalid(
-                            "hook requires owner reconciliation".into(),
-                        ));
-                    }
-                    if row.state == HookRunState::ResultRecorded
-                        && row.fence.as_ref().is_none_or(|f| f.owner_id != owner)
-                    {
-                        return Err(ConversationStoreError::TransactionInvalid(
-                            "hook result belongs to another owner".into(),
-                        ));
-                    }
-                    (
-                        row.outcome.clone().unwrap_or(HookOutcome::OutcomeUnknown),
-                        (row.state == HookRunState::ResultRecorded)
-                            .then(|| row.fence.clone())
-                            .flatten(),
-                    )
-                }
+        let claim = || store.claim_hook_run(&plan.key, ordinal, owner, Utc::now(), elapsed());
+        let claim = if matches!(
+            plan.phase,
+            HookPhase::AfterRun | HookPhase::BeforeModelRequest
+        ) {
+            let Some(claimed) = cancel.with_active(claim) else {
+                return Ok((HookOutcome::OutcomeUnknown, None));
             };
+            claimed
+        } else {
+            claim()
+        };
+        let (outcome, fence) = match claim? {
+            HookClaimResult::Claimed(claim) => {
+                let deadline = claim_time
+                    + claim
+                        .deadline_seconds
+                        .duration()
+                        .min(Duration::from_secs(3600));
+                let outcome = self
+                    .dispatch(rule, plan.phase, deadline, cancel.clone())
+                    .await;
+                store.record_hook_evidence(
+                    &claim.fence,
+                    &outcome.outcome,
+                    outcome.evidence.as_ref(),
+                    elapsed(),
+                )?;
+                (outcome.outcome, Some(claim.fence))
+            }
+            HookClaimResult::BudgetExhausted => (HookOutcome::PhaseBudgetExhausted, None),
+            HookClaimResult::AlreadyClaimed => {
+                let rows = store.read_hook_runs(&plan.key)?;
+                let row = &rows[ordinal];
+                if !matches!(
+                    row.state,
+                    HookRunState::ResultRecorded | HookRunState::Settled
+                ) {
+                    return Err(ConversationStoreError::TransactionInvalid(
+                        "hook requires owner reconciliation".into(),
+                    ));
+                }
+                if row.state == HookRunState::ResultRecorded
+                    && row.fence.as_ref().is_none_or(|f| f.owner_id != owner)
+                {
+                    return Err(ConversationStoreError::TransactionInvalid(
+                        "hook result belongs to another owner".into(),
+                    ));
+                }
+                (
+                    row.outcome.clone().unwrap_or(HookOutcome::OutcomeUnknown),
+                    (row.state == HookRunState::ResultRecorded)
+                        .then(|| row.fence.clone())
+                        .flatten(),
+                )
+            }
+        };
         Ok((outcome, fence))
     }
 
@@ -751,6 +796,12 @@ impl LifecycleHooks {
             .filter(|(_, r)| call.is_none() || r.tool_call_id.as_ref() == call)
         {
             if cancel.is_cancelled() {
+                if matches!(
+                    plan.phase,
+                    HookPhase::AfterRun | HookPhase::BeforeModelRequest
+                ) {
+                    break;
+                }
                 store.retire_hook_run(
                     &plan.key,
                     ordinal,
@@ -768,6 +819,9 @@ impl LifecycleHooks {
             let (outcome, fence) = self
                 .execute_rule(store, plan, ordinal, started, &cancel, owner)
                 .await?;
+            if plan.phase == HookPhase::BeforeModelRequest {
+                continue;
+            }
             let disposition = if cancel.is_cancelled() {
                 if plan.phase == HookPhase::SessionStart {
                     resolution.deny = Some("hook displaced by cancellation".into());
@@ -795,7 +849,7 @@ impl LifecycleHooks {
                         skipped = Some(HookDisposition::SkippedAfterDecision);
                         HookDisposition::Applied
                     }
-                    (_, HookPhase::PostToolUse) => HookDisposition::Observed,
+                    (_, HookPhase::AfterRun | HookPhase::PostToolUse) => HookDisposition::Observed,
                     (_, HookPhase::Stop) => {
                         skipped = Some(HookDisposition::SkippedAfterPriorFailure);
                         HookDisposition::Applied

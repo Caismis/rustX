@@ -196,6 +196,7 @@ pub use crate::recovery_frontier::{
 /// been classified.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecoveryEvidence {
+    preparing_request: Option<(AttemptId, u32)>,
     resumable: Option<RecoveredToolBatch>,
     stop_boundary: Option<crate::hooks::StopBoundary>,
     conversation_id: ConversationId,
@@ -679,6 +680,7 @@ impl RecoveryEvidence {
             .map(rustx_conversation::ledger::message_id_of)
             .collect();
         Ok(Self {
+            preparing_request: None,
             resumable: None,
             conversation_id,
             active,
@@ -743,6 +745,10 @@ impl RecoveryEvidence {
 /// retry decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AttemptRecoveryClass {
+    PreparingRequest {
+        attempt_id: AttemptId,
+        turn: u32,
+    },
     ResumableToolBatch {
         attempt_id: AttemptId,
     },
@@ -881,6 +887,10 @@ pub enum RecoveredToolPhase {
 /// consumes it at activation.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ResumeDisposition {
+    ResumeRequest {
+        attempt_id: AttemptId,
+        turn: u32,
+    },
     ResumeToolBatch(RecoveredToolBatch),
     ResumeStopBoundary {
         attempt_id: AttemptId,
@@ -1014,15 +1024,25 @@ impl RecoveryPlan {
                 attempt_id: attempt_id.clone(),
                 state: state.clone(),
             }
+        } else if let Some((attempt_id, turn)) = &evidence.preparing_request
+            && evidence.unsettled_attempts.contains_key(attempt_id)
+        {
+            attempt = AttemptRecoveryClass::PreparingRequest {
+                attempt_id: attempt_id.clone(),
+                turn: *turn,
+            };
+            ResumeDisposition::ResumeRequest {
+                attempt_id: attempt_id.clone(),
+                turn: *turn,
+            }
         } else if let Some((_, goal)) = &evidence.unanswered_adopted_turn {
             ResumeDisposition::ContinueAdoptedTurn { goal: goal.clone() }
         } else {
             ResumeDisposition::PendingInboundOnly
         };
         let continuation_task_message = match &resume {
-            ResumeDisposition::ContinueAdoptedTurn { .. } => {
-                evidence.continuation_task_message.clone()
-            }
+            ResumeDisposition::ContinueAdoptedTurn { .. }
+            | ResumeDisposition::ResumeRequest { .. } => evidence.continuation_task_message.clone(),
             _ => None,
         };
         Self {
@@ -1488,6 +1508,7 @@ impl RecoveryPlan {
                 )
             }
             AttemptRecoveryClass::ResumableToolBatch { .. }
+            | AttemptRecoveryClass::PreparingRequest { .. }
             | AttemptRecoveryClass::StopBoundaryOpen { .. }
             | AttemptRecoveryClass::NotStarted
             | AttemptRecoveryClass::AlreadyTerminal => {
@@ -1771,6 +1792,19 @@ pub fn recover_owned(
     let mut evidence = RecoveryEvidence::reconstruct(store)?;
     if let Some(principal) = root {
         evidence.resumable = evidence.resumable_batch(store, principal)?;
+        if !evidence.unsettled_attempts.is_empty()
+            && let Some(plan) = store.unfinished_request_hook()?
+        {
+            let attempt = plan
+                .attempt_id
+                .ok_or_else(|| RecoveryError::Durable("missing request hook attempt".into()))?;
+            let turn = plan
+                .turn_id
+                .and_then(|id| id.as_str().parse::<u32>().ok())
+                .filter(|n| *n > 0)
+                .ok_or_else(|| RecoveryError::Durable("invalid request hook turn".into()))?;
+            evidence.preparing_request = Some((attempt, turn));
+        }
     }
     let mut plan = RecoveryPlan::classify(&evidence);
     plan.background
@@ -1844,6 +1878,7 @@ mod tests {
 
     fn base_evidence() -> RecoveryEvidence {
         RecoveryEvidence {
+            preparing_request: None,
             resumable: None,
             stop_boundary: None,
             conversation_id: conversation(),

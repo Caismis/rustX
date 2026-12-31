@@ -155,7 +155,7 @@ impl AgentExecution<'_> {
         loop {
             let context = self.pending_context()?;
             let staged = self.stage_model_turn(request_ordinal, &context)?;
-            let prepared = self.finalize_model_turn(&context, staged)?;
+            let prepared = self.finalize_model_turn(&context, staged, Vec::new())?;
             if let Some(started) =
                 self.start_actual_model_request(prepared, next_request_ordinal)?
             {

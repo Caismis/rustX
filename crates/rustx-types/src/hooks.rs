@@ -8,9 +8,11 @@ use serde::{Deserialize, Serialize};
 pub enum HookPhase {
     SessionStart,
     UserPromptSubmit,
+    BeforeModelRequest,
     PreToolUse,
     PostToolUse,
     Stop,
+    AfterRun,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, schemars::JsonSchema, PartialEq, Eq)]
@@ -19,6 +21,7 @@ pub enum HookDecision {
     Allow,
     Deny { reason: String },
     Observe,
+    AdditionalContext { text: String },
     ContinueOnce { reason: String },
 }
 
@@ -28,7 +31,11 @@ impl HookPhase {
             Self::SessionStart | Self::UserPromptSubmit | Self::PreToolUse => {
                 matches!(decision, HookDecision::Allow | HookDecision::Deny { .. })
             }
-            Self::PostToolUse => matches!(decision, HookDecision::Observe),
+            Self::BeforeModelRequest => matches!(
+                decision,
+                HookDecision::Observe | HookDecision::AdditionalContext { .. }
+            ),
+            Self::PostToolUse | Self::AfterRun => matches!(decision, HookDecision::Observe),
             Self::Stop => matches!(
                 decision,
                 HookDecision::Allow | HookDecision::ContinueOnce { .. }
@@ -52,6 +59,8 @@ pub enum HookOutcome {
 pub enum HookDisposition {
     Applied,
     Observed,
+    Included,
+    Omitted,
     Denied,
     PhaseBudgetExhausted,
     SkippedByNativePolicy,

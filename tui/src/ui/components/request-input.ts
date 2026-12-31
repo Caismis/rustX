@@ -214,7 +214,7 @@ export class RequestInputView implements PopupContent, Focusable {
       }
       flush();
       if (page.next_offset != null) rows.push({ label: 'More input', open: () => { this.#push(); this.#messages(choice, Number(page.next_offset), count); } });
-      rows.push(this.#fields('Request details', 'input_header'), { label: 'Choose request', open: () => this.#choose() });
+      rows.push(this.#fields('Hook context', 'hook_context'), this.#fields('Request details', 'input_header'), { label: 'Choose request', open: () => this.#choose() });
       this.#menu(`Request input · ${choice.title}`, rows);
     }, () => this.#reader ? [this.#fields('System', 'effective_system_prompt'), this.#fields('Tools', 'tools'), this.#fields('Request details', 'input_header')] : []);
   }
@@ -262,6 +262,10 @@ export class RequestInputView implements PopupContent, Focusable {
       }
       const rows = page.items.map(item => {
         const value = item.value;
+        if (field === 'hook_context' && value && typeof value === 'object' && 'reason' in value && 'run_id' in value) {
+          const label = `${value.reason} · ${value.run_id}`;
+          return { label, open: () => { this.#push(); this.#text(title, JSON.stringify(value, null, 2)); } };
+        }
         const name = value && typeof value === 'object' && 'name' in value && typeof value.name === 'string' ? value.name : key(item);
         return { label: name, open: () => { this.#push(); this.#value(name, field, Number(item.offset), []); } };
       });

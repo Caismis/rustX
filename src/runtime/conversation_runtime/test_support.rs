@@ -308,6 +308,7 @@ pub(super) async fn headless_runtime(
 }
 
 pub(super) struct HeadlessRuntimeOptions {
+    pub hooks: Option<Arc<crate::runtime::hooks::lifecycle::LifecycleHooks>>,
     pub(super) tool_mode: crate::capabilities::selection::CodeMode,
     pub(super) source_policy: crate::capabilities::selection::SourcePolicyDocument,
     pub(super) script_builtins: Vec<String>,
@@ -334,6 +335,7 @@ pub(super) struct HeadlessRuntimeOptions {
 impl Default for HeadlessRuntimeOptions {
     fn default() -> Self {
         Self {
+            hooks: None,
             tool_mode: rustx_types::capabilities::selection::CodeMode::default(),
             source_policy: crate::capabilities::selection::SourcePolicyDocument::DIRECT_ALL,
             script_builtins: Vec::new(),
@@ -399,11 +401,12 @@ pub(super) async fn headless_runtime_with_options(
         );
     config.durable_binding = Some(crate::durable::ConversationStoreBinding::new(store));
     config.execution_scope = options.execution_scope;
-    let tool_runtime = crate::tools::runtime::ConversationToolRuntime::from_config(
+    let mut tool_runtime = crate::tools::runtime::ConversationToolRuntime::from_config(
         conversation_id.clone(),
         config,
     )
     .expect("tool runtime");
+    tool_runtime.hooks = options.hooks;
     let mut base_tool_registry = base_tool_registry.unwrap_or_default();
     if options.with_native_bash {
         base_tool_registry

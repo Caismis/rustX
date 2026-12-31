@@ -3382,7 +3382,7 @@
           "treatment": "Selected bilingual wording adapted to rustX presentation semantics; no upstream runtime or plugin machinery."
         }
       ],
-      "local_sha256": "57c74f08bd3cc6fb0f224933eff0209afd6bf97076b81fe31d7f06a116eac7c9"
+      "local_sha256": "5c88a623b034e8e2f022ae2867172eccf5c2d43a785c42623f464d93fa46838d"
     },
     {
       "upstream": "packages/client/ui-sidebar-documentpreview/src/client/excel/locales.ts",

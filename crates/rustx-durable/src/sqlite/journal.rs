@@ -105,6 +105,12 @@ fn decode_journal_row(
     Ok(event)
 }
 
+pub(super) enum AppendOrigin {
+    Journal,
+    Agent(crate::store::journal::PrivateAgentAuthority),
+    Stop(Option<crate::hooks::HookOccurrence>),
+}
+
 impl JournalStore for SqliteConversationStore {
     fn inherited_addresses(
         &self,
@@ -132,7 +138,7 @@ impl JournalStore for SqliteConversationStore {
         event: RuntimeEventEnvelope,
         authority: &crate::store::journal::PrivateAgentAuthority,
     ) -> Result<RuntimeEventEnvelope, ConversationStoreError> {
-        self.append_event_internal(event, Some(authority))
+        self.append_event_internal(event, AppendOrigin::Agent(authority.clone()))
     }
     fn append_event(
         &self,
@@ -157,7 +163,7 @@ impl JournalStore for SqliteConversationStore {
                 "this event kind must use its specialized durable transition".to_owned(),
             ));
         }
-        self.append_event_internal(event, None)
+        self.append_event_internal(event, AppendOrigin::Journal)
     }
     fn append_background_ownership(
         &self,
@@ -1978,13 +1984,12 @@ impl SqliteConversationStore {
             Ok(None)
         }
     }
-    pub fn append_event_internal(
+    pub(super) fn append_event_internal(
         &self,
         event: RuntimeEventEnvelope,
-        authority: Option<&crate::store::journal::PrivateAgentAuthority>,
+        origin: AppendOrigin,
     ) -> Result<RuntimeEventEnvelope, ConversationStoreError> {
         let _ownership = self.ownership_transition(&event.event)?;
-        let authority = authority.cloned();
         let owner = self.clone();
         let (event, appended) = self.write_batch(move |transaction| {
             if matches!(
@@ -2031,8 +2036,21 @@ impl SqliteConversationStore {
                 transaction,
                 &owner.conversation_id,
                 &event.event,
-                authority.as_ref(),
+                match &origin {
+                    AppendOrigin::Agent(authority) => Some(authority),
+                    _ => None,
+                },
             )?;
+            if let AppendOrigin::Stop(plan) = origin {
+                let boundary = super::recovery_frontier::read(transaction)?.stop_boundary
+                    .filter(|boundary| matches!(&event.event, RuntimeEvent::AttemptCompleted { attempt_id, finish_reason }
+                        if attempt_id == &boundary.attempt_id && finish_reason == &boundary.finish_reason)
+                        && boundary.state == crate::hooks::StopBoundaryState::PendingHooks)
+                    .ok_or_else(|| ConversationStoreError::InvalidReference("completion has no pending Stop boundary".into()))?;
+                if let Some(plan) = plan {
+                    owner.reserve_after_run(transaction, &plan, &boundary.attempt_id, &boundary.turn_id)?;
+                }
+            }
             process_death::reach_event("before:event", &event.event);
             let persisted = persist_event_tx(
                 &owner.conn.event_guard,

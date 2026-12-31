@@ -16,6 +16,21 @@ function pageAt(owner: CheckpointReadCut, domain: string, offset: number): Check
 }
 afterEach(cleanup);
 
+it('opens hook decisions at the frozen request cut without fetching the handler output', async () => {
+  const page = vi.fn<TraceFieldReader['page']>(async (owner, domain, offset) => {
+    if (domain.endsWith('.messages')) return pageAt(owner, domain, offset);
+    expect(owner).toEqual(cut);
+    expect(domain).toBe('trace.records.5.detail.request.hook_context');
+    const value = { run_id: 'lookup-7', rendered_bytes: 4000, tokens: '2501', reason: 'contribution_limit' };
+    return { read_cut: owner, cursor: owner.revision, domain, total: '1', items: [{ identity: 'hook_context.0', offset: '0', value, content: [], deferred: false }] };
+  });
+  const reader = { page, value: vi.fn(), content: vi.fn() };
+  render(<RequestInput record={record} cut={cut} reader={reader} retry={vi.fn()} />);
+  fireEvent.click(screen.getByText('Hook context'));
+  expect((await screen.findByText(/contribution_limit/)).textContent).toContain('lookup-7');
+  expect(reader.value).not.toHaveBeenCalled();
+});
+
 it('shows runtime archive instructions separately from the original report in request input', async () => {
   const page: TraceFieldReader['page'] = async (owner, domain, offset) => {
     const result = pageAt(owner, domain, offset);

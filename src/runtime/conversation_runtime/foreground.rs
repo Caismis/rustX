@@ -32,6 +32,7 @@ pub(crate) enum IdleConversation {
 pub(crate) enum ForegroundSlot {
     Idle(IdleConversation),
     Attempt(CurrentAttempt),
+    RecoveringAfterRun,
     ManualCompaction(CurrentManualCompaction),
     Scheduled {
         current: CurrentScheduled,
@@ -178,14 +179,20 @@ impl ForegroundSlot {
     pub(crate) const fn idle_conversation(&self) -> Option<&IdleConversation> {
         match self {
             Self::Idle(conversation) | Self::Scheduled { conversation, .. } => Some(conversation),
-            Self::Attempt(_) | Self::ManualCompaction(_) | Self::Poisoned => None,
+            Self::Attempt(_)
+            | Self::RecoveringAfterRun
+            | Self::ManualCompaction(_)
+            | Self::Poisoned => None,
         }
     }
 
     pub(crate) fn idle_conversation_mut(&mut self) -> Option<&mut IdleConversation> {
         match self {
             Self::Idle(conversation) | Self::Scheduled { conversation, .. } => Some(conversation),
-            Self::Attempt(_) | Self::ManualCompaction(_) | Self::Poisoned => None,
+            Self::Attempt(_)
+            | Self::RecoveringAfterRun
+            | Self::ManualCompaction(_)
+            | Self::Poisoned => None,
         }
     }
 
@@ -257,7 +264,7 @@ impl ForegroundSlot {
                     .cancellation
                     .request_cancel(CancellationReason::RuntimeShutdown);
             }
-            Self::Idle(_) | Self::Poisoned => {}
+            Self::RecoveringAfterRun | Self::Idle(_) | Self::Poisoned => {}
         }
     }
 
@@ -271,7 +278,10 @@ impl ForegroundSlot {
     pub(crate) const fn steering_blocked(&self) -> bool {
         matches!(
             self,
-            Self::Scheduled { .. } | Self::ManualCompaction(_) | Self::Poisoned
+            Self::Scheduled { .. }
+                | Self::RecoveringAfterRun
+                | Self::ManualCompaction(_)
+                | Self::Poisoned
         )
     }
 

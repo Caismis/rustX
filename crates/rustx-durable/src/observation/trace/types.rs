@@ -664,6 +664,7 @@ pub struct TraceRequestDetail {
     pub retry_delay_ms: Option<u64>,
     /// Typed historical context, never the current domain projection.
     pub contributions: Vec<TraceContributionMetadata>,
+    pub hook_context: Vec<rustx_types::model::input::HookContextRecord>,
     pub request_id: RequestId,
     pub attempt_id: AttemptId,
     pub step_id: TurnId,

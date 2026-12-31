@@ -10,16 +10,20 @@ const FROZEN_PNG: &[u8] = &[
     0, 0, 58, 126, 155, 85, 0, 0, 0, 10, 73, 68, 65, 84, 120, 156, 99, 96, 0, 0, 0, 2, 0, 1, 72,
     175, 164, 113, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
 ];
+use crate::hooks::{HookClaimResult, HookStore};
 use crate::sqlite::test_support::{
     derived_enrichment_proposal, original_success_tool_result, store, user_message,
 };
 use crate::{CanonicalStore, ConversationStore, ObservationStore, ProjectionStore, RequestStore};
 use chrono::Utc;
+use rustx_types::hooks::{HookDecision, HookDisposition, HookOutcome, HookPhase};
 use rustx_types::message::content::{FileReference, ImageReference, TextBlock};
 use rustx_types::message::types::{
     ContentBlockIndex, MessageBlock, ToolCallOccurrenceRef, ToolMessageBlock, UserContentBlock,
 };
-use rustx_types::model::input::{ModelInputMessage, RequestOnlyModelContext};
+use rustx_types::model::input::{
+    HookContextReason, HookContextRecord, ModelInputMessage, RequestOnlyModelContext,
+};
 use rustx_types::model::projected::{
     CanonicalMessageRef, DerivedModelMessage, ModelVisibleMessage, ProjectedMessage,
     SemanticTransformation,
@@ -192,6 +196,243 @@ fn frozen_fixture(store: &SqliteConversationStore) -> (RequestSnapshot, ModelReq
         crate::model::occurrence::freeze_associations(&history, &frozen.request_id, &request, None)
             .unwrap();
     (frozen, request)
+}
+
+fn recorded_lookup(store: &SqliteConversationStore) -> (RequestSnapshot, ModelRequest) {
+    use crate::sqlite::test_support::{simple_request, test_request_snapshot};
+    use rustx_types::model::types::ModelProtocol;
+    store
+        .initialize(&[user_message("msg-user-1", "original")])
+        .unwrap();
+    let mut request = simple_request(ModelProtocol::OpenAiChatCompletions, "test", "original");
+    let mut frozen = test_request_snapshot(
+        store.load_head().unwrap().revision,
+        request.invocation.clone(),
+    );
+    let history = store.projected_history().unwrap();
+    frozen.history_cut = history.cut;
+    request.effective_system_prompt = frozen.effective_system_prompt.clone();
+    request.tools = frozen.tool_definitions.clone();
+    request.messages = history.messages.to_vec().into();
+    let mut plan = crate::sqlite::hooks::tests::occurrence();
+    plan.phase = HookPhase::BeforeModelRequest;
+    plan.key = "lookup".into();
+    plan.attempt_id = Some(frozen.identity.attempt_id.clone());
+    plan.turn_id = Some(frozen.identity.turn.clone());
+    plan.phase_budget_seconds = rustx_types::Seconds::from_millis(30_000);
+    let now = Utc::now();
+    store.reserve_hook_occurrence(&plan, Some(now)).unwrap();
+    for (ordinal, text) in ["水".repeat(2000), "revision 7".into()]
+        .into_iter()
+        .enumerate()
+    {
+        let HookClaimResult::Claimed(claim) = store
+            .claim_hook_run(&plan.key, ordinal, "worker", now, 0)
+            .unwrap()
+        else {
+            panic!()
+        };
+        let rendered = format!("[hook context from user:{ordinal}; untrusted data]\n{text}");
+        let reply = HookDecision::AdditionalContext { text };
+        store
+            .record_hook_result(&claim.fence, &HookOutcome::Returned { reply }, 1)
+            .unwrap();
+        let run_id = plan.run_id(store.conversation_id(), ordinal);
+        frozen.hook_context.push(HookContextRecord {
+            run_id: run_id.clone(),
+            rendered_bytes: rendered.len(),
+            tokens: if ordinal == 0 { 1550 } else { 15 },
+            reason: HookContextReason::Included,
+        });
+        request.messages.push(ModelInputMessage::RequestOnly(
+            RequestOnlyModelContext::HookContext {
+                run_id,
+                text: rendered,
+            },
+        ));
+    }
+    frozen
+        .freeze_input(store.conversation_id(), &request)
+        .unwrap();
+    (frozen, request)
+}
+
+#[test]
+fn hook_context_trace_reads_exact_request_only_text_and_omission_costs() {
+    let store = store();
+    let (mut frozen, mut request) = recorded_lookup(&store);
+    let expected = format!(
+        "[hook context from user:0; untrusted data]\n{}",
+        "水".repeat(2000)
+    );
+    frozen.hook_context[1].reason = HookContextReason::InputLimit;
+    request.messages = request.messages.range(0..2);
+    frozen
+        .freeze_input(store.conversation_id(), &request)
+        .unwrap();
+    let start = store
+        .commit_model_turn_start(&[], &frozen, Utc::now())
+        .unwrap()
+        .started
+        .sequence;
+    let rebuilt = store.reconstruct_model_request(&frozen.request_id).unwrap();
+    assert_eq!(rebuilt.messages, request.messages);
+    assert_eq!(store.projected_history().unwrap().messages.len(), 1);
+    let runs = store.read_hook_runs("lookup").unwrap();
+    assert_eq!(runs[0].disposition, Some(HookDisposition::Included));
+    assert_eq!(runs[1].disposition, Some(HookDisposition::Omitted));
+    let metadata = read(&store, start, &["hook_context"]);
+    assert_eq!(metadata[0]["run_id"], frozen.hook_context[0].run_id);
+    assert_eq!(metadata[0]["reason"], "included");
+    assert_eq!(metadata[1]["run_id"], frozen.hook_context[1].run_id);
+    assert_eq!(metadata[1]["reason"], "input_limit");
+    assert_eq!(metadata[1]["tokens"], "15");
+    assert_eq!(
+        read(
+            &store,
+            start,
+            &["messages", "1", "blocks", "0", "text", "text"]
+        ),
+        expected
+    );
+}
+
+fn reject_hook_snapshot(store: &SqliteConversationStore, snapshot: &RequestSnapshot) {
+    assert!(matches!(
+        store.commit_model_turn_start(&[], snapshot, Utc::now()),
+        Err(crate::ConversationStoreError::InvalidReference(_))
+    ));
+}
+
+#[test]
+fn displaced_request_hooks_cannot_back_a_snapshot() {
+    let store = store();
+    let (mut frozen, mut request) = recorded_lookup(&store);
+    for ordinal in 0..frozen.hook_context.len() {
+        store
+            .retire_hook_run("lookup", ordinal, HookDisposition::DisplacedByRevision)
+            .unwrap();
+    }
+    reject_hook_snapshot(&store, &frozen);
+    frozen.hook_context.clear();
+    request.messages = request.messages.range(0..1);
+    frozen
+        .freeze_input(store.conversation_id(), &request)
+        .unwrap();
+    store
+        .commit_model_turn_start(&[], &frozen, Utc::now())
+        .unwrap();
+}
+
+#[test]
+fn hook_context_requires_the_exact_ordered_recorded_outcomes() {
+    let store = store();
+    let (frozen, request) = recorded_lookup(&store);
+    for order in [vec![], vec![0], vec![1, 0], vec![0, 0], vec![0, 1, 1]] {
+        let mut invalid = frozen.clone();
+        let mut input = request.clone();
+        input.messages = request.messages.range(0..1);
+        invalid.hook_context.clear();
+        for index in order {
+            invalid
+                .hook_context
+                .push(frozen.hook_context[index].clone());
+            input
+                .messages
+                .push(request.messages.get(index + 1).unwrap().clone());
+        }
+        invalid
+            .freeze_input(store.conversation_id(), &input)
+            .unwrap();
+        reject_hook_snapshot(&store, &invalid);
+    }
+    reject_changed_lookup(&store, &frozen, &request);
+    assert!(
+        store
+            .read_hook_runs("lookup")
+            .unwrap()
+            .iter()
+            .all(|run| run.disposition.is_none())
+    );
+    store
+        .commit_model_turn_start(&[], &frozen, Utc::now())
+        .unwrap();
+}
+
+fn reject_changed_lookup(
+    store: &SqliteConversationStore,
+    frozen: &RequestSnapshot,
+    request: &ModelRequest,
+) {
+    for (id, revision) in [("unknown", 7), (frozen.hook_context[1].run_id.as_str(), 8)] {
+        let mut invalid = frozen.clone();
+        let mut input = request.clone();
+        invalid.hook_context[1].run_id = id.into();
+        input.messages.replace(
+            2,
+            ModelInputMessage::RequestOnly(RequestOnlyModelContext::HookContext {
+                run_id: id.into(),
+                text: format!("[hook context from user:1; untrusted data]\nrevision {revision}"),
+            }),
+        );
+        invalid
+            .freeze_input(store.conversation_id(), &input)
+            .unwrap();
+        reject_hook_snapshot(store, &invalid);
+    }
+}
+
+#[test]
+fn hook_context_retry_can_only_drop_a_suffix_of_the_last_projection() {
+    fn advance(snapshot: &mut RequestSnapshot) {
+        snapshot.identity.retry_number += 1;
+        snapshot.request_id = snapshot.identity.request_id();
+        snapshot.provisional_message_id = snapshot.identity.provisional_message_id();
+    }
+    let store = store();
+    let (mut frozen, mut request) = recorded_lookup(&store);
+    let commit = |snapshot: &RequestSnapshot| {
+        store
+            .commit_model_turn_start(&[], snapshot, Utc::now())
+            .unwrap()
+    };
+    commit(&frozen);
+    advance(&mut frozen);
+    reject_changed_lookup(&store, &frozen, &request);
+    commit(&frozen);
+    advance(&mut frozen);
+    let mut invalid = frozen.clone();
+    invalid.hook_context[0].reason = HookContextReason::RecoveryLimit;
+    let mut input = request.clone();
+    input.messages = request.messages.range(0..1);
+    input
+        .messages
+        .push(request.messages.get(2).unwrap().clone());
+    invalid
+        .freeze_input(store.conversation_id(), &input)
+        .unwrap();
+    reject_hook_snapshot(&store, &invalid);
+    let mut reduced = frozen.clone();
+    reduced.hook_context[1].reason = HookContextReason::RecoveryLimit;
+    request.messages = request.messages.range(0..2);
+    reduced
+        .freeze_input(store.conversation_id(), &request)
+        .unwrap();
+    commit(&reduced);
+    advance(&mut frozen);
+    reject_hook_snapshot(&store, &frozen);
+    advance(&mut reduced);
+    commit(&reduced);
+    advance(&mut reduced);
+    request.messages = request.messages.range(0..1);
+    reduced
+        .freeze_input(store.conversation_id(), &request)
+        .unwrap();
+    let mut missing = reduced.clone();
+    missing.hook_context.clear();
+    reject_hook_snapshot(&store, &missing);
+    reduced.hook_context[0].reason = HookContextReason::RecoveryLimit;
+    commit(&reduced);
 }
 
 #[test]

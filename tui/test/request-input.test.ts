@@ -79,6 +79,31 @@ it('opens the exact boundary cut without choosing a newer same-second request or
   assert.equal(h.transport.log.count('conversation/checkpointPage'), 1);
 });
 
+it('shows omitted hook context and cost on the selected request without reloading the handler', async t => {
+  const h = await harness();
+  t.after(() => h.client.close());
+  const view = new RequestInputView(h.session, () => {}, () => view.retire());
+  const screen = () => view.render(100).map(plainText).join('\n');
+  view.setBodyHeight(15);
+  view.openBoundary('trace:7', requestSelections({ records: [record(7, 'request', initial)] }, cut)[0]);
+  const messages = await nextRequest(h, 'conversation/checkpointPage');
+  h.transport.respond(messages.id, { type: 'checkpoint_page', page: { domain: paramsOf(messages, 'conversation/checkpointPage').domain, read_cut: cut, cursor: cut.revision, total: '0', items: [] } });
+  await setImmediate();
+  assert.match(screen(), /Hook context/);
+  view.handleInput('\x1b[B'); view.handleInput('\x1b[B'); view.handleInput('\r');
+  const hooks = await nextRequest(h, 'conversation/checkpointPage', 1);
+  const params = paramsOf(hooks, 'conversation/checkpointPage');
+  assert.equal(params.domain, 'trace.records.7.detail.request.hook_context');
+  assert.deepEqual(params.cut, cut);
+  const value = { run_id: 'lookup-7', rendered_bytes: 4000, tokens: '2501', reason: 'contribution_limit' };
+  h.transport.respond(hooks.id, { type: 'checkpoint_page', page: { domain: params.domain, read_cut: cut, cursor: cut.revision, total: '1', items: [item('hook_context.0', 0, value)] } });
+  await setImmediate();
+  assert.match(screen(), /contribution_limit · lookup-7/);
+  view.handleInput('\r');
+  assert.match(screen(), /4000.*2501/s);
+  assert.equal(h.transport.log.count('conversation/checkpointValueRead'), 0);
+});
+
 it('rejects stale or unbound boundary links without substituting the latest request', async t => {
   const h = await harness();
   t.after(() => h.client.close());

@@ -2598,7 +2598,13 @@ export type HookAction =
  * via the `definition` "HookPhase".
  */
 export type HookPhase =
-  'session_start' | 'user_prompt_submit' | 'pre_tool_use' | 'post_tool_use' | 'stop';
+  | 'session_start'
+  | 'user_prompt_submit'
+  | 'before_model_request'
+  | 'pre_tool_use'
+  | 'post_tool_use'
+  | 'stop'
+  | 'after_run';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "HookHandler".
@@ -9528,6 +9534,17 @@ export type TraceContributionPresentation = {
   AgentStatus: AgentStatusView;
 };
 /**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HookContextReason".
+ */
+export type HookContextReason =
+  | 'included'
+  | 'no_context'
+  | 'contribution_limit'
+  | 'step_limit'
+  | 'input_limit'
+  | 'recovery_limit';
+/**
  * Preparation strategy, not another model capability or user-facing setting.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -9619,6 +9636,10 @@ export type HookDecision =
       decision: 'observe';
     }
   | {
+      text: string;
+      decision: 'additional_context';
+    }
+  | {
       reason: string;
       decision: 'continue_once';
     };
@@ -9629,6 +9650,8 @@ export type HookDecision =
 export type HookDisposition =
   | 'applied'
   | 'observed'
+  | 'included'
+  | 'omitted'
   | 'denied'
   | 'phase_budget_exhausted'
   | 'skipped_by_native_policy'
@@ -22843,6 +22866,8 @@ export interface RuntimeLayer {
   } | null;
   hook_grants?: WorkspaceHookGrant[] | null;
   phase_budget_seconds?: {
+    after_run?: string;
+    before_model_request?: string;
     post_tool_use?: string;
     pre_tool_use?: string;
     session_start?: string;
@@ -24560,6 +24585,7 @@ export interface TraceRequestDetail {
    * Typed historical context, never the current domain projection.
    */
   contributions: TraceContributionMetadata[];
+  hook_context: HookContextRecord[];
   request_id: RequestId;
   attempt_id: AttemptId;
   step_id: TurnId;
@@ -24642,6 +24668,16 @@ export interface TraceContributionMetadata {
   producer: ContextContributorIdentity;
   metadata: ContextKind;
   presentation?: TraceContributionPresentation | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "HookContextRecord".
+ */
+export interface HookContextRecord {
+  run_id: string;
+  rendered_bytes: number;
+  tokens: string;
+  reason: HookContextReason;
 }
 /**
  * One allowlisted provider-neutral request option.

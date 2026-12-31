@@ -394,6 +394,7 @@ impl SqliteConversationStore {
         let start_tools = settlement.start_tools.to_vec();
         let pre_tool_hooks = settlement.pre_tool_hooks.cloned();
         let stop_hooks = settlement.stop_hooks.cloned();
+        let after_run_hooks = settlement.after_run_hooks.cloned();
         let start = settlement.start.clone();
         let frames = settlement.frames.to_vec();
         let assistant = settlement.assistant.clone();
@@ -405,6 +406,7 @@ impl SqliteConversationStore {
                 start_tools: &start_tools,
                 pre_tool_hooks: pre_tool_hooks.as_ref(),
                 stop_hooks: stop_hooks.as_ref(),
+                after_run_hooks: after_run_hooks.as_ref(),
                 start: &start,
                 frames: &frames,
                 assistant: &assistant,
@@ -605,6 +607,9 @@ impl SqliteConversationStore {
                             if Self::consume(&store.fail_terminal_event_remaining) {
                                 return Err(storage("fault injected: final model terminal commit"));
                             }
+                        }
+                        if let Some(plan) = settlement.after_run_hooks {
+                            store.reserve_after_run(transaction, plan, &stream.start.attempt_id, &stream.start.turn_id)?;
                         }
                         let terminal = persist_event_tx_with_requests(
                             &store.conn.event_guard,

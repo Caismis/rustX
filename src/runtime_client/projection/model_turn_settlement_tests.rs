@@ -134,6 +134,7 @@ fn model_turn_family_matches_ordered_native_members_and_keeps_assistant_before_l
                 start_tools: &[],
                 pre_tool_hooks: None,
                 stop_hooks: None,
+                after_run_hooks: None,
                 start: &start,
                 provider: source_tool_event(
                     &store,

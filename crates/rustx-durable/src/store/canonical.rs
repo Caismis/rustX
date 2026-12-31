@@ -39,6 +39,7 @@ pub struct ModelTurnSettlement<'a> {
     pub start_tools: &'a [rustx_types::runtime::identity::ToolCallId],
     pub pre_tool_hooks: Option<&'a crate::hooks::HookOccurrence>,
     pub stop_hooks: Option<&'a crate::hooks::HookOccurrence>,
+    pub after_run_hooks: Option<&'a crate::hooks::HookOccurrence>,
     /// Exact request generation, admitted with its first durable output.
     pub start: &'a PublicationStreamStart,
     /// Structurally validated completion of that stream's request.

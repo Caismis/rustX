@@ -144,6 +144,7 @@ impl AgentExecution<'_> {
         let claimed_inbound = self
             .validate_pending_fresh_inbound()
             .map_err(|error| Self::context_failure_terminal(&error))?;
+        let hook_context = self.before_model_request(&claimed_inbound).await?;
         let replacement = crate::runtime::permission::PermissionTaskEvidence::select(
             &claimed_inbound,
             self.permission_task.is_some(),
@@ -424,7 +425,7 @@ impl AgentExecution<'_> {
                 "the admitted model input still exceeds the hard limit after compaction",
             )));
         }
-        self.finalize_model_turn(&staged_context, staged)
+        self.finalize_model_turn(&staged_context, staged, hook_context)
     }
 
     fn validate_pending_fresh_inbound(&self) -> Result<Vec<MessageBlock>, ContextError> {
@@ -640,7 +641,8 @@ impl AgentExecution<'_> {
     pub(super) fn finalize_model_turn(
         &mut self,
         staged_context: &[MessageBlock],
-        staged: StagedModelTurn,
+        mut staged: StagedModelTurn,
+        candidates: Vec<rustx_types::model::input::HookContextCandidate>,
     ) -> Result<PreparedModelTurn, Terminal> {
         let hard_limit = self
             .context_runtime
@@ -666,6 +668,26 @@ impl AgentExecution<'_> {
             staged.request_id.as_str(),
             staged.adapter_input_profile,
         );
+        let hook_context = self.context_runtime.engine.append_hook_context(
+            &self.request.conversation_id,
+            &mut staged.request,
+            &mut staged.input_manifest,
+            hard_limit,
+            candidates,
+            self.logical_step
+                .current_input
+                .as_ref()
+                .map(|input| &input.snapshot),
+        );
+        if hook_context
+            .iter()
+            .any(rustx_types::model::input::HookContextRecord::included)
+        {
+            staged.estimated_input = self
+                .context_runtime
+                .engine
+                .estimate_frozen_request(&staged.request);
+        }
         let protocol = staged.request.protocol();
         let request = crate::model::adapter::validation::prepare_request(staged.request, protocol)
             .map(|prepared| prepared.with_conversation_id(&self.request.conversation_id))
@@ -701,6 +723,7 @@ impl AgentExecution<'_> {
         })?;
         debug_assert_eq!(snapshot.request_id, staged.request_id);
         debug_assert_eq!(snapshot.permission_mode, self.permission_reminder.mode);
+        snapshot.hook_context = hook_context;
         snapshot.tool_mode = self.context_runtime.native_system.tool_mode;
         snapshot.provider_id = Some(primary.provider().clone());
         snapshot.max_retries = Some(super::MAX_TRANSIENT_MODEL_RETRIES_PER_LOGICAL_STEP);

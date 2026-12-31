@@ -1,12 +1,77 @@
-use super::{
-    Error, HookClock, RunRecord, encode, occurrence_of, reserve, run_of, runs_of, storage,
-};
+use super::{Error, HookClock, RunRecord, occurrence_of, reserve, run_of, runs_of, storage};
 use crate::hooks::HookFence;
+use crate::model::snapshot::RequestSnapshot;
+use crate::sqlite::request::snapshot::{load_request_snapshot, require_started_request_tx};
 use chrono::Utc;
 use rusqlite::Transaction;
 use rustx_types::events::types::RuntimeEvent;
 use rustx_types::hooks::{HookDisposition, HookOutcome, HookPhase};
+use rustx_types::model::input::{
+    HookContextCandidate, HookContextReason as Reason, HookContextRecord, RequestOnlyModelContext,
+};
+use rustx_types::model::projected::FrozenModelInput;
 use rustx_types::runtime::identity::{AttemptId, ConversationId};
+
+fn hook_inputs(snapshot: &RequestSnapshot) -> impl Iterator<Item = (&str, &str)> {
+    let count = snapshot
+        .hook_context
+        .iter()
+        .filter(|record| record.included())
+        .count();
+    let end = snapshot.input.len();
+    (end.saturating_sub(count)..end).filter_map(|index| match snapshot.input.get(index)? {
+        FrozenModelInput::RequestOnly(RequestOnlyModelContext::HookContext { run_id, text }) => {
+            Some((run_id.as_str(), text.as_str()))
+        }
+        _ => None,
+    })
+}
+
+pub(in crate::sqlite) fn validate_request_hook_retry(
+    tx: &Transaction<'_>,
+    conversation: &ConversationId,
+    snapshot: &RequestSnapshot,
+) -> Result<(), Error> {
+    let invalid = || Error::InvalidReference("retry changed frozen hook context".into());
+    let mut identity = snapshot.identity.clone();
+    identity.retry_number -= 1;
+    let id = identity.request_id();
+    let previous = if snapshot
+        .hook_context
+        .iter()
+        .any(HookContextRecord::included)
+    {
+        std::sync::Arc::new(load_request_snapshot(tx, conversation, &id)?)
+    } else {
+        let (metadata, _, _) = require_started_request_tx(tx, conversation, &id)?;
+        metadata.0
+    };
+    if previous.hook_context.len() != snapshot.hook_context.len() {
+        return Err(invalid());
+    }
+    let mut dropped = false;
+    let mut retained = 0;
+    for (prior, current) in previous.hook_context.iter().zip(&snapshot.hook_context) {
+        if !prior.included() {
+            if current != prior {
+                return Err(invalid());
+            }
+            continue;
+        }
+        if current.run_id != prior.run_id || current.rendered_bytes != prior.rendered_bytes {
+            return Err(invalid());
+        }
+        match current.reason {
+            Reason::Included if !dropped => retained += 1,
+            Reason::RecoveryLimit => dropped = true,
+            _ => return Err(invalid()),
+        }
+    }
+    if !hook_inputs(snapshot).eq(hook_inputs(&previous).take(retained)) {
+        return Err(invalid());
+    }
+    Ok(())
+}
 
 pub(in crate::sqlite) struct HookJournal<'a> {
     pub guard: &'a crate::sqlite::event_insert::Guard,
@@ -61,10 +126,7 @@ impl HookJournal<'_> {
             ..
         } = run;
         let evidence = evidence.map(Box::new);
-        let run_id =
-            blake3::hash(encode(&(self.conversation_id.as_str(), key, ordinal))?.as_bytes())
-                .to_hex()
-                .to_string();
+        let run_id = record.plan.run_id(self.conversation_id, ordinal);
         let ledger_position = rule
             .ledger_anchor
             .as_ref()
@@ -172,6 +234,80 @@ impl HookJournal<'_> {
         self.append_hook_fact(tx, &fence.occurrence_key, fence.ordinal, Some(disposition))
     }
 
+    pub(in crate::sqlite) fn settle_request_hooks(
+        &self,
+        tx: &Transaction<'_>,
+        snapshot: &RequestSnapshot,
+    ) -> Result<(), Error> {
+        let invalid = || {
+            Error::InvalidReference("request hook context differs from recorded outcomes".into())
+        };
+        let mut records = snapshot.hook_context.iter();
+        let mut inputs = hook_inputs(snapshot);
+        for plan in super::open_plans(tx)? {
+            if plan.phase != HookPhase::BeforeModelRequest
+                || plan.attempt_id.as_ref() != Some(&snapshot.identity.attempt_id)
+                || plan.turn_id.as_ref() != Some(&snapshot.identity.turn)
+            {
+                continue;
+            }
+            let runs = runs_of(tx, &plan.key)?;
+            if runs.len() != plan.rules.len() {
+                return Err(invalid());
+            }
+            for (index, (ordinal, run)) in runs.into_iter().enumerate() {
+                let record = records.next().ok_or_else(invalid)?;
+                if ordinal != index
+                    || run.state != 2
+                    || record.run_id != plan.run_id(self.conversation_id, ordinal)
+                {
+                    return Err(invalid());
+                }
+                let fence = run.fence(&plan.key, ordinal).ok_or_else(invalid)?;
+                let outcome = run.outcome.ok_or_else(invalid)?;
+                let exhausted = matches!(outcome, HookOutcome::PhaseBudgetExhausted);
+                let candidate = HookContextCandidate {
+                    run_id: record.run_id.clone(),
+                    scoped_rule_id: run.rule.scoped_rule_id,
+                    text: match outcome {
+                        HookOutcome::Returned {
+                            reply: rustx_types::hooks::HookDecision::AdditionalContext { text },
+                        } => Some(text),
+                        _ => None,
+                    },
+                };
+                let rendered = candidate.rendered_text();
+                if record.rendered_bytes != rendered.as_ref().map_or(0, String::len) {
+                    return Err(invalid());
+                }
+                let disposition = match (rendered, record.reason) {
+                    (Some(text), Reason::Included)
+                        if inputs.next() == Some((&record.run_id, &text)) =>
+                    {
+                        HookDisposition::Included
+                    }
+                    (
+                        Some(_),
+                        Reason::InputLimit | Reason::StepLimit | Reason::ContributionLimit,
+                    ) => HookDisposition::Omitted,
+                    (None, Reason::NoContext) if record.tokens == 0 => {
+                        if exhausted {
+                            HookDisposition::PhaseBudgetExhausted
+                        } else {
+                            HookDisposition::Observed
+                        }
+                    }
+                    _ => return Err(invalid()),
+                };
+                self.apply(tx, &fence, disposition)?;
+            }
+        }
+        if records.next().is_some() || inputs.next().is_some() {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     pub(in crate::sqlite) fn commit_batch(
         &self,
         tx: &Transaction<'_>,
@@ -182,7 +318,7 @@ impl HookJournal<'_> {
         use crate::hooks::ToolBatchHooks;
         match hooks {
             ToolBatchHooks::None => Ok(()),
-            ToolBatchHooks::Repair(attempt) => self.retire_tool_hooks(tx, attempt, false),
+            ToolBatchHooks::Repair(attempt) => self.retire_attempt_hooks(tx, attempt, false, false),
             ToolBatchHooks::Live {
                 pre,
                 gates,
@@ -300,45 +436,20 @@ impl HookJournal<'_> {
         boundary.state = crate::hooks::StopBoundaryState::Spent;
         self.stop_transition(tx, attempt, (!terminal && spent).then_some(boundary))
     }
-    /// Retire every open tool-phase run of one Attempt. Occurrences are found
-    /// by the attempt in their record, in the same ordered pass as before.
-    pub fn retire_tool_hooks(
+    fn retire_attempt_hooks(
         &self,
         tx: &Transaction<'_>,
         attempt: &AttemptId,
         cancelled: bool,
+        terminal: bool,
     ) -> Result<(), Error> {
-        let conversation = self.conversation_id.clone();
-        let mut statement = tx
-            .prepare_cached(
-                "SELECT task_key, record FROM tasks
-                 WHERE conversation_id=(SELECT id FROM conversations WHERE key=?1) AND kind=?2 AND status<>'terminal'
-                   AND json_extract(record,'$.plan.attempt_id')=?3
-                   AND json_extract(record,'$.plan.phase') IN (?4,?5)
-                 ORDER BY task_key",
-            )
-            .map_err(super::sql)?;
-        let rows = statement
-            .query_map(
-                rusqlite::params![
-                    conversation.as_str(),
-                    super::OCCURRENCE_KIND,
-                    attempt.as_str(),
-                    phase_name(HookPhase::PreToolUse),
-                    phase_name(HookPhase::PostToolUse)
-                ],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-            )
-            .map_err(super::sql)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(super::sql)?;
-        drop(statement);
-        let mut plans = Vec::with_capacity(rows.len());
-        for (key, _) in rows {
-            let phase = occurrence_of(tx, &key)?.plan.phase;
-            plans.push((key, phase));
-        }
-        for (key, phase) in plans {
+        for plan in super::open_plans(tx)? {
+            let eligible = matches!(plan.phase, HookPhase::PreToolUse | HookPhase::PostToolUse)
+                || (terminal && plan.phase == HookPhase::BeforeModelRequest);
+            if !eligible || plan.attempt_id.as_ref() != Some(attempt) {
+                continue;
+            }
+            let (key, phase) = (plan.key, plan.phase);
             for (ordinal, run) in runs_of(tx, &key)? {
                 if run.state >= 3 {
                     continue;
@@ -355,17 +466,6 @@ impl HookJournal<'_> {
         }
         Ok(())
     }
-}
-
-fn phase_name(phase: HookPhase) -> String {
-    match phase {
-        HookPhase::SessionStart => "session_start",
-        HookPhase::UserPromptSubmit => "user_prompt_submit",
-        HookPhase::PreToolUse => "pre_tool_use",
-        HookPhase::PostToolUse => "post_tool_use",
-        HookPhase::Stop => "stop",
-    }
-    .into()
 }
 
 pub(in crate::sqlite) fn before_attempt_terminal(
@@ -389,17 +489,12 @@ pub(in crate::sqlite) fn before_attempt_terminal(
     };
     if let Some((attempt, disposition)) = stop_disposition {
         journal.retire_stop(tx, attempt, disposition, true)?;
+        journal.retire_attempt_hooks(
+            tx,
+            attempt,
+            disposition == HookDisposition::DisplacedByCancellation,
+            true,
+        )?;
     }
-    match event {
-        RuntimeEvent::AttemptCancelled { attempt_id, .. } => {
-            journal.retire_tool_hooks(tx, attempt_id, true)
-        }
-        RuntimeEvent::AttemptFailed { attempt_id, .. }
-        | RuntimeEvent::AttemptCompleted { attempt_id, .. }
-        | RuntimeEvent::AttemptTimedOut { attempt_id, .. }
-        | RuntimeEvent::AttemptLimitExceeded { attempt_id, .. } => {
-            journal.retire_tool_hooks(tx, attempt_id, false)
-        }
-        _ => Ok(()),
-    }
+    Ok(())
 }

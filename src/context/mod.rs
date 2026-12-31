@@ -23,6 +23,7 @@ pub(crate) mod compaction_metadata;
 pub mod coverage;
 pub mod engine;
 pub mod error;
+mod hook_context;
 mod images;
 pub mod occupancy;
 pub mod operation;

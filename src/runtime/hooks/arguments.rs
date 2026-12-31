@@ -6,15 +6,25 @@ fn permitted(phase: HookPhase, path: &str) -> bool {
         "version" | "phase" | "conversation_id" => true,
         "attempt_id" => matches!(
             phase,
-            HookPhase::PreToolUse | HookPhase::PostToolUse | HookPhase::Stop
+            HookPhase::PreToolUse
+                | HookPhase::PostToolUse
+                | HookPhase::Stop
+                | HookPhase::BeforeModelRequest
+                | HookPhase::AfterRun
         ),
+        "turn_id" | "run_id" | "user_message_id" | "user" | "user_truncated" => {
+            matches!(phase, HookPhase::BeforeModelRequest | HookPhase::AfterRun)
+        }
+        "finish_reason" => phase == HookPhase::AfterRun,
         "tool_id" | "tool_call_id" | "arguments" => {
             matches!(phase, HookPhase::PreToolUse | HookPhase::PostToolUse)
         }
         "input_id" | "content" => phase == HookPhase::UserPromptSubmit,
         "result" | "result.status" | "result.content" | "result.duration_ms"
         | "result.exit_code" => phase == HookPhase::PostToolUse,
-        "assistant" | "assistant_truncated" | "assistant_message_id" => phase == HookPhase::Stop,
+        "assistant" | "assistant_truncated" | "assistant_message_id" => {
+            matches!(phase, HookPhase::Stop | HookPhase::AfterRun)
+        }
         _ => false,
     }
 }
@@ -130,6 +140,35 @@ mod tests {
     fn resolve(phase: HookPhase, text: &str, event: Option<&Value>) -> Result<Value, String> {
         let mut remaining = rustx_execution_protocol::process::MAX_PROCESS_DATA_BYTES;
         expression(phase, text, event, &mut remaining)
+    }
+
+    #[test]
+    fn observer_arguments_expose_only_the_selected_exchange() {
+        let event = json!({
+            "version":1,"phase":"before_model_request","conversation_id":"c","attempt_id":"a",
+            "run_id":"r","turn_id":"t","user_message_id":null,"user":"","user_truncated":false,
+        });
+        for phase in [HookPhase::BeforeModelRequest, HookPhase::AfterRun] {
+            for (key, value) in event.as_object().unwrap() {
+                assert_eq!(
+                    resolve(phase, &format!("${{event.{key}}}"), Some(&event)).unwrap(),
+                    *value
+                );
+            }
+            for key in ["tool_id", "arguments", "content", "result", "reasoning"] {
+                assert!(resolve(phase, &format!("${{event.{key}}}"), None).is_err());
+            }
+        }
+        for field in [
+            "assistant",
+            "assistant_message_id",
+            "assistant_truncated",
+            "finish_reason",
+        ] {
+            let reference = format!("${{event.{field}}}");
+            assert!(resolve(HookPhase::BeforeModelRequest, &reference, None).is_err());
+            assert!(resolve(HookPhase::AfterRun, &reference, None).is_ok());
+        }
     }
 
     #[test]

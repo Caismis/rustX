@@ -1904,6 +1904,10 @@ pub fn validate_warm_selection(
     if *cached_epoch != epoch
         || history.cut != origin.cut
         || !same_root
+        || snapshot
+            .hook_context
+            .iter()
+            .any(rustx_types::model::input::HookContextRecord::included)
         || snapshot.unresolved_output_carryover.is_some()
     {
         return Ok(false);
@@ -2023,6 +2027,25 @@ pub fn validate_request_selection(
     )) = snapshot.input.get(expected.len())
     {
         expected.push(ModelInputMessage::RequestOnly(feedback.clone()));
+    }
+    for record in snapshot
+        .hook_context
+        .iter()
+        .filter(|record| record.included())
+    {
+        let Some(FrozenModelInput::RequestOnly(
+            context @ rustx_types::model::input::RequestOnlyModelContext::HookContext {
+                run_id,
+                text,
+            },
+        )) = snapshot.input.get(expected.len())
+        else {
+            return Err(invalid("missing frozen hook context"));
+        };
+        if run_id != &record.run_id || text.len() != record.rendered_bytes {
+            return Err(invalid("hook context differs from its request record"));
+        }
+        expected.push(ModelInputMessage::RequestOnly(context.clone()));
     }
     if snapshot.input.len() != expected.len() {
         return Err(invalid(

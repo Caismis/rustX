@@ -110,7 +110,8 @@ impl Serialize for SemanticView<'_> {
                 };
                 object.serialize_entry("role", &role)?;
                 match context {
-                    super::input::RequestOnlyModelContext::AuxiliaryQuestion { text }
+                    super::input::RequestOnlyModelContext::HookContext { text, .. }
+                    | super::input::RequestOnlyModelContext::AuxiliaryQuestion { text }
                     | super::input::RequestOnlyModelContext::AuxiliaryAnswer { text }
                     | super::input::RequestOnlyModelContext::RuntimeFeedback { text } => {
                         object.serialize_entry("text", text)?;

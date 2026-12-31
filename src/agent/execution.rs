@@ -376,6 +376,7 @@ pub struct AgentExecution<'a> {
     goal_executor: Option<crate::goal::GoalRef>,
     schedule_authorization: std::sync::Mutex<Option<crate::scheduler::control::ScheduleHumanGrant>>,
     pending_post_tool_batch: Option<PendingPostToolBatch>,
+    after_run: Option<crate::durable::hooks::HookOccurrence>,
     stop_boundary: Option<crate::durable::hooks::StopBoundary>,
     context_runtime: ContextRuntime,
     subagent_context: Option<crate::runtime::subagent::NativeExecutionContext>,
@@ -421,4 +422,5 @@ mod recall_tests;
 mod test_fixtures;
 
 mod model_settlement;
+mod observers;
 mod stop_hooks;

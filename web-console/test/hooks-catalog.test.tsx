@@ -3,6 +3,7 @@ import { afterEach, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { MethodResult } from '../../protocol/app-server/v107';
 import { HooksPage } from '../src/app/resources/HooksPage';
+import { chooseCossOption } from './coss-select';
 import { cfg3Client } from './cfg3-fixture';
 import { RpcFailure } from '../src/client/errors';
 
@@ -68,6 +69,36 @@ it('shows the bounded native source diagnostic when a hook file is invalid', asy
   render(<HooksPage client={subject.client} />);
   expect(await screen.findByText(diagnostic)).toBeTruthy();
   expect(screen.getByText('Hook catalog unavailable for this scope.')).toBeTruthy();
+});
+
+it.each([
+  ['Before a model request', 'before_model_request'],
+  ['After an attempt completes', 'after_run'],
+] as const)('saves %s without a tool selector', async (label, phase) => {
+  let saved = false;
+  const subject = cfg3Client(async (operation) => {
+    if (operation.method === 'hooks/list') return { type: 'hook_catalog', rules: saved ? [{
+      id: 'memory', phase, handler: 'command', revision: 'v1', source: 'user', status: 'active', source_file: '/hooks/memory.toml',
+    }] : [] };
+    if (operation.method === 'hooks/write') {
+      saved = true;
+      return { type: 'hook_written' };
+    }
+    throw Error('unexpected operation');
+  });
+  render(<HooksPage client={subject.client} />);
+  await screen.findByText('No hooks configured in this scope.');
+  fireEvent.click(screen.getByRole('button', { name: 'New hook' }));
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'memory' } });
+  fireEvent.change(screen.getByLabelText('Command'), { target: { value: './memory' } });
+  await chooseCossOption(screen.getByRole('combobox', { name: 'Phase' }), label);
+  expect(screen.queryByLabelText('Tool selector')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  await screen.findByRole('button', { name: 'memory' });
+  expect(screen.getByText(label, { exact: false })).toBeTruthy();
+  expect(subject.request.mock.calls[1][0]).toMatchObject({
+    method: 'hooks/write', params: { action: { kind: 'save', rule: { phase } } },
+  });
 });
 
 it('retains arguments and both handler drafts after a rejected create', async () => {

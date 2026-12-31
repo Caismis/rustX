@@ -809,6 +809,12 @@ Issue #56 adds exactly two phase-specific typed seams. They live on one
 enters and no observers are registered, so no deferred context is produced.
 The native admission and observer seams retain their existing ordering. Root Conversations also dispatch configured lifecycle hooks at their durable decision boundaries.
 
+The [request and completion observers](hooks/decisions.md) run only in the
+primary loop. `BeforeModelRequest` samples once per logical step, including
+steps after a complete tool batch or a Stop continuation. `AfterRun` sees the
+committed answer after steering and Stop have resolved. Summary and auxiliary
+calls skip these phases.
+
 The pre-step phase has exactly **one** owner per attempt rather than a chain.
 A chain would require a second deterministic ordering model purely to sequence
 hook implementations, on top of the Issue #55 contributor lane/identity order,

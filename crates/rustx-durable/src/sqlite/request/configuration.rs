@@ -86,10 +86,11 @@ impl Serialize for MetadataRef<'_> {
             unresolved_output_carryover: _,
             unresolved_output_carryover_anchor: _,
             contributions: _,
+            hook_context: _,
             permission_mode: _,
             permission_task_message: _,
         } = s;
-        let fields = 31
+        let fields = 32
             + usize::from(s.code_mode.is_some())
             + usize::from(s.continuation.is_some())
             + usize::from(s.unresolved_output_carryover_source.is_some())
@@ -147,6 +148,7 @@ impl Serialize for MetadataRef<'_> {
             field!(unresolved_output_carryover_anchor);
         }
         field!(contributions);
+        field!(hook_context);
         state.end()
     }
 }

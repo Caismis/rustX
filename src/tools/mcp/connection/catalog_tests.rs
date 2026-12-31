@@ -1040,6 +1040,8 @@ async fn cancelled_validation_does_not_poison_the_same_connection_for_another_ca
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hook_mcp_leases_exact_contract_and_preserves_the_full_structured_reply() {
+    use rustx_types::hooks::{HookDecision, HookOutcome, HookPhase};
+
     let fixture = Fixture::new().await;
     let connection = fixture.connection();
     let mut declaration = connection.discover_catalog().await.unwrap().remove(0);
@@ -1092,6 +1094,32 @@ async fn hook_mcp_leases_exact_contract_and_preserves_the_full_structured_reply(
     );
     assert_eq!(checks.load(Ordering::SeqCst), 3);
     assert_eq!(fixture.peer.calls.load(Ordering::SeqCst), 1);
+
+    for (phase, result, reply) in [
+        (
+            HookPhase::BeforeModelRequest,
+            serde_json::json!({"decision":"observe","additional_context":"revision 7"}),
+            HookDecision::AdditionalContext {
+                text: "revision 7".into(),
+            },
+        ),
+        (
+            HookPhase::AfterRun,
+            serde_json::json!({"decision":"observe"}),
+            HookDecision::Observe,
+        ),
+    ] {
+        *fixture.peer.hook_reply.lock().unwrap() =
+            Some(serde_json::json!({"version":1,"result":result}));
+        let structured = binding
+            .call_hook(&declaration, serde_json::json!({}), &cancel, &authorized)
+            .await
+            .unwrap();
+        assert_eq!(
+            crate::runtime::hooks::decode_reply(phase, &serde_json::to_vec(&structured).unwrap()),
+            HookOutcome::Returned { reply }
+        );
+    }
     assert!(generation.retire_and_close().await.is_none());
 }
 
