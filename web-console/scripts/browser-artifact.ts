@@ -9,7 +9,7 @@
  * missing, extra or altered, and never overwrites an existing build output.
  * `check` (browser-tests.sh) re-verifies the installed files before Playwright
  * starts, so a prepared run never uses an output merely because it exists.
- * `install-executables` (the TUI job) verifies the same archive against the
+ * `install-executables` (the TUI and App Server protocol jobs) verifies the same archive against the
  * identity fields that determine the Rust executables and installs only those.
  *
  * Node native addons are not packaged: `pnpm install` rebuilds them from the
@@ -28,8 +28,8 @@ export const MANIFEST = 'browser-prepared.json';
 /** Installed copy of the manifest that browser-tests.sh re-verifies. */
 export const INSTALLED_MANIFEST = 'target/browser-prepared.json';
 /** The exact Cargo invocation whose outputs are packaged. */
-export const CARGO_BUILD = ['build', '--workspace', '--bins', '--example', 'document_artifact_fixture', '--locked'];
-/** Executables of that build that the fixtures, Product Host and App Server exec. */
+export const CARGO_BUILD = ['build', '--workspace', '--bins', '--example', 'document_artifact_fixture', '--example', 'generate_app_server_protocol', '--locked'];
+/** Executables of that build that the fixtures, Product Host, App Server and protocol check exec. */
 export const EXECUTABLES = [
   'target/debug/rustx',
   'target/debug/rustx-execution-client',
@@ -38,6 +38,7 @@ export const EXECUTABLES = [
   'target/debug/workflow-renderer',
   'target/debug/rustx-code-mode-worker',
   'target/debug/examples/document_artifact_fixture',
+  'target/debug/examples/generate_app_server_protocol',
 ];
 const BUNDLE = 'web-console/dist';
 
@@ -226,7 +227,7 @@ export function install(stage: string, root = repository, expected = expectedIde
   return manifest;
 }
 
-/** TUI: verify the same archive against the native identity, then install only the executables. */
+/** TUI and protocol check: verify the same archive against the native identity, then install only the executables. */
 export function installExecutables(stage: string, root = repository, expected = nativeIdentity(root)) {
   const native = (prepared: Identity) => Object.fromEntries(NATIVE_IDENTITY.map(key => [key, prepared[key]])) as NativeIdentity;
   return verifiedInstall(stage, root, expected, native, () => EXECUTABLES);

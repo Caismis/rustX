@@ -1126,25 +1126,12 @@ jobs:
 
   app-server-protocol:
     name: App Server generated protocol
-    needs: plan
+    needs: [plan, browser-prepare]
     if: fromJSON(needs.plan.outputs.run)['app-server-protocol']
     runs-on: ubuntu-26.04
-    # FULL #1477 spent 11m03s downloading libclang, leaving too little of the
-    # prior 15m budget for the native generator and both protocol checks.
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.100.0"
-      - name: Install SQLite binding build dependency
-        uses: ./.github/actions/libclang
-      # pnpm check invokes the native protocol generator.
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: app-server-protocol
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - uses: actions/setup-node@v6
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -1154,9 +1141,15 @@ jobs:
           corepack enable
           corepack install
           pnpm install --frozen-lockfile
+      # The protocol generator comes from browser-prepare's default-feature
+      # build of this commit, verified before install; nothing is rebuilt here.
+      - name: Install the protocol generator
+        uses: ./.github/actions/browser-inputs
+        with:
+          executables-only: 'true'
       - name: Check schema and TypeScript drift
         working-directory: protocol/app-server
-        run: pnpm check
+        run: pnpm check:prepared
       - name: Typecheck Rust fixtures and reference intersections
         working-directory: protocol/app-server
         run: pnpm typecheck
@@ -1263,7 +1256,7 @@ jobs:
         with:
           shared-key: web-console
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Build the real App Server, native Tool supervisors, Artifact fixture and production Web bundle
+      - name: Build the real App Server, native Tool supervisors, Artifact fixture, protocol generator and production Web bundle
         working-directory: web-console
         run: node scripts/browser-artifact.ts pack "$RUNNER_TEMP/browser-prepared"
       # Playwright's own discovery of the checked-out suite, bound to these

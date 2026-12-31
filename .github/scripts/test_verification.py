@@ -1,3 +1,4 @@
+import json
 import os
 import pathlib
 import re
@@ -9,6 +10,7 @@ from unittest.mock import patch
 import verification as v
 
 WORKFLOW = pathlib.Path(__file__).resolve().parents[1] / "workflows" / "ci.yml"
+ROOT = WORKFLOW.parents[2]
 
 
 def modified(*paths):
@@ -596,6 +598,31 @@ class Workflow(unittest.TestCase):
         self.assertIn("uses: ./.github/actions/browser-inputs", job)
         self.assertIn("executables-only: 'true'", job)
         self.assertNotIn("cargo build", job)
+
+    def test_the_protocol_check_runs_the_prepared_generator_instead_of_building(self):
+        jobs = self.jobs()
+        job = jobs["app-server-protocol"]
+        self.assertIn("needs: [plan, browser-prepare]", job)
+        self.assertIn("uses: ./.github/actions/browser-inputs", job)
+        self.assertIn("executables-only: 'true'", job)
+        for absent in ("cargo ", "rust-toolchain", "rust-cache", "libclang"):
+            self.assertNotIn(absent, job)
+        self.assertLess(job.index("browser-inputs"), job.index("run: pnpm check:prepared"))
+        self.assertIn("run: pnpm typecheck", job)
+        self.assertIn("node scripts/browser-artifact.ts pack", jobs["browser-prepare"])
+        scripts = json.loads((ROOT / "protocol/app-server/package.json").read_text())["scripts"]
+        self.assertEqual(scripts["generate"], "cargo run --manifest-path ../../Cargo.toml --locked "
+                         "--example generate_app_server_protocol && node generate.mjs")
+        self.assertEqual(scripts["check"], "pnpm generate && pnpm check:drift")
+        self.assertEqual(scripts["check:prepared"], "../../target/debug/examples/generate_app_server_protocol "
+                         "&& node generate.mjs && pnpm check:drift")
+        artifact = (ROOT / "web-console/scripts/browser-artifact.ts").read_text()
+        self.assertIn("'--example', 'generate_app_server_protocol'", artifact)
+        self.assertIn("'target/debug/examples/generate_app_server_protocol'", artifact)
+        for event, changes in (("push", []), ("pull_request", modified("src/lib.rs")),
+                               ("pull_request", modified("README.md"))):
+            run = v.plan(event, changes)["run"]
+            self.assertTrue(not run["app-server-protocol"] or run["browser-prepare"], (event, changes))
 
     def test_jobs_outside_the_plan_have_explicit_verification_ownership(self):
         jobs = self.jobs()

@@ -4,12 +4,12 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { JSONReport, JSONReportSuite, JSONReportTest } from '@playwright/test/reporter';
 import { afterEach, describe, expect, it } from 'vitest';
-import { EXECUTABLES, INSTALLED_MANIFEST, buildOverrides, check, fileErrors, identityErrors, install, installExecutables, record, type Identity, type Manifest } from '../scripts/browser-artifact.ts';
+import { CARGO_BUILD, EXECUTABLES, INSTALLED_MANIFEST, buildOverrides, check, fileErrors, identityErrors, install, installExecutables, nativeIdentity, record, type Identity, type Manifest } from '../scripts/browser-artifact.ts';
 import { assign, cases, inventoryOf, playwrightList, verify, weightsOf, type Inventory, type ShardIdentity, type ShardRun } from '../scripts/browser-shards.ts';
 
 const identity: Identity = {
   commit: 'a'.repeat(40), platform: 'linux', arch: 'x64', rust: '1.100.0',
-  cargo: { profile: 'dev', command: 'cargo build --workspace --bins --example document_artifact_fixture --locked', features: 'default', debuginfo: 'stripped' }, build: 'repository-defaults',
+  cargo: { profile: 'dev', command: 'cargo build --workspace --bins --example document_artifact_fixture --example generate_app_server_protocol --locked', features: 'default', debuginfo: 'stripped' }, build: 'repository-defaults',
   node: { version: 'v24.19.0', abi: '137' }, pnpm: '11.13.1', playwright: '1.63.0', sources: { 'Cargo.lock': 'c'.repeat(64) },
 };
 
@@ -197,7 +197,12 @@ describe('prepared browser inputs', () => {
     writeFileSync(join(root, 'target/debug/rustx'), 'tampered');
     expect(() => check(root, identity)).toThrow('target/debug/rustx: content differs from the prepared checksum');
   });
-  it.each(['workflow-renderer', 'rustx-code-mode-worker'])('refuses a prepared artifact that omits %s', (name) => {
+  it('packages the protocol generator from the one default-feature dev build', () => {
+    expect(CARGO_BUILD).toEqual(['build', '--workspace', '--bins', '--example', 'document_artifact_fixture', '--example', 'generate_app_server_protocol', '--locked']);
+    expect(EXECUTABLES).toContain('target/debug/examples/generate_app_server_protocol');
+    expect(nativeIdentity().cargo.command).toBe(identity.cargo.command);
+  });
+  it.each(['workflow-renderer', 'rustx-code-mode-worker', 'examples/generate_app_server_protocol'])('refuses a prepared artifact that omits %s', (name) => {
     const binary = `target/debug/${name}`;
     const missing = staged();
     rmSync(join(missing.stage, binary));

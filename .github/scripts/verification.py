@@ -174,6 +174,7 @@ def selected_jobs(profile, surfaces, native_step=True):
         "tui": full or "tui" in s,
         "app-server-protocol": full,
         "desktop-macos": False,
+        # TUI and the protocol check install browser-prepare's executables.
         "browser-prepare": native_step or full or "web" in s or "tui" in s,
         "web-client": full or "web" in s,
         "native-step": native_step,

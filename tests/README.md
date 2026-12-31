@@ -511,13 +511,15 @@ summarizes them and the lane check below verifies them against Cargo:
   transports against the provider emulator, with
   `RUSTX_REQUIRE_PROVIDER_EMULATOR=1`. The lane is not an owner of Rust
   semantic validation.
-- **app-server-protocol** — `pnpm check` regenerates the schema and
-  TypeScript through `cargo run --example generate_app_server_protocol` and
-  fails on drift; `pnpm typecheck` checks the fixtures and reference
-  intersections.
+- **app-server-protocol** — `pnpm check:prepared` regenerates the schema and
+  TypeScript with the `generate_app_server_protocol` example that
+  `browser-prepare` built (installed and verified like the TUI binaries, with
+  `browser-artifact.ts install-executables`) and fails on drift; locally,
+  `pnpm check` builds the same example with `cargo run`. `pnpm typecheck`
+  checks the fixtures and reference intersections.
 - **Browser and Web client** — preparation, Web client, selected shard jobs
-  and reporting. `browser-prepare` builds once from the checked-out source: `cargo build --bins --example
-  document_artifact_fixture` and the only production Web build (`pnpm
+  and reporting. `browser-prepare` builds once from the checked-out source: `cargo build --workspace --bins --example
+  document_artifact_fixture --example generate_app_server_protocol` and the only production Web build (`pnpm
   build`: Vite, then `provenance.ts --artifact` over the new `dist/`), both
   run by `web-console/scripts/browser-artifact.ts pack`. It records them
   (debug info stripped, symbols kept) with their identity — commit, runner
