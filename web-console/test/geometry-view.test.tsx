@@ -4,6 +4,7 @@ import { BoxGeometry, Group, Mesh, MeshStandardMaterial, PerspectiveCamera, Vect
 import { Profiler } from 'react';
 import GeometryPreview from '../src/app/components/documents/geometry/GeometryPreview';
 import { GeometryViewGlyph } from '../src/app/components/documents/geometry/GeometryViewGlyph';
+import { geometryPreviewCss } from '../src/app/components/documents/geometry/geometryPreviewCss';
 import { disposeScene, validateScene } from '../src/app/components/documents/geometry/scene-resources';
 import { localeController } from '../src/locale/controller';
 import type { GeometryImportStage } from '../src/app/components/documents/geometry/stages';
@@ -196,9 +197,9 @@ it('toggles isolation, switches its target, and can restore after the selection 
   await act(async () => imports.pending[0].resolve(source.value));
   const pan = ui.getByRole('button', { name: 'Pan' }), outlines = ui.getByRole('button', { name: 'Model outlines' });
   fireEvent.click(pan);
-  const sharedActiveClass = [...outlines.classList].find(name => name.includes('controlActive'))!;
-  expect(sharedActiveClass).toBeTruthy(); expect(outlines.getAttribute('aria-pressed')).toBe('true');
-  expect(pan.classList.contains(sharedActiveClass)).toBe(true);
+  const shared = (element: HTMLElement) => geometryPreviewCss.controlActive.split(' ').every(name => element.classList.contains(name));
+  expect(shared(outlines)).toBe(true); expect(outlines.getAttribute('aria-pressed')).toBe('true');
+  expect(shared(pan)).toBe(true);
   const control = imports.mounts[0] as any;
   let selected: string | undefined, isolated: { target: string; hidden: string[] } | undefined;
   control.select.mockImplementation((id: string | undefined) => { selected = id; control.publish({ selected, hidden: [], isolation: isolated }); });
@@ -210,7 +211,7 @@ it('toggles isolation, switches its target, and can restore after the selection 
   const isolate = ui.getByRole('button', { name: 'Isolate' });
   expect(isolate.getAttribute('aria-pressed')).toBe('false'); expect(isolate).toHaveProperty('disabled', true);
   fireEvent.click(ui.getByRole('button', { name: 'Body' })); expect(isolate).toHaveProperty('disabled', false);
-  fireEvent.click(isolate); expect(isolate.getAttribute('aria-pressed')).toBe('true'); expect(isolate.classList.contains(sharedActiveClass)).toBe(true);
+  fireEvent.click(isolate); expect(isolate.getAttribute('aria-pressed')).toBe('true'); expect(shared(isolate)).toBe(true);
   fireEvent.click(ui.getByRole('button', { name: 'Wing' })); fireEvent.click(isolate);
   expect(control.toggleIsolation).toHaveBeenCalledTimes(2); expect(isolate.getAttribute('aria-pressed')).toBe('true');
   fireEvent.click(ui.getByRole('button', { name: 'Wing' }));

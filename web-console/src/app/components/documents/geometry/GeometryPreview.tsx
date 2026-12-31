@@ -197,15 +197,18 @@ export default function GeometryPreview({ bytes, source, name, previewFormat, co
         {state.outlineStatus === 'limit' || state.outlineStatus === 'failed' ? <p className={geometryPreviewCss.outlineStatus} role="status">{state.outlineStatus === 'limit' ? t.outlineLimit : t.outlineFailed}</p> : null}
         {state.section?.enabled && state.sectionEmpty && <p className={geometryPreviewCss.sectionEmpty} role="status">{t.sectionEmpty}</p>}
         {state.parts && partsOpen && <div className={geometryPreviewCss.partsPanel} id={partsId}>
-          <header className={geometryPreviewCss.partsHeader}><span>{t.parts}<span className={geometryPreviewCss.count}>{number.format(partCount!)}</span></span><Button variant="ghost" size="sm" className={geometryPreviewCss.panelClose} aria-label={t.closeParts} onClick={closeParts}><IconCloseOutline16/></Button></header>
-          <div className={geometryPreviewCss.structureActions}>
-            <Button variant="ghost" size="sm" className={state.isolation ? geometryPreviewCss.controlActive : undefined} disabled={!state.selected && !state.isolation} aria-pressed={!!state.isolation} onClick={() => active.current?.toggleIsolation()}>{t.isolate}</Button>
-            <Button variant="ghost" size="sm" onClick={() => active.current?.showAll()}>{t.showAll}</Button>
-            <Button variant="ghost" size="sm" disabled={!state.selected || !state.inspection?.visibleTriangles} onClick={() => active.current?.focus()}>{t.focus}</Button>
-          </div>
+          <header className={geometryPreviewCss.partsHeader}><span>{t.parts}<span className={geometryPreviewCss.count}>{number.format(partCount!)}</span></span>
+            <Button variant="ghost" size="xs" onClick={() => active.current?.showAll()}>{t.showAll}</Button>
+            <Button variant="ghost" size="icon-xs" className={geometryPreviewCss.panelClose} aria-label={t.closeParts} onClick={closeParts}><IconCloseOutline16/></Button></header>
           <PartsTree key={copyId} parts={state.parts} selected={state.selected} hidden={state.hidden} expanded={expanded} onExpandedChange={setExpanded} onSelect={id => active.current?.select(id)} onVisibility={(id, visible) => active.current?.visibility(id, visible)} labels={t}/>
           {state.inspection && <section className={geometryPreviewCss.properties} aria-label={t.properties}>
-            <strong title={state.inspection.name}>{state.selected ? state.inspection.name || `${t.part} ${(state.parts.findIndex(part => part.id === state.selected) + 1)}` : t.model}</strong>
+            <div className={geometryPreviewCss.selectionHeader}>
+              <strong className={geometryPreviewCss.selectionName} title={state.inspection.name}>{state.selected ? state.inspection.name || `${t.part} ${(state.parts.findIndex(part => part.id === state.selected) + 1)}` : t.model}</strong>
+              <div className={geometryPreviewCss.selectionActions}>
+                <Button variant="ghost" size="xs" className={state.isolation ? geometryPreviewCss.controlActive : undefined} disabled={!state.selected && !state.isolation} aria-pressed={!!state.isolation} onClick={() => active.current?.toggleIsolation()}>{t.isolate}</Button>
+                <Button variant="ghost" size="xs" disabled={!state.selected || !state.inspection?.visibleTriangles} onClick={() => active.current?.focus()}>{t.focus}</Button>
+              </div>
+            </div>
             <span>{t.mesh} · {units}</span>
             <dl><dt>{t.triangles}</dt><dd>{number.format(state.inspection.triangles)}</dd>{!state.section?.enabled && <><dt>{t.renderedTriangles}</dt><dd>{number.format(state.inspection.visibleTriangles)}</dd></>}</dl>
             {!!state.inspection.min.length && <><span>{t.worldBounds}</span><dl>
