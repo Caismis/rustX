@@ -308,10 +308,6 @@ pub struct BorrowedFailure<'a> {
 }
 impl BorrowedFailure<'_> {
     #[must_use]
-    pub fn message(&self) -> &str {
-        self.message.text
-    }
-    #[must_use]
     pub fn header(&self) -> super::TraceRequestFailure {
         super::TraceRequestFailure {
             kind: self.kind.clone(),

@@ -557,6 +557,7 @@ pub struct InheritedModelPage {
 /// Bounded Trace presentation. Exact field sizes belong to the full inspection.
 pub struct RequestPreview {
     pub value: serde_json::Value,
+    pub outcome: Option<RequestObservationOutcome>,
     pub messages: CollectionFrontier,
     pub deferred: bool,
 }
@@ -603,12 +604,9 @@ pub struct RequestObservationPage {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RequestObservationOutcome {
     pub terminal_sequence: u64,
-    pub event_id: Option<rustx_types::runtime::identity::EventId>,
     pub usage: Option<rustx_types::model::types::ModelUsage>,
     pub failure: Option<crate::observation::trace::TraceRequestFailure>,
     pub generation: Option<crate::observation::trace::TraceGeneration>,
-    pub failure_deferred: bool,
-    pub encoded_bytes: u64,
 }
 
 /// Read-only native Surface append index; Compaction ownership is unchanged.

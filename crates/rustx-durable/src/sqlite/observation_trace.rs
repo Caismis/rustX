@@ -18,7 +18,7 @@ pub use event::tool_request_owner;
 pub(super) use inspection::definition_at;
 pub use inspection::{adoption_page, tool_definition};
 pub(super) use request::previous_primary;
-pub use request::{context, predecessor, retry_failure};
+pub use request::{context, retry_failure};
 
 pub(super) fn compaction_call_ids(
     connection: &Connection,
@@ -247,6 +247,33 @@ fn encode(value: &impl serde::Serialize) -> Result<Vec<u8>, ConversationStoreErr
     rustx_types::observation::bounded::bounded_bytes(value, HEADER_ENCODED_MAX)
         .ok_or_else(|| storage("native Trace header exceeds bound"))
 }
+pub(super) fn event_at(
+    connection: &Connection,
+    sequence: u64,
+) -> Result<rustx_types::events::types::RuntimeEventEnvelope, ConversationStoreError> {
+    let source: Option<(String, Vec<u8>, String)> = connection
+        .query_row_cached(
+            "SELECT event_json,event_json_digest,wire_conversation_id FROM conversation_entries
+             WHERE wire_sequence=?1 AND wire_conversation_id=rustx_conversation()",
+            [sequence],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+    let (json, digest, scope) = source.ok_or_else(|| {
+        ConversationStoreError::InvalidReference("original Trace J absent".into())
+    })?;
+    if digest != super::observation_event::event_digest(&json) {
+        return Err(storage("Trace source differs from Journal fact"));
+    }
+    let event: rustx_types::events::types::RuntimeEventEnvelope =
+        super::decode(&json, "Trace event")?;
+    if event.sequence != sequence || event.conversation_id.as_str() != scope {
+        return Err(storage("Trace envelope disagrees with Journal position"));
+    }
+    Ok(event)
+}
+
 pub fn header(
     connection: &Connection,
     sequence: u64,
@@ -259,25 +286,7 @@ pub fn header(
     }
     #[cfg(any(test, feature = "test-hooks"))]
     HEADER_QUERIES.with(|count| count.set(count.get() + 1));
-    let source: Option<(String, Vec<u8>)> = connection
-        .query_row_cached(
-            "SELECT event_json,event_json_digest FROM conversation_entries WHERE wire_sequence=?1",
-            [sequence],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
-    let (json, digest) = source.ok_or_else(|| {
-        ConversationStoreError::InvalidReference("original Trace J absent".into())
-    })?;
-    if digest != super::observation_event::event_digest(&json) {
-        return Err(storage("Trace source differs from Journal fact"));
-    }
-    let event: rustx_types::events::types::RuntimeEventEnvelope =
-        super::decode(&json, "Trace event")?;
-    if event.sequence != sequence {
-        return Err(storage("Trace envelope disagrees with Journal position"));
-    }
+    let event = event_at(connection, sequence)?;
     let value = event::header_from_event(connection, event)?;
     #[cfg(any(test, feature = "test-hooks"))]
     READ_WORK.with(|work| {

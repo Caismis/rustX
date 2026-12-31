@@ -492,7 +492,7 @@ pub(crate) fn value_read(
         return super::response::identity_read(store, cut, domain, cursor, item_offset, range);
     }
     if domain.starts_with("trace.records.") {
-        return super::trace_observation::record_value(
+        return super::trace_observation::history_value_read(
             store,
             cut,
             domain,

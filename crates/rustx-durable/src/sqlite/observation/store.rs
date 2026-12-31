@@ -70,6 +70,18 @@ impl SqliteConversationStore {
         })
     }
 
+    fn request_cache(
+        &self,
+    ) -> Result<
+        std::sync::MutexGuard<'_, observation_request::RequestReadCache>,
+        ConversationStoreError,
+    > {
+        self.conn
+            .request_read
+            .lock()
+            .map_err(|_| storage("request inspection cache poisoned"))
+    }
+
     fn request_inspection<T>(
         &self,
         connection: &Connection,
@@ -79,20 +91,25 @@ impl SqliteConversationStore {
         part: RequestPart,
         inspect: impl FnOnce(&observation_request::RequestRead) -> Result<T, ConversationStoreError>,
     ) -> Result<T, ConversationStoreError> {
-        let mut cache = self
-            .conn
-            .request_read
-            .lock()
-            .map_err(|_| storage("request inspection cache poisoned"))?;
+        let mut cache = self.request_cache()?;
         let (RequestFieldSource::Frozen(sequence) | RequestFieldSource::Trace(sequence)) = source;
+        let previous = if matches!(source, RequestFieldSource::Trace(_))
+            && path.first().is_some_and(|field| field == "predecessor")
+        {
+            cache
+                .predecessor(connection, sequence, through)?
+                .map(|header| header.presentation(false))
+                .or_else(|| {
+                    self.lineage_request
+                        .as_ref()
+                        .map(|previous| previous.header.presentation(true))
+                })
+        } else {
+            None
+        };
         let request = cache.get(connection, sequence, through, part)?;
         if matches!(source, RequestFieldSource::Trace(_))
-            && let Some(resolved) = request.resolved_field(
-                connection,
-                through,
-                path,
-                self.lineage_request.as_deref(),
-            )?
+            && let Some(resolved) = request.resolved_field(connection, through, path, previous)?
         {
             return inspect(&resolved);
         }
@@ -221,8 +238,10 @@ impl ObservationStore for SqliteConversationStore {
         through: u64,
     ) -> Result<Option<crate::observation::TraceRequestPredecessorHeader>, ConversationStoreError>
     {
-        let connection = self.lock()?;
-        observation_trace::predecessor(&connection, source_sequence, through)
+        self.read_transaction(|connection| {
+            self.request_cache()?
+                .predecessor(connection, source_sequence, through)
+        })
     }
     fn observation_request_retry_failure_at(
         &self,
@@ -302,7 +321,7 @@ impl ObservationStore for SqliteConversationStore {
                 through,
                 &[],
                 RequestPart::Messages(0..crate::observation::HEADER_PAGE_MAX),
-                observation_request::RequestRead::preview,
+                |read| read.preview(connection, through),
             )
         })
     }
@@ -360,65 +379,6 @@ impl ObservationStore for SqliteConversationStore {
                 |read| read.read(path, offset, max_bytes),
             )
         })
-    }
-    fn request_outcome_header_at(
-        &self,
-        source_sequence: u64,
-        through: u64,
-    ) -> Result<Option<crate::observation::RequestObservationOutcome>, ConversationStoreError> {
-        let connection = self.lock()?;
-        observation_request::outcome_at(&connection, source_sequence, through)
-    }
-    fn request_outcome_read_at(
-        &self,
-        source_sequence: u64,
-        through: u64,
-        path: &[String],
-        offset: u64,
-        max_bytes: u32,
-    ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError> {
-        let connection = self.lock()?;
-        observation_request::outcome_read_at(
-            &connection,
-            source_sequence,
-            through,
-            path,
-            offset,
-            max_bytes,
-        )
-    }
-    fn request_previous_identity(
-        &self,
-        request: &RequestId,
-        through: u64,
-    ) -> Result<Option<RequestId>, ConversationStoreError> {
-        let connection = self.lock()?;
-        let predecessor: Option<String> = connection.query_row_cached(
-            "SELECT predecessor FROM request_documents WHERE kind='request' AND key=?1 AND wire_sequence<=?2
-             AND scope=rustx_conversation_row()",
-            params![request.as_str(), through], |row| row.get(0),
-        ).optional().map_err(|error| storage(error.to_string()))?
-            .ok_or_else(|| ConversationStoreError::InvalidReference("request outside native read cut".into()))?;
-        Ok(predecessor.map(RequestId::new))
-    }
-    fn request_outcome_header(
-        &self,
-        request: &RequestId,
-        through: u64,
-    ) -> Result<Option<crate::observation::RequestObservationOutcome>, ConversationStoreError> {
-        let connection = self.lock()?;
-        observation_request::outcome(&connection, request, through)
-    }
-    fn request_outcome_read(
-        &self,
-        request: &RequestId,
-        through: u64,
-        path: &[String],
-        offset: u64,
-        max_bytes: u32,
-    ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError> {
-        let connection = self.lock()?;
-        observation_request::outcome_read(&connection, request, through, path, offset, max_bytes)
     }
     fn request_field_header(
         &self,

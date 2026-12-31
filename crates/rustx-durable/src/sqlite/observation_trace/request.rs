@@ -6,15 +6,6 @@ use super::{
 use crate::observation::trace::TraceContextPresentation;
 use crate::sqlite::statements::FixedStatements;
 
-pub fn predecessor(
-    connection: &Connection,
-    start: u64,
-    through: u64,
-) -> Result<Option<TraceRequestPredecessorHeader>, ConversationStoreError> {
-    super::super::observation_request::validate_start(connection, start, through)?;
-    previous_primary(connection, start - 1, through)
-}
-
 pub(in crate::sqlite) fn previous_primary(
     connection: &Connection,
     upper: u64,

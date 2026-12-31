@@ -232,6 +232,42 @@ pub fn probe_generation() -> rustx_types::model::generation_evidence::Generation
         terminal_ms: 4,
     }
 }
+fn assert_request_outcome_ranges(
+    store: &SqliteConversationStore,
+    start: u64,
+    terminal: &RuntimeEventEnvelope,
+) {
+    let outcome = crate::observation::trace::frozen_request_outcome(&terminal.event).unwrap();
+    for (name, expected) in [
+        (
+            "failure",
+            content::structural_json(&outcome.failure).unwrap(),
+        ),
+        (
+            "generation",
+            content::structural_json(&outcome.generation).unwrap(),
+        ),
+    ] {
+        let read = |through, offset| {
+            store
+                .request_value_read_at(
+                    crate::store::observation::RequestFieldSource::Trace(start),
+                    through,
+                    &[name.into()],
+                    offset,
+                    16384,
+                )
+                .unwrap()
+        };
+        for (index, chunk) in expected.chunks(16384).enumerate() {
+            let part = read(terminal.sequence, index as u64 * 16384);
+            assert_eq!(part.readable_end, expected.len() as u64);
+            assert_eq!(part.bytes, chunk);
+        }
+        assert_eq!(read(start, 0).bytes, b"null");
+    }
+}
+
 #[test]
 fn t08_t14_t19_event_probe_pruning_preserves_native_request_terminals_and_optional_generation() {
     for failed in [false, true] {
@@ -285,6 +321,7 @@ fn t08_t14_t19_event_probe_pruning_preserves_native_request_terminals_and_option
             terminal.turn_id = Some(snapshot.identity.turn.clone());
             let terminal = store.append_event(terminal).unwrap();
             assert_event_probe_oracle(&store, &terminal);
+            assert_request_outcome_ranges(&store, started.sequence, &terminal);
             if failed {
                 let mut retry = terminal.clone();
                 retry.event_id = EventId::new("probe-retry");

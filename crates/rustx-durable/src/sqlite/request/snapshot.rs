@@ -149,12 +149,12 @@ fn load_snapshot_start(
             "request snapshot {request_id} has no durable start sequence"
         ))
     })?;
-    let (sequence, event_json): (i64, String) = connection
+    let (sequence, event_json, digest): (i64, String, Vec<u8>) = connection
         .query_row_cached(
-            "SELECT wire_sequence,event_json FROM conversation_entries WHERE position=?1 AND wire_sequence IS NOT NULL
+            "SELECT wire_sequence,event_json,event_json_digest FROM conversation_entries WHERE position=?1 AND wire_sequence IS NOT NULL
              AND wire_conversation_id=rustx_conversation()",
             [started_position],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()
         .map_err(|error| {
@@ -165,6 +165,11 @@ fn load_snapshot_start(
                 "request snapshot {request_id} start event is unavailable"
             ))
         })?;
+    if digest != crate::sqlite::observation_event::event_digest(&event_json) {
+        return Err(ConversationStoreError::InvalidReference(
+            "request start event integrity mismatch".into(),
+        ));
+    }
     Ok((sequence_from_i64(sequence)?, event_json))
 }
 

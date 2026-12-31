@@ -150,40 +150,6 @@ pub trait ObservationStore: Send + Sync + 'static {
         offset: u64,
         max_bytes: u32,
     ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError>;
-    fn request_outcome_header_at(
-        &self,
-        source_sequence: u64,
-        through: u64,
-    ) -> Result<Option<crate::observation::RequestObservationOutcome>, ConversationStoreError>;
-    fn request_outcome_read_at(
-        &self,
-        source_sequence: u64,
-        through: u64,
-        path: &[String],
-        offset: u64,
-        max_bytes: u32,
-    ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError>;
-    /// Exact immutable predecessor from native request start ordering.
-    fn request_previous_identity(
-        &self,
-        request: &RequestId,
-        through: u64,
-    ) -> Result<Option<RequestId>, ConversationStoreError>;
-    /// Request terminal evidence at native J, separate from immutable input detail.
-    fn request_outcome_header(
-        &self,
-        request: &RequestId,
-        through: u64,
-    ) -> Result<Option<crate::observation::RequestObservationOutcome>, ConversationStoreError>;
-    /// Exact normalized request terminal structural bytes; only fixed allowlisted paths.
-    fn request_outcome_read(
-        &self,
-        request: &RequestId,
-        through: u64,
-        path: &[String],
-        offset: u64,
-        max_bytes: u32,
-    ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError>;
     /// Finite immutable field descriptor without loading its original bytes.
     fn request_field_header(
         &self,

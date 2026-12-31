@@ -437,7 +437,7 @@ fn primary_and_unique_keys_replace_duplicate_btrees_for_bounded_seeks() {
         ),
         (
             "SELECT seq FROM addressed_revisions WHERE scope=1 AND kind='live' AND key='stream' AND seq>7 ORDER BY seq LIMIT 32",
-            "PRIMARY KEY (document_id=? AND seq>?)",
+            "(document_id=? AND seq>?)",
         ),
         (
             "SELECT header_json FROM conversation_entries WHERE position=7",

@@ -236,7 +236,8 @@ pub fn validate_start(
 ) -> Result<(), ConversationStoreError> {
     let agent: bool = connection
         .query_row_cached(
-            "SELECT EXISTS(SELECT 1 FROM conversation_entries WHERE wire_sequence=?1 AND wire_sequence<=?2 AND event_owner_kind='agent' AND event_kind='model_request_started')",
+            "SELECT EXISTS(SELECT 1 FROM conversation_entries WHERE wire_sequence=?1 AND wire_sequence>0 AND wire_sequence<=?2
+             AND trace_anchor_total IS NOT NULL AND event_owner_kind='agent' AND event_kind='model_request_started')",
             params![sequence, through],
             |row| row.get(0),
         )
@@ -303,140 +304,31 @@ fn typed_value<T: serde::Serialize + schemars::JsonSchema>(
     .map_err(|error| storage(error.to_string()))
 }
 
-fn outcome_header(
-    event: &rustx_types::events::types::RuntimeEventEnvelope,
-    source: &crate::observation::trace::frozen::RequestOutcomeSource<'_>,
-) -> Result<crate::observation::RequestObservationOutcome, ConversationStoreError> {
-    let encoded_bytes = super::content::structural_json(source)?.len() as u64;
-    let failure_deferred = source
-        .failure
-        .as_ref()
-        .is_some_and(|value| value.message().chars().nth(256).is_some());
-    let failure = source
-        .failure
-        .as_ref()
-        .map(crate::observation::trace::frozen::BorrowedFailure::header);
-    Ok(crate::observation::RequestObservationOutcome {
-        terminal_sequence: event.sequence,
-        event_id: (event.event_id.as_str().len() <= 512).then(|| event.event_id.clone()),
-        usage: source.usage.clone(),
-        failure,
-        generation: source.generation,
-        failure_deferred,
-        encoded_bytes,
-    })
-}
-
 fn terminal_at(
     connection: &Connection,
+    request: &RequestId,
     source_sequence: u64,
     through: u64,
 ) -> Result<Option<rustx_types::events::types::RuntimeEventEnvelope>, ConversationStoreError> {
-    validate_start(connection, source_sequence, through)?;
-    let terminal: Option<Option<u64>> = connection
+    let terminal: Option<u64> = connection
         .query_row_cached(
-            "SELECT min(wire_sequence) FROM (
-           SELECT min(e.wire_sequence) AS wire_sequence FROM conversation_entries e JOIN request_documents d
-             ON d.scope=e.conversation_id AND d.key=e.event_request_id
-             WHERE d.kind='request' AND d.wire_sequence=?1 AND e.event_kind='model_request_completed'
-           UNION ALL
-           SELECT min(e.wire_sequence) AS wire_sequence FROM conversation_entries e JOIN request_documents d
-             ON d.scope=e.conversation_id AND d.key=e.event_request_id
-             WHERE d.kind='request' AND d.wire_sequence=?1 AND e.event_kind='model_request_failed'
-         )",
-            [source_sequence],
+            "SELECT min(wire_sequence) FROM entries INDEXED BY entries_journal_request_id_kind_idx
+             WHERE conversation_id=rustx_conversation_row() AND event_request_id=?1
+               AND event_kind IN ('model_request_completed','model_request_failed')
+               AND wire_sequence<=?2",
+            params![request.as_str(), through],
             |row| row.get(0),
         )
-        .optional()
         .map_err(|error| sqlite_error(&error, error.to_string()))?;
-    let Some(terminal) = terminal.flatten().filter(|sequence| *sequence <= through) else {
+    let Some(terminal) = terminal else {
         return Ok(None);
     };
     if terminal <= source_sequence {
         return Err(storage("request terminal precedes the frozen request"));
     }
-    super::journal::find_event_at_sequence(connection, terminal)?
-        .map(Some)
-        .ok_or_else(|| storage("native request outcome unavailable"))
+    super::observation_trace::event_at(connection, terminal).map(Some)
 }
 
-pub fn outcome_at(
-    connection: &Connection,
-    source_sequence: u64,
-    through: u64,
-) -> Result<Option<crate::observation::RequestObservationOutcome>, ConversationStoreError> {
-    terminal_at(connection, source_sequence, through)?
-        .map(|event| {
-            let source = crate::observation::trace::frozen_request_outcome(&event.event)
-                .ok_or_else(|| storage("native request outcome unavailable"))?;
-            outcome_header(&event, &source)
-        })
-        .transpose()
-}
-pub fn outcome_read_at(
-    connection: &Connection,
-    source_sequence: u64,
-    through: u64,
-    path: &[String],
-    offset: u64,
-    max_bytes: u32,
-) -> Result<ObservationValueChunk, ConversationStoreError> {
-    let event = terminal_at(connection, source_sequence, through)?.ok_or_else(|| {
-        ConversationStoreError::InvalidReference(
-            "request terminal source is outside native cut".into(),
-        )
-    })?;
-    let source = crate::observation::trace::frozen_request_outcome(&event.event)
-        .ok_or_else(|| storage("native request outcome unavailable"))?;
-    let bytes = match path
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .as_slice()
-    {
-        [] => super::content::structural_json(&source)?,
-        ["failure"] => super::content::structural_json(&source.failure)?,
-        ["failure", "message", "text"] => super::content::structural_json(
-            &source
-                .failure
-                .as_ref()
-                .map(crate::observation::trace::frozen::BorrowedFailure::message),
-        )?,
-        ["usage"] => super::content::structural_json(&source.usage)?,
-        ["generation"] => super::content::structural_json(&source.generation)?,
-        _ => {
-            return Err(ConversationStoreError::InvalidReference(
-                "request terminal field is not allowlisted".into(),
-            ));
-        }
-    };
-    super::content::value_chunk(&bytes, offset, max_bytes)
-}
-
-pub fn outcome(
-    connection: &Connection,
-    request: &RequestId,
-    through: u64,
-) -> Result<Option<crate::observation::RequestObservationOutcome>, ConversationStoreError> {
-    outcome_at(connection, started(connection, request, through)?, through)
-}
-pub fn outcome_read(
-    connection: &Connection,
-    request: &RequestId,
-    through: u64,
-    path: &[String],
-    offset: u64,
-    max_bytes: u32,
-) -> Result<ObservationValueChunk, ConversationStoreError> {
-    outcome_read_at(
-        connection,
-        started(connection, request, through)?,
-        through,
-        path,
-        offset,
-        max_bytes,
-    )
-}
 fn bounded_message_descriptor(
     message: &crate::observation::trace::TraceRequestMessage,
     mut loaded: usize,

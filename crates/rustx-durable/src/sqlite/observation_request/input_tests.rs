@@ -703,6 +703,136 @@ fn a_warm_reader_requires_the_same_file_access_as_a_fresh_open() {
 }
 
 #[test]
+fn a_cached_request_only_exposes_the_outcome_inside_its_read_cut() {
+    let store = store();
+    crate::sqlite::test_support::append_completed_turns(&store, 0, 2, true);
+    let (start, terminal): (u64, u64) = store
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT min(wire_sequence) FILTER (WHERE event_kind='model_request_started'),
+                    min(wire_sequence) FILTER (WHERE event_kind='model_request_completed')
+             FROM conversation_entries",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    let header = |through| store.request_preview_at(start, through).unwrap().outcome;
+    let read = |through| {
+        store.request_value_read_at(
+            RequestFieldSource::Trace(start),
+            through,
+            &["usage".into()],
+            0,
+            4096,
+        )
+    };
+    let end = store.observation_read_cut().unwrap().read.journal;
+    assert!(end > terminal);
+    assert_eq!(header(end).unwrap().terminal_sequence, terminal);
+    assert!(header(terminal - 1).is_none());
+    assert_eq!(read(terminal - 1).unwrap().bytes, b"null");
+    assert_eq!(header(terminal).unwrap().terminal_sequence, terminal);
+    assert_eq!(read(terminal).unwrap().bytes, read(end).unwrap().bytes);
+    assert!(store.request_preview_at(start, start - 1).is_err());
+    store
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE entries SET event_json_digest=zeroblob(32) WHERE wire_sequence=?1",
+            [terminal],
+        )
+        .unwrap();
+    assert!(header(terminal - 1).is_none());
+    assert!(store.request_preview_at(start, terminal).is_err());
+    assert!(read(terminal).is_err());
+}
+
+#[test]
+fn complete_trace_chunks_share_the_predecessor_until_its_source_changes() {
+    use crate::sqlite::observation_trace::take_header_queries;
+
+    let store = store();
+    crate::sqlite::test_support::append_completed_turns(&store, 0, 2, false);
+    let (previous, start): (u64, u64) = store.lock().unwrap().query_row(
+        "SELECT min(wire_sequence),max(wire_sequence) FROM conversation_entries WHERE event_kind='model_request_started'",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).unwrap();
+    let end = store.observation_read_cut().unwrap().read.journal;
+    let chunk = |offset| {
+        store
+            .request_value_read_at(RequestFieldSource::Frozen(start), end, &[], offset, 256)
+            .unwrap()
+    };
+    let next = chunk(0).next_offset.unwrap();
+    let first = store
+        .observation_request_predecessor_at(start, end)
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.start_sequence, previous);
+    take_header_queries();
+    chunk(next);
+    store
+        .request_value_read_at(
+            RequestFieldSource::Trace(start),
+            end,
+            &["predecessor".into()],
+            0,
+            256,
+        )
+        .unwrap();
+    assert!(
+        store
+            .observation_request_predecessor_at(start, start - 1)
+            .is_err()
+    );
+    let second = store
+        .observation_request_predecessor_at(start, start)
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.start_sequence, previous);
+    assert_eq!(second.request_id, first.request_id);
+    assert_eq!(take_header_queries(), 0);
+    store
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE entries SET event_json_digest=zeroblob(32) WHERE wire_sequence=?1",
+            [previous],
+        )
+        .unwrap();
+    assert!(
+        store
+            .observation_request_predecessor_at(start, end)
+            .is_err()
+    );
+}
+
+#[test]
+fn complete_request_chunks_require_an_intact_journal_anchor() {
+    for change in [
+        "UPDATE entries SET event_json_digest=zeroblob(32) WHERE wire_sequence=?1",
+        "UPDATE entries SET trace_anchor_total=NULL WHERE wire_sequence=?1",
+    ] {
+        let store = store();
+        store.initialize(&[user_message("a", "原文")]).unwrap();
+        let frozen = inspection_request_snapshot(&store, 0, "tools");
+        let start = store
+            .commit_model_turn_start(&[], &frozen, Utc::now())
+            .unwrap()
+            .started
+            .sequence;
+        let read = |offset| {
+            store.request_value_read_at(RequestFieldSource::Frozen(start), start, &[], offset, 256)
+        };
+        let next = read(0).unwrap().next_offset.unwrap();
+        assert_eq!(store.lock().unwrap().execute(change, [start]).unwrap(), 1);
+        assert!(read(next).is_err(), "{change}");
+    }
+}
+
+#[test]
 fn trace_reader_shares_full_ranges_until_a_writer_changes_the_store() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("session.sqlite");

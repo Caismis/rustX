@@ -182,19 +182,16 @@ fn request_view<'a>(
             previous_prompt = Some(Part::Native {
                 store: source,
                 through,
-                request: previous,
+                request: RequestFieldSource::Frozen(previous),
                 path: field.path,
                 length: field.encoded_bytes,
-                dynamic: false,
             });
             field.value
         } else {
             serde_json::Value::Null
         };
     }
-    let outcome = store
-        .request_outcome_header_at(sequence, cut.through)
-        .map_err(RuntimeClientError::observation_store_error)?;
+    let outcome = header.outcome;
     if let Some(outcome) = &outcome {
         value["usage"] =
             crate::observation::bounded::structural_value(&outcome.usage).ok_or_else(|| {
@@ -210,7 +207,10 @@ fn request_view<'a>(
             .ok_or_else(|| RuntimeClientError::RuntimeFailure {
                 message: "native generation header exceeds its finite contract".into(),
             })?;
-        deferred |= outcome.failure_deferred;
+        deferred |= outcome
+            .failure
+            .as_ref()
+            .is_some_and(|failure| failure.message.truncated);
     }
     Ok(RequestView {
         previous_prompt,
@@ -397,10 +397,9 @@ enum Part<'a> {
     Native {
         store: &'a dyn ConversationStore,
         through: u64,
-        request: u64,
+        request: RequestFieldSource,
         path: Vec<String>,
         length: u64,
-        dynamic: bool,
     },
 }
 impl Part<'_> {
@@ -455,23 +454,22 @@ fn parts<'a>(
                     .unwrap_or_else(|| Part::Inline(b"null".to_vec())),
             );
         } else {
-            let dynamic =
-                source.dynamic && matches!(name.as_str(), "usage" | "failure" | "generation");
-            let length = if dynamic {
-                store
-                    .request_outcome_read_at(sequence, cut.through, &field.path, 0, 1)
-                    .map_err(RuntimeClientError::observation_store_error)?
-                    .readable_end
-            } else {
-                field.encoded_bytes
-            };
+            let (request, length) =
+                if source.dynamic && matches!(name.as_str(), "usage" | "failure" | "generation") {
+                    let request = RequestFieldSource::Trace(sequence);
+                    let field = store
+                        .request_field_header_at(request, cut.through, &field.path)
+                        .map_err(RuntimeClientError::observation_store_error)?;
+                    (request, field.encoded_bytes)
+                } else {
+                    (RequestFieldSource::Frozen(sequence), field.encoded_bytes)
+                };
             parts.push(Part::Native {
                 store,
                 through: cut.through,
-                request: sequence,
+                request,
                 path: field.path,
                 length,
-                dynamic,
             });
         }
     }
@@ -488,12 +486,6 @@ fn read(
     selection: (u64, &[String]),
     range: (u64, u32),
 ) -> Result<CheckpointValueChunk, RuntimeClientError> {
-    let anchor = inspection::projection(store, cut)?
-        .inspection_anchor(sequence)
-        .map_err(RuntimeClientError::observation_store_error)?;
-    if !inspection::is_request(&anchor) {
-        return Err(RuntimeClientError::InvalidRequest { message: "finite Trace inspection heads expose original content through their advertised fields and collections".into() });
-    }
     let (item_offset, path) = selection;
     let (offset, max_bytes) = range;
     if item_offset != 0 || !path.is_empty() {
@@ -501,7 +493,20 @@ fn read(
             message: "Trace detail read names its complete indexed request record".into(),
         });
     }
-    let parts = parts(store, cut, sequence)?;
+    let parts = match parts(store, cut, sequence) {
+        Err(error @ RuntimeClientError::ContentSourceUnavailable) => {
+            let anchor = inspection::projection(store, cut)?
+                .inspection_anchor(sequence)
+                .map_err(RuntimeClientError::observation_store_error)?;
+            if !inspection::is_request(&anchor) {
+                return Err(RuntimeClientError::InvalidRequest {
+                    message: "finite Trace inspection heads expose original content through their advertised fields and collections".into(),
+                });
+            }
+            return Err(error);
+        }
+        result => result?,
+    };
     let end = parts
         .iter()
         .try_fold(0u64, |total, part| total.checked_add(part.length()))
@@ -532,21 +537,11 @@ fn read(
                     through,
                     request,
                     path,
-                    dynamic,
                     ..
                 } => {
-                    let chunk = if dynamic {
-                        store.request_outcome_read_at(request, through, &path, local, count)
-                    } else {
-                        store.request_value_read_at(
-                            RequestFieldSource::Frozen(request),
-                            through,
-                            &path,
-                            local,
-                            count,
-                        )
-                    }
-                    .map_err(RuntimeClientError::observation_store_error)?;
+                    let chunk = store
+                        .request_value_read_at(request, through, &path, local, count)
+                        .map_err(RuntimeClientError::observation_store_error)?;
                     bytes.extend(chunk.bytes);
                 }
             }
@@ -761,17 +756,6 @@ pub(crate) fn history_value_read(
             max_bytes,
         );
     }
-    record_value(store, cut, domain, item_offset, path, range)
-}
-
-pub(super) fn record_value(
-    store: &dyn ConversationStore,
-    cut: &ViewSources,
-    domain: &str,
-    item_offset: u64,
-    path: &[String],
-    range: (u64, u32),
-) -> Result<CheckpointValueChunk, RuntimeClientError> {
     let (sequence, selected) =
         selection(domain).ok_or_else(|| RuntimeClientError::InvalidRequest {
             message: "invalid native Trace domain".into(),
@@ -856,6 +840,47 @@ mod tests {
             .clone();
         let cut = history_cut(&store).unwrap();
         (store, cut, record_id)
+    }
+
+    #[test]
+    fn non_request_detail_can_only_be_read_through_its_advertised_fields() {
+        let (store, cut, _) = seeded_store_with_request();
+        let record = super::super::trace::TraceProjection::new(&store)
+            .unwrap()
+            .page(None, 32)
+            .unwrap()
+            .records
+            .into_iter()
+            .find(|record| record.kind != crate::observation::trace::TraceKind::Request)
+            .unwrap();
+        let domain = detail_domain(&record.id).unwrap();
+        assert!(matches!(
+            history_value_read(&store, &cut, &domain, 0, &[], (0, 32)),
+            Err(RuntimeClientError::InvalidRequest { .. })
+        ));
+    }
+
+    #[test]
+    fn consecutive_detail_chunks_do_not_reload_the_trace_header() {
+        use rustx_durable::sqlite::observation_trace::take_header_queries;
+
+        let (store, cut, record_id) = seeded_store_with_request();
+        let domain = detail_domain(&record_id).unwrap();
+        let read = |range| history_value_read(&store, &cut, &domain, 0, &[], range).unwrap();
+        let first = read((0, 32));
+        take_header_queries();
+        let next = read((first.next_offset.unwrap(), 32));
+        assert_eq!(take_header_queries(), 0);
+        assert_eq!(first.readable_end, next.readable_end);
+        let decode = |chunk: CheckpointValueChunk| {
+            base64::engine::general_purpose::STANDARD
+                .decode(chunk.bytes_base64)
+                .unwrap()
+        };
+        assert_eq!(
+            [decode(first), decode(next)].concat(),
+            decode(read((0, 64)))
+        );
     }
 
     #[test]

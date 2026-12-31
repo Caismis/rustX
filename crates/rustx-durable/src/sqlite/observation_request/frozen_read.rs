@@ -1,6 +1,7 @@
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::ops::Range;
+use std::sync::Arc;
 
 use rustx_types::model::selected_input::SelectedModelInput;
 use rustx_types::runtime::identity::{ConversationId, RequestId};
@@ -13,7 +14,8 @@ use super::{
 };
 use crate::model::snapshot::RequestSnapshot;
 use crate::observation::{
-    HEADER_PAGE_MAX, RequestObservationKey, RequestPreview, cut::CollectionFrontier,
+    HEADER_PAGE_MAX, RequestObservationKey, RequestObservationOutcome, RequestPreview,
+    TraceRequestPredecessorHeader, cut::CollectionFrontier,
 };
 use crate::read_layout::{ObservationReadError, SeekableObservationSource};
 use crate::sqlite::{
@@ -32,11 +34,17 @@ thread_local! {
 pub(in crate::sqlite) struct RequestRead {
     request: RequestId,
     sequence: u64,
-    source: SeekableObservationSource,
+    source: Arc<SeekableObservationSource>,
+    terminal: OnceCell<Terminal>,
     archive: Option<Archive>,
     message_headers: Vec<Vec<u8>>,
     first: usize,
     total: usize,
+}
+
+struct Terminal {
+    header: RequestObservationOutcome,
+    source: Arc<SeekableObservationSource>,
 }
 
 struct Archive {
@@ -156,6 +164,7 @@ impl RequestPart {
 #[derive(Default)]
 pub(in crate::sqlite) struct RequestReadCache {
     version: (u64, u64),
+    predecessor: Option<(u64, Option<TraceRequestPredecessorHeader>)>,
     complete: Option<RequestRead>,
     fields: Option<RequestRead>,
     window: Option<RequestRead>,
@@ -163,13 +172,12 @@ pub(in crate::sqlite) struct RequestReadCache {
 }
 
 impl RequestReadCache {
-    pub(in crate::sqlite) fn get(
+    fn validate(
         &mut self,
         connection: &Connection,
         sequence: u64,
         through: u64,
-        part: RequestPart,
-    ) -> Result<&RequestRead, ConversationStoreError> {
+    ) -> Result<(), ConversationStoreError> {
         validate_start(connection, sequence, through)?;
         let data_version = crate::sqlite::schema::version(connection, "PRAGMA main.data_version")?;
         let version = (data_version, connection.total_changes());
@@ -179,6 +187,35 @@ impl RequestReadCache {
                 ..Self::default()
             };
         }
+        Ok(())
+    }
+
+    pub(in crate::sqlite) fn predecessor(
+        &mut self,
+        connection: &Connection,
+        sequence: u64,
+        through: u64,
+    ) -> Result<Option<TraceRequestPredecessorHeader>, ConversationStoreError> {
+        self.validate(connection, sequence, through)?;
+        if let Some((start, previous)) = &self.predecessor
+            && *start == sequence
+        {
+            return Ok(previous.clone());
+        }
+        let previous =
+            crate::sqlite::observation_trace::previous_primary(connection, sequence - 1, through)?;
+        self.predecessor = Some((sequence, previous.clone()));
+        Ok(previous)
+    }
+
+    pub(in crate::sqlite) fn get(
+        &mut self,
+        connection: &Connection,
+        sequence: u64,
+        through: u64,
+        part: RequestPart,
+    ) -> Result<&RequestRead, ConversationStoreError> {
+        self.validate(connection, sequence, through)?;
         let same = |read: &RequestRead| read.sequence == sequence;
         let slot = if matches!(part, RequestPart::Complete)
             || self
@@ -315,12 +352,44 @@ impl RequestRead {
         Ok(Self {
             request,
             sequence,
-            source,
+            source: Arc::new(source),
             archive,
+            terminal: OnceCell::new(),
             message_headers: message_headers.into_inner(),
             first,
             total,
         })
+    }
+
+    fn outcome(
+        &self,
+        connection: &Connection,
+        through: u64,
+    ) -> Result<Option<&Terminal>, ConversationStoreError> {
+        if let Some(terminal) = self.terminal.get() {
+            return Ok((terminal.header.terminal_sequence <= through).then_some(terminal));
+        }
+        let Some(event) = super::terminal_at(connection, &self.request, self.sequence, through)?
+        else {
+            return Ok(None);
+        };
+        let outcome = crate::observation::trace::frozen_request_outcome(&event.event)
+            .ok_or_else(|| storage("native request outcome unavailable"))?;
+        let source = SeekableObservationSource::new(&outcome).map_err(storage)?;
+        let failure = outcome
+            .failure
+            .as_ref()
+            .map(crate::observation::trace::frozen::BorrowedFailure::header);
+        let header = RequestObservationOutcome {
+            terminal_sequence: event.sequence,
+            usage: outcome.usage.clone(),
+            failure,
+            generation: outcome.generation,
+        };
+        Ok(Some(self.terminal.get_or_init(|| Terminal {
+            header,
+            source: Arc::new(source),
+        })))
     }
 
     pub(in crate::sqlite) fn resolved_field(
@@ -328,29 +397,25 @@ impl RequestRead {
         connection: &Connection,
         through: u64,
         path: &[String],
-        lineage: Option<&crate::store::LineageRequest>,
+        previous: Option<crate::observation::trace::TraceRequestPredecessor>,
     ) -> Result<Option<Self>, ConversationStoreError> {
         let source = match path.first().map(String::as_str) {
             Some("usage" | "failure" | "generation") => {
-                let Some(event) = super::terminal_at(connection, self.sequence, through)? else {
+                let Some(terminal) = self.outcome(connection, through)? else {
                     return Ok(None);
                 };
-                let outcome = crate::observation::trace::frozen_request_outcome(&event.event)
-                    .ok_or_else(|| storage("native request outcome unavailable"))?;
-                SeekableObservationSource::new(&outcome).map_err(storage)?
+                Arc::clone(&terminal.source)
             }
             Some("predecessor") => {
-                let Some(previous) = crate::sqlite::observation_trace::predecessor(
-                    connection,
-                    self.sequence,
-                    through,
-                )?
-                .map(|header| header.presentation(false))
-                .or_else(|| lineage.map(|previous| previous.header.presentation(true))) else {
+                let Some(previous) = previous else {
                     return Ok(None);
                 };
-                SeekableObservationSource::from_json(&serde_json::json!({"predecessor":previous}))
-                    .map_err(storage)?
+                Arc::new(
+                    SeekableObservationSource::from_json(
+                        &serde_json::json!({"predecessor":previous}),
+                    )
+                    .map_err(storage)?,
+                )
             }
             _ => return Ok(None),
         };
@@ -359,6 +424,7 @@ impl RequestRead {
             sequence: self.sequence,
             source,
             archive: None,
+            terminal: OnceCell::new(),
             message_headers: Vec::new(),
             first: 0,
             total: 0,
@@ -375,10 +441,17 @@ impl RequestRead {
         }
     }
 
-    pub(in crate::sqlite) fn preview(&self) -> Result<RequestPreview, ConversationStoreError> {
+    pub(in crate::sqlite) fn preview(
+        &self,
+        connection: &Connection,
+        through: u64,
+    ) -> Result<RequestPreview, ConversationStoreError> {
         let field = self.field(&[])?;
         Ok(RequestPreview {
             value: field.value,
+            outcome: self
+                .outcome(connection, through)?
+                .map(|terminal| terminal.header.clone()),
             messages: self.messages(),
             deferred: field.deferred,
         })

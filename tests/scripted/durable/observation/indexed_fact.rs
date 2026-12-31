@@ -1024,7 +1024,11 @@ fn inherited_provenance_identity_queries_and_real_window_cost_are_constant() {
                 "{plan}"
             );
             assert!(
-                plan.contains("SEARCH d USING") && plan.contains("SEARCH p USING PRIMARY KEY"),
+                plan.contains("SEARCH d USING")
+                    && plan.lines().any(|line| {
+                        line.contains("SEARCH p USING")
+                            && line.contains("(document_id=? AND seq=?)")
+                    }),
                 "{plan}"
             );
             assert!(
