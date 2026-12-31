@@ -23,6 +23,8 @@ Run from the repository root. Set `TLC_JAR` to the local `tla2tools.jar` and `LE
 python3 .agents/skills/verify-request-input/verify.py
 ```
 
+Name models, for example `verify.py Summary Mailbox`, to check only those.
+
 [verification.txt](artifacts/verification.txt) records the tool revisions, jar checksum, state counts, counterexample paths and theorem axiom audit.
 
 To reproduce the lifecycle diagram, set `STATECHART` to pstack's `skills/pstack/statechart/scripts/statechart` executable. The recorded run used pstack `43009e013b84e2a40fab2841d293bec884afe943`. The smaller `Chart.cfg` selects one start so the chart can show the adoption boundary. Java TLC uses `RequestInput.cfg` for the larger safety and liveness check.

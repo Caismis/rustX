@@ -2,7 +2,11 @@
 """Model-check lifecycle races, audit Lean proofs, and run the paired Rust witnesses."""
 
 import argparse
+from concurrent.futures import ProcessPoolExecutor
+from contextlib import redirect_stdout
+import io
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import re
@@ -11,15 +15,23 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from formal_checks import JAR, LEAN, ROOT, check_lean, check_tlc, check_versions, run, theorem_lines
+from formal_checks import JAR, LEAN, REQUEST_MODELS, ROOT, check_lean, check_tlc, check_versions, run, theorem_lines
 
 SKILLS = ROOT / ".agents/skills"
+PACKAGES = {"GoalLifecycle": "rustx-durable", "ExecutionTransport": "rustx-execution-server"}
 CASES = {
     "SettingsReset": ("settings-reset", [
         "malformed_project_skill_reserves_user_identity",
         "inherited_skill_pause_is_host_only_scoped_and_revision_fenced",
         "broken_selected_role_keeps_ordinary_chat_and_healthy_skill_available",
         "restoring_one_model_follows_the_latest_user_value_without_touching_other_workspaces",
+    ]),
+    "GoalLifecycle": ("goal-lifecycle", [
+        "competing_goal_references_charge_only_the_winning_message",
+        "goal_round_survives_process_death_at_both_commit_boundaries",
+    ]),
+    "ExecutionTransport": ("execution-transport", [
+        "late_predecessor_close_preserves_successor_dispatch_and_confirmation",
     ]),
     "AgentLoop": ("agent-loop", [
         "cancellation_before_arbitration_never_commits",
@@ -198,13 +210,19 @@ def load_model(name):
     directory = SKILLS / f"verify-{MODELS[name]}" / "model"
     tla = (directory / f"{name}.tla").read_text()
     cfg = (directory / f"{name}.cfg").read_text()
-    lean = (directory / f"{name}.lean").read_text()
     mutations = json.loads((directory / "mutations.json").read_text())
     properties = set(re.findall(r"^(?:INVARIANT|PROPERTY) (\w+)$", cfg, re.MULTILINE))
     targets = {row[0] for row in mutations}
-    theorems = {f"lean:{claim}" for claim in theorem_lines(lean)}
+    proof = directory / f"{name}.lean"
+    declared = any(target.startswith("lean:") for target in targets)
+    if declared != proof.is_file():
+        sys.exit(f"{'Missing' if declared else 'Undeclared'} Lean proof for {name}")
+    lean = proof.read_text() if declared else None
+    theorems = {f"lean:{claim}" for claim in theorem_lines(lean)} if declared else set()
+    if declared and not theorems:
+        sys.exit(f"Expected a public theorem in {proof}")
     missing = (properties | theorems) - targets
-    if not properties or not theorems or missing:
+    if not properties or missing:
         sys.exit(f"Missing negative controls for {name}: {sorted(missing)}")
     for target, before, after in mutations:
         source = lean if target.startswith("lean:") else tla
@@ -213,21 +231,67 @@ def load_model(name):
     return tla, cfg, lean, mutations
 
 
-def verify(name):
-    tla, cfg, lean, mutations = load_model(name)
-    with TemporaryDirectory(prefix=f"{name}-") as path:
-        tmp = Path(path)
-        print(name, flush=True)
-        check_tlc(tmp, name, tla, cfg)
-        check_lean(tmp, name, lean)
-        for target, before, after in mutations:
-            is_lean = target.startswith("lean:")
-            source = lean if is_lean else tla
-            broken = source.replace(before, after)
-            if is_lean:
-                check_lean(tmp, name, broken, target.removeprefix("lean:"))
-            else:
-                check_tlc(tmp, name, broken, cfg, target)
+def checks(name, tla, cfg, lean, mutations):
+    """One task per TLC or Lean run of a model, in the serial reporting order."""
+    tasks = [("tlc", name, tla, cfg)]
+    if lean is not None:
+        tasks.append(("lean", name, lean))
+    for target, before, after in mutations:
+        if target.startswith("lean:"):
+            tasks.append(("lean", name, lean.replace(before, after), target.removeprefix("lean:")))
+        else:
+            tasks.append(("tlc", name, tla.replace(before, after), cfg, target))
+    return tasks
+
+
+def run_task(task):
+    """Run one task in its own directory and return its output and failure."""
+    kind, name, *arguments = task
+    if kind == "script":
+        env = dict(os.environ, TLC_JAR=str(JAR), LEAN_BIN=shutil.which(LEAN) or LEAN)
+        command = [sys.executable, str(SKILLS / name), *arguments]
+        result = subprocess.run(command, cwd=ROOT, env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, check=False)
+        return result.stdout, ("command", result.returncode, command) if result.returncode else None
+    output = io.StringIO()
+    try:
+        with redirect_stdout(output), TemporaryDirectory(prefix=f"{name}-") as path:
+            {"tlc": check_tlc, "lean": check_lean}[kind](Path(path), name, *arguments)
+    except SystemExit as error:
+        return output.getvalue(), ("exit", error.code)
+    return output.getvalue(), None
+
+
+def report(task, result, first):
+    output, failure = result
+    if first:
+        print(task[1], flush=True)
+    print(output, end="", flush=True)
+    if failure and failure[0] == "command":
+        raise subprocess.CalledProcessError(failure[1], failure[2])
+    if failure:
+        sys.exit(failure[1])
+
+
+def execute(tasks, jobs):
+    """Run tasks on `jobs` processes and report them in order; the first failure in order stops the run."""
+    firsts = [task[0] != "script" and (index == 0 or tasks[index - 1][1] != task[1])
+              for index, task in enumerate(tasks)]
+    if jobs == 1:
+        for task, first in zip(tasks, firsts):
+            report(task, run_task(task), first)
+        return
+    pool = ProcessPoolExecutor(jobs, mp_context=multiprocessing.get_context("fork"))
+    try:
+        for task, first, future in zip(tasks, firsts, [pool.submit(run_task, task) for task in tasks]):
+            report(task, future.result(), first)
+    finally:
+        pool.shutdown(cancel_futures=True)
+
+
+def default_jobs():
+    cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
+    return max(1, min(cpus or 1, 8))
 
 
 def witnesses(names):
@@ -251,38 +315,55 @@ def require_witnesses(tests, paths):
 
 
 def rust_tests(names):
-    tests = witnesses(names)
-    cargo = ["cargo", "test", "--locked", "--all-features", "-p", "rustx", "--lib"]
-    subprocess.run([sys.executable, "test-support/prepare_native_tests.py", "--", *cargo, "--no-run"],
-                   cwd=ROOT, check=True)
-    output = run([*cargo, "--", *tests, "--test-threads=1", "--format=pretty", "--color=never"], ROOT)
-    print(output.strip())
-    require_witnesses(tests, re.findall(r"^test (\S+) \.\.\. ok$", output, re.MULTILINE))
+    witnesses(names)
+    packages = {}
+    for name in names:
+        packages.setdefault(PACKAGES.get(name, "rustx"), []).append(name)
+    for package, models in packages.items():
+        tests = witnesses(models)
+        cargo = ["cargo", "test", "--locked", "--all-features", "-p", package, "--lib"]
+        if package == "rustx":
+            subprocess.run([sys.executable, "test-support/prepare_native_tests.py", "--", *cargo, "--no-run"],
+                           cwd=ROOT, check=True)
+        output = run([*cargo, "--", *tests, "--test-threads=1", "--format=pretty", "--color=never"], ROOT)
+        print(output.strip())
+        require_witnesses(tests, re.findall(r"^test (\S+) \.\.\. ok$", output, re.MULTILINE))
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("models", nargs="*", help=f"{', '.join(MODELS)}. Omit to include request input and durable models.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--inventories", nargs=2, type=Path, help="audit both Rust shard inventories")
+    mode.add_argument("--member-results", type=Path, help="audit libtest results from extracted crates")
     mode.add_argument("--formal-only", action="store_true", help="omit native integration tests")
-    args = parser.parse_args()
+    parser.add_argument("--jobs", type=int, default=default_jobs(),
+                        help="processes for TLC and Lean runs; 1 runs them serially (default: CPUs, at most 8)")
+    args = parser.parse_args(argv)
+    if args.jobs < 1:
+        parser.error("--jobs must be at least 1")
     names = args.models or list(MODELS)
     if set(names) - MODELS.keys():
         parser.error(f"Unknown model, choose from {list(MODELS)}")
     native = [name for name in names if name in CASES]
+    if args.member_results:
+        tests = witnesses(name for name in native if name in PACKAGES)
+        require_witnesses(tests, re.findall(r"^test (\S+) \.\.\. ok$", args.member_results.read_text(), re.MULTILINE))
+        sys.exit(0)
     if args.inventories:
-        require_witnesses(witnesses(native), [
+        tests = witnesses(name for name in native if name not in PACKAGES)
+        require_witnesses(tests, [
             path for inventory in args.inventories for path in json.loads(inventory.read_text())["runnable"]
         ])
         sys.exit(0)
-    check_versions()
-    if not args.models:
-        env = dict(os.environ, TLC_JAR=str(JAR), LEAN_BIN=shutil.which(LEAN) or LEAN)
-        for script in ("verify-request-input/verify.py", "verify-rustx-durable/model/check_models.py"):
-            subprocess.run([sys.executable, SKILLS / script], cwd=ROOT, env=env, check=True)
-    for name in names:
-        verify(name)
+    models = {name: load_model(name) for name in names}
+    if not args.models or any(lean is not None for _, _, lean, _ in models.values()):
+        check_versions()
+    scripts = [] if args.models else [
+        *(("script", "verify-request-input/verify.py", model) for model in REQUEST_MODELS),
+        ("script", "verify-rustx-durable/model/check_models.py"),
+    ]
+    execute(scripts + [task for name, model in models.items() for task in checks(name, *model)], args.jobs)
     if not args.formal_only:
         if native:
             rust_tests(native)
@@ -291,3 +372,7 @@ if __name__ == "__main__":
         if selected:
             subprocess.run(["pnpm", "exec", "vitest", "run", *selected],
                            cwd=ROOT / "web-console", check=True)
+
+
+if __name__ == "__main__":
+    main()
