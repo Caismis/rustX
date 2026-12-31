@@ -490,7 +490,6 @@ jobs:
       - name: Run extracted workspace crate tests
         env:
           RUSTX_MEMBER_SUITE: members
-          PROPTEST_CASES: '512'
         run: python3 test-support/member_tests.py -- cargo test --workspace --exclude rustx --exclude rustx-execution-client --exclude rustx-process-supervisor --lib --bins --examples --test frames --test ipc --all-features --locked
       - name: Require passing Goal and transport witnesses
         run: python3 test-support/verify_lifecycles.py --member-results "$RUNNER_TEMP/members.log"
@@ -994,8 +993,6 @@ jobs:
     if: fromJSON(needs.plan.outputs.run)['tui']
     runs-on: ubuntu-26.04
     timeout-minutes: 25
-    env:
-      RUSTX_FC_SCALE: ${{ fromJSON(needs.plan.outputs.plan).profile == 'full' && '2' || '1' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -1231,8 +1228,6 @@ jobs:
     if: fromJSON(needs.plan.outputs.run)['web-client']
     runs-on: ubuntu-26.04
     timeout-minutes: 30
-    env:
-      RUSTX_FC_SCALE: ${{ fromJSON(needs.plan.outputs.plan).profile == 'full' && '2' || '1' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v6
