@@ -338,10 +338,13 @@ material stays with the frozen input version through all later transient retries
 
 RequestSnapshot stores ordered immutable Original dependencies, complete Derived
 bodies, request-only context, selected image bytes, invocation, continuation source,
-Tool associations and semantic fingerprint. Reconstruction performs keyed immutable
-reads only; it never reruns compaction, contributors, upload mappings, image selection
-or dynamic discovery. Exact reconstruction, current resendability and generation
-reproducibility are different capabilities.
+Tool associations and semantic fingerprint. A native request can bind an unchanged
+prefix to its [saved branch range](architecture.md#model-input-and-durable-publication)
+and immutable checkpoint. The historical reader checks the stored representation
+and verifies the ordered input before returning it. It never reruns compaction,
+contributors, upload mappings, image selection or dynamic discovery. Exact
+reconstruction, current resendability and generation reproducibility are
+different capabilities.
 
 ## Native reasoning and continuation
 

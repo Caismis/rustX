@@ -4,6 +4,7 @@ import re
 import statistics
 import subprocess
 import sys
+from collections import Counter, defaultdict
 from pathlib import Path
 
 LOOPS = [f"m{i}" for i in range(6)]
@@ -123,7 +124,8 @@ def values(row):
 
 def compare(before, after):
     assert before.keys() == after.keys()
-    grouped = {}
+    grouped = defaultdict(list)
+    totals = defaultdict(Counter)
     for key, left in before.items():
         right = after[key]
         trial, kind, mode, count, tool, turn, sample = key
@@ -142,8 +144,14 @@ def compare(before, after):
         else:
             group = ("loop", turn) if turn is not None else ("loop",)
         for side, data in [("before", left), ("after", right)]:
-            for metric, value in values(data).items():
-                grouped.setdefault((*group, kind, metric, side), []).append(value)
+            metrics = values(data)
+            if kind == "million":
+                totals[trial, sample, side].update(metrics)
+            for metric, value in metrics.items():
+                grouped[*group, kind, metric, side].append(value)
+    for (_, _, side), metrics in totals.items():
+        for metric, value in metrics.items():
+            grouped["loop", "total", "million", metric, side].append(value)
     print("case\tkind\tmetric\tside\tn\tp50\tp95\tmin\tmax")
     for key, series in grouped.items():
         *group, kind, metric, side = key

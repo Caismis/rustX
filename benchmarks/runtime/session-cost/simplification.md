@@ -58,6 +58,9 @@ counts came from request reads.
 | Text | 232 to 229 | 11,657 to 11,601 | 37 | 7 | 141 | 31 |
 | Tool | 604 to 598 | 26,946 to 26,834 | 71 | 13 | 321 | 63 |
 
+The later [long-context change](long-context.md) reduces these WAL counts to
+135 and 289 frames with the same statement, VM step and commit counts.
+
 The [acceptance checks](acceptance.md) cover durable receipts, interrupted
 effects and lost acknowledgements. An old approval, a history page or an
 old execution handle cannot grant a new dispatch.

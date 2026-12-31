@@ -24,6 +24,16 @@ The context planner spools rendered Summary sources and their coordinates separa
 
 Checkpoint replay streams occurrences and provenance. The reference index orders and deduplicates identities on disk. A timeline page identifies activations and their checkpoints. Opening historical detail uses a separately sealed record, leaving the live preview small. Fork materialization remaps the selected checkpoints and copies referenced content, including child reports and captured Bash output, into the new Session.
 
+The [frozen input reader](../crates/rustx-durable/src/sqlite/request/input.rs)
+reuses the request's own history cut when admission has verified its complete
+prefix. A scoped checkpoint supplies unmodified projected items. Canonical
+messages between that checkpoint and the saved frontier supply the rest of
+the history. The document retains compiled summaries, request-local additions
+and exact exceptions. Reopening checks both the stored encoding and the full
+ordered input before returning the same logical snapshot to history, trace and
+archive readers. The [long-context measurements](../benchmarks/runtime/session-cost/long-context.md)
+separate write savings from the cost of verifying a cold read.
+
 ### Carriers and consumers
 
 The App Server stages Hosted tool declarations and accepts ordered result descriptor batches before completion. The Session resource writer resolves references before publishing a revision. The scheduler binds workflow dependencies and prompt content to the scheduled revision. The editor reads prompt pages at that revision and verifies their digest. Search runs against the native catalog.

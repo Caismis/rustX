@@ -22,6 +22,11 @@ The reader now walks each selected ledger interval in ordinal order.
 The same phase ran 1.20 million instructions. The number of commits
 and the amount of input saved stayed the same.
 
+The [follow-up measurements](../session-cost/long-context.md) separate
+the fifth Fork from its compacted parent and a live Agent Loop. They trace
+which references account for the 20.2 MB text input and measure the cost
+of rebuilding that input from the saved branch range.
+
 ### Turn cost
 
 Each time is the wall median and p95 in milliseconds across 15 samples.

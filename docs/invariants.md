@@ -671,6 +671,32 @@ known request; live retry orchestration is owned by the bounded Agent Loop
 state machine described below. M9c supervision/quiescence is delivered in the
 runtime coordinator section below.
 
+The reader checks the stored input digest before expansion. A native
+selection that still shares its verified prefix can reference the saved
+history cut. Its digest covers the full ordered JSON input, including scoped
+message identities, body digests and Derived provenance. The 64 MiB request
+budget counts the expanded bytes. Edits, request-only insertions and unverified
+selections require independent admission and store literal items. Both shapes
+are active in Session format 4. Older builds cannot read a range-backed request.
+Upgrade all readers together. Archive and trace readers see the same logical
+snapshot for either shape.
+
+A historical read uses that request's activation and branch. Unchanged
+checkpoint items come from the named immutable checkpoint. For a Runtime
+summary the compiler has replaced source lists with a checkpoint reference.
+The request keeps this compiled prefix through the last exception. It can omit
+a run of Originals only if their verified ordinals are contiguous and end at
+the checkpoint base. The reader follows the saved range through the request's
+ledger frontier, skips aborted Assistants, then adds the request-local Context.
+It rejects missing ordinals and digest or size mismatches. Later activations,
+appends and writes to a different branch cannot change the selection.
+
+The active history owner advances a running digest over new items. A new
+activation, shorter cut or owner epoch change discards the proof. Head reads
+and retirement share verified Original identities in selection order.
+A transaction that changes that epoch cannot publish those identities
+through a rolled-back savepoint.
+
 `lifecycle_state` makes terminality structural: an attempt, turn, or detached
 background execution can receive at most one terminal fact, and no later fact
 for that lifecycle is accepted. An attempt terminal is attempt-level evidence;
