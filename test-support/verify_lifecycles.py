@@ -123,6 +123,8 @@ CASES = {
         "scheduled_workflow_source_identity_excludes_native_credential_values",
         "workflow_admission_requires_the_resolved_target_and_retries_keep_the_original_start",
         "scheduler85_claim_is_not_reissued_after_reopen_or_cancellation",
+        "scheduler85_reopened_claim_retires_without_executing_the_graph",
+        "scheduler85_reopened_wait_respects_retry_after_and_wakes_without_a_driver",
         "scheduled_values_survive_reopen_claim_execution_and_return_recovery",
         "scheduler85_missing_native_proof_stays_blocked_until_the_actual_owner_settles",
         "scheduler85_review_unknown_completion_retains_native_capacity_and_deletion_blocker",

@@ -26,4 +26,26 @@ theorem stale_pin (saved current : Nat) (accepted : Bool) (h : saved ≠ current
   cases accepted <;> simp [claim, h]
 
 #print axioms stale_pin
+
+inductive Admission where
+  | wait | prepare | recover
+
+def onWake (claimed : Bool) (retryAfter : Option Nat) (now : Nat) : Admission :=
+  if claimed then .recover
+  else match retryAfter with
+    | none => .prepare
+    | some deadline => if deadline ≤ now then .prepare else .wait
+
+theorem recovery_only (retryAfter : Option Nat) (now : Nat) :
+    onWake true retryAfter now = .recover := by
+  rfl
+
+theorem retry_eligibility (deadline now : Nat) :
+    onWake false (some deadline) now = if now < deadline then .wait else .prepare := by
+  by_cases h : now < deadline
+  · simp [onWake, h, Nat.not_le.mpr h]
+  · simp [onWake, h, Nat.le_of_not_lt h]
+
+#print axioms recovery_only
+#print axioms retry_eligibility
 end ScheduledWorkflow
