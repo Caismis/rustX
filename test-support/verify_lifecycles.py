@@ -232,7 +232,6 @@ def load_model(name):
 
 
 def checks(name, tla, cfg, lean, mutations):
-    """One task per TLC or Lean run of a model, in the serial reporting order."""
     tasks = [("tlc", name, tla, cfg)]
     if lean is not None:
         tasks.append(("lean", name, lean))
@@ -245,7 +244,6 @@ def checks(name, tla, cfg, lean, mutations):
 
 
 def run_task(task):
-    """Run one task in its own directory and return its output and failure."""
     kind, name, *arguments = task
     if kind == "script":
         env = dict(os.environ, TLC_JAR=str(JAR), LEAN_BIN=shutil.which(LEAN) or LEAN)
@@ -274,7 +272,6 @@ def report(task, result, first):
 
 
 def execute(tasks, jobs):
-    """Run tasks on `jobs` processes and report them in order; the first failure in order stops the run."""
     firsts = [task[0] != "script" and (index == 0 or tasks[index - 1][1] != task[1])
               for index, task in enumerate(tasks)]
     if jobs == 1:

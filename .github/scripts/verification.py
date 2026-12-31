@@ -67,6 +67,8 @@ def matches(path, patterns):
 def risk_of(path):
     """`low` only for an allowlisted path; anything else, unknown paths
     included, is `high`."""
+    if path.startswith("docs/fleet/verification/") and path.endswith((".tla", ".cfg", ".sh")):
+        return "high"
     return "low" if matches(path, LOW_RISK) else "high"
 
 
@@ -152,12 +154,14 @@ def selected_jobs(profile, surfaces, native_step=True):
     return {
         "quality": full,
         "formal-verification": full,
+        "native-schedules": full,
         "documentation-contracts": not full and "documentation" in s,
         "rust-contracts": full,
         "rust-contracts-shard": full,
         "rust-contracts-report": full,
+        "rust-member-build": full,
+        "rust-docs": full,
         "rust-contracts-post": full,
-        "rust-boundaries": full,
         "rust-boundaries-shard": full,
         "rust-boundaries-report": full,
         # macOS lanes are suspended for now: the two free macos-15 slots make
@@ -169,7 +173,7 @@ def selected_jobs(profile, surfaces, native_step=True):
         "tui": full or "tui" in s,
         "app-server-protocol": full,
         "desktop-macos": False,
-        "browser-prepare": native_step or full or "web" in s,
+        "browser-prepare": native_step or full or "web" in s or "tui" in s,
         "web-client": full or "web" in s,
         "native-step": native_step,
         "browser-shard": full or "web" in s,

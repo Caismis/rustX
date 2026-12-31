@@ -291,28 +291,32 @@ def _relay_diagnostic(row: dict) -> None:
         sys.stderr.flush()
 
 
-def write_receipt(records: list[dict]) -> None:
+def write_receipt(records: list[dict], command: list[str], *, cwd: Path = Path('.'),
+                  binaries: dict[str, Path] | None = None) -> None:
     """Bind raw Cargo evidence to the exact executable before handing it off."""
     path = Path(os.environ["RUSTX_PREPARED_JSON_OUT"])
+    head = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=cwd, capture_output=True, text=True)
     with path.open("w", encoding="utf-8") as stream:
         for row in records:
+            if row['reason'] == 'build-finished':
+                row = {**row, 'rustx_head': head.stdout.strip() if head.returncode == 0 else None,
+                       'rustx_command': [arg for arg in command if arg != '--no-run'],
+                       'rustx_binaries': {name: sha256_file(binary) for name, binary in (binaries or {}).items()}}
             if (row.get("reason") == "compiler-artifact" and row.get("executable")
                     and row["profile"]["test"]):
                 row = {**row, "rustx_sha256": sha256_file(Path(row["executable"]))}
+                target = row['target']
+                print(f"Cargo {target['kind'][0]}:{target['name']} fresh={row['fresh']}")
             print(json.dumps(row), file=stream)
 
 
-def run_cargo_json(cmd: list[str], cwd: Path, *, running_tests: bool = False) -> list[dict]:
+def run_cargo_json(cmd: list[str], cwd: Path) -> list[dict]:
     """Execute Cargo with ``--message-format=json``, relaying diagnostics cleanly."""
     start = time.monotonic()
     proc = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=None, text=True, check=False)
     print(f"{time.monotonic() - start:.2f}s {' '.join(cmd)}")
     records: list[dict] = []
     for line_no, raw in enumerate(proc.stdout.splitlines(), start=1):
-        # Cargo switches from JSON to ordinary libtest output after build-finished.
-        if running_tests and records and records[-1].get("reason") == "build-finished":
-            print(raw)
-            continue
         stripped = raw.strip()
         if not stripped:
             continue
@@ -569,7 +573,7 @@ def stage_binaries(binaries: dict[str, dict], harnesses: list[dict]) -> int:
     return staged
 
 
-def prepare(argv: list[str], cwd: Path | None = None) -> tuple[dict[str, Path], list[Path]]:
+def prepare(argv: list[str], cwd: Path | None = None, *, include_companions: bool = True) -> tuple[dict[str, Path], list[Path]]:
     work_dir = (cwd or Path.cwd()).resolve()
     test_cmd, bin_cmd, metadata_flags, package_name = split_cargo_invocation(argv)
     pkg_id, pkg_name, manifest_path, bin_targets, all_targets = load_package_metadata(
@@ -578,8 +582,6 @@ def prepare(argv: list[str], cwd: Path | None = None) -> tuple[dict[str, Path], 
     has_lib = any(kind == ("lib",) or "rlib" in kind for kind, _ in all_targets)
 
     test_records = run_cargo_json(test_cmd, work_dir)
-    if os.environ.get("RUSTX_PREPARED_JSON_OUT"):
-        write_receipt(test_records)
     libraries, binaries, harnesses = collect_package_artifacts(
         test_records, pkg_id, manifest_path, all_targets
     )
@@ -602,7 +604,7 @@ def prepare(argv: list[str], cwd: Path | None = None) -> tuple[dict[str, Path], 
         libraries=libraries,
         has_lib=has_lib,
     )
-    companions = COMPANION_PACKAGES.get(pkg_name, ())
+    companions = COMPANION_PACKAGES.get(pkg_name, ()) if include_companions else ()
     if companions:
         root_dir = Path(next(iter(binaries.values()))["executable"]).resolve().parent
         root_profile = profile_signature(next(iter(binaries.values())))
@@ -646,6 +648,8 @@ def prepare(argv: list[str], cwd: Path | None = None) -> tuple[dict[str, Path], 
     staged_count = stage_binaries(binaries, harnesses)
     harness_paths = [Path(row["executable"]) for row in harnesses]
     binary_paths = {name: Path(row["executable"]) for name, row in binaries.items()}
+    if os.environ.get("RUSTX_PREPARED_JSON_OUT"):
+        write_receipt(test_records, argv[2:], cwd=work_dir, binaries=binary_paths)
     print(
         f"prepared {len(binary_paths)} package binaries beside {len(harness_paths)} test harness(es) "
         f"({staged_count} sibling placements)",

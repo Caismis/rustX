@@ -1,15 +1,15 @@
 // @vitest-environment node
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { JSONReport, JSONReportSuite, JSONReportTest } from '@playwright/test/reporter';
 import { afterEach, describe, expect, it } from 'vitest';
-import { EXECUTABLES, INSTALLED_MANIFEST, buildOverrides, check, fileErrors, identityErrors, install, record, type Identity, type Manifest } from '../scripts/browser-artifact.ts';
+import { CARGO_BUILD, EXECUTABLES, INSTALLED_MANIFEST, buildOverrides, check, fileErrors, identityErrors, install, installExecutables, nativeIdentity, record, type Identity, type Manifest } from '../scripts/browser-artifact.ts';
 import { assign, cases, inventoryOf, playwrightList, verify, weightsOf, type Inventory, type ShardIdentity, type ShardRun } from '../scripts/browser-shards.ts';
 
 const identity: Identity = {
   commit: 'a'.repeat(40), platform: 'linux', arch: 'x64', rust: '1.100.0',
-  cargo: { profile: 'dev', command: 'cargo build --workspace --bins --example document_artifact_fixture --locked', features: 'default', debuginfo: 'stripped' }, build: 'repository-defaults',
+  cargo: { profile: 'dev', command: 'cargo build --workspace --bins --example document_artifact_fixture --example generate_app_server_protocol --locked', features: 'default', debuginfo: 'stripped' }, build: 'repository-defaults',
   node: { version: 'v24.19.0', abi: '137' }, pnpm: '11.13.1', playwright: '1.63.0', sources: { 'Cargo.lock': 'c'.repeat(64) },
 };
 
@@ -197,7 +197,12 @@ describe('prepared browser inputs', () => {
     writeFileSync(join(root, 'target/debug/rustx'), 'tampered');
     expect(() => check(root, identity)).toThrow('target/debug/rustx: content differs from the prepared checksum');
   });
-  it.each(['workflow-renderer', 'rustx-code-mode-worker'])('refuses a prepared artifact that omits %s', (name) => {
+  it('packages the protocol generator from the one default-feature dev build', () => {
+    expect(CARGO_BUILD).toEqual(['build', '--workspace', '--bins', '--example', 'document_artifact_fixture', '--example', 'generate_app_server_protocol', '--locked']);
+    expect(EXECUTABLES).toContain('target/debug/examples/generate_app_server_protocol');
+    expect(nativeIdentity().cargo.command).toBe(identity.cargo.command);
+  });
+  it.each(['workflow-renderer', 'rustx-code-mode-worker', 'examples/generate_app_server_protocol'])('refuses a prepared artifact that omits %s', (name) => {
     const binary = `target/debug/${name}`;
     const missing = staged();
     rmSync(join(missing.stage, binary));
@@ -237,6 +242,21 @@ describe('prepared browser inputs', () => {
     const incomplete = staged();
     delete incomplete.manifest.files['target/debug/interactive-supervisor'];
     expect(fileErrors(incomplete.manifest, incomplete.stage)).toEqual(['target/debug/interactive-supervisor: not a prepared executable']);
+  });
+  it('installs only the verified executables for a consumer without the Web toolchain', () => {
+    const { stage } = staged();
+    const root = directory();
+    const { node: _node, pnpm: _pnpm, playwright: _playwright, ...native } = identity;
+    installExecutables(stage, root, native);
+    for (const file of EXECUTABLES) expect(record(join(root, file)).executable).toBe(true);
+    expect(existsSync(join(root, 'web-console/dist/index.html'))).toBe(false);
+    expect(existsSync(join(root, INSTALLED_MANIFEST))).toBe(false);
+    expect(() => installExecutables(stage, root, native)).toThrow('target/debug/rustx: a build output already exists');
+    expect(() => installExecutables(stage, directory(), { ...native, commit: 'b'.repeat(40) })).toThrow(`identity.commit: prepared "${identity.commit}", required "${'b'.repeat(40)}"`);
+    const altered = staged();
+    writeFileSync(join(altered.stage, 'web-console/dist/index.html'), '<html>stale');
+    rmSync(join(altered.stage, 'target/debug/interactive-supervisor'));
+    expect(() => installExecutables(altered.stage, directory(), native)).toThrow(/target\/debug\/interactive-supervisor: missing\nweb-console\/dist\/index.html: content differs/);
   });
   it('never overwrites an existing build output, and checks nothing without an installed manifest', () => {
     const { stage } = staged();

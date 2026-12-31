@@ -113,23 +113,51 @@ jobs:
       - name: Install verified TLC and Lean releases
         working-directory: ${{ runner.temp }}
         run: |
+          # Upstream rebuilds the v1.8.0 asset in place; a new build fails the
+          # checksum below until it is checked and pinned here.
           curl --fail --location --retry 3 -o tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
           curl --fail --location --retry 3 -o lean.tar.zst https://github.com/leanprover/lean4/releases/download/v4.19.0/lean-4.19.0-linux.tar.zst
-          echo "660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8  tla2tools.jar" | sha256sum -c -
+          echo "649f217632db06cd5ae2f6e4fc82a0ea0872e6471f7b6b59fe19a3e02db5abdf  tla2tools.jar" | sha256sum -c -
           echo "6fe3ce97a58f44e2b3567d455b994eacec5bfe9ae7774f2a573444480ba813fe  lean.tar.zst" | sha256sum -c -
           tar --zstd -xf lean.tar.zst
       - name: Check models, proofs, axiom audits and negative controls
         env:
           TLC_JAR: ${{ runner.temp }}/tla2tools.jar
           LEAN_BIN: ${{ runner.temp }}/lean-4.19.0-linux/bin/lean
-        run: python3 -u test-support/verify_lifecycles.py --formal-only
+        run: |
+          python3 -u test-support/verify_lifecycles.py --formal-only
+          bash docs/fleet/verification/check.sh
+
+  native-schedules:
+    name: Loom production schedules
+    needs: plan
+    if: fromJSON(needs.plan.outputs.run)['native-schedules']
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_DIR: target/loom
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.100.0'
+      - name: Cache Loom dependencies
+        uses: actions/cache@v5
+        with:
+          path: |
+            target/loom/debug/build
+            !target/loom/debug/build/rustx*
+          key: loom-${{ runner.os }}-${{ runner.arch }}-1.100.0-${{ hashFiles('.github/workflows/ci.yml', 'test-support/verify_loom.py', 'Cargo.lock', '**/Cargo.toml', '**/.cargo/config.toml', 'rust-toolchain.toml') }}
+      - run: python3 test-support/verify_loom.py
 
   quality:
     name: Format and lint
     needs: plan
     if: fromJSON(needs.plan.outputs.run)['quality']
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
+    timeout-minutes: 25
 
     steps:
       - name: Checkout
@@ -211,7 +239,7 @@ jobs:
         run: cargo test --test contracts --all-features --locked
 
   rust-contracts:
-    name: Deterministic contracts (Linux)
+    name: Contracts and boundary builds (Linux)
     needs: plan
     if: fromJSON(needs.plan.outputs.run)['rust-contracts']
     runs-on: ubuntu-26.04
@@ -219,9 +247,7 @@ jobs:
 
     env:
       VERIFICATION_PROFILE: full
-      # Both attempts of run 50721926582 lost the runner while compiling
-      # the all-features harnesses at jobs=2. Limit peak compiler memory
-      # as in rust-boundaries. Test shards still run in parallel.
+      CARGO_INCREMENTAL: "0"
       CARGO_BUILD_JOBS: "1"
     steps:
       - name: Checkout
@@ -250,38 +276,64 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@v5
 
-      - &compiler-budget
-        name: Record compiler budget
+      - name: Record compiler budget
         run: |
           echo "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}"
           nproc
           awk '/MemAvailable|MemTotal/ {print}' /proc/meminfo
-      - name: Compile the contracts harnesses and stage the real executables
+      - name: Compile the shared dependency graph and contracts target
         env:
-          RUSTX_PREPARED_JSON_OUT: ${{ runner.temp }}/contracts-artifacts.json
-        run: python3 test-support/prepare_native_tests.py -- cargo test --all-features --locked --no-run --lib --bins --examples --test contracts --test provider
-
-      # Build-once/test-many: the compiled harnesses plus the staged real
-      # executables are packed with their repo-relative layout (the tests'
-      # compile-time CARGO_BIN_EXE_* paths still resolve on a shard runner),
-      # inventoried by libtest discovery under this lane's own filters, and
-      # split across the shard jobs by duration weight. rust-contracts-shard
-      # executes the assigned tests; rust-contracts-report proves every
-      # inventoried test ran exactly once.
-      - name: Bind the prepared artifacts to this checkout
-        run: python3 test-support/rust_test_shards.py manifest --features all-features --profile test --out "$RUNNER_TEMP/contracts-manifest/manifest.json"
-      - name: Pack the harnesses and staged executables
-        run: python3 test-support/rust_test_shards.py pack --target-dir target/debug --cargo-json "$RUNNER_TEMP/contracts-artifacts.json" --out "$RUNNER_TEMP/contracts-prepared"
-      - name: Discover the contracts inventory and assign the shards
-        run: python3 test-support/rust_test_shards.py inventory --manifest "$RUNNER_TEMP/contracts-manifest/manifest.json" --prepared "$RUNNER_TEMP/contracts-prepared" --spec test-support/rust-lanes/contracts.json --shards 3 --weights test-support/rust-shard-weights.json --out "$RUNNER_TEMP/contracts-inventory"
-      - name: Package the prepared artifacts
+          CARGO_BUILD_JOBS: "3"
+        run: cargo test --all-features --locked --no-run --test contracts
+      - name: Compile the large library test in isolation
+        run: cargo test --all-features --locked --no-run --lib
+      - name: Finish root harnesses and stage the real executables
+        env:
+          CARGO_BUILD_JOBS: "2"
+          RUSTX_PREPARED_JSON_OUT: ${{ runner.temp }}/root-artifacts.json
+        run: >-
+          python3 test-support/record_cargo_tests.py --
+          cargo test --all-features --locked --no-run --lib --bins --examples
+          --test contracts --test provider --test durable --test process
+          --test subagent --test tools --test conformance --test cfg3_catalog --test cfg3_managed_output
+      - name: Build the lane checker against the shared build
         run: |
-          tar -C "$RUNNER_TEMP/contracts-prepared" -cf - . | zstd -T0 -1 -o "$RUNNER_TEMP/contracts-prepared.tar.zst"
-          stat -c "%s compressed bytes" "$RUNNER_TEMP/contracts-prepared.tar.zst"
+          cargo build --profile test --all-features --locked --example check_test_lanes
+          cp target/debug/examples/check_test_lanes "$RUNNER_TEMP/"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-lane-checker
+          path: |
+            ${{ runner.temp }}/check_test_lanes
+            ${{ runner.temp }}/root-artifacts.json
+          retention-days: 3
+          if-no-files-found: error
+      - name: Discover both inventories from the shared receipt
+        run: |
+          df -h .
+          for lane in contracts:4 boundaries:3; do
+            shards=${lane#*:} lane=${lane%:*}
+            python3 test-support/rust_test_shards.py manifest --features all-features --profile test --out "$RUNNER_TEMP/$lane-manifest/manifest.json"
+            python3 test-support/rust_test_shards.py inventory --cargo-json "$RUNNER_TEMP/root-artifacts.json" --manifest "$RUNNER_TEMP/$lane-manifest/manifest.json" --prepared . --spec "test-support/rust-lanes/$lane.json" --shards "$shards" --weights test-support/rust-shard-weights.json --out "$RUNNER_TEMP/$lane-inventory"
+          done
+      - name: Package only the binaries required by each lane
+        run: |
+          for lane in contracts boundaries; do
+            tar -cf - -T "$RUNNER_TEMP/$lane-inventory/paths" | zstd -T0 -1 -o "$RUNNER_TEMP/$lane-prepared.tar.zst"
+            stat -c "%s compressed bytes" "$RUNNER_TEMP/$lane-prepared.tar.zst"
+          done
+          df -h .
       - uses: actions/upload-artifact@v7
         with:
           name: rust-contracts-prepared
           path: ${{ runner.temp }}/contracts-prepared.tar.zst
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rust-boundaries-prepared
+          path: ${{ runner.temp }}/boundaries-prepared.tar.zst
           compression-level: 0
           retention-days: 3
           if-no-files-found: error
@@ -294,18 +346,50 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-      - name: Check test lane coverage
-        run: cargo run --profile test --all-features --locked --example check_test_lanes -- --job rust-contracts-shard --receipt "$RUNNER_TEMP/contracts-artifacts.json"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rust-boundaries-inventory
+          path: |
+            ${{ runner.temp }}/boundaries-inventory/
+            ${{ runner.temp }}/boundaries-manifest/
+          retention-days: 14
+          if-no-files-found: error
 
-  rust-contracts-post:
-    name: Deterministic contracts (doctests + members)
+  rust-docs:
+    name: Workspace doctests
     needs: plan
-    if: fromJSON(needs.plan.outputs.run)['rust-contracts-post']
+    if: fromJSON(needs.plan.outputs.run)['rust-docs']
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      VERIFICATION_PROFILE: full
+      CARGO_BUILD_JOBS: '3'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.100.0'
+      - uses: ./.github/actions/libclang
+      - uses: ./.github/actions/execution-domain-runtime
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust-docs
+          save-if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+      - name: Run doctests
+        run: cargo test --doc --workspace --all-features --locked
+      - name: Check doctest coverage
+        run: cargo run --profile test --all-features --locked --example check_test_lanes -- --job rust-docs
+
+  rust-member-build:
+    name: Workspace member builds (Linux)
+    needs: plan
+    if: fromJSON(needs.plan.outputs.run)['rust-member-build']
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     env:
       VERIFICATION_PROFILE: full
       CARGO_BUILD_JOBS: "2"
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust toolchain
@@ -318,68 +402,142 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: rust-contracts
-          save-if: false
+          shared-key: rust-members
+          save-if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
-      - name: Install Python 3.12
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v10.3.3
-
-      - name: Run doctests
-        run: cargo test --doc --workspace --all-features --locked
-
-      - name: Run extracted workspace crate tests
+      - name: Compile extracted workspace crate tests
         env:
+          CARGO_BUILD_JOBS: '3'
           RUSTX_PREPARED_JSON_OUT: ${{ runner.temp }}/members.json
-        run: python3 test-support/record_cargo_tests.py -- cargo test --workspace --exclude rustx --exclude rustx-execution-client --exclude rustx-process-supervisor --lib --bins --examples --test frames --test ipc --all-features --locked
+        run: python3 test-support/record_cargo_tests.py -- cargo test --workspace --exclude rustx --exclude rustx-execution-client --exclude rustx-process-supervisor --lib --bins --examples --test frames --test ipc --all-features --locked --no-run
       - name: Stage the Process Supervisor harnesses
         env:
           RUSTX_PREPARED_JSON_OUT: ${{ runner.temp }}/supervisor.json
         run: >-
           python3 test-support/prepare_native_tests.py --
           cargo test -p rustx-process-supervisor --lib --bins --all-features --locked --no-run
-      - name: Run the Process Supervisor tests
-        run: cargo test -p rustx-process-supervisor --lib --bins --all-features --locked
-      - name: Stage the Execution Client unit and binary harnesses
+      - name: Stage the Execution Client harnesses
         env:
           RUSTX_PREPARED_JSON_OUT: ${{ runner.temp }}/client.json
         run: >-
           python3 test-support/prepare_native_tests.py --
-          cargo test -p rustx-execution-client --lib --bins --all-features --locked --no-run
-      - name: Run the Execution Client unit and binary tests
-        run: cargo test -p rustx-execution-client --lib --bins --all-features --locked
+          cargo test -p rustx-execution-client --lib --bins --test bootstrap --test websocket --all-features --locked --no-run
+      - name: Pack workspace member harnesses and receipts before building default-feature helpers
+        run: |
+          python3 test-support/member_tests.py pack "$RUNNER_TEMP"
+          tar -cf - -T "$RUNNER_TEMP/members-pack/paths" -C "$RUNNER_TEMP" members-pack/manifest.json {members,supervisor,client}.json | zstd -T0 -1 -o "$RUNNER_TEMP/members.tar.zst"
+      - name: Prepare default helpers for the shards
+        run: |
+          python3 test-support/native_companions.py "$RUNNER_TEMP/helpers" --client-receipt "$RUNNER_TEMP/client.json"
+          tar -C "$RUNNER_TEMP" -cf - helpers | zstd -T0 -1 -o "$RUNNER_TEMP/helpers.tar.zst"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rust-shard-helpers
+          path: ${{ runner.temp }}/helpers.tar.zst
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
 
-      - name: Check member and doctest coverage
-        run: cargo run --profile test --all-features --locked --example check_test_lanes -- --job rust-contracts-post --receipt "$RUNNER_TEMP/members.json" --receipt "$RUNNER_TEMP/supervisor.json" --receipt "$RUNNER_TEMP/client.json"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rust-members-prepared
+          path: ${{ runner.temp }}/members.tar.zst
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
 
-  # Real boundaries: SQLite durability/recovery, the spawned rustx process
-  # and stdio/IPC transport, the subagent child-process boundary, the tool
-  # plane (shell, filesystem, executable discovery), and composed
-  # provider-emulator conformance. The uv toolchain is mandatory for every
-  # step that runs a uv-dependent boundary (the emulator and the managed
-  # FastMCP children): RUSTX_REQUIRE_PROVIDER_EMULATOR=1 turns a missing
-  # toolchain into a hard failure instead of a silent skip.
-  # Three shard runners, each executing its assigned slice of the packed
-  # contracts inventory by exact test name. All shards always finish so one
-  # failure never hides the others; rust-contracts-report owns the verdict.
+  rust-contracts-post:
+    name: Workspace member tests
+    needs: [plan, rust-contracts, rust-member-build]
+    if: fromJSON(needs.plan.outputs.run)['rust-contracts-post']
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      VERIFICATION_PROFILE: full
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.100.0'
+      - uses: ./.github/actions/execution-domain-runtime
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v10.3.3
+      - name: Sync the provider emulator environment
+        working-directory: test-support/fake-provider
+        run: uv sync --frozen
+      - name: Run the provider-emulator tests
+        working-directory: test-support/fake-provider
+        run: uv run --frozen pytest
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-lane-checker
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: rust-members-prepared
+          path: ${{ runner.temp }}
+      - name: Restore the member harnesses and receipts
+        run: |
+          tar -xf "$RUNNER_TEMP/members.tar.zst" target
+          tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/members.tar.zst" --exclude='target/*'
+          chmod +x "$RUNNER_TEMP/check_test_lanes"
+      - name: Check member coverage
+        run: >-
+          "$RUNNER_TEMP/check_test_lanes" --job rust-contracts-post --receipt "$RUNNER_TEMP/members.json" --receipt "$RUNNER_TEMP/supervisor.json" --receipt "$RUNNER_TEMP/client.json"
+      - name: Run extracted workspace crate tests
+        env:
+          RUSTX_MEMBER_SUITE: members
+          PROPTEST_CASES: '512'
+        run: python3 test-support/member_tests.py -- cargo test --workspace --exclude rustx --exclude rustx-execution-client --exclude rustx-process-supervisor --lib --bins --examples --test frames --test ipc --all-features --locked
+      - name: Require passing Goal and transport witnesses
+        run: python3 test-support/verify_lifecycles.py --member-results "$RUNNER_TEMP/members.log"
+      - name: Run the Process Supervisor tests
+        env:
+          RUSTX_MEMBER_SUITE: supervisor
+        run: python3 test-support/member_tests.py -- cargo test -p rustx-process-supervisor --lib --bins --all-features --locked
+      - name: Run the Execution Client unit, binary and boundary tests
+        env:
+          RUSTX_MEMBER_SUITE: client
+        run: python3 test-support/member_tests.py -- cargo test -p rustx-execution-client --lib --bins --test bootstrap --test websocket --all-features --locked
+      - uses: actions/download-artifact@v8
+        with:
+          name: rust-contracts-prepared
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: rust-boundaries-prepared
+          path: ${{ runner.temp }}
+      - name: Restore both lanes' harnesses at their compile-time paths
+        run: |
+          for lane in contracts boundaries; do
+            tar -C . -xf "$RUNNER_TEMP/$lane-prepared.tar.zst"
+            rm "$RUNNER_TEMP/$lane-prepared.tar.zst"
+          done
+      - name: Check both lanes against the shared build
+        run: >-
+          "$RUNNER_TEMP/check_test_lanes" --job rust-contracts-shard --job rust-boundaries-shard --receipt "$RUNNER_TEMP/root-artifacts.json"
+
   rust-contracts-shard:
-    name: Deterministic contracts (shard ${{ matrix.shard }}/3)
-    needs: [plan, rust-contracts]
+    name: Deterministic contracts (shard ${{ matrix.shard }}/4)
+    needs: [plan, rust-contracts, rust-member-build]
     if: fromJSON(needs.plan.outputs.run)['rust-contracts-shard']
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     env:
       VERIFICATION_PROFILE: full
+      CARGO_INCREMENTAL: "0"
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2]
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.100.0'
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
@@ -395,8 +553,16 @@ jobs:
         with:
           name: rust-contracts-inventory
           path: ${{ runner.temp }}/inventory
+      - &download-helpers
+        uses: actions/download-artifact@v8
+        with:
+          name: rust-shard-helpers
+          path: ${{ runner.temp }}
       - name: Restore the packed artifacts at their compile-time paths
-        run: tar -C . -xf "$RUNNER_TEMP/contracts-prepared.tar.zst"
+        run: |
+          tar -C . -xf "$RUNNER_TEMP/contracts-prepared.tar.zst"
+          tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/helpers.tar.zst"
+          python3 test-support/native_companions.py "$RUNNER_TEMP/helpers" --inventory "$RUNNER_TEMP/inventory/contracts-inventory/inventory.json"
       - name: Execute shard ${{ matrix.shard }}
         env:
           RUSTX_REQUIRE_PROVIDER_EMULATOR: "1"
@@ -431,122 +597,24 @@ jobs:
       - name: All selected shards succeeded
         run: test "${{ needs.rust-contracts-shard.result }}" = success
 
-  rust-boundaries:
-    name: Boundary suites (Linux)
-    needs: plan
-    if: fromJSON(needs.plan.outputs.run)['rust-boundaries']
-    runs-on: ubuntu-26.04
-    # Cold libclang setup and both native builds exhausted 25 minutes in
-    # runs 39798438811 and 39811600857. Match rust-contracts at the restored
-    # pre-hang 90m ceiling once Plan Ask stalls were removed from fixtures.
-    timeout-minutes: 90
-
-    env:
-      VERIFICATION_PROFILE: full
-      # Both attempts of run 50493910730 lost the runner during compilation
-      # at jobs=2, including a dependency cache hit. Serialize the large
-      # harness builds to limit peak memory while preserving test parallelism.
-      CARGO_BUILD_JOBS: "1"
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.100.0"
-
-      - name: Install SQLite binding build dependency
-        uses: ./.github/actions/libclang
-
-      - uses: ./.github/actions/execution-domain-runtime
-      - &boundary-cache
-        name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: rust-boundaries
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-
-      - name: Install Python 3.12
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v10.3.3
-
-      - name: Sync the provider emulator environment
-        working-directory: test-support/fake-provider
-        run: uv sync --frozen
-
-      - name: Run the provider-emulator tests
-        working-directory: test-support/fake-provider
-        run: uv run --frozen pytest
-
-      - *compiler-budget
-      - name: Compile the boundary harnesses and stage the real executables
-        env:
-          RUSTX_PREPARED_JSON_OUT: ${{ runner.temp }}/boundaries-artifacts.json
-        run: >-
-          python3 test-support/prepare_native_tests.py --
-          cargo test --all-features --locked --no-run
-          --lib
-          --test durable
-          --test process
-          --test subagent
-          --test tools
-          --test conformance
-          --test cfg3_catalog
-          --test cfg3_managed_output
-
-      - name: Bind the prepared artifacts to this checkout
-        run: python3 test-support/rust_test_shards.py manifest --features all-features --profile test --out "$RUNNER_TEMP/boundaries-manifest/manifest.json"
-      - name: Pack the harnesses and staged executables
-        run: python3 test-support/rust_test_shards.py pack --target-dir target/debug --cargo-json "$RUNNER_TEMP/boundaries-artifacts.json" --out "$RUNNER_TEMP/boundaries-prepared"
-      - name: Discover the boundaries inventory and assign the shards
-        run: python3 test-support/rust_test_shards.py inventory --manifest "$RUNNER_TEMP/boundaries-manifest/manifest.json" --prepared "$RUNNER_TEMP/boundaries-prepared" --spec test-support/rust-lanes/boundaries.json --shards 3 --weights test-support/rust-shard-weights.json --out "$RUNNER_TEMP/boundaries-inventory"
-      - name: Package the prepared artifacts
-        run: |
-          tar -C "$RUNNER_TEMP/boundaries-prepared" -cf - . | zstd -T0 -1 -o "$RUNNER_TEMP/boundaries-prepared.tar.zst"
-          stat -c "%s compressed bytes" "$RUNNER_TEMP/boundaries-prepared.tar.zst"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: rust-boundaries-prepared
-          path: ${{ runner.temp }}/boundaries-prepared.tar.zst
-          compression-level: 0
-          retention-days: 3
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v7
-        with:
-          name: rust-boundaries-inventory
-          path: |
-            ${{ runner.temp }}/boundaries-inventory/
-            ${{ runner.temp }}/boundaries-manifest/
-          retention-days: 14
-          if-no-files-found: error
-
-      - name: Run the Execution Client boundaries
-        env:
-          RUSTX_PREPARED_JSON_OUT: ${{ runner.temp }}/client-boundary.json
-        run: python3 test-support/record_cargo_tests.py -- cargo test -p rustx-execution-client --test bootstrap --test websocket --all-features --locked
-
-      - name: Check test lane coverage
-        run: cargo run --profile test --all-features --locked --example check_test_lanes -- --job rust-boundaries --job rust-boundaries-shard --receipt "$RUNNER_TEMP/boundaries-artifacts.json" --receipt "$RUNNER_TEMP/client-boundary.json"
-
   rust-boundaries-shard:
     name: Boundary suites (shard ${{ matrix.shard }}/3)
-    needs: [plan, rust-boundaries]
+    needs: [plan, rust-contracts, rust-member-build]
     if: fromJSON(needs.plan.outputs.run)['rust-boundaries-shard']
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     env:
       VERIFICATION_PROFILE: full
+      CARGO_INCREMENTAL: "0"
     strategy:
       fail-fast: false
       matrix:
         shard: [0, 1, 2]
     steps:
       - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.100.0'
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
@@ -562,8 +630,12 @@ jobs:
         with:
           name: rust-boundaries-inventory
           path: ${{ runner.temp }}/inventory
+      - *download-helpers
       - name: Restore the packed artifacts at their compile-time paths
-        run: tar -C . -xf "$RUNNER_TEMP/boundaries-prepared.tar.zst"
+        run: |
+          tar -C . -xf "$RUNNER_TEMP/boundaries-prepared.tar.zst"
+          tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/helpers.tar.zst"
+          python3 test-support/native_companions.py "$RUNNER_TEMP/helpers" --inventory "$RUNNER_TEMP/inventory/boundaries-inventory/inventory.json"
       - name: Execute shard ${{ matrix.shard }}
         env:
           RUSTX_REQUIRE_PROVIDER_EMULATOR: "1"
@@ -579,7 +651,7 @@ jobs:
 
   rust-boundaries-report:
     name: Boundary suites coverage
-    needs: [plan, rust-boundaries, rust-boundaries-shard, rust-contracts]
+    needs: [plan, rust-contracts, rust-boundaries-shard]
     if: ${{ !cancelled() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.run)['rust-boundaries-report'] }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -759,12 +831,12 @@ jobs:
       - name: Run the Process Supervisor tests
         run: cargo test -p rustx-process-supervisor --lib --bins --all-features --locked
 
-      - name: Stage the Execution Client unit and binary harnesses
+      - name: Stage the Execution Client harnesses
         run: >-
           python3 test-support/prepare_native_tests.py --
           cargo test -p rustx-execution-client --lib --bins --all-features --locked --no-run
 
-      - name: Run the Execution Client unit and binary tests
+      - name: Run the Execution Client unit, binary and boundary tests
         run: cargo test -p rustx-execution-client --lib --bins --all-features --locked
 
       - name: Check test lane coverage
@@ -886,12 +958,12 @@ jobs:
       - name: Run the Process Supervisor tests
         run: cargo test -p rustx-process-supervisor --lib --bins --all-features --locked
 
-      - name: Stage the Execution Client unit and binary harnesses
+      - name: Stage the Execution Client harnesses
         run: >-
           python3 test-support/prepare_native_tests.py --
           cargo test -p rustx-execution-client --lib --bins --all-features --locked --no-run
 
-      - name: Run the Execution Client unit and binary tests
+      - name: Run the Execution Client unit, binary and boundary tests
         run: cargo test -p rustx-execution-client --lib --bins --all-features --locked
 
       - name: Run the Execution Client boundary
@@ -918,23 +990,15 @@ jobs:
 
   tui:
     name: TUI typecheck and tests
-    needs: plan
+    needs: [plan, browser-prepare]
     if: fromJSON(needs.plan.outputs.run)['tui']
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
+      RUSTX_FC_SCALE: ${{ fromJSON(needs.plan.outputs.plan).profile == 'full' && '2' || '1' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.100.0"
-
-      - name: Install SQLite binding build dependency
-        uses: ./.github/actions/libclang
 
       - uses: ./.github/actions/execution-domain-runtime
       - name: Install Python 3.12
@@ -986,14 +1050,10 @@ jobs:
         working-directory: tui
         run: pnpm typecheck
 
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+      - name: Install the real integration binaries
+        uses: ./.github/actions/browser-inputs
         with:
-          shared-key: tui
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-
-      - name: Build the real integration binaries
-        run: cargo build --workspace --bins --locked
+          executables-only: 'true'
 
       - name: Test
         working-directory: tui
@@ -1003,25 +1063,12 @@ jobs:
 
   app-server-protocol:
     name: App Server generated protocol
-    needs: plan
+    needs: [plan, browser-prepare]
     if: fromJSON(needs.plan.outputs.run)['app-server-protocol']
     runs-on: ubuntu-26.04
-    # FULL #1477 spent 11m03s downloading libclang, leaving too little of the
-    # prior 15m budget for the native generator and both protocol checks.
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: "1.100.0"
-      - name: Install SQLite binding build dependency
-        uses: ./.github/actions/libclang
-      # pnpm check invokes the native protocol generator.
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: app-server-protocol
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - uses: actions/setup-node@v6
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -1031,9 +1078,13 @@ jobs:
           corepack enable
           corepack install
           pnpm install --frozen-lockfile
+      - name: Install the protocol generator
+        uses: ./.github/actions/browser-inputs
+        with:
+          executables-only: 'true'
       - name: Check schema and TypeScript drift
         working-directory: protocol/app-server
-        run: pnpm check
+        run: pnpm check:prepared
       - name: Typecheck Rust fixtures and reference intersections
         working-directory: protocol/app-server
         run: pnpm typecheck
@@ -1140,7 +1191,7 @@ jobs:
         with:
           shared-key: web-console
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - name: Build the real App Server, native Tool supervisors, Artifact fixture and production Web bundle
+      - name: Build the real App Server, native Tool supervisors, Artifact fixture, protocol generator and production Web bundle
         working-directory: web-console
         run: node scripts/browser-artifact.ts pack "$RUNNER_TEMP/browser-prepared"
       # Playwright's own discovery of the checked-out suite, bound to these
@@ -1180,6 +1231,8 @@ jobs:
     if: fromJSON(needs.plan.outputs.run)['web-client']
     runs-on: ubuntu-26.04
     timeout-minutes: 30
+    env:
+      RUSTX_FC_SCALE: ${{ fromJSON(needs.plan.outputs.plan).profile == 'full' && '2' || '1' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v6
@@ -1432,12 +1485,14 @@ jobs:
       - notifications
       - quality
       - formal-verification
+      - native-schedules
       - documentation-contracts
       - rust-contracts
       - rust-contracts-shard
       - rust-contracts-report
+      - rust-docs
+      - rust-member-build
       - rust-contracts-post
-      - rust-boundaries
       - rust-boundaries-shard
       - rust-boundaries-report
       - rust-platform-core
