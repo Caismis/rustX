@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { BoxGeometry, PlaneGeometry, Raycaster, Vector3, Group, LineSegments, BufferGeometry, Mesh, MeshStandardMaterial, ShaderMaterial, Scene, OrthographicCamera, PerspectiveCamera } from 'three';
+import { BoxGeometry, Plane, PlaneGeometry, Raycaster, Vector3, Group, LineSegments, BufferGeometry, Mesh, MeshStandardMaterial, ShaderMaterial, Scene, OrthographicCamera, PerspectiveCamera } from 'three';
 import { createDisplayQuality } from '../src/app/components/documents/geometry/display-quality';
 import { pickGeometry } from '../src/app/components/documents/geometry/section';
 import { modelScene, disposeScene } from '../src/app/components/documents/geometry/scene-resources';
@@ -53,6 +53,7 @@ it.each(['perspective', 'orthographic'] as const)('uses a complete surface only 
   try {
     quality.draw(scene, true, view, 480, 480, () => { lod=mesh.geometry; expect(lod).not.toBe(original); expect(lod.getAttribute('position').count/3).toBe(12); expect(mesh.material).toBe(material); });
     expect(mesh.geometry).toBe(original);
+    quality.draw(scene, true, view, 480, 480, () => expect(mesh.geometry).toBe(original), new Plane(new Vector3(0, 0, 1)));
     if (view instanceof PerspectiveCamera) view.position.z = 1.2;
     else view.zoom = 10;
     view.updateProjectionMatrix(); view.updateMatrixWorld(true);
@@ -65,6 +66,28 @@ it.each(['perspective', 'orthographic'] as const)('uses a complete surface only 
     quality.draw(scene, false, view, 480, 480, () => expect(mesh.geometry).toBe(original));
     const disposed = vi.spyOn(lod!, 'dispose'); quality.dispose(); expect(disposed).toHaveBeenCalledOnce();
   } finally { quality.dispose(); disposeScene([prepared.scene]); cube.dispose(); }
+});
+it('culls only discarded section blocks during motion and restores draw groups after a failed frame', () => {
+  const { prepared, mesh } = generated(), scene = new Scene(); scene.add(prepared.scene);
+  mesh.position.z = 3; mesh.scale.z = -2; scene.updateMatrixWorld(true);
+  const quality = createDisplayQuality(prepared.scene), original = mesh.geometry.groups;
+  const plane = new Plane(new Vector3(0, 0, 1), -3);
+  const positions = mesh.geometry.getAttribute('position');
+  try {
+    for (const cut of [plane, plane.clone().negate()]) {
+      expect(() => quality.draw(scene, true, camera(), 480, 480, () => {
+        const kept = new Uint8Array(positions.count);
+        for (const { start, count } of mesh.geometry.groups) kept.fill(1, start, start + count);
+        expect(kept.includes(0)).toBe(true);
+        for (let i = 0; i < positions.count; i++) {
+          if (!kept[i] && cut.distanceToPoint(new Vector3().fromBufferAttribute(positions, i).applyMatrix4(mesh.matrixWorld)) >= 0) throw new Error('removed retained face');
+        }
+        throw new Error('submit');
+      }, cut)).toThrow('submit');
+      expect(mesh.geometry.groups).toBe(original);
+      quality.draw(scene, false, camera(), 480, 480, () => expect(mesh.geometry.groups).toBe(original), cut);
+    }
+  } finally { quality.dispose(); disposeScene([prepared.scene]); }
 });
 it('keeps generated motion colors, normals and original PBR references',()=>{
   const {prepared,mesh}=generated(),scene=new Scene();scene.add(prepared.scene);prepared.markPreviews([0]);

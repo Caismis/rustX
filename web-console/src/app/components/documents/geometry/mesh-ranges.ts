@@ -1,4 +1,4 @@
-import { Box3, Matrix4, Mesh, Vector3, type BufferGeometry, type Intersection, type Raycaster } from 'three';
+import { Box3, Matrix4, Mesh, Vector3, Vector4, type BufferGeometry, type Intersection, type Plane, type Raycaster } from 'three';
 import { GEOMETRY_LIMITS as L, requireGeometry as check } from './limits';
 
 const block = 512 * 3;
@@ -56,6 +56,18 @@ export function matchingRanges(geometry: BufferGeometry, intersects: (bounds: Bo
   }
   visit(tree);
   return ranges;
+}
+
+export function sectionRanges(mesh: Mesh, plane: Plane) {
+  if (!trees.has(mesh.geometry)) return;
+  const { normal, constant } = plane;
+  const { x, y, z, w } = new Vector4(normal.x, normal.y, normal.z, constant)
+    .applyMatrix4(mesh.matrixWorld.clone().transpose());
+  return matchingRanges(mesh.geometry, ({ min, max }) => {
+    const a = x * (x < 0 ? min.x : max.x), b = y * (y < 0 ? min.y : max.y), c = z * (z < 0 ? min.z : max.z);
+    const margin = 8 * 2 ** -23 * (Math.abs(a) + Math.abs(b) + Math.abs(c) + Math.abs(w));
+    return a + b + c + w >= -margin;
+  });
 }
 
 function raycastRanges(this: Mesh, raycaster: Raycaster, hits: Intersection[]) {
