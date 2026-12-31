@@ -7,7 +7,8 @@ remaining integration targets link. All three commands use the same pinned
 toolchain, all features and the test profile. The final command supplies
 one Cargo receipt, including the fresh targets from the first two commands.
 Each lane archives its selected binaries at their compile-time paths.
-Each of three shards per lane runs its assignment in exact libtest batches.
+Four contracts shards and three boundary shards run their assignments in
+exact libtest batches.
 The two coverage jobs verify the results against the original inventories.
 
 `rust-member-build` stages workspace, supervisor and client harnesses.
@@ -144,14 +145,29 @@ runners. We evaluated it and chose native libtest execution for this lane:
 
 ## Duration weights
 
-`run` records per-batch wall time in the report's `durations` map
-(stable libtest has no per-test timing; `--report-time` is nightly-only).
-Regenerate the weights file after a full run with:
+`run` records each test's share of the shard's wall time in the report's
+`durations` map. Stable libtest has no per-test timing (`--report-time` is
+nightly-only), so a batch's time is spread evenly over its tests. A batch runs
+its tests in parallel, so one holding a test that libtest reported running for
+over 60 seconds lasts about as long as that test. Its other tests count at the
+shard's mean share in batches without slow tests, and the slow tests split
+the rest. `weights` averages each test over the runs given, each a directory
+of one run's shard report directories:
 
 ```
 python3 test-support/rust_test_shards.py weights \
-  --runs <dir of shard report dirs> --out test-support/rust-shard-weights.json
+  --runs <run dir>... --out test-support/rust-shard-weights.json
 ```
+
+The current weights average the contracts and boundary shards of five
+successful Full runs of #760 (52528720311, 52671588115, 52706059018,
+52740665170 and 52859308066). Those reports predate the slow-test split, so
+their batches came from the evenly spread durations and the slow tests from
+each job log's libtest output. Measured per run, the slowest contracts shard
+took 558 to 648 s against a 5-run mean of 1,402 s for all three. The refreshed
+weights predict 350 s for each of four shards. Each shard job also spends
+about 52 s outside its tests. Four shards therefore cost about 52 s more
+runner time than three, and finish about 117 s earlier.
 
 `inventory --weights` reads it; unknown tests fall back to 1.0 s. Weights are
 an optimization input only — coverage never depends on them.

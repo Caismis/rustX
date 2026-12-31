@@ -35,8 +35,10 @@ from pathlib import Path
 TEST_LINE = re.compile(
     # `#[should_panic]` tests print `test NAME - should panic ... ok`.
     r"^test (\S+)(?: - should panic)? \.\.\. "
-    r"(ok|FAILED|ignored|bench: .*)(?: in ([0-9.]+)s)?$"
+    r"(ok|FAILED|ignored|bench: .*)$"
 )
+# libtest's own warning, printed once per test that outlasts 60 s.
+SLOW_LINE = re.compile(r"^test (\S+) has been running for over 60 seconds$")
 
 
 def sha256_file(path: Path) -> str:
@@ -135,7 +137,7 @@ def run_shard(
         by_harness.setdefault(harness, []).append(name)
 
     results: dict[str, str] = {}
-    durations: dict[str, float] = {}
+    batches: list[tuple[float, list[str], set[str]]] = []
     failed = False
     for harness_rel, names in sorted(by_harness.items()):
         harness = prepared / harness_rel
@@ -162,6 +164,7 @@ def run_shard(
             elapsed = time.monotonic() - batch_started
             sys.stdout.write(result.stdout)
             sys.stderr.write(result.stderr)
+            slow = set()
             for line in result.stdout.splitlines():
                 match = TEST_LINE.match(line)
                 if match:
@@ -170,16 +173,14 @@ def run_shard(
                         print(f"duplicate execution: {key}", file=sys.stderr)
                         failed = True
                     results[key] = match.group(2)
-                    if match.group(3) is not None:
-                        durations[key] = float(match.group(3))
+                elif match := SLOW_LINE.match(line):
+                    slow.add(f"{harness_rel}::{match.group(1)}")
             if result.returncode != 0 or "FAILED" in results.values():
                 failed = True
-            # Per-batch wall time spread evenly: enough signal for the
-            # weights file without nightly-only --report-time.
-            for name in batch:
-                key = f"{harness_rel}::{name}"
-                if results.get(key) not in (None, "ignored"):
-                    durations[key] = round(elapsed / len(batch), 3)
+            ran = [f"{harness_rel}::{name}" for name in batch]
+            ran = [key for key in ran if results.get(key) not in (None, "ignored")]
+            if ran:
+                batches.append((elapsed, ran, slow & set(ran)))
 
     expected_keys = set(shard_tests)
     ran = {key for key, status in results.items() if status != "ignored"}
@@ -194,23 +195,52 @@ def run_shard(
     report_path.write_text(json.dumps({
         "shard": shard_index,
         "results": results,
-        "durations": durations,
+        "durations": batch_durations(batches),
     }, indent=2, sort_keys=True))
     return 1 if failed else 0
 
 
-def collect_weights(runs_dir: Path) -> dict[str, float]:
-    """The measured per-test durations of one completed run, for the next
-    run's LPT assignment. Harness-qualified keys win; a bare-name
-    fallback in load_weights covers renamed harnesses."""
-    weights: dict[str, float] = {}
-    for report_path in sorted(runs_dir.glob("*/report.json")):
-        report = json.loads(report_path.read_text())
-        for key, seconds in report.get("durations", {}).items():
-            name = key.split("::", 1)[1]
-            weights[key] = float(seconds)
-            weights[name] = max(float(seconds), weights.get(name, 0.0))
-    return weights
+def batch_durations(
+    batches: list[tuple[float, list[str], set[str]]]
+) -> dict[str, float]:
+    """Each test's share of its shard's wall time, from (seconds, tests,
+    slow tests) per batch. Stable libtest has no per-test timing, so a
+    batch's time is spread evenly over its tests. libtest runs a batch in
+    parallel, though, so a batch with tests it reported running over 60 s
+    lasts as long as those: its other tests count at the mean share of the
+    shard's batches without slow tests, and the slow tests split the rest."""
+    quick = [(seconds, keys) for seconds, keys, slow in batches if not slow]
+    rate = (sum(seconds for seconds, _ in quick) / sum(len(keys) for _, keys in quick)
+            if quick else None)
+    durations: dict[str, float] = {}
+    for seconds, keys, slow in batches:
+        if not slow or rate is None:
+            durations.update(dict.fromkeys(keys, round(seconds / len(keys), 3)))
+            continue
+        rest = [key for key in keys if key not in slow]
+        durations.update(dict.fromkeys(rest, round(rate, 3)))
+        share = max(seconds - rate * len(rest), 0.0) / len(slow)
+        durations.update(dict.fromkeys(slow, round(share, 3)))
+    return durations
+
+
+def collect_weights(runs_dirs: list[Path]) -> dict[str, float]:
+    """Mean measured seconds per test name over completed runs, for the
+    next run's LPT assignment. Each directory holds one run's shard report
+    directories. Names are bare because harness paths carry Cargo hashes
+    that change with every build."""
+    totals: dict[str, list[float]] = {}
+    for runs_dir in runs_dirs:
+        run: dict[str, float] = {}
+        for report_path in sorted(runs_dir.glob("*/report.json")):
+            report = json.loads(report_path.read_text())
+            for key, seconds in report.get("durations", {}).items():
+                name = key.split("::", 1)[1]
+                run[name] = max(float(seconds), run.get(name, 0.0))
+        for name, seconds in run.items():
+            totals.setdefault(name, []).append(seconds)
+    return {name: round(sum(values) / len(values), 3)
+            for name, values in totals.items()}
 
 
 def verify(inventory: dict, runs_dir: Path) -> int:
@@ -317,7 +347,7 @@ def main() -> int:
     p.add_argument("--report", type=Path, required=True)
 
     p = sub.add_parser("weights")
-    p.add_argument("--runs", type=Path, required=True)
+    p.add_argument("--runs", type=Path, nargs="+", required=True)
     p.add_argument("--out", type=Path, required=True)
 
     p = sub.add_parser("verify")

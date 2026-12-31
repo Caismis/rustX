@@ -15,6 +15,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 TOOL = HERE / "rust_test_shards.py"
+sys.path.insert(0, str(HERE))
+import rust_test_shards  # noqa: E402
 
 FAKE_HARNESS = """#!/usr/bin/env python3
 import sys
@@ -43,6 +45,8 @@ if "--list" in args:
                 print(f"{n}: test")
     sys.exit(0)
 selected = [n for n in NAMES if n in names] if exact else NAMES
+if "beta::slow" in selected and "WARN_SLOW" in __import__("os").environ:
+    print("test beta::slow has been running for over 60 seconds")
 for n in selected:
     mark = "FAILED" if n == "beta::slow" and "FAIL_SLOW" in __import__("os").environ else "ok"
     if n == "gamma::should_panic_test":
@@ -346,6 +350,37 @@ class ShardToolCase(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 1)
         self.assertIn("did not execute", result.stderr)
+
+    def test_slow_tests_take_the_wall_time_of_their_parallel_batch(self) -> None:
+        self.make_inventory(shards=1)
+        runs = self.tmp / "runs"
+        self.env["WARN_SLOW"] = "1"
+        self.assertEqual(self.run_shard(0, runs).returncode, 0)
+        durations = json.loads((runs / "shard-0" / "report.json").read_text())["durations"]
+        # One batch and no batch without slow tests: an even spread.
+        self.assertEqual(len(set(durations.values())), 1)
+        self.assertEqual(len(durations), 4)
+
+        quick = (8.0, ["h::a", "h::b", "h::c", "h::d"], set())
+        slow = (100.0, ["h::e", "h::f", "h::g", "h::s", "h::t"], {"h::s", "h::t"})
+        self.assertEqual(rust_test_shards.batch_durations([quick, slow]), {
+            "h::a": 2.0, "h::b": 2.0, "h::c": 2.0, "h::d": 2.0,
+            "h::e": 2.0, "h::f": 2.0, "h::g": 2.0, "h::s": 47.0, "h::t": 47.0,
+        })
+
+    def test_weights_average_each_test_over_runs(self) -> None:
+        for run, seconds in (("one", 1.0), ("two", 3.0)):
+            report = self.tmp / run / "shard-0" / "report.json"
+            report.parent.mkdir(parents=True)
+            durations = {"lib-a::t": seconds, "lib-b::t": seconds / 2}
+            if run == "one":
+                durations["lib-a::only"] = 5.0
+            report.write_text(json.dumps({"durations": durations}))
+        out = self.tmp / "weights.json"
+        result = self.tool("weights", "--runs", str(self.tmp / "one"), str(self.tmp / "two"),
+                           "--out", str(out))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(out.read_text()), {"t": 2.0, "only": 5.0})
 
     def test_missing_harness_fails(self) -> None:
         self.make_inventory(shards=1)

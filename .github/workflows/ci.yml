@@ -352,9 +352,11 @@ jobs:
       - name: Discover both inventories from the shared receipt
         run: |
           df -h .
-          for lane in contracts boundaries; do
+          # Each lane's shard count matches its shard job's matrix.
+          for lane in contracts:4 boundaries:3; do
+            shards=${lane#*:} lane=${lane%:*}
             python3 test-support/rust_test_shards.py manifest --features all-features --profile test --out "$RUNNER_TEMP/$lane-manifest/manifest.json"
-            python3 test-support/rust_test_shards.py inventory --cargo-json "$RUNNER_TEMP/root-artifacts.json" --manifest "$RUNNER_TEMP/$lane-manifest/manifest.json" --prepared . --spec "test-support/rust-lanes/$lane.json" --shards 3 --weights test-support/rust-shard-weights.json --out "$RUNNER_TEMP/$lane-inventory"
+            python3 test-support/rust_test_shards.py inventory --cargo-json "$RUNNER_TEMP/root-artifacts.json" --manifest "$RUNNER_TEMP/$lane-manifest/manifest.json" --prepared . --spec "test-support/rust-lanes/$lane.json" --shards "$shards" --weights test-support/rust-shard-weights.json --out "$RUNNER_TEMP/$lane-inventory"
           done
       - name: Package only the binaries required by each lane
         run: |
@@ -586,7 +588,7 @@ jobs:
           "$RUNNER_TEMP/check_test_lanes" --job rust-contracts-shard --job rust-boundaries-shard --receipt "$RUNNER_TEMP/root-artifacts.json"
 
   rust-contracts-shard:
-    name: Deterministic contracts (shard ${{ matrix.shard }}/3)
+    name: Deterministic contracts (shard ${{ matrix.shard }}/4)
     needs: [plan, rust-contracts, rust-member-build]
     if: fromJSON(needs.plan.outputs.run)['rust-contracts-shard']
     runs-on: ubuntu-26.04
@@ -597,7 +599,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2]
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable

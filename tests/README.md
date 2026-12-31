@@ -483,7 +483,7 @@ summarizes them and the lane check below verifies them against Cargo:
   and the Python benchmark and native-test-preparation controller suites
   (`benchmarks/runtime`, `test-support`).
 - **rust-contracts** prepares the root targets and executable siblings once.
-  Three contracts shards run the library with `--skip boundary_suites::`,
+  Four contracts shards run the library with `--skip boundary_suites::`,
   bins, examples, contracts and provider. Three boundary shards run the
   complementary library filter and external integration tests.
   The build uploads the lane checker and its receipt and does not run the check.
@@ -581,11 +581,13 @@ and cancellation through an admitted Client.
 
 ### Refreshing browser shard weights
 
-The #684 refresh used five successful Full runs with six single-worker
-Playwright 1.63.0 reports each. Four inventories had 870 cases and the oldest
-had 869, each with three intentional skips. The table now covers all 171
-current spec files (previously 151). Use the original per-shard reports so
-adjacent test starts include fixture work without interleaving workers.
+The latest refresh used five successful Full runs of #760 with six
+single-worker Playwright 1.63.0 reports each. Every inventory had 927 cases
+with three intentional skips. The table now covers all 180 current spec files
+(previously 171). With weights taken from the other four runs, the slowest
+shard of each run would fall from 1,177 s to 1,048 s on average. Use the
+original per-shard reports so adjacent test starts include fixture work
+without interleaving workers.
 
 From `web-console` with Node 24.22.0, pnpm 11.13.1 and the locked dependencies,
 run the following in Bash while the artifacts are available. For a later
@@ -595,7 +597,7 @@ Playwright inventory for new, removed or renamed files.
 ```bash
 set -eu
 dir=$(mktemp -d)
-for run in 49508834178 49535925177 49518054111 49467828446 49457035251; do
+for run in 52859308066 52740665170 52706059018 52671588115 52528720311; do
   dest="$dir/$run"
   gh run download "$run" --name browser-inventory --dir "$dest"
   gh run download "$run" --pattern 'browser-shard-*' --dir "$dest"
