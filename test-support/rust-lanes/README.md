@@ -1,34 +1,45 @@
-# Rust test shards: build once, test many
+# Rust test shards
 
-Each of the two Linux shard groups compiles its harnesses once on
-the build runner, packs them into a checked artifact, and fans the test
-execution out to three shard runners. A report job then proves every discovered
-test ran exactly once.
+`rust-contracts` compiles one root library test and the contracts and boundary
+targets in one Cargo target directory. Cargo can build the dependency graph
+in parallel. The large library test gets the runner to itself before the
+remaining integration targets link. All three commands use the same pinned
+toolchain, all features and the test profile. The final command supplies
+one Cargo receipt, including the fresh targets from the first two commands.
+Each lane archives its selected binaries at their compile-time paths.
+Four contracts shards and three boundary shards run their assignments in
+exact libtest batches.
+The two coverage jobs verify the results against the original inventories.
 
-## Pipeline
+`rust-member-build` stages workspace, supervisor and client harnesses.
+It archives the ordinary all-features executables at their compiled paths
+before a default-feature build can replace them. `rust-contracts-post`
+checks the restored receipts with the root build's lane checker. It runs
+those harnesses in their package directories, including bootstrap and
+WebSocket, verifies the executed test IDs and checks the provider emulator.
+`rust-docs` runs doctests and owns native rustdoc discovery independently.
+It builds its own copy of the lane checker against the doctest dependencies
+so rustdoc can start before the root artifacts arrive. Charge that build to
+`rust-docs` when comparing runner minutes. The member consumer downloads
+the checker from the root producer and does no compilation.
 
-```
-<lane> job                       <lane>-shard i/N           <lane>-report job
-─────────────────────────────    ────────────────────────   ──────────────────
-prepare_native_tests.py          download artifact          download inventory
-  (cargo test --no-run,          untar at compile-time       + every shard
-   artifact stream saved)         paths                      report
-rust_test_shards.py manifest  →  check manifest (SHA, OS,   rust_test_shards.py
-rust_test_shards.py pack          arch, triple, rustc,        verify
-rust_test_shards.py inventory     Cargo.lock, features)    + every shard's
-upload prepared + inventory    →  check harness sha256s     result == success
-                                 run --exact batches
-                                 upload report.json
-```
+Both shard groups restore the member build's separate archive of default-feature
+helpers and verify its identity and hashes. The helper build
+checks that Cargo reused the two supervisors already staged for the client
+and that their hashes match. The client and supervisor tests use all
+features, including `test-support`. The root tests launch ordinary helpers,
+so their executables must use default features. The worker's workspace
+build can also have a different dependency feature graph.
 
 ## Independent discovery
 
-Each builder supplies its own Cargo JSON stream to `check_test_lanes` via
-`--receipt`. The contracts and boundaries builders check their shard targets.
-Both check the union of the two root library filters against the unfiltered
-library. Boundaries also records the executing client integration command.
-The parallel `rust-contracts-post` job records workspace member tests and
-the supervisor and client builds. It owns native rustdoc discovery.
+`check_test_lanes` reads the shared receipt for both groups and checks the
+union of the two root library filters against the unfiltered library.
+`rust-contracts` builds the checker and uploads it with the receipt.
+`rust-contracts-post` restores both lane archives at their compile-time paths
+after its member tests and runs the check there, in parallel with the shards.
+The download comes from the same run, and the checker rejects a receipt
+built from another commit.
 
 Cargo metadata defines the workspace target universe. For each harness the
 checker requires one matching package ID, manifest, source, kind, name,
@@ -52,24 +63,26 @@ Keep tar hard links and the original test profile. In a local Linux build
 at `65d6b4781`, the 1,659,558,896-byte library test executable contained
 152,185,133 bytes of `.debug_line` and 219,843,645 bytes of `.debug_str`
 (`size -A`). Stripping would change executable hashes and remove diagnostic
-information. The packer already coalesces aliases by device and inode and
-preserves the paths baked into subprocess tests.
+information. GNU tar preserves hard links between executable siblings.
 
 ## Artifact binding (manifest.json)
 
-An artifact is usable only when every field matches the runner that unpacks
-it; `run` fails closed otherwise.
+An artifact is usable only when its identity matches the checkout and runner.
+The manifest records the output of `git rev-parse HEAD` (which must match
+`GITHUB_SHA` in Actions), OS, architecture, host triple, Rust and Cargo versions,
+Cargo.lock digest, build flags, features and profile.
 
-- `git_head` — the source commit (`GITHUB_SHA`/`RUSTX_SOURCE_HEAD`, else
-  `git rev-parse HEAD`).
-- `runner_os`, `runner_arch`, `target_triple` — platform identity.
-- `rustc_version` — the toolchain that compiled the harnesses.
-- `cargo_lock_sha256` — dependency identity.
-- `features`, `profile` — the compilation configuration.
+The inventory binds the manifest, lane spec, harnesses and executable siblings
+by identity and checksum. Each shard verifies its inputs before running them.
+A missing sibling, changed selection or mismatched binary fails the job.
 
-`pack` also records each harness binary's sha256 into the inventory; a shard
-runner re-hashes before executing, so a corrupted or swapped binary is
-rejected before a single test runs.
+Loom builds only `rustx-loom` with `--cfg rustx_loom` in `target/loom`.
+The harness compiles the production signal, output transition and resume guard
+source files directly. It substitutes Loom mutexes and atomics, a small value
+and validation closure, and an empty registry payload. The native suites check
+the schema validator and real registry activity during resume preflight.
+
+FULL runs Loom in a separate job. Its cache excludes workspace crate outputs.
 
 ## Lane spec (`test-support/rust-lanes/*.json`)
 
@@ -117,19 +130,33 @@ runners. We evaluated it and chose native libtest execution for this lane:
   either way; nextest buys per-test process isolation we neither need nor
   can afford semantically, plus a `cargo-nextest` install on every runner.
 - nextest remains the right answer if a lane later wants isolation;
-  `pack`/`manifest`/`verify` are harness-agnostic and could pack a nextest
+  `inventory`/`manifest`/`verify` are harness-agnostic and could pack a nextest
   archive instead by swapping the `run` implementation.
 
 ## Duration weights
 
-`run` records per-batch wall time in the report's `durations` map
-(stable libtest has no per-test timing; `--report-time` is nightly-only).
-Regenerate the weights file after a full run with:
+`run` records each test's share of the shard's wall time in the report's
+`durations` map. Stable libtest has no per-test timing. The estimator divides
+batch time equally by default. When libtest reports a test running for over
+60 seconds, the other tests receive at most their equal share, capped at the
+mean from batches without warnings. The reported tests split the remaining
+time. `weights` averages each test over the supplied runs. Each directory
+contains the shard reports for one run.
 
 ```
 python3 test-support/rust_test_shards.py weights \
-  --runs <dir of shard report dirs> --out test-support/rust-shard-weights.json
+  --runs <run dir>... --out test-support/rust-shard-weights.json
 ```
+
+The current weights average the contracts and boundary shards of five
+successful Full runs of #760 (52528720311, 52671588115, 52706059018,
+52740665170 and 52859308066). Those reports predate the slow-test split, so
+their batches came from the evenly spread durations and the slow tests from
+each job log's libtest output. Measured per run, the slowest contracts shard
+took 558 to 648 s against a 5-run mean of 1,402 s for all three. The refreshed
+weights predict 350 s for each of four shards. Each shard job also spends
+about 52 s outside its tests. Four shards therefore cost about 52 s more
+runner time than three, and finish about 117 s earlier.
 
 `inventory --weights` reads it; unknown tests fall back to 1.0 s. Weights are
 an optimization input only — coverage never depends on them.

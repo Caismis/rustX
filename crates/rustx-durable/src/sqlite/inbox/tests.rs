@@ -15,6 +15,7 @@ use rustx_conversation::SurfaceRevision;
 use rustx_types::message::types::{InboundKind, MessageBlock, UserSource};
 use rustx_types::runtime::identity::{AttemptId, ConversationId};
 
+mod goal_lifecycle;
 mod pending_transaction;
 
 #[test]

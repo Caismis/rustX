@@ -27,7 +27,6 @@ import json
 import os
 import platform
 import re
-import shutil
 import subprocess
 import time
 import sys
@@ -36,8 +35,9 @@ from pathlib import Path
 TEST_LINE = re.compile(
     # `#[should_panic]` tests print `test NAME - should panic ... ok`.
     r"^test (\S+)(?: - should panic)? \.\.\. "
-    r"(ok|FAILED|ignored|bench: .*)(?: in ([0-9.]+)s)?$"
+    r"(ok|FAILED|ignored|bench: .*)$"
 )
+SLOW_LINE = re.compile(r"^test (\S+) has been running for over 60 seconds$")
 
 
 def sha256_file(path: Path) -> str:
@@ -48,73 +48,38 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def git_head(root: Path) -> str:
-    override = os.environ.get("RUSTX_SOURCE_HEAD") or os.environ.get("GITHUB_SHA")
-    if override:
-        return override.strip()
-    return subprocess.run(
-        ["git", "rev-parse", "HEAD"], cwd=root, check=True,
-        capture_output=True, text=True,
-    ).stdout.strip()
+def native_identity(root: Path) -> dict:
+    def output(*command):
+        return subprocess.check_output(command, cwd=root, text=True).strip()
+
+    head = output('git', 'rev-parse', 'HEAD')
+    if head != os.environ.get('GITHUB_SHA', head):
+        raise ValueError('checkout does not match GITHUB_SHA')
+    rustc = output('rustc', '-vV')
+    triple, = [line.removeprefix('host: ') for line in rustc.splitlines() if line.startswith('host: ')]
+    flags = {key: value for key, value in os.environ.items()
+             if key.startswith('CARGO_PROFILE_') or key.endswith('_RUSTFLAGS') or key in (
+                 'RUSTFLAGS', 'CARGO_BUILD_TARGET', 'RUSTC', 'CARGO_BUILD_RUSTC', 'CARGO_INCREMENTAL',
+                 'RUSTC_WRAPPER', 'RUSTC_WORKSPACE_WRAPPER')}
+    return {
+        'git_head': head, 'runner_os': platform.system(), 'runner_arch': platform.machine(),
+        'target_triple': triple, 'rustc_version': rustc, 'cargo_version': output('cargo', '-V'),
+        'cargo_lock_sha256': sha256_file(root / 'Cargo.lock'), 'flags': flags,
+    }
 
 
 def build_manifest(root: Path, features: str, profile: str) -> dict:
-    rustc = subprocess.run(
-        ["rustc", "--version", "--verbose"], cwd=root, check=True,
-        capture_output=True, text=True,
-    ).stdout
-    triple = next(
-        (line.split(":", 1)[1].strip() for line in rustc.splitlines()
-         if line.startswith("host:")),
-        f"{platform.system()}-{platform.machine()}",
-    )
-    return {
-        "git_head": git_head(root),
-        "runner_os": platform.system(),
-        "runner_arch": platform.machine(),
-        "target_triple": triple,
-        "rustc_version": rustc.splitlines()[0].strip(),
-        "cargo_lock_sha256": sha256_file(root / "Cargo.lock"),
-        "features": features,
-        "profile": profile,
-    }
+    return {**native_identity(root), 'features': features, 'profile': profile}
 
 
 def check_manifest(
     manifest: dict, root: Path,
     expected_features: str, expected_profile: str,
 ) -> list[str]:
-    problems = []
-    if manifest.get("git_head") != git_head(root):
-        problems.append("artifact was built for a different commit")
-    if manifest.get("runner_os") != platform.system():
-        problems.append("artifact was built on a different OS")
-    if manifest.get("runner_arch") != platform.machine():
-        problems.append("artifact was built for a different architecture")
-    if manifest.get("cargo_lock_sha256") != sha256_file(root / "Cargo.lock"):
-        problems.append("Cargo.lock changed since the artifact was built")
-    toolchain_file = root / "rust-toolchain.toml"
-    channel = None
-    if toolchain_file.is_file():
-        match = re.search(
-            r'channel\s*=\s*"([^"]+)"', toolchain_file.read_text()
-        )
-        channel = match.group(1) if match else None
-    if channel and channel not in manifest.get("rustc_version", ""):
-        problems.append(
-            f"artifact toolchain does not match pinned channel {channel}"
-        )
-    machine_alias = {"arm64": "aarch64", "amd64": "x86_64"}.get(
-        platform.machine().lower(), platform.machine().lower()
-    )
-    triple = str(manifest.get("target_triple", ""))
-    if triple and not triple.lower().startswith(machine_alias):
-        problems.append("artifact was built for a different target triple")
-    if manifest.get("features") != expected_features:
-        problems.append("artifact was built with different features")
-    if manifest.get("profile") != expected_profile:
-        problems.append("artifact was built with a different profile")
-    return problems
+    expected = build_manifest(root, expected_features, expected_profile)
+    labels = {'git_head': 'commit', 'runner_os': 'OS', 'cargo_lock_sha256': 'Cargo.lock changed'}
+    return [f"different {labels.get(field, field)}" for field, value in expected.items()
+            if manifest.get(field) != value]
 
 
 def list_harness_tests(
@@ -171,7 +136,7 @@ def run_shard(
         by_harness.setdefault(harness, []).append(name)
 
     results: dict[str, str] = {}
-    durations: dict[str, float] = {}
+    batches: list[tuple[float, list[str], set[str]]] = []
     failed = False
     for harness_rel, names in sorted(by_harness.items()):
         harness = prepared / harness_rel
@@ -198,6 +163,7 @@ def run_shard(
             elapsed = time.monotonic() - batch_started
             sys.stdout.write(result.stdout)
             sys.stderr.write(result.stderr)
+            slow = set()
             for line in result.stdout.splitlines():
                 match = TEST_LINE.match(line)
                 if match:
@@ -206,16 +172,14 @@ def run_shard(
                         print(f"duplicate execution: {key}", file=sys.stderr)
                         failed = True
                     results[key] = match.group(2)
-                    if match.group(3) is not None:
-                        durations[key] = float(match.group(3))
+                elif match := SLOW_LINE.match(line):
+                    slow.add(f"{harness_rel}::{match.group(1)}")
             if result.returncode != 0 or "FAILED" in results.values():
                 failed = True
-            # Per-batch wall time spread evenly: enough signal for the
-            # weights file without nightly-only --report-time.
-            for name in batch:
-                key = f"{harness_rel}::{name}"
-                if results.get(key) not in (None, "ignored"):
-                    durations[key] = round(elapsed / len(batch), 3)
+            ran = [f"{harness_rel}::{name}" for name in batch]
+            ran = [key for key in ran if results.get(key) not in (None, "ignored")]
+            if ran:
+                batches.append((elapsed, ran, slow & set(ran)))
 
     expected_keys = set(shard_tests)
     ran = {key for key, status in results.items() if status != "ignored"}
@@ -230,23 +194,43 @@ def run_shard(
     report_path.write_text(json.dumps({
         "shard": shard_index,
         "results": results,
-        "durations": durations,
+        "durations": batch_durations(batches),
     }, indent=2, sort_keys=True))
     return 1 if failed else 0
 
 
-def collect_weights(runs_dir: Path) -> dict[str, float]:
-    """The measured per-test durations of one completed run, for the next
-    run's LPT assignment. Harness-qualified keys win; a bare-name
-    fallback in load_weights covers renamed harnesses."""
-    weights: dict[str, float] = {}
-    for report_path in sorted(runs_dir.glob("*/report.json")):
-        report = json.loads(report_path.read_text())
-        for key, seconds in report.get("durations", {}).items():
-            name = key.split("::", 1)[1]
-            weights[key] = float(seconds)
-            weights[name] = max(float(seconds), weights.get(name, 0.0))
-    return weights
+def batch_durations(
+    batches: list[tuple[float, list[str], set[str]]]
+) -> dict[str, float]:
+    quick = [(seconds, keys) for seconds, keys, slow in batches if not slow]
+    rate = (sum(seconds for seconds, _ in quick) / sum(len(keys) for _, keys in quick)
+            if quick else None)
+    durations: dict[str, float] = {}
+    for seconds, keys, slow in batches:
+        equal_share = seconds / len(keys)
+        if not slow or rate is None or rate >= equal_share:
+            durations.update(dict.fromkeys(keys, equal_share))
+            continue
+        rest = [key for key in keys if key not in slow]
+        durations.update(dict.fromkeys(rest, rate))
+        share = (seconds - rate * len(rest)) / len(slow)
+        durations.update(dict.fromkeys(slow, share))
+    return durations
+
+
+def collect_weights(runs_dirs: list[Path]) -> dict[str, float]:
+    totals: dict[str, list[float]] = {}
+    for runs_dir in runs_dirs:
+        run: dict[str, float] = {}
+        for report_path in sorted(runs_dir.glob("*/report.json")):
+            report = json.loads(report_path.read_text())
+            for key, seconds in report.get("durations", {}).items():
+                name = key.split("::", 1)[1]
+                run[name] = max(float(seconds), run.get(name, 0.0))
+        for name, seconds in run.items():
+            totals.setdefault(name, []).append(seconds)
+    return {name: round(sum(values) / len(values), 3)
+            for name, values in totals.items()}
 
 
 def verify(inventory: dict, runs_dir: Path) -> int:
@@ -293,72 +277,28 @@ def verify(inventory: dict, runs_dir: Path) -> int:
     return 0
 
 
-def pack(root: Path, target_dir: Path, cargo_json: Path, out: Path) -> int:
-    """Stage every test-bearing artifact under `out`, preserving the
-    artifact's repo-relative layout so compile-time baked paths
-    (CARGO_BIN_EXE_*) still resolve on a shard runner."""
-    harness_index: dict[str, str] = {}
-    staged: dict[tuple[int, int], Path] = {}
+def receipt(path: Path, head: str):
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    finished, = [row for row in rows if row['reason'] == 'build-finished']
+    if finished != rows[-1] or finished['success'] is not True or finished['rustx_head'] != head:
+        raise ValueError('incomplete or stale Cargo build')
+    harnesses = [row for row in rows if row['reason'] == 'compiler-artifact'
+                 and row.get('executable') and row['profile']['test']]
+    return harnesses, finished
 
-    def stage(source: Path, dest: Path) -> None:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.unlink(missing_ok=True)
-        stat = source.stat()
-        identity = stat.st_dev, stat.st_ino
-        if identity in staged:
-            os.link(staged[identity], dest)
-        else:
-            shutil.copyfile(source, dest)
-            dest.chmod(dest.stat().st_mode | 0o755)
-            staged[identity] = dest
 
-    for line in cargo_json.read_text().splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        record = json.loads(line)
-        if record.get("reason") != "compiler-artifact":
-            continue
-        if not (record.get("profile") or {}).get("test"):
-            continue
-        executable = record.get("executable")
-        target = record.get("target") or {}
-        kinds = target.get("kind") or []
-        name = target.get("name")
-        if not executable or not kinds or not name:
-            continue
-        source = Path(executable)
-        if not source.is_file():
-            print(f"artifact executable missing: {source}", file=sys.stderr)
-            return 1
-        key = f"{kinds[0]}:{name}"
-        rel = Path(os.path.relpath(source.resolve(), root.resolve()))
-        if key in harness_index:
-            print(f"two harnesses for target {key}", file=sys.stderr)
-            return 1
-        harness_index[key] = str(rel)
-        stage(source, out / rel)
-
-    for candidate in sorted(target_dir.rglob("*")):
-        if not candidate.is_file():
-            continue
-        rel = Path(os.path.relpath(candidate.resolve(), root.resolve()))
-        if (out / rel).exists():
-            continue
-        executable = os.access(candidate, os.X_OK)
-        shared_lib = candidate.suffix == ".so" or ".so." in candidate.name
-        if not executable and not shared_lib:
-            continue
-        if candidate.suffix in {".d", ".rlib", ".rmeta"}:
-            continue
-        stage(candidate, out / rel)
-
-    (out / "harnesses.json").write_text(
-        json.dumps(harness_index, indent=2, sort_keys=True)
-    )
-    size = sum(path.stat().st_size for path in staged.values())
-    print(f"packed {size} bytes, {len(staged)} distinct file(s), {len(harness_index)} harness(es)")
-    return 0
+def checked_binaries(root: Path, expected: dict[str, str]):
+    checked = {}
+    for rel, digest in expected.items():
+        path = root / rel
+        if path.is_symlink() or not path.is_file() or not os.access(path, os.X_OK):
+            raise ValueError(f'missing or invalid binary {path}')
+        stat = path.stat()
+        key = stat.st_dev, stat.st_ino
+        if key not in checked:
+            checked[key] = sha256_file(path)
+        if checked[key] != digest:
+            raise ValueError(f'{path} sha256 mismatch')
 
 
 def main() -> int:
@@ -372,6 +312,7 @@ def main() -> int:
     p.add_argument("--out", type=Path, required=True)
 
     p = sub.add_parser("inventory")
+    p.add_argument("--cargo-json", type=Path, required=True)
     p.add_argument("--manifest", type=Path, required=True)
     p.add_argument("--prepared", type=Path, required=True)
     p.add_argument("--spec", type=Path, required=True,
@@ -396,18 +337,12 @@ def main() -> int:
     p.add_argument("--report", type=Path, required=True)
 
     p = sub.add_parser("weights")
-    p.add_argument("--runs", type=Path, required=True)
+    p.add_argument("--runs", type=Path, nargs="+", required=True)
     p.add_argument("--out", type=Path, required=True)
 
     p = sub.add_parser("verify")
     p.add_argument("--inventory", type=Path, required=True)
     p.add_argument("--runs", type=Path, required=True)
-
-    p = sub.add_parser("pack")
-    p.add_argument("--root", type=Path, default=Path("."))
-    p.add_argument("--target-dir", type=Path, required=True)
-    p.add_argument("--cargo-json", type=Path, required=True)
-    p.add_argument("--out", type=Path, required=True)
 
     args = parser.parse_args()
 
@@ -420,9 +355,19 @@ def main() -> int:
     if args.command == "inventory":
         spec = json.loads(args.spec.read_text())
         weights = load_weights(args.weights)
-        index = json.loads(
-            (args.prepared / "harnesses.json").read_text()
-        ) if (args.prepared / "harnesses.json").is_file() else {}
+        manifest = json.loads(args.manifest.read_text())
+        rows, build = receipt(args.cargo_json, manifest['git_head'])
+        binaries = build['rustx_binaries']
+        index = {}
+        hashes = {}
+        for row in rows:
+            key = f"{row['target']['kind'][0]}:{row['target']['name']}"
+            rel = str(Path(row['executable']).relative_to(args.prepared.resolve()))
+            if key in index:
+                sys.exit(f'duplicate harness for {key}')
+            index[key] = rel
+            hashes[rel] = row['rustx_sha256']
+        files = {f'target/debug/{name}': digest for name, digest in binaries.items()}
         harnesses: dict[str, dict] = {}
         runnable: list[str] = []
         for step in spec:
@@ -435,7 +380,7 @@ def main() -> int:
             elif selector in index:
                 matched = [index[selector]]
             else:
-                matched = [selector]
+                matched = []
             if not matched:
                 print(f"spec selector {selector} matched no harness",
                       file=sys.stderr)
@@ -445,6 +390,9 @@ def main() -> int:
                 if not harness.is_file():
                     print(f"missing harness {harness}", file=sys.stderr)
                     return 1
+                checked_binaries(args.prepared, {rel: hashes[rel]})
+                for name, digest in binaries.items():
+                    files[str(Path(rel).with_name(name))] = digest
                 listed = list_harness_tests(
                     harness, step.get("libtest_args", []), ignored=False
                 )
@@ -459,7 +407,7 @@ def main() -> int:
                     name for name in listed if name not in ignored_names
                 ]
                 entry = harnesses.setdefault(rel, {
-                    "sha256": sha256_file(harness),
+                    "sha256": hashes[rel],
                     "runnable": [],
                     "ignored": [],
                 })
@@ -476,8 +424,13 @@ def main() -> int:
             (args.out / f"shard-{index}.txt").write_text(
                 "\n".join(sorted(keys)) + "\n"
             )
+        checked_binaries(args.prepared, files)
+        paths = sorted(set(files) | set(harnesses))
+        (args.out / 'paths').write_text(''.join(path + '\n' for path in paths))
         inventory = {
-            "manifest": json.loads(args.manifest.read_text()),
+            "binaries": files,
+            "spec_sha256": sha256_file(args.spec),
+            "manifest": manifest,
             "harnesses": harnesses,
             "runnable": runnable,
             "shards": shards,
@@ -503,9 +456,15 @@ def main() -> int:
             print(f"missing shard spec {args.spec}", file=sys.stderr)
             return 1
         inventory = json.loads(args.inventory.read_text())
+        if inventory['manifest'] != manifest or inventory['spec_sha256'] != sha256_file(args.spec):
+            sys.exit('inventory identity mismatch')
+        selected = [key for shard in inventory['shards'] for key in shard]
+        if sorted(selected) != sorted(inventory['runnable']) or len(set(selected)) != len(selected):
+            sys.exit('shards must partition the runnable inventory')
         if args.shard < 0 or args.shard >= len(inventory["shards"]):
             print(f"shard {args.shard} out of range", file=sys.stderr)
             return 1
+        checked_binaries(args.prepared, inventory["binaries"])
         return run_shard(
             args.prepared, inventory, args.shard, args.report,
         )
@@ -518,9 +477,6 @@ def main() -> int:
     if args.command == "verify":
         inventory = json.loads(args.inventory.read_text())
         return verify(inventory, args.runs)
-
-    if args.command == "pack":
-        return pack(args.root, args.target_dir, args.cargo_json, args.out)
 
     return 2
 

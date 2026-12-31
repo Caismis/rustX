@@ -3,6 +3,26 @@ use crate::durable::ConversationInboundCapability;
 use crate::runtime::subagent::process::PhysicalOutcome;
 use crate::runtime::subagent::process::PhysicalSettlement;
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wait_agent_captures_the_result_after_driver_exit_before_publication() {
+    let plane = plane(1);
+    let gate = Arc::new(TerminalAuthorityHook::default());
+    plane.registry.install_terminal_authority_hook(gate.clone());
+    let child = stage_exit0(&plane);
+    let accepted = start(&plane, &spec("review")).await;
+    child
+        .complete(ChildResultStatus::Succeeded, Some("done"))
+        .await;
+
+    gate.wait_until_entered();
+    let wait = plane.registry.wait_agent(&accepted.child_agent_id);
+    gate.release();
+
+    let result = wait.await.unwrap();
+    assert_eq!(result.activation_id, Some(accepted.subagent_id));
+    assert_eq!(result.outcome.unwrap().state, SubagentState::Succeeded);
+}
+
 #[tokio::test]
 async fn workflow_json_is_committed_whole_or_rejected_before_publication() {
     let limit = crate::runtime::workflow::MAX_VALUE_BYTES;

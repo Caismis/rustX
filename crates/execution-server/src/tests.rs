@@ -4219,6 +4219,81 @@ fn a_lost_control_lane_detaches_the_pair_and_blocks_new_dispatch() {
     drop(connection);
 }
 
+fn admit(
+    binding: &Binding,
+    hello: &Hello,
+) -> (LocalConnection, UnixStream, UnixStream, PairingNonce) {
+    let (mut data, data_server) = UnixStream::pair().unwrap();
+    write_record(&mut data, &PeerHello::Data(hello.clone())).unwrap();
+    assert!(matches!(
+        binding.accept_local(data_server).unwrap(),
+        ChannelAccept::Pending
+    ));
+    let challenge = read_record::<DataHelloReply>(&mut data)
+        .unwrap()
+        .unwrap()
+        .challenge;
+    let (mut control, control_server) = UnixStream::pair().unwrap();
+    control
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    assert!(binding.status().pending);
+    write_record(&mut control, &control_hello(hello, challenge.clone())).unwrap();
+    let ChannelAccept::Live(connection) = binding.accept_local(control_server).unwrap() else {
+        panic!("admit both authenticated lanes");
+    };
+    read_record::<ControlHelloReply>(&mut control)
+        .unwrap()
+        .unwrap();
+    (connection, data, control, challenge)
+}
+
+#[test]
+fn late_predecessor_close_preserves_successor_dispatch_and_confirmation() {
+    let (binding, launch) = reserved(BTreeSet::from([Capability::Connection]));
+    let (mut old, _old_data, old_control, challenge) = admit(&binding, &launch);
+    let predecessor = binding.control().unwrap();
+    let mut recovery = launch.clone();
+    recovery.credential = launch.credential.recovery_credential(&challenge);
+    drop(old_control);
+    let limit = Instant::now() + Duration::from_secs(5);
+    while binding.status().phase != BindingPhase::Detached {
+        assert!(Instant::now() < limit);
+        thread::yield_now();
+    }
+    let (mut current, mut data, control, _) = admit(&binding, &recovery);
+    let successor = binding.control().unwrap();
+    assert_ne!(old.connection_id(), current.connection_id());
+    assert!(!predecessor.same_pair(&successor));
+    assert_eq!(
+        old.machine_admission().unwrap().generation,
+        current.machine_admission().unwrap().generation
+    );
+    old.close();
+    assert_eq!(
+        binding.status().connection.as_ref(),
+        Some(current.connection_id())
+    );
+    assert_eq!(binding.with_live_control_lane(&predecessor, || ()), None);
+    assert_eq!(binding.with_live_control_lane(&successor, || ()), Some(()));
+    assert!(!binding.revocation_confirmed());
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            assert_eq!(read_request(&mut data).unwrap(), ClientRequest::Ping);
+            write_record(&mut data, &ClientReply::Pong).unwrap();
+        });
+        current.ping().unwrap();
+        binding.begin_revocation();
+        assert!(!binding.revocation_confirmed());
+        scope.spawn(move || control_peer_loop(&mut RecordChannel::unix(control)));
+        binding
+            .settle_revocation_by(Instant::now() + Duration::from_secs(5))
+            .unwrap();
+        assert!(binding.revocation_confirmed());
+        binding.fence().shutdown();
+    });
+}
+
 #[test]
 #[allow(clippy::too_many_lines)]
 fn revoke_lane_cuts_keep_only_the_original_cleanup_authority() {
@@ -4226,34 +4301,6 @@ fn revoke_lane_cuts_keep_only_the_original_cleanup_authority() {
         Queued,
         Selected,
         Sent,
-    }
-
-    fn admit(
-        binding: &Binding,
-        hello: &Hello,
-    ) -> (LocalConnection, UnixStream, UnixStream, PairingNonce) {
-        let (mut data, data_server) = UnixStream::pair().unwrap();
-        write_record(&mut data, &PeerHello::Data(hello.clone())).unwrap();
-        assert!(matches!(
-            binding.accept_local(data_server).unwrap(),
-            ChannelAccept::Pending
-        ));
-        let challenge = read_record::<DataHelloReply>(&mut data)
-            .unwrap()
-            .unwrap()
-            .challenge;
-        let (mut control, control_server) = UnixStream::pair().unwrap();
-        control
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        write_record(&mut control, &control_hello(hello, challenge.clone())).unwrap();
-        let ChannelAccept::Live(connection) = binding.accept_local(control_server).unwrap() else {
-            panic!("admit both authenticated lanes");
-        };
-        read_record::<ControlHelloReply>(&mut control)
-            .unwrap()
-            .unwrap();
-        (connection, data, control, challenge)
     }
 
     for cut in [Cut::Queued, Cut::Selected, Cut::Sent] {

@@ -1,0 +1,15 @@
+[package]
+name = "rustx-loom"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+
+[lints]
+workspace = true
+
+[target.'cfg(rustx_loom)'.dev-dependencies]
+loom = "0.7"
+tokio = { version = "1", features = ["sync"] }
+tokio-util = { version = "0.7", features = ["rt"] }

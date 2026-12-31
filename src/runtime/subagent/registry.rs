@@ -42,7 +42,7 @@
 //! bars new submissions through the ordinary path.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{self, Arc, Mutex, PoisonError};
 
 use chrono::{DateTime, Utc};
 
@@ -71,6 +71,7 @@ mod observation;
 mod ownership_commit;
 mod preparation;
 mod recovery_settlement;
+mod resume_activity;
 mod settlement;
 #[cfg(test)]
 mod test_hooks;
@@ -500,7 +501,7 @@ pub struct SubagentRegistryConfig {
 /// contract as the background registry.
 pub struct SubagentRegistry {
     terminal_grants: Arc<Mutex<Option<jobs::TerminalGrants>>>,
-    resume_activity: Arc<std::sync::atomic::AtomicUsize>,
+    resume_activity: resume_activity::ResumeCount,
     recovery_reconciliation: tokio::sync::watch::Sender<bool>,
     config: SubagentRegistryConfig,
     pub(crate) hooks: Option<Arc<crate::runtime::hooks::lifecycle::LifecycleHooks>>,
@@ -632,7 +633,7 @@ impl SubagentRegistry {
                 #[cfg(test)]
                 resume_preflight_hook: None,
             })),
-            resume_activity: Arc::default(),
+            resume_activity: resume_activity::ResumeCount::default(),
             state_version: tokio::sync::watch::Sender::new(0),
             #[cfg(test)]
             interaction_published: Arc::new(tokio::sync::Notify::new()),

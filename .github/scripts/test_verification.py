@@ -1,3 +1,4 @@
+import json
 import os
 import pathlib
 import re
@@ -9,6 +10,7 @@ from unittest.mock import patch
 import verification as v
 
 WORKFLOW = pathlib.Path(__file__).resolve().parents[1] / "workflows" / "ci.yml"
+ROOT = WORKFLOW.parents[2]
 
 
 def modified(*paths):
@@ -442,7 +444,7 @@ class Gate(unittest.TestCase):
 
     def test_full_without_a_selected_lane_fails(self):
         planned = v.plan("push", [])
-        for job in ("rust-contracts", "formal-verification"):
+        for job in v.FULL_JOBS:
             for result in ("skipped", "cancelled", "failure", None):
                 with self.subTest(job=job, result=result):
                     results = passing(planned)
@@ -480,14 +482,67 @@ class Workflow(unittest.TestCase):
     def test_formal_changes_require_models_and_witnesses(self):
         for path in (".agents/skills/verify-settings-reset/model/SettingsReset.tla",
                      ".agents/skills/verify-agent-loop/model/AgentLoop.lean",
+                     "docs/fleet/verification/FleetLanes.tla", "docs/fleet/verification/check.sh",
                      "test-support/verify_lifecycles.py", "web-console/src/app/settings/forms/bridge.tsx"):
             with self.subTest(path=path):
                 run = v.plan("pull_request", modified(path))["run"]
-                for job in ("formal-verification", "rust-contracts-report", "rust-boundaries-report", "web-client"):
+                for job in ("formal-verification", "native-schedules", "rust-contracts-report", "rust-boundaries-report", "web-client"):
                     self.assertTrue(run[job], job)
         jobs = self.jobs()
         self.assertIn("test-support/verify_lifecycles.py --formal-only", jobs["formal-verification"])
         self.assertIn("test-support/verify_lifecycles.py --inventories", jobs["rust-boundaries-report"])
+        self.assertIn("test-support/verify_lifecycles.py --member-results", jobs["rust-contracts-post"])
+        self.assertIn("docs/fleet/verification/check.sh", jobs["formal-verification"])
+        self.assertIn('test-support/verify_loom.py', jobs['native-schedules'])
+
+    def test_native_consumers_share_the_root_build_and_do_not_wait_for_shards(self):
+        jobs = self.jobs()
+        for lane in ('contracts', 'boundaries'):
+            job = jobs[f'rust-{lane}-shard']
+            self.assertIn('needs: [plan, rust-contracts, rust-member-build]', job)
+            self.assertIn('test-support/native_companions.py', job)
+            self.assertIn(f'name: rust-{lane}-prepared', job)
+            self.assertIn(f'--spec test-support/rust-lanes/{lane}.json', job)
+        self.assertIn('name: rust-shard-helpers', jobs['rust-member-build'])
+        self.assertIn('member_tests.py pack', jobs['rust-member-build'])
+        self.assertNotIn('member_tests.py --', jobs['rust-member-build'])
+        self.assertIn('name: rust-members-prepared', jobs['rust-contracts-post'])
+        self.assertEqual(jobs['rust-contracts-post'].count('member_tests.py --'), 3)
+        self.assertIn('cargo test --doc --workspace --all-features --locked', jobs['rust-docs'])
+        self.assertEqual(jobs['rust-contracts'].count('record_cargo_tests.py --'), 1)
+        self.assertIn('inventory --cargo-json "$RUNNER_TEMP/root-artifacts.json"', jobs['rust-contracts'])
+
+    def test_the_root_lane_check_runs_after_the_shards_start_and_gates_the_verdict(self):
+        jobs = self.jobs()
+        producer, consumer = jobs['rust-contracts'], jobs['rust-contracts-post']
+        self.assertNotIn('--job rust-contracts-shard', producer)
+        self.assertNotIn('cargo run', producer)
+        self.assertIn('cargo build --profile test --all-features --locked --example check_test_lanes', producer)
+        checker = re.search(r'name: linux-lane-checker\n\s+path: \|\n(.*?)\n\s+retention', producer, re.S).group(1)
+        self.assertEqual([line.strip() for line in checker.splitlines()],
+                         ['${{ runner.temp }}/check_test_lanes', '${{ runner.temp }}/root-artifacts.json'])
+        self.assertIn('RUSTX_PREPARED_JSON_OUT: ${{ runner.temp }}/root-artifacts.json', producer)
+        self.assertIn('needs: [plan, rust-contracts, rust-member-build]', consumer)
+        steps = consumer.split('\n      - ')
+        index = {name: next(i for i, step in enumerate(steps) if name in step) for name in (
+            'name: linux-lane-checker', 'name: rust-contracts-prepared', 'name: rust-boundaries-prepared',
+            'Restore both lanes', '--job rust-contracts-shard --job rust-boundaries-shard')}
+        self.assertEqual(sorted(index.values()), list(index.values()))
+        self.assertIn('tar -C . -xf "$RUNNER_TEMP/$lane-prepared.tar.zst"', steps[index['Restore both lanes']])
+        self.assertEqual(steps[index['--job rust-contracts-shard --job rust-boundaries-shard']].strip(),
+                         'name: Check both lanes against the shared build\n        run: >-\n'
+                         '          "$RUNNER_TEMP/check_test_lanes" --job rust-contracts-shard'
+                         ' --job rust-boundaries-shard --receipt "$RUNNER_TEMP/root-artifacts.json"')
+        self.assertNotIn('continue-on-error', consumer)
+        for changes in ([], modified("src/lib.rs")):
+            planned = v.plan("pull_request", changes)
+            if planned["run"]["rust-contracts-shard"]:
+                self.assertTrue(planned["run"]["rust-contracts-post"])
+        planned = v.plan("push", [])
+        self.assertIn('rust-contracts-post', jobs['verification'])
+        results = passing(planned)
+        results["rust-contracts-post"] = "failure"
+        self.assertNotEqual(v.gate(planned, results, "abc", "abc"), [])
 
     def test_every_selected_job_exists_and_is_gated_by_its_own_plan_entry(self):
         jobs = self.jobs()
@@ -499,6 +554,49 @@ class Workflow(unittest.TestCase):
                 self.assertIsNotNone(condition, f"{job} has no if")
                 self.assertIn(f"fromJSON(needs.plan.outputs.run)['{job}']", condition.group(1))
                 self.assertIsNotNone(re.search(r"^    needs: \[?plan\b", jobs[job], re.M), f"{job} must need plan")
+
+    def test_every_selected_job_selects_the_jobs_it_needs(self):
+        jobs = self.jobs()
+        for changes in ([], modified("tui/test/foo.test.ts"), modified("web-console/src/presentation/a.tsx"),
+                        modified("web-console/host/workbench.ts"), modified("README.md"), modified("src/lib.rs")):
+            run = v.plan("pull_request", changes)["run"]
+            for job, selected in run.items():
+                needs = re.search(r"^    needs: \[?([^\]\n]+)\]?$", jobs[job], re.M).group(1)
+                for need in {n.strip() for n in needs.split(",")} - {"plan"}:
+                    with self.subTest(job=job, need=need, changes=changes):
+                        self.assertTrue(not selected or run[need])
+
+    def test_tui_installs_the_prepared_executables_instead_of_building(self):
+        job = self.jobs()["tui"]
+        self.assertIn("needs: [plan, browser-prepare]", job)
+        self.assertIn("uses: ./.github/actions/browser-inputs", job)
+        self.assertIn("executables-only: 'true'", job)
+        self.assertNotIn("cargo build", job)
+
+    def test_the_protocol_check_runs_the_prepared_generator_instead_of_building(self):
+        jobs = self.jobs()
+        job = jobs["app-server-protocol"]
+        self.assertIn("needs: [plan, browser-prepare]", job)
+        self.assertIn("uses: ./.github/actions/browser-inputs", job)
+        self.assertIn("executables-only: 'true'", job)
+        for absent in ("cargo ", "rust-toolchain", "rust-cache", "libclang"):
+            self.assertNotIn(absent, job)
+        self.assertLess(job.index("browser-inputs"), job.index("run: pnpm check:prepared"))
+        self.assertIn("run: pnpm typecheck", job)
+        self.assertIn("node scripts/browser-artifact.ts pack", jobs["browser-prepare"])
+        scripts = json.loads((ROOT / "protocol/app-server/package.json").read_text())["scripts"]
+        self.assertEqual(scripts["generate"], "cargo run --manifest-path ../../Cargo.toml --locked "
+                         "--example generate_app_server_protocol && node generate.mjs")
+        self.assertEqual(scripts["check"], "pnpm generate && pnpm check:drift")
+        self.assertEqual(scripts["check:prepared"], "../../target/debug/examples/generate_app_server_protocol "
+                         "&& node generate.mjs && pnpm check:drift")
+        artifact = (ROOT / "web-console/scripts/browser-artifact.ts").read_text()
+        self.assertIn("'--example', 'generate_app_server_protocol'", artifact)
+        self.assertIn("'target/debug/examples/generate_app_server_protocol'", artifact)
+        for event, changes in (("push", []), ("pull_request", modified("src/lib.rs")),
+                               ("pull_request", modified("README.md"))):
+            run = v.plan(event, changes)["run"]
+            self.assertTrue(not run["app-server-protocol"] or run["browser-prepare"], (event, changes))
 
     def test_jobs_outside_the_plan_have_explicit_verification_ownership(self):
         jobs = self.jobs()
@@ -526,12 +624,17 @@ class Workflow(unittest.TestCase):
             if any("rust_test_shards.py run" in line or ("cargo test " in line and "--no-run" not in line)
                    for line in body.splitlines() if not line.strip().startswith("#")):
                 executing.add(job)
-            for command in re.findall(r"run: cargo run .* --example check_test_lanes -- (.*)", body):
+            for command in re.findall(r'(?:--example check_test_lanes --|"\$RUNNER_TEMP/check_test_lanes") (.*)', body):
                 checked.update(re.findall(r"--job ([\w-]+)", command))
                 receipts = re.findall(r'--receipt "\$RUNNER_TEMP/([^"]+)"', command)
+                if job == 'rust-docs':
+                    self.assertEqual(command, '--job rust-docs')
+                    continue
+                producers = ['rust-member-build', 'rust-contracts'] if job == 'rust-contracts-post' else [job]
                 self.assertTrue(receipts, job)
                 for receipt in receipts:
-                    self.assertIn("RUSTX_PREPARED_JSON_OUT: ${{ runner.temp }}/" + receipt, body)
+                    self.assertTrue(any("RUSTX_PREPARED_JSON_OUT: ${{ runner.temp }}/" + receipt in jobs[p]
+                                        for p in producers), receipt)
         self.assertEqual(checked, executing)
 
     def test_edits_cannot_shadow_the_required_check_with_a_skipped_run(self):
@@ -548,11 +651,10 @@ class Workflow(unittest.TestCase):
         jobs = self.jobs()
         self.assertNotIn("rust-fast", jobs)
         self.assertIn("VERIFICATION_PROFILE: fast\n", jobs["rust-platform-core"])
-        for job in ("rust-contracts", "rust-boundaries", "rust-platform-boundaries"):
+        for job in ("rust-contracts", "rust-platform-boundaries"):
             self.assertIn("VERIFICATION_PROFILE: full", jobs[job])
-        for job in ("rust-contracts", "rust-boundaries"):
-            self.assertIn('CARGO_BUILD_JOBS: "1"', jobs[job])
-        self.assertIn('CARGO_BUILD_JOBS: "2"', jobs["rust-contracts-post"])
+        self.assertIn('CARGO_BUILD_JOBS: "1"', jobs['rust-contracts'])
+        self.assertIn('CARGO_BUILD_JOBS: "2"', jobs["rust-member-build"])
         # macOS lanes overlap two codegen workers; one rustX compilation peaks
         # near 3.5 GB RSS, so -j2 stays under the 7 GB runner (see ci.yml).
         for job in ("rust-platform-core", "rust-platform-boundaries"):

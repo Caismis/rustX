@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{self, Arc};
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -390,16 +390,8 @@ use compiler::{
 };
 pub use rustx_workflow::compile_error::WorkflowCompileError;
 
-/// The result of the reserved `workflow_output` terminal protocol.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WorkflowOutputSubmission {
-    /// The value passed the frozen Agent contract and was committed.
-    Committed,
-    /// The value was rejected without changing terminal state.
-    Invalid(String),
-    /// A valid output arrived after output or cancellation had already won.
-    Stale,
-}
+mod output_state;
+pub use output_state::WorkflowOutputSubmission;
 
 /// The one terminal-output authority of a Workflow-owned `AgentRun`.
 ///
@@ -414,13 +406,6 @@ pub trait WorkflowOutputTerminal: Send + Sync {
     /// Attempts the cancellation transition. A committed output cannot be
     /// rewritten by a later cancellation.
     fn cancel(&self, reason: crate::runtime::types::CancellationReason) -> bool;
-}
-
-#[derive(Debug)]
-enum WorkflowOutputState {
-    Pending,
-    Committed(Value),
-    Cancelled(crate::runtime::types::CancellationReason),
 }
 
 #[derive(Clone)]
@@ -442,7 +427,7 @@ impl WorkflowChildTerminal {
 pub struct WorkflowOutputLatch {
     schema: Value,
     validator: jsonschema::Validator,
-    state: std::sync::Mutex<WorkflowOutputState>,
+    state: output_state::OutputState<Value, crate::runtime::types::CancellationReason>,
 }
 
 impl fmt::Debug for WorkflowOutputLatch {
@@ -450,13 +435,7 @@ impl fmt::Debug for WorkflowOutputLatch {
         formatter
             .debug_struct("WorkflowOutputLatch")
             .field("schema", &self.schema)
-            .field(
-                "state",
-                &self
-                    .state
-                    .lock()
-                    .map_or_else(|_| "poisoned".to_owned(), |state| format!("{state:?}")),
-            )
+            .field("state", &self.state)
             .finish_non_exhaustive()
     }
 }
@@ -476,7 +455,7 @@ impl WorkflowOutputLatch {
         Ok(Self {
             schema,
             validator,
-            state: std::sync::Mutex::new(WorkflowOutputState::Pending),
+            state: output_state::OutputState::pending(),
         })
     }
 
@@ -488,14 +467,9 @@ impl WorkflowOutputLatch {
     /// it; a poisoned latch cannot safely establish terminal authority.
     #[must_use]
     pub fn committed_value(&self) -> Option<Value> {
-        let state = self.state.lock().expect("workflow output latch lock");
-        match &*state {
-            WorkflowOutputState::Committed(value) => Some(value.clone()),
-            WorkflowOutputState::Pending => None,
-            WorkflowOutputState::Cancelled(reason) => {
-                let _ = reason;
-                None
-            }
+        match self.state.snapshot() {
+            output_state::State::Committed(value) => Some(value),
+            output_state::State::Pending | output_state::State::Cancelled(_) => None,
         }
     }
 }
@@ -506,39 +480,24 @@ impl WorkflowOutputTerminal for WorkflowOutputLatch {
     }
 
     fn submit(&self, value: Value) -> WorkflowOutputSubmission {
-        let mut state = self.state.lock().expect("workflow output latch lock");
-        if !matches!(*state, WorkflowOutputState::Pending) {
-            return WorkflowOutputSubmission::Stale;
-        }
-        let serialized_size = match serde_json::to_vec(&value) {
-            Ok(serialized) => serialized.len(),
-            Err(_) => {
-                return WorkflowOutputSubmission::Invalid(
-                    "workflow_output must be JSON-serializable".to_owned(),
+        self.state.submit(value, |value| {
+            let size = serde_json::to_vec(value)
+                .map_err(|_| "workflow_output must be JSON-serializable".to_owned())?
+                .len();
+            if size > MAX_VALUE_BYTES {
+                return Err("workflow_output exceeds the bounded value size".to_owned());
+            }
+            if !self.validator.is_valid(value) {
+                return Err(
+                    "workflow_output does not satisfy the frozen Agent output schema".to_owned(),
                 );
             }
-        };
-        if serialized_size > MAX_VALUE_BYTES {
-            return WorkflowOutputSubmission::Invalid(
-                "workflow_output exceeds the bounded value size".to_owned(),
-            );
-        }
-        if !self.validator.is_valid(&value) {
-            return WorkflowOutputSubmission::Invalid(
-                "workflow_output does not satisfy the frozen Agent output schema".to_owned(),
-            );
-        }
-        *state = WorkflowOutputState::Committed(value);
-        WorkflowOutputSubmission::Committed
+            Ok(())
+        })
     }
 
     fn cancel(&self, reason: crate::runtime::types::CancellationReason) -> bool {
-        let mut state = self.state.lock().expect("workflow output latch lock");
-        if !matches!(*state, WorkflowOutputState::Pending) {
-            return false;
-        }
-        *state = WorkflowOutputState::Cancelled(reason);
-        true
+        self.state.cancel(reason)
     }
 }
 

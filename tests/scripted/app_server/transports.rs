@@ -204,7 +204,7 @@ pub(crate) async fn cached_python_catalog_disconnect_scenario(uv: std::path::Pat
         let serving = tokio::spawn(stdio::serve(connection.clone(), reader, tokio::io::sink(), CancellationToken::new()));
         let request = Request { jsonrpc: JsonRpcVersion::V2, id: RequestId::Integer(713), call: Method::WorkflowToolCatalog { target, execution_session: Some(session), source: Some("python:demo".into()), cursor: None, expected_scope: None, refresh: true } };
         input.write_all(format!("{}\n", serde_json::to_string(&request).unwrap()).as_bytes()).await.unwrap();
-        let (mut parked_probe, _) = listener.accept().await.unwrap();
+        let (parked_probe, _) = listener.accept().await.unwrap();
         let mut operations = fixture.host.request_operations();
         assert_eq!(*operations.borrow(), 1);
         assert_eq!(listings.available_permits(), 0);
@@ -216,7 +216,7 @@ pub(crate) async fn cached_python_catalog_disconnect_scenario(uv: std::path::Pat
         let draining = fixture.host.drain();
         tokio::pin!(draining);
         assert!(draining.as_mut().now_or_never().is_none());
-        parked_probe.write_all(b"release").await.unwrap();
+        drop(parked_probe);
         operations.wait_for(|count| *count == 0).await.unwrap();
         assert_eq!(listings.available_permits(), 1);
         assert_eq!(draining.await, [] as [std::string::String; 0]);
@@ -252,7 +252,7 @@ except FileNotFoundError:
     sys.exit(0)
 with socket.socket(socket.AF_UNIX) as peer:
     peer.connect(sys.argv[2])
-    assert peer.makefile('rb').read(7) == b'release'
+    peer.makefile('rb').read()
 ",
     )
     .unwrap();

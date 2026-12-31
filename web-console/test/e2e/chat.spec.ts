@@ -54,15 +54,19 @@ test('native history, rich settlement, real image previews, reconnect and native
     await remote.renameSession(id, 'New session');
     const attached = await remote.client.call('thread/resume', {threadId:(await remote.readSession(id)).active_conversation_id}, 'attached');
     await expect(remote.client.call('artifact/read', { target: attached.target, artifact_id: 'artifact_999' }, 'artifact_bytes')).rejects.toThrow();
+    let previousAttempt: string | undefined;
     for (let i = 0; i < 34; i++) {
       await remote.client.call('inbound/queue', { inputId:crypto.randomUUID(), target: attached.target, content: [{ type: 'text', text: `History ${i}` }] }, 'inbound_accepted');
       await expect.poll(async () => {
         try {
           const current = await remote.client.call('session/checkpoint', { target: attached.target }, 'checkpoint');
-          if (current.checkpoint.snapshot.attempt?.phase.type !== 'settled') return false;
+          const attempt = current.checkpoint.snapshot.attempt;
+          if (attempt?.phase.type !== 'settled' || !attempt.attempt_id || attempt.attempt_id === previousAttempt) return false;
           const history = await remote.client.call('session/transcript', { target: attached.target, at: { type: 'latest' }, limit: 32 }, 'transcript_window');
-          return history.window.page.entries?.some(entry => entry.item.type === 'message' && entry.item.message.role === 'assistant'
+          const answered = history.window.page.entries?.some(entry => entry.item.type === 'message' && entry.item.message.role === 'assistant'
             && entry.item.message.content.some(block => block.type === 'text' && block.text === `Answer ${i}`));
+          if (answered) previousAttempt = attempt.attempt_id;
+          return answered;
         } catch (error) {
           if (error instanceof AppServerRequestError && error.error.data?.kind === 'read_cut_expired') return false;
           throw error;
