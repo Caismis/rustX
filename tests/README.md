@@ -354,6 +354,10 @@ have no effect.
 
 FULL runs `python3 test-support/verify_lifecycles.py --formal-only` with TLC
 1.8.0 and Lean 4.19.0. Set `TLC_JAR` and `LEAN_BIN` to the local tool paths.
+Each TLC or Lean run, including every negative control, is a separate task
+in its own temporary directory. Tasks run on one process per available CPU,
+at most eight, and `--jobs 1` runs them serially. Output is printed in the
+serial order, and the first failure in that order stops the run.
 Every lifecycle model needs a TLC check and a negative control for each property.
 A `lean:<theorem>` entry in `mutations.json` requires the model's Lean file.
 Each public theorem needs a negative control and an axiom audit. A lifecycle

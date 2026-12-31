@@ -234,8 +234,11 @@ def lean_checks(directory, name):
 
 
 if __name__ == "__main__":
+    models = sys.argv[1:] or REQUEST_MODELS
+    if set(models) - set(REQUEST_MODELS):
+        sys.exit(f"Unknown model, choose from {list(REQUEST_MODELS)}")
     with tempfile.TemporaryDirectory(prefix="request-input-") as scratch:
-        for model in REQUEST_MODELS:
+        for model in models:
             print(model)
             tlc_checks(Path(scratch), model)
             lean_checks(Path(scratch), model)

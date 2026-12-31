@@ -2,7 +2,11 @@
 """Model-check lifecycle races, audit Lean proofs, and run the paired Rust witnesses."""
 
 import argparse
+from concurrent.futures import ProcessPoolExecutor
+from contextlib import redirect_stdout
+import io
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import re
@@ -11,7 +15,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from formal_checks import JAR, LEAN, ROOT, check_lean, check_tlc, check_versions, run, theorem_lines
+from formal_checks import JAR, LEAN, REQUEST_MODELS, ROOT, check_lean, check_tlc, check_versions, run, theorem_lines
 
 SKILLS = ROOT / ".agents/skills"
 PACKAGES = {"GoalLifecycle": "rustx-durable", "ExecutionTransport": "rustx-execution-server"}
@@ -227,21 +231,71 @@ def load_model(name):
     return tla, cfg, lean, mutations
 
 
+def checks(name, tla, cfg, lean, mutations):
+    """One task per TLC or Lean run of a model, in the serial reporting order."""
+    tasks = [("tlc", name, tla, cfg)]
+    if lean is not None:
+        tasks.append(("lean", name, lean))
+    for target, before, after in mutations:
+        if target.startswith("lean:"):
+            tasks.append(("lean", name, lean.replace(before, after), target.removeprefix("lean:")))
+        else:
+            tasks.append(("tlc", name, tla.replace(before, after), cfg, target))
+    return tasks
+
+
+def run_task(task):
+    """Run one task in its own directory and return its output and failure."""
+    kind, name, *arguments = task
+    if kind == "script":
+        env = dict(os.environ, TLC_JAR=str(JAR), LEAN_BIN=shutil.which(LEAN) or LEAN)
+        command = [sys.executable, str(SKILLS / name), *arguments]
+        result = subprocess.run(command, cwd=ROOT, env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, check=False)
+        return result.stdout, ("command", result.returncode, command) if result.returncode else None
+    output = io.StringIO()
+    try:
+        with redirect_stdout(output), TemporaryDirectory(prefix=f"{name}-") as path:
+            {"tlc": check_tlc, "lean": check_lean}[kind](Path(path), name, *arguments)
+    except SystemExit as error:
+        return output.getvalue(), ("exit", error.code)
+    return output.getvalue(), None
+
+
+def report(task, result, first):
+    output, failure = result
+    if first:
+        print(task[1], flush=True)
+    print(output, end="", flush=True)
+    if failure and failure[0] == "command":
+        raise subprocess.CalledProcessError(failure[1], failure[2])
+    if failure:
+        sys.exit(failure[1])
+
+
+def execute(tasks, jobs):
+    """Run tasks on `jobs` processes and report them in order; the first failure in order stops the run."""
+    firsts = [task[0] != "script" and (index == 0 or tasks[index - 1][1] != task[1])
+              for index, task in enumerate(tasks)]
+    if jobs == 1:
+        for task, first in zip(tasks, firsts):
+            report(task, run_task(task), first)
+        return
+    pool = ProcessPoolExecutor(jobs, mp_context=multiprocessing.get_context("fork"))
+    try:
+        for task, first, future in zip(tasks, firsts, [pool.submit(run_task, task) for task in tasks]):
+            report(task, future.result(), first)
+    finally:
+        pool.shutdown(cancel_futures=True)
+
+
 def verify(name, tla, cfg, lean, mutations):
-    with TemporaryDirectory(prefix=f"{name}-") as path:
-        tmp = Path(path)
-        print(name, flush=True)
-        check_tlc(tmp, name, tla, cfg)
-        if lean is not None:
-            check_lean(tmp, name, lean)
-        for target, before, after in mutations:
-            is_lean = target.startswith("lean:")
-            source = lean if is_lean else tla
-            broken = source.replace(before, after)
-            if is_lean:
-                check_lean(tmp, name, broken, target.removeprefix("lean:"))
-            else:
-                check_tlc(tmp, name, broken, cfg, target)
+    execute(checks(name, tla, cfg, lean, mutations), 1)
+
+
+def default_jobs():
+    cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
+    return max(1, min(cpus or 1, 8))
 
 
 def witnesses(names):
@@ -287,7 +341,11 @@ def main(argv=None):
     mode.add_argument("--inventories", nargs=2, type=Path, help="audit both Rust shard inventories")
     mode.add_argument("--member-results", type=Path, help="audit libtest results from extracted crates")
     mode.add_argument("--formal-only", action="store_true", help="omit native integration tests")
+    parser.add_argument("--jobs", type=int, default=default_jobs(),
+                        help="processes for TLC and Lean runs; 1 runs them serially (default: CPUs, at most 8)")
     args = parser.parse_args(argv)
+    if args.jobs < 1:
+        parser.error("--jobs must be at least 1")
     names = args.models or list(MODELS)
     if set(names) - MODELS.keys():
         parser.error(f"Unknown model, choose from {list(MODELS)}")
@@ -305,12 +363,11 @@ def main(argv=None):
     models = {name: load_model(name) for name in names}
     if not args.models or any(lean is not None for _, _, lean, _ in models.values()):
         check_versions()
-    if not args.models:
-        env = dict(os.environ, TLC_JAR=str(JAR), LEAN_BIN=shutil.which(LEAN) or LEAN)
-        for script in ("verify-request-input/verify.py", "verify-rustx-durable/model/check_models.py"):
-            subprocess.run([sys.executable, SKILLS / script], cwd=ROOT, env=env, check=True)
-    for name, model in models.items():
-        verify(name, *model)
+    scripts = [] if args.models else [
+        *(("script", "verify-request-input/verify.py", model) for model in REQUEST_MODELS),
+        ("script", "verify-rustx-durable/model/check_models.py"),
+    ]
+    execute(scripts + [task for name, model in models.items() for task in checks(name, *model)], args.jobs)
     if not args.formal_only:
         if native:
             rust_tests(native)

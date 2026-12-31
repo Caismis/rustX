@@ -1,13 +1,19 @@
 """Offline checks for formal skills in the existing test-support CI lane."""
 
+import io
 import re
+import sys
+import time
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from formal_checks import DURABLE_MODELS, REQUEST_MODELS, check_lean, check_tlc, theorem_lines
-from verify_lifecycles import CASES, MODELS, SKILLS, load_model, main, require_witnesses, rust_tests, witnesses
+from verify_lifecycles import (
+    CASES, MODELS, SKILLS, checks, execute, load_model, main, require_witnesses, rust_tests, witnesses,
+)
 
 
 def required_models():
@@ -68,12 +74,40 @@ class FormalSkills(unittest.TestCase):
         ), patch("verify_lifecycles.run", return_value="test suite::safe ... ok") as cargo, patch(
             "formal_checks.run", side_effect=AssertionError("Unexpected Lean invocation")
         ):
-            main(["Fixture"])
+            main(["--jobs", "1", "Fixture"])
         self.assertEqual([call.args[2:] for call in tlc.call_args_list], [
             ("Safe == TRUE", "INVARIANT Safe"),
             ("Safe == FALSE", "INVARIANT Safe", "Safe"),
         ])
         self.assertIn("safe", cargo.call_args.args[0])
+
+    def test_parallel_runs_report_in_order_and_stop_at_the_first_failure(self):
+        def tlc(tmp, name, spec, config, rule=None):
+            self.assertEqual(list(tmp.iterdir()), [], "every run needs its own directory")
+            (tmp / "states").mkdir()
+            time.sleep(0.2 if spec == "slow" else 0)
+            if spec == "broken":
+                sys.exit(f"{name} {rule} survived")
+            print(f"{name} {spec} {rule}")
+
+        tasks = [("tlc", "A", "slow", "cfg"), ("tlc", "A", "fast", "cfg", "P"),
+                 ("tlc", "B", "fast", "cfg"), ("tlc", "B", "broken", "cfg", "Q"), ("tlc", "C", "fast", "cfg")]
+        for jobs in (1, 4):
+            with self.subTest(jobs=jobs), patch("verify_lifecycles.check_tlc", tlc):
+                output = io.StringIO()
+                with redirect_stdout(output), self.assertRaisesRegex(SystemExit, "^B Q survived$"):
+                    execute(tasks, jobs)
+                self.assertEqual(output.getvalue(), "A\nA slow None\nA fast P\nB\nB fast None\n")
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    execute(tasks[:3], jobs)
+                self.assertEqual(output.getvalue(), "A\nA slow None\nA fast P\nB\nB fast None\n")
+
+    def test_every_control_is_its_own_task_in_serial_order(self):
+        self.assertEqual(checks("M", "a b", "cfg", "x y", [["P", "a", "c"], ["lean:t", "x", "z"]]), [
+            ("tlc", "M", "a b", "cfg"), ("lean", "M", "x y"),
+            ("tlc", "M", "c b", "cfg", "P"), ("lean", "M", "z y", "t"),
+        ])
 
     def test_tlc_only_requires_invariant_controls(self):
         model = self.fixture()
