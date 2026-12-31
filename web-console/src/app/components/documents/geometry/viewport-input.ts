@@ -30,6 +30,8 @@ export function bindViewportInput(canvas: HTMLCanvasElement, gizmo: SVGSVGElemen
   visible(): boolean;
   controls(): OrbitControls;
   turntable(): void;
+  /** The sole rotating pointer moved past the click threshold. */
+  orbitStarted?(): void;
   select(event: PointerEvent): void;
   guardZoom?(x: number, y: number): void;
   clearZoomGuard?(): void;
@@ -39,6 +41,7 @@ export function bindViewportInput(canvas: HTMLCanvasElement, gizmo: SVGSVGElemen
   const document = canvas.ownerDocument;
   const pointers = new Set<number>();
   let click: { id: number; x: number; y: number } | undefined;
+  let orbit: { id: number; x: number; y: number } | undefined;
   let dolly: { id: number; x: number; y: number; previousY: number } | undefined;
   const exceedsThreshold = (event: PointerEvent) => !!click && (event.clientX - click.x) ** 2 + (event.clientY - click.y) ** 2 > 16;
   const down = (event: PointerEvent) => {
@@ -50,6 +53,9 @@ export function bindViewportInput(canvas: HTMLCanvasElement, gizmo: SVGSVGElemen
       event.preventDefault();
       if (event.altKey || event.metaKey) { event.stopImmediatePropagation(); return; }
     }
+    // A prevented middle press never moves focus. Keyboard navigation must
+    // follow the gesture, including from a toolbar button or the parts search.
+    if (document.activeElement !== canvas) canvas.focus({ preventScroll: true });
     // Three maps modified ROTATE to PAN. Apply the mapping after turntable
     // restoration, since a pole view can replace the controls during capture.
     const middle = event.button === 1 ? event.ctrlKey ? MOUSE.DOLLY : MOUSE.ROTATE : undefined;
@@ -62,6 +68,7 @@ export function bindViewportInput(canvas: HTMLCanvasElement, gizmo: SVGSVGElemen
     const modified = event.ctrlKey || event.shiftKey || event.metaKey;
     const rotates = event.pointerType === 'touch' ? controls.touches.ONE === TOUCH.ROTATE
       : action === MOUSE.ROTATE && !modified || action === MOUSE.PAN && modified;
+    orbit = sole && rotates ? { id: event.pointerId, x: event.clientX, y: event.clientY } : undefined;
     if (sole && rotates) options.turntable();
     if (middle !== undefined) options.controls().mouseButtons.MIDDLE = middle;
   };
@@ -72,9 +79,14 @@ export function bindViewportInput(canvas: HTMLCanvasElement, gizmo: SVGSVGElemen
       dolly.previousY = event.clientY;
     }
     if (click?.id === event.pointerId && exceedsThreshold(event)) click = undefined;
+    if (orbit?.id === event.pointerId && (event.clientX - orbit.x) ** 2 + (event.clientY - orbit.y) ** 2 > 16) {
+      orbit = undefined;
+      if (pointers.size === 1 && options.visible()) options.orbitStarted?.();
+    }
   };
   const up = (event: PointerEvent) => {
     if (event.pointerId === dolly?.id) { options.clearZoomGuard?.(); dolly = undefined; }
+    if (event.pointerId === orbit?.id) orbit = undefined;
     if (!pointers.delete(event.pointerId) || click?.id !== event.pointerId) return;
     const select = options.visible() && event.button === 0 && event.target === canvas && !exceedsThreshold(event);
     click = undefined;
@@ -84,7 +96,7 @@ export function bindViewportInput(canvas: HTMLCanvasElement, gizmo: SVGSVGElemen
   };
   const cancel = () => {
     options.clearZoomGuard?.();
-    click = dolly = undefined;
+    click = orbit = dolly = undefined;
     if (!pointers.size) return;
     const captured = [...pointers]; pointers.clear();
     options.cancelNavigation();
@@ -128,7 +140,7 @@ export function bindViewportInput(canvas: HTMLCanvasElement, gizmo: SVGSVGElemen
       canvas.removeEventListener('keydown', keydown, true);
       gizmo.removeEventListener('keydown', keydown, true);
       for (const id of pointers) if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
-      pointers.clear(); click = undefined;
+      pointers.clear(); click = orbit = undefined;
     },
   };
 }

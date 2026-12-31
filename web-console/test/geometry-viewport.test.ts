@@ -500,7 +500,7 @@ it('prunes hidden subtrees before raycasting and selects the nearest visible mes
   const object = new Group(), hidden = new Group(); hidden.name = 'Hidden assembly';
   const heavy = new Mesh(new BoxGeometry(3, 3, 3, 80, 80, 80), new MeshBasicMaterial()); hidden.add(heavy); object.add(hidden);
   const far = new Mesh(new BoxGeometry(), new MeshBasicMaterial()), near = far.clone(); far.position.z = -2; near.position.z = 2; object.add(far, near);
-  const f = mount(object); f.view.fit('front'); f.view.visibility('0.0', false);
+  const f = mount(object); f.view.orient('front'); f.view.visibility('0.0', false);
   const hiddenRaycast = vi.spyOn(heavy, 'raycast'), nearRaycast = vi.spyOn(near, 'raycast');
   const canvas = f.renderer.domElement as HTMLCanvasElement;
   vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 640, height: 480, right: 640, bottom: 480 } as DOMRect);
@@ -528,14 +528,14 @@ it('coalesces size, DPR and quality into drawing-buffer updates and releases all
   f.view.dispose(); expect(disconnect).toHaveBeenCalledOnce(); expect(queries.at(-1)!.removeEventListener).toHaveBeenCalledOnce(); expect(f.control().dispose).toHaveBeenCalledOnce(); expect(f.renderer.dispose).toHaveBeenCalledOnce();
 });
 it('recreates orbit controls for top and bottom and keeps final-flush listeners on the replacement', () => {
-  const f = mount(), first = f.control(); f.view.fit('top'); expect(first.dispose).toHaveBeenCalledOnce();
-  const top = f.control(); expect(top.object.up.toArray()).toEqual([0, 0, -1]); f.view.fit('bottom'); expect(top.dispose).toHaveBeenCalledOnce();
+  const f = mount(), first = f.control(); f.view.orient('top'); expect(first.dispose).toHaveBeenCalledOnce();
+  const top = f.control(); expect(top.object.up.toArray()).toEqual([0, 0, -1]); f.view.orient('bottom'); expect(top.dispose).toHaveBeenCalledOnce();
   expect(f.control().object.up.toArray()).toEqual([0, 0, 1]); move(f.control(), 27); f.control().dispatchEvent({ type: 'end' }); expect(f.changed.mock.lastCall![0].camera.position[0]).toBe(27);
 });
 it('focuses transformed visible selection while preserving direction, and resets orientation without showing hidden parts', () => {
   const object = new Group(), a = new Mesh(new BoxGeometry(), new MeshBasicMaterial()), b = a.clone();
   a.position.set(100, 200, 300); b.position.set(120, 200, 300); object.add(a, b);
-  const f = mount(object); f.view.fit('front');
+  const f = mount(object); f.view.orient('front');
   f.view.select('0.1'); f.view.focus();
   expect(f.control().target.toArray()).toEqual([10, 0, 0]);
   const pose = f.changed.mock.lastCall![0].camera;
@@ -586,7 +586,7 @@ it('owns generated outline buffers beside centered sources and preserves picking
   expect(lines).toHaveLength(1); const line = lines[0], visibility = () => line.material.uniforms.occurrenceVisible.value.slice(0, 2); scene.updateMatrixWorld(true);
   expect(line.matrixWorld.equals(sources[0].matrixWorld)).toBe(true); expect(object.children).toEqual(sources); sources.forEach(source => expect(source.children).toHaveLength(0));
   expect(visibility()).toEqual(new Float32Array([1, 0])); expect(f.view.inspect()).toEqual(inspection);
-  const sourceRaycast = vi.spyOn(sources[0], 'raycast'); f.view.fit('front');
+  const sourceRaycast = vi.spyOn(sources[0], 'raycast'); f.view.orient('front');
   const canvas = f.renderer.domElement as HTMLCanvasElement;
   vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 640, height: 480, right: 640, bottom: 480 } as DOMRect);
   document.body.append(f.element);
@@ -611,11 +611,11 @@ it('keeps authored outlines attached to the original occurrences with their loca
   }
 });
 it('switches projection with one renderer and preserves target-plane scale, target, up and orientation', () => {
-  const f = mount(); f.view.fit('top'); f.view.setProjection('perspective'); draw();
+  const f = mount(); f.view.orient('top'); f.view.setProjection('perspective'); draw();
   const perspective = f.control().object as PerspectiveCamera, target = f.control().target.clone(), up = perspective.up.clone(), position = perspective.position.clone(), rotation = perspective.quaternion.clone();
   const span = 2 * perspective.position.distanceTo(target) * Math.tan(perspective.fov * Math.PI / 360) / perspective.zoom;
   const old = f.control(); f.changed.mockClear(); f.view.setProjection('orthographic');
-  expect(old.dispose).toHaveBeenCalledOnce(); expect(f.control().object).toBeInstanceOf(OrthographicCamera); expect(runtime.renderers).toHaveLength(1);
+  expect(f.control()).toBe(old); expect(old.dispose).not.toHaveBeenCalled(); expect(f.control().object).toBeInstanceOf(OrthographicCamera); expect(runtime.renderers).toHaveLength(1);
   const ortho = f.control().object as OrthographicCamera; expect((ortho.top - ortho.bottom) / ortho.zoom).toBeCloseTo(span, 12);
   expect(f.control().target.equals(target)).toBe(true); expect(ortho.up.equals(up)).toBe(true); expect(ortho.position.equals(position)).toBe(true); expect(ortho.quaternion.angleTo(rotation)).toBeLessThan(1e-7);
   expect(f.changed).toHaveBeenCalledOnce(); expect(f.changed.mock.lastCall![0].camera).toMatchObject({ projection: 'orthographic', verticalSpan: span });
@@ -629,7 +629,7 @@ it('keeps orthographic effective height on resize and resets/focuses without cha
   Object.defineProperty(f.element, 'clientWidth', { value: 320 }); resize();
   expect((camera.top - camera.bottom) / camera.zoom).toBe(span); expect((camera.right - camera.left) / (camera.top - camera.bottom)).toBeCloseTo(320 / 480);
   f.view.select('0.0'); f.view.focus(); expect(f.view.projection).toBe('orthographic'); expect(Number.isFinite(f.control().minZoom) && f.control().minZoom > 0).toBe(true); expect(Number.isFinite(f.control().maxZoom)).toBe(true);
-  f.view.fit('front'); f.view.visibility('0.0', false); f.view.reset(); expect(f.view.projection).toBe('orthographic');
+  f.view.orient('front'); f.view.visibility('0.0', false); f.view.reset(); expect(f.view.projection).toBe('orthographic');
   expect(f.changed.mock.lastCall![0].hidden).toEqual(['0.0']); const position = camera.position; expect(position.x).toBeCloseTo(position.y); expect(position.y).toBeCloseTo(position.z);
 });
 it('restores effective orthographic zoom and flushes a final zoom-only pose through retirement', () => {
@@ -658,9 +658,9 @@ it('uses orthographic rays for picking and admits a restored distance above the 
   expect(f.changed.mock.lastCall![0].selected).toBe('0.1');
 });
 it.each(['projection', 'fit', 'reset'] as const)('publishes one metadata update for an owner-driven %s after idle', action => {
-  const f = mount(); f.view.fit('back'); draw(); vi.advanceTimersByTime(150); f.changed.mockClear();
+  const f = mount(); f.view.orient('back'); draw(); vi.advanceTimersByTime(150); f.changed.mockClear();
   if (action === 'projection') f.view.setProjection('perspective');
-  else if (action === 'fit') f.view.fit('front');
+  else if (action === 'fit') f.view.orient('front');
   else f.view.reset();
   expect(f.changed).toHaveBeenCalledOnce(); expect(frames.size).toBe(1);
   vi.advanceTimersByTime(1000); expect(f.changed).toHaveBeenCalledOnce(); draw(); expect(frames.size).toBe(0); expect(vi.getTimerCount()).toBe(0);
@@ -673,4 +673,37 @@ it('restores its own orthographic fit for a large admitted model beyond the sour
   const next = mount(object, saved); expect(next.view.projection).toBe('orthographic');
   expect(next.changed.mock.lastCall![0].camera.verticalSpan).toBe(saved.camera.verticalSpan);
   next.control().object.position.toArray().forEach((value: number, index: number) => expect(value).toBeCloseTo(saved.camera.position[index], -2));
+});
+it('changes only the view direction for standard views and returns to perspective on the next orbit', () => {
+  const f = mount(undefined, { copyId: 'copy', camera: { projection: 'perspective', position: [.3, .2, 3], target: [.3, .2, 0], up: [0, 1, 0] } }); draw();
+  const target = f.control().target.clone(), span = 2 * 3 * Math.tan(Math.PI / 8);
+  f.view.orient('top');
+  const top = f.control().object as OrthographicCamera;
+  expect(f.view.projection).toBe('orthographic'); expect(f.control().target.equals(target)).toBe(true);
+  expect((top.top - top.bottom) / top.zoom).toBeCloseTo(span, 12);
+  expect(top.position.clone().sub(target).normalize().toArray()).toEqual([0, 1, 0]);
+  f.view.orient('front');
+  expect(f.control().target.equals(target)).toBe(true); expect(f.view.projection).toBe('orthographic');
+  const canvas = f.renderer.domElement as HTMLCanvasElement; document.body.append(f.element);
+  try {
+    const press = { pointerId: 1, isPrimary: true, button: 1, clientX: 20, clientY: 20, bubbles: true };
+    canvas.dispatchEvent(new PointerEvent('pointerdown', press));
+    canvas.dispatchEvent(new PointerEvent('pointermove', { ...press, clientX: 40 }));
+    expect(f.view.projection).toBe('perspective'); expect(f.control().target.equals(target)).toBe(true);
+    expect(f.control().object.position.distanceTo(target)).toBeCloseTo(3, 12);
+    canvas.dispatchEvent(new PointerEvent('pointerup', press));
+    f.view.setProjection('orthographic'); f.view.orient('right');
+    canvas.dispatchEvent(new PointerEvent('pointerdown', press));
+    canvas.dispatchEvent(new PointerEvent('pointermove', { ...press, clientX: 40 }));
+    expect(f.view.projection).toBe('orthographic');
+    canvas.dispatchEvent(new PointerEvent('pointerup', press));
+  } finally { f.element.remove(); }
+});
+it('restores perspective for Isometric after an automatic axis view and keeps orthographic eyes outside the content', () => {
+  const f = mount(undefined, { copyId: 'copy', camera: { projection: 'perspective', position: [0, 0, .6], target: [0, 0, 0], up: [0, 1, 0] } }); draw();
+  f.view.orient('back');
+  const back = f.control().object as OrthographicCamera;
+  expect(back.position.z).toBeLessThan(-Math.sqrt(3) / 2); expect(back.near).toBeLessThan(back.position.distanceTo(new Vector3(0, 0, .5)));
+  f.view.orient('isometric'); expect(f.view.projection).toBe('perspective');
+  f.view.orient('left'); f.view.reset(); f.view.orient('isometric'); expect(f.view.projection).toBe('orthographic');
 });

@@ -270,6 +270,26 @@ for (const view of ['Top', 'Bottom']) test(`${view} returns to Y-up turntable an
   await horizontalOrbit();
 });
 
+test('middle drag after a toolbar click takes keyboard focus and axis views keep the zoomed target', async ({ page }) => {
+  await page.goto(`${origin}/test/fixtures/geometry.html`); await openDelivery(page, 'cube.stl');
+  const pose = () => page.evaluate(() => (window as any).geometryContract.snapshot().find((item: any) => item.name === 'cube.stl').state.camera as { position: number[]; target: number[]; up: number[]; verticalSpan?: number });
+  const canvas = page.locator('[data-geometry-format] canvas'), box = (await canvas.boundingBox())!;
+  await page.getByRole('button', { name: 'Fit view', exact: true }).click();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await page.mouse.down({ button: 'middle' });
+  await page.mouse.move(box.x + box.width / 2 + 40, box.y + box.height / 2 + 20, { steps: 5 }); await page.mouse.up({ button: 'middle' });
+  await expect(canvas).toBeFocused();
+  await page.mouse.move(box.x + box.width * .7, box.y + box.height * .35); await page.mouse.wheel(0, -400);
+  await page.keyboard.down('Shift'); await page.mouse.down({ button: 'middle' });
+  await page.mouse.move(box.x + box.width * .7 - 60, box.y + box.height * .35 + 30, { steps: 5 }); await page.mouse.up({ button: 'middle' }); await page.keyboard.up('Shift');
+  await expect.poll(async () => (await pose()).target.some(value => Math.abs(value) > .5)).toBe(true);
+  const before = await pose();
+  await page.keyboard.press('Numpad1');
+  await expect.poll(async () => (await pose()).position[1] - (await pose()).target[1]).toBeCloseTo(0, 5);
+  const front = await pose();
+  for (const [index, value] of before.target.entries()) expect(front.target[index]).toBeCloseTo(value, 5);
+  expect(front.verticalSpan).toBeCloseTo(before.verticalSpan!, 5);
+});
+
 test('a burst of camera changes is coalesced and immediate hide saves its final pose', async ({ page }) => {
   await page.goto(`${origin}/test/fixtures/geometry.html`); await openDelivery(page, 'cube.stl');
   const canvas = page.locator('[data-geometry-format] canvas'), box = (await canvas.boundingBox())!;

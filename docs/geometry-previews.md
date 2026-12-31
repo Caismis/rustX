@@ -139,14 +139,20 @@ hierarchy, occurrence IDs and original source bytes retain their owners.
 
 One scene implementation supplies orbit/pan/zoom, fit, isometric and six standard
 views, an orientation axis indicator, part selection/highlighting and visibility.
-Fit recenters the model without changing the chosen viewing direction; the
-view-angle menu explicitly chooses a standard direction.
+Fit recenters the model without changing the chosen viewing direction. A
+standard view from the menu, gizmo or keypad changes only the direction. It
+keeps the orbit target and the zoom at the target plane, so a zoomed-in part
+stays in view. Only Fit, Focus and Reset reframe.
 Reset view restores the initial orthographic isometric framing and keeps current visibility.
 Three enlarged SVG arrows supply orientation and navigation, with no visible
 signed coordinate labels. Activate an arrow to align its positive axis; activate
 it again to reverse the view. Manual orbit updates the next action from the
 actual camera direction. All six axis views use orthographic projection from
-the gizmo, menu or keypad. Isometric retains the current projection. Each arrow has a 24-pixel hit target, keyboard
+the gizmo, menu or keypad. As in Blender's default Auto Perspective, an axis
+view entered from perspective returns to perspective on the next orbit or on
+Isometric. A projection chosen in the View menu or with Numpad 5 stays. An
+orthographic eye moves back when needed so the near plane never cuts content.
+Isometric otherwise retains the current projection. Each arrow has a 24-pixel hit target, keyboard
 activation and a localized action name; projected pole axes remain addressable.
 The View control and Isometric item share the original cube icon. Reset has its
 own reset symbol and shares a menu group with Isometric. Each of the six standard
@@ -165,7 +171,8 @@ gesture family and numeric keypad layout. The viewer retains its existing Y-up
 presentation and imported coordinates, transforms and units. Free orbit uses
 the Y-up turntable and retains the current projection. Top and Bottom use a
 screen-up vector along Z at the poles, and free orbit returns to the Y-up axis.
-Auto Perspective and Orbit Around Selection are optional Blender preferences.
+Auto Perspective follows Blender's default. Orbit Around Selection remains an
+optional Blender preference that the viewer does not adopt.
 Focus centers the visible selected subtree and sets its center as the orbit
 target. Pan moves the target with the camera. Pointer zoom also adjusts the
 target as part of keeping the point under the pointer stationary on screen.
@@ -203,7 +210,10 @@ no hit it uses the camera-parallel plane through the current orbit target.
 Provisional whole-model surfaces use the target plane. Selection and
 perspective depth use the same visibility and section predicate.
 
-Shortcuts require focus on the canvas or its axis gizmo. Physical keypad
+Shortcuts require focus on the canvas or its axis gizmo. Any accepted press on
+the canvas moves keyboard focus to it, including a middle press that prevents
+the browser default. A toolbar click or the parts search therefore never
+swallows the next keypad view. Hover never moves focus. Physical keypad
 codes work with Num Lock on or off. Normal digits and slash remain available
 outside the viewport and in text inputs. The compact controls are available
 without a middle button or keypad. Pan, Outlines and Isolate share the same
@@ -440,8 +450,7 @@ the outline shader clips existing edges. The open cut consists only of retained
 surface and outline fragments.
 
 Fit and Focus intersect their existing visible bounds with the half-space.
-These boxes are conservative and may include empty space. A standard view
-uses full-model bounds if its cut is empty. Reset view uses the uncut
+These boxes are conservative and may include empty space. Reset view uses the uncut
 full-model bounds and initial pose. Reset section adjusts only the plane.
 When the conservative visible bounds that Fit uses lie entirely on the
 discarded side, the viewer reports that the section hides all visible parts.

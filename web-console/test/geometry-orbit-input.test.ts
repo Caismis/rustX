@@ -51,7 +51,7 @@ function mount() {
   const element = document.createElement('div'); document.body.append(element);
   Object.defineProperties(element, { clientWidth: { value: 640 }, clientHeight: { value: 480 } });
   const changed = vi.fn(), view = mountGeometry(element, object, new Box3().setFromObject(object), undefined, en, changed, vi.fn()); mounted.push(view);
-  view.select('0.1'); view.fit('top'); view.focus();
+  view.select('0.1'); view.orient('top'); view.focus();
   draw(); changed.mockClear();
   const renderer = runtime.renderers.at(-1), canvas = renderer.domElement as HTMLCanvasElement;
   return { view, changed, renderer, canvas };
@@ -80,7 +80,7 @@ it.each(['orthographic', 'perspective'] as const)('uses left-drag Pan and Orbit 
     const switched = disposals.mock.calls.length;
     f.view.setNavigationMode('orbit'); f.view.setNavigationMode('pan');
     expect(disposals).toHaveBeenCalledTimes(switched);
-    f.view.fit('front'); f.view.fit('top'); f.view.setProjection(projection); draw();
+    f.view.orient('front'); f.view.orient('top'); f.view.setProjection(projection); draw();
     const control = updates.mock.contexts.at(-1) as OrbitControls, camera = control.object as OrthographicCamera | PerspectiveCamera;
     f.view.setVisible(false); f.view.setVisible(true); draw();
     const before = { position: camera.position.clone(), target: control.target.clone(), direction: camera.position.clone().sub(control.target), zoom: camera.zoom };
@@ -165,7 +165,7 @@ it.each(['front', 'top'] as const)('preserves an off-origin tiny focused part th
   const element = document.createElement('div'); document.body.append(element);
   Object.defineProperties(element, { clientWidth: { value: 640 }, clientHeight: { value: 480 } });
   const changed = vi.fn(), view = mountGeometry(element, object, new Box3().setFromObject(object), undefined, en, changed, vi.fn()); mounted.push(view);
-  view.fit(viewAngle); view.setProjection('perspective'); view.select('0.2'); view.focus(); draw();
+  view.orient(viewAngle); view.setProjection('perspective'); view.select('0.2'); view.focus(); draw();
   const before = changed.mock.lastCall![0].camera;
   const distance = new Vector3().fromArray(before.position).distanceTo(new Vector3().fromArray(before.target));
   expect(distance).toBeGreaterThan(2e-6); expect(distance).toBeLessThan(3e-6);
@@ -224,7 +224,7 @@ it.each(['perspective', 'orthographic'] as const)('replaces a whole-model tier w
     expect(camera.position.distanceTo(before.position)).toBeGreaterThan(0);
     if (camera instanceof OrthographicCamera) expect(camera.zoom).toBe(before.zoom);
     else expect(camera.position.distanceTo(before.position)).toBeLessThan(1);
-    for (const action of [() => view!.fit('front'), () => view!.reset()]) {
+    for (const action of [() => view!.fit(), () => view!.reset()]) {
       action(); draw();
       const framingCamera = renderer.render.mock.calls.at(-1)![1];
       framingCamera.updateMatrixWorld(true);
@@ -282,7 +282,7 @@ it('starts a fresh view with a real orthographic camera and restores a saved per
 });
 
 it('changes a perspective view to orthographic right and left through one axis action at a time', () => {
-  const f = mount(); f.view.fit('front'); f.view.setProjection('perspective'); draw();
+  const f = mount(); f.view.orient('front'); f.view.setProjection('perspective'); draw();
   expect(f.view.projection).toBe('perspective');
   const axis = f.canvas.parentElement!.querySelector<SVGGElement>('[data-axis="X"]')!;
   for (const sign of [1, -1]) {
