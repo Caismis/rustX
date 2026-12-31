@@ -455,8 +455,10 @@ builds bounds for contiguous blocks of 512 triangles and joins up to 16 blocks
 per parent. Instances share the hierarchy. A ray tests candidate ranges in
 source order, keeping the original material and occurrence identities.
 During section motion, the viewer can omit blocks completely outside the cut
-on unshared single-group meshes within the draw budget. Certified rectangular
-surfaces can replace the original for motion. Settled frames use the original.
+on unshared single-group meshes within the draw budget. Both the streaming
+rectangle proof and the background convex boundary proof qualify a surface for
+motion during a cut. A simplifier's zero error estimate alone does not qualify.
+Settled frames use the original.
 Whole-model approximations provide no section-boundary guarantee, so section
 controls become available after original geometry arrives and a sectioned
 retained copy waits for that geometry when remounted. Plane changes reuse the

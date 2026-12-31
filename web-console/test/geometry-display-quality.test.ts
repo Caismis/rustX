@@ -1,5 +1,8 @@
 import { expect, it, vi } from 'vitest';
 import { BoxGeometry, Plane, PlaneGeometry, Raycaster, Vector3, Group, LineSegments, BufferGeometry, Mesh, MeshStandardMaterial, ShaderMaterial, Scene, OrthographicCamera, PerspectiveCamera } from 'three';
+import { exactPreview } from '../src/app/components/documents/geometry/exact-preview';
+import { importStl } from '../src/app/components/documents/geometry/stl';
+import { denseBoxStl } from './geometry-fixtures';
 import { createDisplayQuality } from '../src/app/components/documents/geometry/display-quality';
 import { pickGeometry } from '../src/app/components/documents/geometry/section';
 import { modelScene, disposeScene } from '../src/app/components/documents/geometry/scene-resources';
@@ -66,6 +69,18 @@ it.each(['perspective', 'orthographic'] as const)('uses a complete surface only 
     quality.draw(scene, false, view, 480, 480, () => expect(mesh.geometry).toBe(original));
     const disposed = vi.spyOn(lod!, 'dispose'); quality.dispose(); expect(disposed).toHaveBeenCalledOnce();
   } finally { quality.dispose(); disposeScene([prepared.scene]); cube.dispose(); }
+});
+it.each([true, false])('requires a coverage proof even for a zero-error section preview (certified %s)', certified => {
+  const source = denseBoxStl(), preview = exactPreview(source, Infinity, 20_000)!;
+  const prepared = modelScene(importStl(source)), scene = new Scene(); scene.add(prepared.scene);
+  const mesh = prepared.scene.children[0].children[0] as Mesh, original = mesh.geometry;
+  const quality = createDisplayQuality(prepared.scene), plane = new Plane(new Vector3(0, 0, 1));
+  try {
+    if (!certified) delete preview.exact;
+    prepared.markPreviews([0]); prepared.setPreview(0, preview); prepared.finishPreviews();
+    quality.draw(scene, true, camera(), 480, 480, () => expect(mesh.geometry === original).toBe(!certified), plane);
+    expect(mesh.geometry).toBe(original);
+  } finally { quality.dispose(); disposeScene([prepared.scene]); }
 });
 it('culls only discarded section blocks during motion and restores draw groups after a failed frame', () => {
   const { prepared, mesh } = generated(), scene = new Scene(); scene.add(prepared.scene);

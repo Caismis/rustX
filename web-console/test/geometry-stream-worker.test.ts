@@ -52,7 +52,7 @@ it('never shows a surface before the complete authorized source or with invalid 
     await flush();
     const positions = model().meshes[0].positions;
     if (source === complete) positions[2] = NaN;
-    StreamWorker.instances.at(-1)!.onmessage!({ data: { kind: 'surface', surface: { error: 0, positions, normals: new Float32Array(9) } } });
+    StreamWorker.instances.at(-1)!.onmessage!({ data: { kind: 'surface', surface: { exact: true, error: 0, positions, normals: new Float32Array(9) } } });
     await expect(pending).rejects.toMatchObject({ code: 'invalid' });
     expect(show).not.toHaveBeenCalled();
   }

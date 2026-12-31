@@ -59,7 +59,7 @@ export class TiledSurface {
     return true;
   }
   finish(): GeometryPreviewData | undefined {
-    if (!this.used || this.next !== this.positions.length || this.used * 3 >= this.next) return;
+    if (!this.used || this.next !== this.positions.length) return;
     const sourceVertices = new Uint32Array(this.used / 4 * 6);
     const positions = new Float32Array(sourceVertices.length * 3), normals = new Float32Array(positions.length);
     let vertex = 0;
@@ -70,6 +70,6 @@ export class TiledSurface {
       normals.set(this.normals.subarray(at, at + 3), vertex * 3);
       vertex++;
     }
-    return { positions, normals, sourceVertices, normalVertices: sourceVertices.slice(), error: 0 };
+    return { positions, normals, sourceVertices, normalVertices: sourceVertices.slice(), error: 0, exact: true };
   }
 }

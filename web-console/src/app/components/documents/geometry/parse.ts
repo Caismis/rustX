@@ -81,7 +81,7 @@ function admittedGeometry(input: Uint8Array<ArrayBuffer> | undefined, format: Ex
         try {
           let { level, model } = event.data;
           if (event.data.kind === 'surface') {
-            if (!source || !sourceComplete || surface || event.data.surface?.error !== 0) throw new GeometryError('invalid');
+            if (!source || !sourceComplete || surface || event.data.surface?.exact !== true || event.data.surface.error !== 0) throw new GeometryError('invalid');
             surface = event.data.surface as GeometryPreviewData;
             if (!onLod) return;
             level = 0;
@@ -117,7 +117,7 @@ function admittedGeometry(input: Uint8Array<ArrayBuffer> | undefined, format: Ex
           if (!Array.isArray(pending)) throw new GeometryError('invalid');
           if (surface) {
             if (pending.length || event.data.model.meshes.length !== 1) throw new GeometryError('invalid');
-            result.markPreviews([0]); result.setPreview(0, surface, true); surface = undefined;
+            result.markPreviews([0]); result.setPreview(0, surface); surface = undefined;
           } else result.markPreviews(pending);
         }
         catch (error) { dispose(); throw error; }

@@ -210,7 +210,7 @@ function* buildScene(model: GeometryModel) {
           previews.set(meshes[index].geometry, { pending: true, error: 0 });
         }
       },
-      setPreview(index: number, data: GeometryPreviewData, exact = false) {
+      setPreview(index: number, data: GeometryPreviewData) {
         check(Number.isInteger(index) && index >= 0 && index < meshes.length);
         const original = meshes[index].geometry, state = previews.get(original), source = model.meshes[index];
         check(state?.pending && !state.geometry && !source.colors && source.groups.length === 0);
@@ -234,7 +234,7 @@ function* buildScene(model: GeometryModel) {
         for (const axis of ['x', 'y', 'z'] as const) if (Math.abs(box.min[axis] - sourceBox.min[axis]) > error || Math.abs(box.max[axis] - sourceBox.max[axis]) > error) return;
         const geometry = new BufferGeometry().setAttribute('position', new BufferAttribute(data.positions, 3)).setAttribute('normal', new BufferAttribute(data.normals, 3));
         geometry.addGroup(0, data.sourceVertices.length, 0); geometry.boundingBox = sourceBox.clone(); geometry.boundingSphere = original.boundingSphere!.clone();
-        state.geometry = geometry; state.error = error; state.exact = exact && error === 0;
+        state.geometry = geometry; state.error = error; state.exact = data.exact === true && error === 0;
       },
       finishPreviews() { for (const mesh of meshes) { const state = previews.get(mesh.geometry); if (state) state.pending = false; } },
     };
