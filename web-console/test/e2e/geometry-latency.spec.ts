@@ -63,6 +63,8 @@ for (const workload of ['stl-735000-vertices', 'cad-96-parts', 'stl-200mib']) te
     await expect(canvas).toHaveAttribute('data-geometry-quality','complete');
   }
   const result = { workload, source, idleDraws, browser, transport: process.env.RUSTX_GEOMETRY_DIRECT === '1' ? 'native-loopback' : 'Playwright-forwarded-loopback', firstFrameReadyMs: await page.evaluate(() => (window as any).geometryLatency.first), orbit, pan,
+    firstModelOpportunityMs: await page.evaluate(() => (window as any).geometryLatency.firstModel),
+    firstModelGpuReadyMs: await page.evaluate(() => (window as any).geometryLatency.firstModelGpuReady),
     firstGpuReadyMs: await page.evaluate(() => (window as any).geometryLatency.firstGpuReady),
     imports: await page.evaluate(() => ({ models: (window as any).geometryImports, timings: (window as any).geometryImportTimings })),
     mainPhases: await page.evaluate(() => performance.getEntriesByType('measure').filter(entry => entry.name.startsWith('geometry:')).map(entry => ({ name: entry.name, ms: entry.duration }))),
@@ -73,5 +75,7 @@ for (const workload of ['stl-735000-vertices', 'cad-96-parts', 'stl-200mib']) te
   await expect.poll(() => resources(page)).toEqual({ workers: 0, contexts: 0, buffers: 0, textures: 0, urls: 0 });
   writeFileSync(info.outputPath(`${workload}-latency.json`), JSON.stringify(result, null, 2));
   await info.attach(workload, { body: JSON.stringify(result, null, 2), contentType: 'application/json' });
+  expect(result.firstModelGpuReadyMs).toBeGreaterThan(0);
+  expect(result.firstModelOpportunityMs).toBeGreaterThanOrEqual(result.firstModelGpuReadyMs);
   if (process.env.RUSTX_GEOMETRY_BUDGET === '1') { expect.soft(result.firstFrameReadyMs).toBeLessThanOrEqual(200); expect.soft(orbit.max).toBeLessThan(50); expect.soft(pan.max).toBeLessThan(50); }
 });
