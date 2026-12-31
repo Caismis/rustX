@@ -700,10 +700,13 @@ The following are per visible body unless stated otherwise:
 
 Copies that fit the inactive cache stay with the content owner and use a separate
 Worker input copy. Larger copies transfer ownership directly at Worker dispatch.
-The receiver admits every generated numeric stream, including unreferenced meshes,
-in a single scan that also derives bounds. No repeated receiver value scan or
-full attribute copy is needed. Optional surface work starts only after receiver
-admission and the first GPU fence complete; the same import Worker and its owner
+The receiver validates every generated numeric stream, including unreferenced
+meshes and unused positions. It yields between blocks after about 6 ms of work.
+Unindexed positions supply range bounds in the same pass. Indexed meshes also
+visit referenced positions in triangle order to build range bounds. Neither
+path copies the original attributes. The streaming rectangle check runs in the
+import Worker during decoding. Other optional surface work starts after receiver
+admission and the first GPU fence complete. The same Worker and its owner
 remain responsible for it. The first-frame fence poll stops after that milestone.
 Visible bodies do not allocate unused
 original-file Blob URLs. GLB loader-created image URLs/bitmaps are separately

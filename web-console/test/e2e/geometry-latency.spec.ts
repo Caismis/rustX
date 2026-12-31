@@ -61,6 +61,16 @@ for (const workload of ['stl-735000-vertices', 'cad-96-parts', 'stl-200mib']) te
     await canvas.screenshot({path:info.outputPath('stl-200mib-moving.png')});await page.mouse.up();
     await expect.poll(()=>page.evaluate(()=>(window as any).geometryLatency.pending)).toBe(0);
     await expect(canvas).toHaveAttribute('data-geometry-quality','complete');
+    await page.getByRole('button', { name: 'Section', exact: true }).click();
+    await expect(canvas).toHaveAttribute('data-geometry-quality', 'complete');
+    const sectionBox = (await canvas.boundingBox())!;
+    const x = sectionBox.x + sectionBox.width / 2, y = sectionBox.y + sectionBox.height / 2;
+    await page.mouse.move(x, y); await page.mouse.down({ button: 'middle' });
+    await page.mouse.move(x + 32, y + 12, { steps: 4 });
+    await expect.poll(() => page.evaluate(() => (window as any).geometryDrawCalls.lastModelTriangles)).toBeLessThan(source.triangles);
+    await page.mouse.up({ button: 'middle' });
+    await expect(canvas).toHaveAttribute('data-geometry-quality', 'complete');
+    await expect.poll(() => page.evaluate(() => (window as any).geometryDrawCalls.lastModelTriangles)).toBe(source.triangles);
   }
   const result = { workload, source, idleDraws, browser, transport: process.env.RUSTX_GEOMETRY_DIRECT === '1' ? 'native-loopback' : 'Playwright-forwarded-loopback', firstFrameReadyMs: await page.evaluate(() => (window as any).geometryLatency.first), orbit, pan,
     firstModelOpportunityMs: await page.evaluate(() => (window as any).geometryLatency.firstModel),
