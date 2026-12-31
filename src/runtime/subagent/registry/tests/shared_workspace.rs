@@ -335,6 +335,8 @@ async fn resume_workspace_preflight_arbitrates_competitors_and_preallocation_int
     let before_events = events(&plane);
     let before_allocations = allocations(&plane);
     let before_attempts = plane.registry.state.lock().unwrap().allocation_attempts;
+    let active = || plane.registry.with_activity(|active, _, _, _| active);
+    assert_eq!(active(), Some(false));
     let gate = Arc::new(CommitBoundaryHook::default());
     plane.registry.state.lock().unwrap().resume_preflight_hook = Some(gate.clone());
     let mut sending = Box::pin(plane.registry.send_message(
@@ -373,13 +375,16 @@ async fn resume_workspace_preflight_arbitrates_competitors_and_preallocation_int
             .await,
         Err(AgentControlError::Stopping)
     ));
+    let during_preflight = active();
     let mut interrupt = Box::pin(plane.registry.interrupt_agent(&first.child_agent_id));
     assert!(futures_util::poll!(&mut interrupt).is_pending());
     gate.release();
+    assert_eq!(during_preflight, Some(true));
     assert!(matches!(
         sending.await,
         Err(AgentControlError::Start(SubagentStartError::Cancelled))
     ));
+    assert_eq!(active(), Some(false));
     assert_eq!(events(&plane), before_events);
     assert_eq!(allocations(&plane), before_allocations);
     assert_eq!(

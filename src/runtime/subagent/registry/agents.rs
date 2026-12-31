@@ -1,3 +1,4 @@
+use super::resume_activity::ResumeActivity;
 use super::{
     AgentId, CancellationReason, CancellationSignal, ConversationId, GuidanceTicket, PoisonError,
     RegistryState, ResolvedSubagentSpec, SubagentExecutionProfile, SubagentId, SubagentLifecycle,
@@ -1240,7 +1241,7 @@ impl SubagentRegistry {
                                 cancellation,
                                 completion,
                                 admission,
-                                ResumeActivity::new_under_lock(self),
+                                self.resume_activity.reserve(&state, &self.state_version),
                             )
                         }
                         _ => return Err(AgentControlError::Stopping),
@@ -1962,30 +1963,5 @@ impl SubagentRegistry {
         self.reconcile_recovered_settlements();
         self.start_recovery_reconciliation();
         Ok(())
-    }
-}
-
-struct ResumeActivity {
-    count: Arc<std::sync::atomic::AtomicUsize>,
-    changes: tokio::sync::watch::Sender<u64>,
-}
-impl ResumeActivity {
-    fn new_under_lock(registry: &SubagentRegistry) -> Self {
-        registry
-            .resume_activity
-            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        registry
-            .state_version
-            .send_modify(|revision| *revision += 1);
-        Self {
-            count: registry.resume_activity.clone(),
-            changes: registry.state_version.clone(),
-        }
-    }
-}
-impl Drop for ResumeActivity {
-    fn drop(&mut self) {
-        self.count.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
-        self.changes.send_modify(|revision| *revision += 1);
     }
 }
