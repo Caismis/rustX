@@ -812,8 +812,10 @@ fn complete_trace_chunks_share_the_predecessor_until_its_source_changes() {
 #[test]
 fn complete_request_chunks_require_an_intact_journal_anchor() {
     for change in [
+        "UPDATE entries SET event_json_digest=NULL WHERE wire_sequence=?1",
         "UPDATE entries SET event_json_digest=zeroblob(32) WHERE wire_sequence=?1",
         "UPDATE entries SET trace_anchor_total=NULL WHERE wire_sequence=?1",
+        "UPDATE entries SET trace_anchor_total=trace_anchor_total+1 WHERE wire_sequence=?1",
     ] {
         let store = store();
         store.initialize(&[user_message("a", "原文")]).unwrap();
@@ -829,6 +831,38 @@ fn complete_request_chunks_require_an_intact_journal_anchor() {
         let next = read(0).unwrap().next_offset.unwrap();
         assert_eq!(store.lock().unwrap().execute(change, [start]).unwrap(), 1);
         assert!(read(next).is_err(), "{change}");
+        assert_eq!(
+            store.load_request_snapshot(&frozen.request_id).unwrap(),
+            frozen
+        );
+    }
+}
+
+#[test]
+fn native_and_observed_requests_reject_a_start_with_conflicting_identity() {
+    for change in [
+        "UPDATE entries SET event_id=event_id||'-other' WHERE wire_sequence=?1",
+        "UPDATE entries SET event_json=json_set(event_json,'$.event_id','other') WHERE wire_sequence=?1",
+    ] {
+        let store = store();
+        store.initialize(&[]).unwrap();
+        let frozen = inspection_request_snapshot(&store, 0, "tools");
+        let start = store
+            .commit_model_turn_start(&[], &frozen, Utc::now())
+            .unwrap()
+            .started
+            .sequence;
+        assert_eq!(store.lock().unwrap().execute(change, [start]).unwrap(), 1);
+        assert!(
+            store.load_request_snapshot(&frozen.request_id).is_err(),
+            "{change}"
+        );
+        assert!(
+            store
+                .request_value_read_at(RequestFieldSource::Frozen(start), start, &[], 0, 256)
+                .is_err(),
+            "{change}"
+        );
     }
 }
 

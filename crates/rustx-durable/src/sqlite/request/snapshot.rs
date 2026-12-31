@@ -141,36 +141,50 @@ pub fn load_request_snapshot(
 
 fn load_snapshot_start(
     connection: &Connection,
+    conversation: &ConversationId,
     request_id: &RequestId,
     started_position: Option<i64>,
-) -> Result<(u64, String), ConversationStoreError> {
-    let started_position = started_position.ok_or_else(|| {
+    observed_start: Option<u64>,
+) -> Result<RuntimeEventEnvelope, ConversationStoreError> {
+    let missing = || {
         ConversationStoreError::InvalidReference(format!(
-            "request snapshot {request_id} has no durable start sequence"
+            "request snapshot {request_id} start event is unavailable"
         ))
-    })?;
-    let (sequence, event_json, digest): (i64, String, Vec<u8>) = connection
-        .query_row_cached(
-            "SELECT wire_sequence,event_json,event_json_digest FROM conversation_entries WHERE position=?1 AND wire_sequence IS NOT NULL
-             AND wire_conversation_id=rustx_conversation()",
-            [started_position],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    };
+    let lookup = |error| sqlite_error(&error, format!("request start event lookup: {error}"));
+    let mut statement = connection
+        .prepare_cached(
+            "SELECT wire_sequence,event_id,wire_conversation_id,attempt_id,turn_id,event_json,
+                event_json_digest,trace_anchor_total
+         FROM conversation_entries WHERE position=?1 AND wire_sequence IS NOT NULL",
         )
-        .optional()
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("request start event lookup: {error}"))
-        })?
-        .ok_or_else(|| {
-            ConversationStoreError::InvalidReference(format!(
-                "request snapshot {request_id} start event is unavailable"
-            ))
-        })?;
-    if digest != crate::sqlite::observation_event::event_digest(&event_json) {
-        return Err(ConversationStoreError::InvalidReference(
-            "request start event integrity mismatch".into(),
-        ));
+        .map_err(lookup)?;
+    let mut rows = statement
+        .query([started_position.ok_or_else(missing)?])
+        .map_err(lookup)?;
+    let row = rows.next().map_err(lookup)?.ok_or_else(missing)?;
+    let event = crate::sqlite::journal::decode_journal_row(row, conversation)?;
+    if let Some(start) = observed_start {
+        let json = row
+            .get_ref(5)
+            .map_err(lookup)?
+            .as_str()
+            .map_err(|_| missing())?;
+        let digest: Option<[u8; 32]> = row.get(6).map_err(lookup)?;
+        let anchor: Option<u64> = row.get(7).map_err(lookup)?;
+        if event.sequence != start
+            || start == 0
+            || digest != Some(crate::sqlite::observation_event::event_digest(json))
+            || anchor
+                != crate::sqlite::observation_statistics::trace_total(connection, start - 1)?
+                    .checked_add(1)
+        {
+            return Err(ConversationStoreError::InvalidReference(
+                "request start event integrity mismatch".into(),
+            ));
+        }
     }
-    Ok((sequence_from_i64(sequence)?, event_json))
+    Ok(event)
 }
 
 pub fn load_request_snapshot_bounded(
@@ -179,7 +193,7 @@ pub fn load_request_snapshot_bounded(
     request_id: &RequestId,
     max_bytes: usize,
 ) -> Result<RequestSnapshot, ConversationStoreError> {
-    read_frozen_bounded(connection, conversation, request_id, max_bytes)?
+    read_frozen_bounded(connection, conversation, request_id, max_bytes, None)?
         .select(connection, conversation, super::input::Selection::Complete)
         .map(|(snapshot, _)| snapshot)
 }
@@ -204,16 +218,18 @@ impl FrozenRequest {
     }
 }
 
-pub(in crate::sqlite) fn read_frozen(
+pub(in crate::sqlite) fn read_observed(
     connection: &Connection,
     conversation: &ConversationId,
     request_id: &RequestId,
+    start: u64,
 ) -> Result<FrozenRequest, ConversationStoreError> {
     read_frozen_bounded(
         connection,
         conversation,
         request_id,
         configuration::MAX_BYTES,
+        Some(start),
     )
 }
 
@@ -238,6 +254,7 @@ fn read_frozen_bounded(
     conversation: &ConversationId,
     request_id: &RequestId,
     max_bytes: usize,
+    observed_start: Option<u64>,
 ) -> Result<FrozenRequest, ConversationStoreError> {
     // Check the metadata budget before SQLite returns an owned JSON value.
     let metadata_limit = max_bytes.min(64 * 1024 * 1024);
@@ -307,7 +324,13 @@ fn read_frozen_bounded(
             "frozen request manifest integrity mismatch".into(),
         ));
     }
-    let (sequence, event_json) = load_snapshot_start(connection, request_id, started_sequence)?;
+    let event = load_snapshot_start(
+        connection,
+        conversation,
+        request_id,
+        started_sequence,
+        observed_start,
+    )?;
     let (snapshot, metadata_bytes) = configuration::full(connection, &json, max_bytes)?;
     let input_budget = max_bytes
         .min(configuration::MAX_BYTES)
@@ -321,17 +344,6 @@ fn read_frozen_bounded(
     if snapshot.request_id != *request_id {
         return Err(ConversationStoreError::InvalidReference(format!(
             "request snapshot row {request_id} contains a different RequestId"
-        )));
-    }
-    let event: RuntimeEventEnvelope = decode(&event_json, "request start event")?;
-    if event.sequence != sequence {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "request snapshot {request_id} start event sequence disagrees"
-        )));
-    }
-    if event.conversation_id != *conversation {
-        return Err(ConversationStoreError::InvalidReference(format!(
-            "request snapshot {request_id} start event belongs to a foreign conversation"
         )));
     }
     validate_request_start_metadata(&snapshot, &event)?;

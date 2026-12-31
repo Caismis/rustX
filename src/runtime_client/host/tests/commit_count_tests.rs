@@ -387,7 +387,7 @@ async fn warmed_production_turn_commits_are_fixed() {
     );
     assert_eq!(text.commits, 3, "one warmed text turn");
     assert_eq!(tool.commits, 6, "one warmed one-tool turn");
-    assert!((1..=57_920).contains(&text.wal_bytes));
+    assert!((1..=58_456).contains(&text.wal_bytes));
     assert!((1..=127_064).contains(&tool.wal_bytes));
 }
 

@@ -985,10 +985,7 @@ fn turn_execution(
     use rustx_types::model::finish::ModelFinishReason;
     let mut execution = TurnExecution::default();
     let mut activity = crate::response::timing::ActivityFold::default();
-    let mut boundary: Option<(
-        rustx_types::runtime::identity::RequestId,
-        Option<rustx_types::model::types::ModelUsage>,
-    )> = None;
+    let mut boundary = None;
     let mut closing = false;
     let mut statement = connection
         .prepare_cached(&attempt_facts::EXECUTION)
@@ -1007,7 +1004,7 @@ fn turn_execution(
             E::TurnStarted => execution.steps += 1,
             E::ModelRequestStarted { request_id, .. } => {
                 execution.model_requests += 1;
-                boundary = Some((request_id, None));
+                boundary = Some((event.sequence, request_id, None));
             }
             E::ModelRequestCompleted {
                 request_id,
@@ -1025,7 +1022,7 @@ fn turn_execution(
                 if let Some(usage) = usage {
                     execution.requests_with_usage += 1;
                     crate::response::add_usage(&mut execution.reported_usage, &usage);
-                    if let Some((current, reading)) = &mut boundary
+                    if let Some((_, current, reading)) = &mut boundary
                         && *current == request_id
                     {
                         *reading = Some(usage);
@@ -1049,8 +1046,9 @@ fn turn_execution(
         }
     }
     activity.record(&mut execution);
-    if let Some((request, Some(usage))) = boundary {
-        let stored = super::request::snapshot::read_frozen(connection, conversation, &request)?;
+    if let Some((start, request, Some(usage))) = boundary {
+        let stored =
+            super::request::snapshot::read_observed(connection, conversation, &request, start)?;
         let (metadata, _) = stored.select(
             connection,
             conversation,

@@ -67,7 +67,7 @@ pub(super) fn read_tail(
         .map_err(|error| crate::sqlite::sqlite_error(&error, format!("reserve Journal entry: {error}")))
 }
 
-fn decode_journal_row(
+pub(super) fn decode_journal_row(
     row: &rusqlite::Row<'_>,
     conversation_id: &ConversationId,
 ) -> Result<RuntimeEventEnvelope, ConversationStoreError> {

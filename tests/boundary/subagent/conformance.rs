@@ -5241,15 +5241,16 @@ async fn child_activity_never_enters_the_parent_model_context() {
     )
     .await;
     let mut tools = ToolRegistry::new();
-    FakeTool::new(
+    let (scan, scan_release) = FakeTool::parking(
         common::tool_policies(
             "scan178",
             "tool-178-secret",
             rustx::tools::types::ToolExecutionPolicy::BackgroundOnly,
         ),
-        support::fake::success_result("scan done"),
-    )
-    .register(&mut tools);
+        support::fake::success_result("SCAN-178-RESULT"),
+    );
+    scan.register(&mut tools);
+    let (answer_release, answer_released) = support::fake::model_release();
     let child = child_fixture(
         &dir,
         &ConversationId::new("conv_31d90518-8792-7046-8a88-c89d2bc0d324"),
@@ -5260,6 +5261,7 @@ async fn child_activity_never_enters_the_parent_model_context() {
                 name: "scan178",
                 arguments: serde_json::json!({}),
             }),
+            parking_answer_script("CHILD-178-INTERIM", answer_released),
             answer_script("CHILD-178-ANSWER-MARKER"),
         ],
         tools,
@@ -5267,14 +5269,39 @@ async fn child_activity_never_enters_the_parent_model_context() {
     )
     .await;
     let wired = launch_wired_child(&parent.plane, &child, "inspect").await;
+    await_model_parks(&child.model, 1).await;
+    scan_release.send_replace(true);
+    await_journal_fact(
+        &child.store,
+        1,
+        |event| matches!(event, RuntimeEvent::BackgroundTerminalPublished { .. }),
+        "the scan result commits before the second answer closes",
+    )
+    .await;
+    answer_release.send_replace(true);
     let settled = parent
         .plane
         .registry
         .wait_until_settled(&wired.accepted.subagent_id)
         .await
         .expect("child settles");
-    assert_eq!(settled.state, SubagentState::Succeeded);
+    assert_eq!(
+        settled.state,
+        SubagentState::Succeeded,
+        "child settlement after {} requests: {:?}",
+        child.model.requests().len(),
+        settled.detail
+    );
     await_serve(wired.serve).await;
+    let child_requests = child.model.requests();
+    assert_eq!(child_requests.len(), 3);
+    let carries_result = |request: &rustx::model::ModelRequest| {
+        serde_json::to_string(request)
+            .expect("child request json")
+            .contains("SCAN-178-RESULT")
+    };
+    assert!(!carries_result(&child_requests[1]));
+    assert!(carries_result(&child_requests[2]));
 
     await_journal_fact(
         &parent.plane.store,
@@ -5292,10 +5319,16 @@ async fn child_activity_never_enters_the_parent_model_context() {
     let mut answer_sightings = 0_usize;
     for request in &requests {
         let serialized = serde_json::to_string(request).expect("request json");
-        for marker in ["call-178-secret", "tool-178-secret", "scan178"] {
+        for marker in [
+            "call-178-secret",
+            "tool-178-secret",
+            "scan178",
+            "SCAN-178-RESULT",
+            "CHILD-178-INTERIM",
+        ] {
             assert!(
                 !serialized.contains(marker),
-                "child activity identifiers never enter the parent model context: {serialized}"
+                "child activity and interim answers never enter the parent model context: {serialized}"
             );
         }
         for message in &request.messages {

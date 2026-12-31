@@ -284,7 +284,7 @@ impl RequestRead {
             .ok_or_else(|| storage("frozen request document unavailable"))?;
         let request = RequestId::new(request);
         let scope = ConversationId::new(scope);
-        let frozen = snapshot::read_frozen(connection, &scope, &request)?;
+        let frozen = snapshot::read_observed(connection, &scope, &request, sequence)?;
         let retained_through = match &part {
             RequestPart::Complete | RequestPart::Messages(Range { start: 0, .. }) => {
                 super::retained_through(connection, &frozen.metadata, sequence)
