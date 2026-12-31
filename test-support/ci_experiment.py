@@ -35,6 +35,10 @@ def git(*args, cwd=None):
     return subprocess.check_output(['git', *args], cwd=cwd, text=True).strip()
 
 
+def without_watcher_histories(source):
+    return source.replace('mod tests {\n    mod histories;\n\n', 'mod tests {\n', 1)
+
+
 def baseline(root, shared):
     # All arms start from the same production code and lockfiles.
     suites = [
@@ -58,7 +62,9 @@ def baseline(root, shared):
         'src/runtime/subagent/registry/tests/shared_workspace.rs',
         'src/runtime/workflow/scheduled/tests/durable.rs', 'src/tools/mcp/connection/catalog_tests.rs',
     ]
+    watcher = without_watcher_histories((root / WATCHER).read_text())
     git('restore', '--source', shared, '--staged', '--worktree', '--', *suites, cwd=root)
+    (root / WATCHER).write_text(watcher)
     for suffix in ['context/coverage', 'model/images/budget', 'goal_lifecycle']:
         name = f'crates/rustx-types/src/{suffix}.rs'
         path = root / name
@@ -106,14 +112,22 @@ def main():
     git('worktree', 'add', '--detach', str(root), ref)
     if args.arm == 'A':
         baseline(root, shared)
+        path = root / WORKFLOW
+        pin = r'[a-f0-9]{64}  tla2tools.jar'
+        [digest] = re.findall(pin, git('show', f'{ref}:{WORKFLOW}'))
+        text, count = re.subn(pin, digest, path.read_text())
+        if count != 1:
+            parser.error('expected one TLC checksum in the baseline workflow')
+        path.write_text(text)
     changed = git('diff', '--name-only', ref, '--', *FIXTURES, cwd=root)
     if changed:
         parser.error(f'unmatched optimized fixtures: {changed}')
     changed = git('diff', '--name-only', shared, '--', *SHARED, cwd=root)
     watcher = (root / WATCHER).read_text().strip()
-    if args.arm != 'A':
-        watcher = watcher.replace('mod tests {\n    mod histories;\n\n', 'mod tests {\n', 1)
-    if watcher != git('show', f'{shared}:{WATCHER}'):
+    optimized = git('show', f'{ref}:{WATCHER}')
+    if args.arm == 'A':
+        optimized = without_watcher_histories(optimized)
+    if watcher != optimized:
         parser.error('unmatched Gate 0 watcher regressions')
     if changed:
         parser.error(f'unmatched Gate 0 fixtures: {changed}')
