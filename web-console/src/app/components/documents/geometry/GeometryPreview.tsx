@@ -125,7 +125,7 @@ export default function GeometryPreview({ bytes, source, name, previewFormat, co
           const inspection = mounted?.inspect();
           setState(value => ({ ...value, ...selection, inspection, section: patch.section, sectionEmpty }));
         } else if (sectionChanged) setState(value => ({ ...value, section: patch.section, sectionEmpty }));
-      }, graphicsLost, { visible: latest.current.visible, generated: format !== 'glb', pendingPreview: !!startPreview, onFirstGpuReady:()=>{if(live())startPreview?.();}, graphics,
+      }, graphicsLost, { visible: latest.current.visible, generated: format !== 'glb', upAxis: format === 'glb' ? 'y' : 'z', pendingPreview: !!startPreview, onFirstGpuReady:()=>{if(live())startPreview?.();}, graphics,
         materialPrimitives: 'scenes' in loaded ? loaded.materialPrimitives : undefined });
       const ownerDocument = container.current!.ownerDocument;
       if (latest.current.visible && lodSeed?.focusedAxis && ownerDocument.activeElement === ownerDocument.body) mounted.focusAxis(lodSeed.focusedAxis);
@@ -142,6 +142,9 @@ export default function GeometryPreview({ bytes, source, name, previewFormat, co
   }, [bytes, source, format, previewFormat, copyId, signal]);
   useEffect(() => { active.current?.relabel(t); }, [t]);
   const views: StandardView[] = ['isometric', 'front', 'back', 'left', 'right', 'top', 'bottom'];
+  const numpad = (key: string) => [`${t.numpad} ${key}`];
+  const keys = { front: numpad('1'), back: ['Ctrl', ...numpad('1')], right: numpad('3'), left: ['Ctrl', ...numpad('3')], top: numpad('7'), bottom: ['Ctrl', ...numpad('7')],
+    projection: numpad('5'), focus: numpad('.'), isolate: numpad('/'), showAll: ['Alt', 'H'] } satisfies Partial<Record<StandardView | 'projection' | 'focus' | 'isolate' | 'showAll', string[]>>;
   const number = useMemo(() => new Intl.NumberFormat(locale.active, { maximumSignificantDigits: 6 }), [locale.active]);
   const dimensions = useMemo(() => state.bounds && [state.bounds.max.x - state.bounds.min.x, state.bounds.max.y - state.bounds.min.y, state.bounds.max.z - state.bounds.min.z].map(value => number.format(value)).join(' × '), [state.bounds, number]);
   const unit = format === 'glb' ? t.meter : format === 'step' || format === 'iges' ? t.millimeter : undefined, units = unit ?? t.unknown;
@@ -182,9 +185,9 @@ export default function GeometryPreview({ bytes, source, name, previewFormat, co
         <div className={geometryPreviewCss.rail} role="toolbar" aria-label={t.controls} aria-orientation="vertical">
           <Tooltip label={t.pan} side="right" delayMs={500}><button type="button" className={`${geometryPreviewCss.control} ${state.navigationMode === 'pan' ? geometryPreviewCss.controlActive : ''}`} disabled={!state.navigationMode} aria-label={t.pan} aria-pressed={state.navigationMode === 'pan'} onClick={() => changeNavigationMode(state.navigationMode === 'pan' ? 'orbit' : 'pan')}><PanGlyph/></button></Tooltip>
           <span className={geometryPreviewCss.divider} aria-hidden="true"/>
-          <Tooltip label={t.fit} side="right" delayMs={500}><button type="button" className={geometryPreviewCss.control} disabled={!state.parts} aria-label={t.fit} aria-keyshortcuts="Home" onClick={() => active.current?.fit()}><FitGlyph/></button></Tooltip>
+          <Tooltip label={t.fit} shortcutKeys={['Home']} side="right" delayMs={500}><button type="button" className={geometryPreviewCss.control} disabled={!state.parts} aria-label={t.fit} aria-keyshortcuts="Home" onClick={() => active.current?.fit()}><FitGlyph/></button></Tooltip>
           <Menu open={menu} onClose={() => setMenu(false)} side="right" align="start" dense autoFocus selectedId={state.projection ?? 'orthographic'}
-            items={[{ id: 'reset', label: t.reset, icon: <IconRefreshOutline16/> }, { id: 'isometric', label: t.isometric, icon: <GeometryCubeGlyph/> }, { id: 'directions', type: 'separator' }, ...views.filter(view => view !== 'isometric').map(view => ({ id: view, label: t[view], icon: <GeometryViewGlyph view={view}/> })), { id: 'projection-divider', type: 'separator' }, { id: 'projection-label', type: 'label', text: t.projection }, { id: 'perspective', label: t.perspective }, { id: 'orthographic', label: t.orthographic }]} onSelect={view => { if (view === 'reset') active.current?.reset(); else if (view === 'perspective' || view === 'orthographic') active.current?.setProjection(view); else active.current?.orient(view as StandardView); setMenu(false); }}
+            items={[{ id: 'reset', label: t.reset, icon: <IconRefreshOutline16/> }, { id: 'isometric', label: t.isometric, icon: <GeometryCubeGlyph/> }, { id: 'directions', type: 'separator' }, ...views.filter(view => view !== 'isometric').map(view => ({ id: view, label: t[view], icon: <GeometryViewGlyph view={view}/>, shortcutKeys: keys[view as keyof typeof keys] })), { id: 'projection-divider', type: 'separator' }, { id: 'projection-label', type: 'label', text: t.projection }, { id: 'perspective', label: t.perspective, shortcutKeys: keys.projection }, { id: 'orthographic', label: t.orthographic, shortcutKeys: keys.projection }]} onSelect={view => { if (view === 'reset') active.current?.reset(); else if (view === 'perspective' || view === 'orthographic') active.current?.setProjection(view); else active.current?.orient(view as StandardView); setMenu(false); }}
             anchor={<Tooltip label={t.view} side="right" delayMs={500}><button type="button" className={`${geometryPreviewCss.control} ${menu ? geometryPreviewCss.controlActive : ''}`} disabled={!state.parts} aria-label={t.view} aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(value => !value)}><GeometryCubeGlyph/></button></Tooltip>}/>
           <span className={geometryPreviewCss.divider} aria-hidden="true"/>
           <Tooltip label={t.outlines} side="right" delayMs={500}><button type="button" className={`${geometryPreviewCss.control} ${state.outlineStatus === 'on' ? geometryPreviewCss.controlActive : ''}`} disabled={!state.parts} aria-label={t.outlines} aria-pressed={state.outlineStatus === 'on'} aria-busy={state.outlineStatus === 'loading'} onClick={() => requestOutlines(state.outlineStatus !== 'on' && state.outlineStatus !== 'loading')}><OutlineGlyph/></button></Tooltip>
@@ -198,15 +201,15 @@ export default function GeometryPreview({ bytes, source, name, previewFormat, co
         {state.section?.enabled && state.sectionEmpty && <p className={geometryPreviewCss.sectionEmpty} role="status">{t.sectionEmpty}</p>}
         {state.parts && partsOpen && <div className={geometryPreviewCss.partsPanel} id={partsId}>
           <header className={geometryPreviewCss.partsHeader}><span>{t.parts}<span className={geometryPreviewCss.count}>{number.format(partCount!)}</span></span>
-            <Button variant="ghost" size="xs" onClick={() => active.current?.showAll()}>{t.showAll}</Button>
+            <Tooltip label={t.showAll} shortcutKeys={keys.showAll} side="bottom" delayMs={500}><Button variant="ghost" size="xs" onClick={() => active.current?.showAll()}>{t.showAll}</Button></Tooltip>
             <Button variant="ghost" size="icon-xs" className={geometryPreviewCss.panelClose} aria-label={t.closeParts} onClick={closeParts}><IconCloseOutline16/></Button></header>
           <PartsTree key={copyId} parts={state.parts} selected={state.selected} hidden={state.hidden} expanded={expanded} onExpandedChange={setExpanded} onSelect={id => active.current?.select(id)} onVisibility={(id, visible) => active.current?.visibility(id, visible)} labels={t}/>
           {state.inspection && <section className={geometryPreviewCss.properties} aria-label={t.properties}>
             <div className={geometryPreviewCss.selectionHeader}>
               <strong className={geometryPreviewCss.selectionName} title={state.inspection.name}>{state.selected ? state.inspection.name || `${t.part} ${(state.parts.findIndex(part => part.id === state.selected) + 1)}` : t.model}</strong>
               <div className={geometryPreviewCss.selectionActions}>
-                <Button variant="ghost" size="xs" className={state.isolation ? geometryPreviewCss.controlActive : undefined} disabled={!state.selected && !state.isolation} aria-pressed={!!state.isolation} onClick={() => active.current?.toggleIsolation()}>{t.isolate}</Button>
-                <Button variant="ghost" size="xs" disabled={!state.selected || !state.inspection?.visibleTriangles} onClick={() => active.current?.focus()}>{t.focus}</Button>
+                <Tooltip label={t.isolate} shortcutKeys={keys.isolate} side="bottom" delayMs={500}><Button variant="ghost" size="xs" className={state.isolation ? geometryPreviewCss.controlActive : undefined} disabled={!state.selected && !state.isolation} aria-pressed={!!state.isolation} onClick={() => active.current?.toggleIsolation()}>{t.isolate}</Button></Tooltip>
+                <Tooltip label={t.focus} shortcutKeys={keys.focus} side="bottom" delayMs={500}><Button variant="ghost" size="xs" disabled={!state.selected || !state.inspection?.visibleTriangles} onClick={() => active.current?.focus()}>{t.focus}</Button></Tooltip>
               </div>
             </div>
             <span>{t.mesh} · {units}</span>

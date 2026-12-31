@@ -56,7 +56,7 @@ test('all geometry formats render through actual delivery and Workspace entry po
     expect(new Set(operation.map(event => event.identity)).size).toBe(1); expect(new Set(operation.map(event => event.version)).size).toBe(1);
     const displayMs = elapsed(start), importMs = measuredDuration(await page.evaluate(name => (window as any).geometryContract.measureImport(name), name));
     timings.push({ entry, name, displayMs, importMs });
-    if (entry === 'delivery') expect(await page.evaluate(name => (window as any).geometryContract.snapshot().find((item: any) => item.name === name).state.camera.up, name)).toEqual([0, 1, 0]);
+    if (entry === 'delivery') expect(await page.evaluate(name => (window as any).geometryContract.snapshot().find((item: any) => item.name === name).state.camera.up, name)).toEqual(name.endsWith('.glb') ? [0, 1, 0] : [0, 0, 1]);
     const mountedBodies = entry === 'delivery' ? Math.min(names.indexOf(name) + 1, 2) : 1;
     await expect(page.locator('[data-geometry-format]:visible canvas')).toHaveCount(1);
     await expect(page.locator('[data-geometry-format] canvas')).toHaveCount(mountedBodies);
@@ -249,7 +249,7 @@ test('failed embedded-image decodes release generated URLs and physical import s
   }
 });
 
-for (const view of ['Top', 'Bottom']) test(`${view} returns to Y-up turntable and keeps that axis after restoration`, async ({ page }) => {
+for (const view of ['Top', 'Bottom']) test(`${view} returns to Z-up turntable and keeps that axis after restoration`, async ({ page }) => {
   await page.goto(`${origin}/test/fixtures/geometry.html`); await openDelivery(page, 'cube.stl');
   const pose = () => page.evaluate(() => (window as any).geometryContract.snapshot().find((item: any) => item.name === 'cube.stl').state.camera as { position: number[]; target: number[]; up: number[] });
   const horizontalOrbit = async () => {
@@ -258,13 +258,13 @@ for (const view of ['Top', 'Bottom']) test(`${view} returns to Y-up turntable an
     await page.mouse.move(box.x + box.width / 2 + 55, box.y + box.height / 2, { steps: 6 }); await page.mouse.up();
     const after = await pose();
     expect(Math.hypot(...after.position.map((value, index) => value - before.position[index]))).toBeGreaterThan(1);
-    expect(after.up).toEqual([0, 1, 0]);
-    expect(after.position[1] - after.target[1]).toBeCloseTo(before.position[1] - before.target[1], 5);
+    expect(after.up).toEqual([0, 0, 1]);
+    expect(after.position[2] - after.target[2]).toBeCloseTo(before.position[2] - before.target[2], 5);
   };
   await page.getByRole('button', { name: 'View angle', exact: true }).click(); await page.getByRole('menuitem', { name: view, exact: true }).click();
   const canvas = page.locator('[data-geometry-format] canvas');
   await canvas.focus(); await canvas.press(view === 'Top' ? 'Numpad2' : 'Numpad8');
-  await expect.poll(async () => (await pose()).up).toEqual([0, 1, 0]);
+  await expect.poll(async () => (await pose()).up).toEqual([0, 0, 1]);
   await horizontalOrbit();
   await page.getByRole('button', { name: 'Hide delivery', exact: true }).click(); await page.getByRole('button', { name: 'Show delivery', exact: true }).click(); await ready(page);
   await horizontalOrbit();
@@ -284,7 +284,7 @@ test('middle drag after a toolbar click takes keyboard focus and axis views keep
   await expect.poll(async () => (await pose()).target.some(value => Math.abs(value) > .5)).toBe(true);
   const before = await pose();
   await page.keyboard.press('Numpad1');
-  await expect.poll(async () => (await pose()).position[1] - (await pose()).target[1]).toBeCloseTo(0, 5);
+  await expect.poll(async () => (await pose()).position[2] - (await pose()).target[2]).toBeCloseTo(0, 5);
   const front = await pose();
   for (const [index, value] of before.target.entries()) expect(front.target[index]).toBeCloseTo(value, 5);
   expect(front.verticalSpan).toBeCloseTo(before.verticalSpan!, 5);
@@ -317,4 +317,25 @@ test('a burst of camera changes is coalesced and immediate hide saves its final 
   const restored = await page.evaluate(() => (window as any).geometryContract.snapshot().find((tab: any) => tab.name === 'cube.stl').state.camera);
   for (const key of ['position', 'target', 'up'] as const) capture.saved[key].forEach((value: number, index: number) => expect(restored[key][index]).toBeCloseTo(value, 7));
   expect(await page.evaluate(() => (window as any).geometryContract.reads.filter((read: any) => read.name === 'cube.stl' && !read.probe).length)).toBe(1);
+});
+
+test('STL previews use Blender Z-up keypad views, keypad zoom and pan, H visibility and gizmo drag', async ({ page }) => {
+  await page.goto(`${origin}/test/fixtures/geometry.html`); await openDelivery(page, 'cube.stl');
+  const state = () => page.evaluate(() => (window as any).geometryContract.snapshot().find((item: any) => item.name === 'cube.stl').state);
+  const eye = async () => { const { camera } = await state(); return (camera.position as number[]).map((value, index) => value - camera.target[index]); };
+  const canvas = page.locator('[data-geometry-format] canvas'), box = (await canvas.boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2); await expect.poll(async () => (await state()).selected).toBeDefined();
+  const selected = (await state()).selected;
+  await canvas.press('h'); await expect.poll(async () => (await state()).hidden).toEqual([selected]);
+  await canvas.press('Alt+h'); await expect.poll(async () => (await state()).hidden).toEqual([]);
+  await canvas.press('Numpad1'); await expect.poll(async () => { const [x, y, z] = await eye(); return Math.abs(x) < 1e-6 && y < 0 && Math.abs(z) < 1e-6; }).toBe(true);
+  await canvas.press('Numpad9'); await expect.poll(async () => (await eye())[1] > 0).toBe(true);
+  const span = (await state()).camera.verticalSpan, target = (await state()).camera.target;
+  await canvas.press('NumpadAdd'); await expect.poll(async () => (await state()).camera.verticalSpan).toBeCloseTo(span / 1.2, 6);
+  await canvas.press('Control+Numpad6'); await expect.poll(async () => (await state()).camera.target[0]).toBeLessThan(target[0]);
+  const gizmo = (await page.locator('[data-geometry-axis-indicator]').boundingBox())!, before = await eye();
+  await page.mouse.move(gizmo.x + 12, gizmo.y + gizmo.height / 2); await page.mouse.down();
+  await page.mouse.move(gizmo.x + 72, gizmo.y + gizmo.height / 2, { steps: 6 }); await page.mouse.up();
+  await expect.poll(async () => Math.hypot(...(await eye()).map((value, index) => value - before[index])) > 1e-3).toBe(true);
+  expect((await state()).camera.up).toEqual([0, 0, 1]);
 });

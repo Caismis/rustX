@@ -95,7 +95,7 @@ it.each(['orthographic', 'perspective'] as const)('uses left-drag Pan and Orbit 
     pointer(f.canvas, 'pointerdown', 300, 0); pointer(document, 'pointermove', 420, 0, 140); pointer(document, 'pointerup', 420, 0, 140);
     const turntable = updates.mock.contexts.at(-1) as OrbitControls;
     expect(turntable.target.distanceTo(target)).toBeLessThan(1e-9);
-    expect(camera.up.toArray()).toEqual([0, 1, 0]);
+    expect(camera.up.toArray()).toEqual([0, 0, 1]);
     expect(camera.position.clone().sub(target).distanceTo(direction)).toBeGreaterThan(.01);
     expect(f.changed.mock.lastCall![0].navigationMode).toBeUndefined(); expect(runtime.renderers).toHaveLength(1);
   } finally { updates.mockRestore(); disposals.mockRestore(); }
@@ -348,4 +348,52 @@ it('restores same-copy Pan after remount, retains it while hidden, and defaults 
       ui.unmount();
     }
   } finally { updates.mockRestore(); }
+});
+const keypad = async (f: ReturnType<typeof mount>, code: string, modifiers: KeyboardEventInit = {}) => {
+  f.canvas.focus(); f.canvas.dispatchEvent(new KeyboardEvent('keydown', { code, bubbles: true, cancelable: true, ...modifiers }));
+  await Promise.resolve(); vi.advanceTimersByTime(200); const camera = f.changed.mock.lastCall![0].camera;
+  const position = new Vector3().fromArray(camera.position), target = new Vector3().fromArray(camera.target);
+  return { ...camera, target, eye: position.clone().sub(target).normalize(), up: new Vector3().fromArray(camera.up) };
+};
+it('uses Blender Z-up views, Numpad 9 opposites, centered keypad zoom and Ctrl keypad pan', async () => {
+  const f = mount();
+  const near = (actual: Vector3, expected: number[]) => expect(actual.distanceTo(new Vector3().fromArray(expected))).toBeLessThan(1e-9);
+  let pose = await keypad(f, 'Numpad1'); near(pose.eye, [0, -1, 0]); near(pose.up, [0, 0, 1]);
+  near((await keypad(f, 'Numpad9')).eye, [0, 1, 0]);
+  pose = await keypad(f, 'Numpad7'); near(pose.eye, [0, 0, 1]); near(pose.up, [0, 1, 0]);
+  pose = await keypad(f, 'Numpad9'); near(pose.eye, [0, 0, -1]); near(pose.up, [0, -1, 0]);
+  f.view.orient('isometric'); pose = await keypad(f, 'Numpad9'); near(pose.eye, [-1, 1, 1].map(value => value / Math.sqrt(3))); near(pose.up, [0, 0, 1]);
+  await keypad(f, 'Numpad1'); const span = (await keypad(f, 'Numpad3')).verticalSpan, target = (await keypad(f, 'Numpad1')).target;
+  pose = await keypad(f, 'NumpadAdd'); expect(pose.verticalSpan).toBeCloseTo(span / 1.2, 9); near(pose.target, target.toArray());
+  pose = await keypad(f, 'NumpadSubtract'); expect(pose.verticalSpan).toBeCloseTo(span, 9);
+  pose = await keypad(f, 'Numpad6', { ctrlKey: true }); near(pose.eye, [0, -1, 0]);
+  expect(pose.target.x - target.x).toBeCloseTo(32 * span * 640 / 480 / 640, 9); expect(pose.target.y).toBeCloseTo(target.y, 12); expect(pose.target.z).toBeCloseTo(target.z, 12);
+  pose = await keypad(f, 'Numpad8', { ctrlKey: true }); expect(pose.target.z - target.z).toBeCloseTo(25 * span / 480, 9);
+  expect(f.view.projection).toBe('orthographic');
+});
+it('keeps glTF previews in their declared Y-up convention', () => {
+  const object = new Group(); object.add(new Mesh(new BoxGeometry(), new MeshBasicMaterial()));
+  const element = document.createElement('div'); document.body.append(element);
+  Object.defineProperties(element, { clientWidth: { value: 640 }, clientHeight: { value: 480 } });
+  const changed = vi.fn(), view = mountGeometry(element, object, new Box3().setFromObject(object), undefined, en, changed, vi.fn(), { generated: false, upAxis: 'y' }); mounted.push(view);
+  view.orient('front'); expect(changed.mock.lastCall![0].camera.position[2]).toBeGreaterThan(0); expect(changed.mock.lastCall![0].camera.up).toEqual([0, 1, 0]);
+  view.orient('top'); expect(changed.mock.lastCall![0].camera.up).toEqual([0, 0, -1]);
+});
+it('hides the selection with H, everything else with Shift+H and reveals all with Alt+H', async () => {
+  const f = mount();
+  await keypad(f, 'KeyH'); expect(f.changed.mock.lastCall![0].hidden).toEqual(['0.1']);
+  await keypad(f, 'KeyH', { shiftKey: true }); expect(f.changed.mock.lastCall![0].hidden).toEqual(['0.0', '0.1']);
+  await keypad(f, 'KeyH', { altKey: true }); expect(f.changed.mock.lastCall![0].hidden).toEqual([]);
+  await keypad(f, 'KeyH', { shiftKey: true }); expect(f.changed.mock.lastCall![0].hidden).toEqual(['0.0']); expect(f.changed.mock.lastCall![0].selected).toBe('0.1');
+});
+it('orbits about Z by dragging the navigation gizmo and publishes once at release', async () => {
+  const f = mount(), disc = f.canvas.parentElement!.querySelector('svg > circle')!;
+  const pointer = (target: EventTarget, type: string, x: number) => target.dispatchEvent(new PointerEvent(type, { pointerId: 1, isPrimary: true, button: 0, clientX: x, clientY: 50, bubbles: true }));
+  const before = await keypad(f, 'Numpad1'); f.changed.mockClear();
+  pointer(disc, 'pointerdown', 50); pointer(document, 'pointermove', 170);
+  pointer(document, 'pointerup', 170);
+  expect(f.changed).toHaveBeenCalledOnce(); const pose = f.changed.mock.lastCall![0].camera;
+  const eye = new Vector3().fromArray(pose.position).sub(new Vector3().fromArray(pose.target)).normalize();
+  // 120px of a 480px viewport turns a quarter, as a canvas orbit drag does.
+  expect(eye.distanceTo(new Vector3(-1, 0, 0))).toBeLessThan(1e-9); expect(pose.up).toEqual([0, 0, 1]); expect(pose.target).toEqual(before.target.toArray());
 });

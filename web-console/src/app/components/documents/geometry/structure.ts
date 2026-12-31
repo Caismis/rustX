@@ -41,6 +41,8 @@ export function createStructure(root: Object3D, center: Vector3, saved?: Saved, 
   if (saved?.isolation && objects.has(saved.isolation.target)) isolation = {
     target: saved.isolation.target, hidden: saved.isolation.hidden.slice(0, L.nodes).filter(id => objects.has(id)),
   };
+  // Keep the selected subtree and its ancestors; whole path segments matter.
+  const outside = (target: string) => [...objects.keys()].filter(id => id !== target && !id.startsWith(`${target}.`) && !target.startsWith(`${id}.`));
   const visible = (item: Object3D) => {
     for (let ancestor: Object3D | null = item; ancestor; ancestor = ancestor.parent) if (!ancestor.visible) return false;
     return true;
@@ -75,10 +77,12 @@ export function createStructure(root: Object3D, center: Vector3, saved?: Saved, 
       const target = selected;
       if (isolation?.target === target) return false;
       const previous = isolation?.hidden ?? [...hidden];
-      // Keep the selected subtree and its ancestors; whole path segments matter.
-      setHidden([...objects.keys()].filter(id => id !== target && !id.startsWith(`${target}.`) && !target.startsWith(`${id}.`)));
+      setHidden(outside(target));
       isolation = { target, hidden: previous }; return true;
     },
+    /** Blender's Shift+H: hide everything unrelated to the selection and keep
+     * existing hidden parts hidden. Isolation keeps its snapshot. */
+    hideUnselected() { return !!selected && setHidden(new Set([...hidden, ...outside(selected)])); },
     restore() {
       if (!isolation) return false;
       setHidden(isolation.hidden); isolation = undefined; return true;

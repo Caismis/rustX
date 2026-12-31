@@ -16,9 +16,25 @@ it.each([
 it.each(['Digit1', 'Delete', 'Period', 'Slash', 'End', 'PageDown'])('leaves ordinary %s input to its owner', code => {
   expect(key(code)).toBeUndefined();
 });
-it('ignores composing and extra modifiers, with Ctrl reserved for opposite views', () => {
+it('ignores composing and extra modifiers, with Ctrl reserved for opposite views and panning', () => {
   for (const modifier of ['shiftKey', 'altKey', 'metaKey', 'isComposing'] as const) expect(key('Numpad1', { [modifier]: true })).toBeUndefined();
-  expect(key('Numpad5', { ctrlKey: true })).toBeUndefined();
+  for (const code of ['Numpad5', 'Numpad9', 'NumpadAdd', 'NumpadSubtract']) expect(key(code, { ctrlKey: true })).toBeUndefined();
+});
+it.each([
+  ['Numpad2', 'down'], ['Numpad4', 'left'], ['Numpad6', 'right'], ['Numpad8', 'up'],
+] as const)('orbits with %s and pans with Ctrl', (code, direction) => {
+  expect(key(code)).toEqual({ kind: 'orbit', direction });
+  expect(key(code, { ctrlKey: true })).toEqual({ kind: 'pan', direction });
+});
+it('maps the opposite view, keypad zoom and Blender visibility keys', () => {
+  expect(key('Numpad9')).toEqual({ kind: 'opposite' });
+  expect(key('NumpadAdd')).toEqual({ kind: 'zoom', direction: 'in' });
+  expect(key('NumpadSubtract')).toEqual({ kind: 'zoom', direction: 'out' });
+  expect(key('KeyH')).toEqual({ kind: 'hide', target: 'selected' });
+  expect(key('KeyH', { shiftKey: true })).toEqual({ kind: 'hide', target: 'unselected' });
+  expect(key('KeyH', { altKey: true })).toEqual({ kind: 'hide', target: 'reveal' });
+  for (const modifiers of [{ ctrlKey: true }, { metaKey: true }, { altKey: true, shiftKey: true }]) expect(key('KeyH', modifiers)).toBeUndefined();
+  for (const code of ['Equal', 'Minus', 'Digit9']) expect(key(code)).toBeUndefined();
 });
 
 function inputFixture() {

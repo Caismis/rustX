@@ -1,6 +1,6 @@
 export const en = {
   refining: 'Refining model…',
-  preview: '3D model preview', loading: 'Loading model…', reading: 'Reading model…', initializing: 'Initializing CAD runtime…', importing: 'Importing model…', preparing: 'Preparing display…', canvas: '3D model. Middle-drag to orbit, Shift-middle-drag to pan, and Ctrl-middle-drag to zoom. Use left drag or the Pan toggle, right drag or arrow keys to pan, and the wheel to zoom toward the pointer. Home frames the model. The numeric keypad controls views, framing, and isolation.',
+  preview: '3D model preview', loading: 'Loading model…', reading: 'Reading model…', initializing: 'Initializing CAD runtime…', importing: 'Importing model…', preparing: 'Preparing display…', canvas: '3D model, Z up. Middle-drag to orbit, Shift-middle-drag to pan, and Ctrl-middle-drag to zoom. Use left drag or the Pan toggle, right drag or arrow keys to pan, and the wheel to zoom toward the pointer. Drag the axes to orbit. Home frames the model. The numeric keypad controls views as in Blender: 1, 3 and 7 for Front, Right and Top, Ctrl for the opposite side, 9 for the reverse view, 2, 4, 6 and 8 to orbit, Ctrl with them to pan, plus and minus to zoom, 5 for projection, period to frame the selection and slash to isolate. H hides the selection, Shift+H hides everything else and Alt+H shows all.',
   controls: 'Model controls', view: 'View angle', pan: 'Pan',
   projection: 'Projection', perspective: 'Perspective', orthographic: 'Orthographic',
   fit: 'Fit view', isometric: 'Isometric', front: 'Front', back: 'Back', left: 'Left', right: 'Right', top: 'Top', bottom: 'Bottom',
@@ -11,7 +11,7 @@ export const en = {
   outlineLimit: 'Outlines are unavailable for this model. Keep using the shaded view.', outlineFailed: 'Could not prepare outlines. Try again.',
   hiddenParent: 'Hidden by an ancestor',
   searchParts: 'Search parts', clearPartsSearch: 'Clear parts search', noPartsMatch: 'No matching parts',
-  parts: 'Parts', part: 'Part', closeParts: 'Close parts', expand: 'Expand', collapse: 'Collapse', visible: 'Visible', show: 'Show part', hide: 'Hide part', axes: 'Model axes: X, Y, Z', bounds: 'Dimensions',
+  parts: 'Parts', part: 'Part', closeParts: 'Close parts', expand: 'Expand', collapse: 'Collapse', visible: 'Visible', show: 'Show part', hide: 'Hide part', axes: 'Model axes: X, Y, Z. Drag to orbit.', numpad: 'Numpad', bounds: 'Dimensions',
   unknown: 'Units not specified', meter: 'm', millimeter: 'mm',
   invalid: 'Could not preview this model. Refresh the preview and try again.',
   limit: 'This model is too large to preview.',
@@ -24,7 +24,7 @@ export const en = {
 } as const;
 export const zh = {
   refining: '正在逐步精细化模型…',
-  preview: '三维模型预览', loading: '正在加载模型…', reading: '正在读取模型…', initializing: '正在初始化 CAD 运行环境…', importing: '正在导入模型…', preparing: '正在准备显示…', canvas: '三维模型。中键拖动旋转，Shift 加中键拖动平移，Ctrl 加中键拖动缩放。也可左键拖动旋转，或启用平移后拖动。右键拖动或方向键可平移，滚轮向指针位置缩放。Home 键适合窗口，数字小键盘可切换视图、取景和隔离。',
+  preview: '三维模型预览', loading: '正在加载模型…', reading: '正在读取模型…', initializing: '正在初始化 CAD 运行环境…', importing: '正在导入模型…', preparing: '正在准备显示…', canvas: '三维模型，Z 轴向上。中键拖动旋转，Shift 加中键拖动平移，Ctrl 加中键拖动缩放。也可左键拖动旋转，或启用平移后拖动。右键拖动或方向键可平移，滚轮向指针位置缩放。拖动坐标轴可旋转视图。Home 键适合窗口。数字小键盘与 Blender 一致：1、3、7 切换前视图、右视图和俯视图，加 Ctrl 切换到对侧，9 切换到反向视图，2、4、6、8 旋转，加 Ctrl 平移，加号和减号缩放，5 切换投影，小数点聚焦选中项，斜杠隔离。H 隐藏选中项，Shift+H 隐藏其他部件，Alt+H 显示全部。',
   controls: '模型控件', view: '视角', pan: '平移',
   projection: '投影', perspective: '透视投影', orthographic: '正交投影',
   fit: '适合窗口', isometric: '等轴视图', front: '前视图', back: '后视图', left: '左视图', right: '右视图', top: '俯视图', bottom: '仰视图',
@@ -35,7 +35,7 @@ export const zh = {
   outlineLimit: '此模型暂不支持轮廓显示，可继续使用着色视图。', outlineFailed: '无法准备轮廓，请重试。',
   hiddenParent: '已被上级部件隐藏',
   searchParts: '搜索部件', clearPartsSearch: '清除部件搜索', noPartsMatch: '没有匹配的部件',
-  parts: '部件', part: '部件', closeParts: '收起部件', expand: '展开', collapse: '收起', visible: '可见', show: '显示部件', hide: '隐藏部件', axes: '模型坐标轴：X、Y、Z', bounds: '尺寸',
+  parts: '部件', part: '部件', closeParts: '收起部件', expand: '展开', collapse: '收起', visible: '可见', show: '显示部件', hide: '隐藏部件', axes: '模型坐标轴：X、Y、Z。拖动可旋转视图。', numpad: '小键盘', bounds: '尺寸',
   unknown: '未指定单位', meter: '米', millimeter: '毫米',
   invalid: '无法预览此模型，请刷新预览后重试。', limit: '模型过大，无法预览。',
   external: '模型引用了外部文件，暂时无法预览。', unsupported: '预览暂不支持此模型格式。',

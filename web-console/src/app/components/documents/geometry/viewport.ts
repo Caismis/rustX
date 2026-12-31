@@ -6,6 +6,7 @@ import type { GeometryLodLevel } from './lod-data';
 import { createStructure } from './structure';
 import { bindViewportInput } from './viewport-input';
 import { createAxisNavigation, type AxisLabels } from './axes';
+import { viewFrame, type UpAxis } from './view-frame';
 import { createDisplayQuality } from './display-quality';
 import { createDrawBatches } from './draw-batches';
 import { createSection, createSectionHighlight, pickGeometry, type Section } from './section';
@@ -57,7 +58,7 @@ export function prepareGeometryGraphics(generated: boolean, lost: () => void, op
 }
 
 /** Mounted view owns every graphics resource. Source bytes belong to the content owner. */
-export function mountGeometry(container: HTMLElement, object: Object3D, bounds: Box3, saved: Saved | undefined, labels: AxisLabels & { canvas: string }, change: (state: Omit<Saved, 'copyId'>) => void, lost: () => void, options?: { generated: boolean; visible?: boolean; pendingPreview?: boolean; provisional?: boolean; lod?: GeometryLodLevel; onInteraction?: (active: boolean) => void; onFirstGpuReady?: () => void; graphics?:ReturnType<typeof prepareGeometryGraphics>; materialPrimitives?: ReadonlySet<Object3D> }) {
+export function mountGeometry(container: HTMLElement, object: Object3D, bounds: Box3, saved: Saved | undefined, labels: AxisLabels & { canvas: string }, change: (state: Omit<Saved, 'copyId'>) => void, lost: () => void, options?: { generated: boolean; visible?: boolean; pendingPreview?: boolean; provisional?: boolean; lod?: GeometryLodLevel; upAxis?: UpAxis; onInteraction?: (active: boolean) => void; onFirstGpuReady?: () => void; graphics?:ReturnType<typeof prepareGeometryGraphics>; materialPrimitives?: ReadonlySet<Object3D> }) {
   let visible = options?.visible !== false;
   const graphics = options?.graphics ?? prepareGeometryGraphics(options?.generated === true, lost, { visible }), renderer = graphics.renderer, gl = graphics.gl;
   const canvas = renderer.domElement; canvas.tabIndex = 0; canvas.setAttribute('role', 'img'); canvas.setAttribute('aria-label', labels.canvas);
@@ -68,7 +69,8 @@ export function mountGeometry(container: HTMLElement, object: Object3D, bounds: 
   let outlines: ReturnType<typeof createOutlines> | undefined, outlineRequest = 0, outlinesWanted = saved?.outlines !== false;
   if (canvas.parentElement !== container) container.append(canvas);
   const scene = new Scene(), centered = new Group();
-  let camera: PerspectiveCamera | OrthographicCamera = new OrthographicCamera(-1, 1, 1, -1, 0.001, 1000);
+  const convention = viewFrame(options?.upAxis ?? 'z');
+  let camera: PerspectiveCamera | OrthographicCamera = new OrthographicCamera(-1, 1, 1, -1, 0.001, 1000); camera.up.copy(convention.up);
   const contentBounds = bounds.clone(), center = bounds.getCenter(new Vector3());
   const section = createSection(contentBounds, center, saved?.section);
   const sectionHighlight = createSectionHighlight();
@@ -101,7 +103,13 @@ export function mountGeometry(container: HTMLElement, object: Object3D, bounds: 
   configureControls(); configureZoom();
   const axisCamera = new PerspectiveCamera(45, 1, 0.01, 10);
   canvas.setAttribute('aria-description', labels.axes);
-  const navigation = createAxisNavigation(container, labels, view => { options?.onInteraction?.(false); orient(view); });
+  const navigation = createAxisNavigation(container, labels, convention.axisViews, {
+    navigate(view) { options?.onInteraction?.(false); orient(view); },
+    orbitStart() { turntable(); if (restorePerspective()) { synchronizeOrbit(controls.target.clone()); updateClipping(); } started(); },
+    // The same angular speed as a canvas orbit drag.
+    orbit(dx, dy) { const scale = 2 * Math.PI * controls.rotateSpeed / viewportHeight; controls.rotateLeft(dx * scale); controls.rotateUp(dy * scale); },
+    orbitEnd() { ended(); },
+  });
   const highlight = new BoxHelper(object, new Color(0xffbd45)); highlight.visible = false; scene.add(highlight);
   const structure = createStructure(object, center, saved, options?.materialPrimitives);
   const quality = options?.provisional ? undefined : createDisplayQuality(object);
@@ -232,15 +240,13 @@ export function mountGeometry(container: HTMLElement, object: Object3D, bounds: 
     if (!autoPerspective) return false;
     autoPerspective = false; replaceCamera('perspective'); return true;
   };
-  const directions: Record<StandardView, [number, number, number]> = { isometric: [1, 1, 1], front: [0, 0, 1], back: [0, 0, -1], left: [-1, 0, 0], right: [1, 0, 0], top: [0, 1, 0], bottom: [0, -1, 0] };
-  const viewUp = (view: StandardView) => new Vector3(0, view === 'top' || view === 'bottom' ? 0 : 1, view === 'top' ? -1 : view === 'bottom' ? 1 : 0);
   /** Standard views change direction only. The target and the zoom at its
    * plane stay, so a zoomed-in selection remains in view. */
   const orient = (view: StandardView) => {
     if (disposed) return;
     invalidateZoomAnchor();
     const target = controls.target.clone(), distance = camera.position.distanceTo(target);
-    camera.position.fromArray(directions[view]).normalize().multiplyScalar(distance).add(target); camera.up.copy(viewUp(view));
+    camera.position.copy(convention.directions[view]).normalize().multiplyScalar(distance).add(target); camera.up.copy(convention.viewUp(view));
     if (view === 'isometric') restorePerspective();
     else if (camera instanceof PerspectiveCamera) { replaceCamera('orthographic'); autoPerspective = true; }
     if (camera instanceof OrthographicCamera) {
@@ -256,11 +262,11 @@ export function mountGeometry(container: HTMLElement, object: Object3D, bounds: 
     invalidateZoomAnchor();
     const frameRadius = Math.max(box.getSize(new Vector3()).length() / 2, 1e-9);
     const aspect = viewportWidth / viewportHeight || 1, distance = frameRadius / Math.sin(Math.PI / 8) / Math.min(1, aspect) * 1.1;
-    const direction = view ? new Vector3().fromArray(directions[view]) : camera.position.clone().sub(controls.target);
+    const direction = view ? convention.directions[view].clone() : camera.position.clone().sub(controls.target);
     const target = box.getCenter(new Vector3());
     if (orthographic && camera instanceof PerspectiveCamera) camera = new OrthographicCamera();
     camera.position.copy(direction).normalize().multiplyScalar(distance).add(target);
-    if (view) camera.up.copy(viewUp(view));
+    if (view) camera.up.copy(convention.viewUp(view));
     if (camera instanceof OrthographicCamera) setOrthographicSpan(frameRadius * 2 / Math.min(1, aspect) * 1.1);
     minimumDistance = frameRadius / 100; maximumDistance = Math.max(radius * 100, distance);
     camera.near = Math.max(Math.min(radius, frameRadius) / 10_000, 1e-12); camera.updateProjectionMatrix(); synchronizeOrbit(target); updateClipping(); renderMoving(); emit();
@@ -288,6 +294,13 @@ export function mountGeometry(container: HTMLElement, object: Object3D, bounds: 
     outlines?.sync(); updateHighlight(); renderMoving(); emit();
   };
   const visibility = (id: string, visible: boolean) => structureAction(() => structure.visibility(id, visible));
+  /** Blender's H, Shift+H and Alt+H. Selection stays for the parts tree. */
+  const hide = (target: 'selected' | 'unselected' | 'reveal') => {
+    if (options?.provisional) return;
+    const selected = structure.selected;
+    if (target === 'reveal') structureAction(structure.showAll);
+    else if (selected) structureAction(target === 'selected' ? () => structure.visibility(selected, false) : structure.hideUnselected);
+  };
   const toggleIsolation = () => {
     if (options?.provisional) return;
     const target = structure.snapshot().isolation?.target;
@@ -446,14 +459,22 @@ export function mountGeometry(container: HTMLElement, object: Object3D, bounds: 
     zoomGuard = setTimeout(clearZoomGuard, 0);
   };
   function turntable() {
-    if (camera.up.x === 0 && camera.up.y === 1 && camera.up.z === 0) return;
+    if (camera.up.equals(convention.up)) return;
     const target = controls.target.clone(), offset = camera.position.clone().sub(target);
-    // Pole views use a screen up perpendicular to Y. Nudge exact poles toward
-    // +Z before restoring turntable Y, preserving the top/bottom screen heading.
-    if (Math.hypot(offset.x, offset.z) < offset.length() * 1e-6) camera.position.z += offset.length() * 1e-6;
-    camera.up.set(0, 1, 0);
+    // Pole views use a screen up perpendicular to the up axis. Nudge exact
+    // poles toward Front before restoring the turntable axis, preserving the
+    // top/bottom screen heading.
+    if (offset.clone().cross(convention.up).length() < offset.length() * 1e-6) camera.position.addScaledVector(convention.directions.front, offset.length() * 1e-6);
+    camera.up.copy(convention.up);
     synchronizeOrbit(target);
   }
+  /** Blender's keypad orbit: turntable about the up axis, leaving Auto Perspective. */
+  const orbitStep = (rotate: () => void) => {
+    turntable(); if (restorePerspective()) synchronizeOrbit(controls.target.clone());
+    rotate(); inputFinished();
+  };
+  // Blender's keypad pan steps in region pixels.
+  const panSteps = { left: [32, 0], right: [-32, 0], up: [0, 25], down: [0, -25] } as const;
   const input = bindViewportInput(canvas, navigation.element, {
     visible: () => visible && !disposed,
     controls: () => controls,
@@ -472,13 +493,25 @@ export function mountGeometry(container: HTMLElement, object: Object3D, bounds: 
         case 'focus': focus(); break;
         case 'projection': setProjection(projection() === 'orthographic' ? 'perspective' : 'orthographic'); break;
         case 'isolate': toggleIsolation(); break;
+        case 'hide': hide(action.target); break;
         case 'orbit': {
-          turntable(); if (restorePerspective()) synchronizeOrbit(controls.target.clone());
-          const step = Math.PI / 12;
-          if (action.direction === 'left' || action.direction === 'right') controls.rotateLeft(action.direction === 'left' ? step : -step);
-          else controls.rotateUp(action.direction === 'up' ? step : -step);
-          inputFinished();
+          const step = Math.PI / 12, direction = action.direction;
+          orbitStep(() => direction === 'left' || direction === 'right' ? controls.rotateLeft(direction === 'left' ? step : -step) : controls.rotateUp(direction === 'up' ? step : -step));
           break;
+        }
+        case 'opposite': {
+          // An axis view flips to its opposite, keeping the pole heading.
+          // Any other view turns half way about the up axis.
+          const view = convention.aligned(camera.position.clone().sub(controls.target));
+          if (view) orient(convention.opposites[view]); else orbitStep(() => controls.rotateLeft(Math.PI));
+          break;
+        }
+        case 'pan': { invalidateZoomAnchor(); const [x, y] = panSteps[action.direction]; controls.pan(x, y); inputFinished(); break; }
+        case 'zoom': {
+          // Keypad zoom keeps the view center, unlike the wheel.
+          invalidateZoomAnchor(); controls.zoomToCursor = false;
+          try { if (action.direction === 'in') controls.dollyIn(1 / 1.2); else controls.dollyOut(1 / 1.2); } finally { controls.zoomToCursor = true; }
+          inputFinished(); break;
         }
       }
     },

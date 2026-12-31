@@ -105,6 +105,15 @@ it('shows projection choices in the existing View menu and keeps orthographic ca
   for (let i = 0; i < 20; i++) act(() => imports.mounts[0].publish({ camera: { projection: 'orthographic', verticalSpan: 12 / (i + 1), position: [9 + i, 8, 7], target: [0, 0, 0], up: [0, 1, 0] }, hidden: [] }));
   expect(rendered).not.toHaveBeenCalled();
 });
+it.each([['en', 'Front', 'Back', 'Numpad'], ['zh', '前视图', '后视图', '小键盘']] as const)('shows Blender keypad shortcuts beside %s View menu items without changing their names', async (locale, front, back, numpad) => {
+  localeController.setLocale(locale);
+  const ui = render(<GeometryPreview bytes={new Uint8Array([1])} name="cube.glb" copyId="copy" signal={new AbortController().signal} current={() => true} viewState={{}} onViewStateChange={vi.fn()} onGeometryRetire={vi.fn()}/>);
+  await act(async () => imports.pending[0].resolve(graph().value));
+  fireEvent.click(ui.getByRole('button', { name: locale === 'en' ? 'View angle' : '视角' }));
+  expect(ui.getByRole('menuitem', { name: front }).textContent).toBe(`${front}${numpad} 1`);
+  expect(ui.getByRole('menuitem', { name: back }).textContent).toBe(`${back}Ctrl${numpad} 1`);
+  localeController.setLocale('en');
+});
 it('selects a saved perspective camera in the View menu for the same content copy', async () => {
   const geometry = { copyId: 'copy', camera: { projection: 'perspective' as const, position: [9, 8, 7] as [number, number, number], target: [0, 0, 0] as [number, number, number], up: [0, 1, 0] as [number, number, number] } };
   const ui = render(<GeometryPreview bytes={new Uint8Array([1])} name="cube.glb" copyId="copy" signal={new AbortController().signal} current={() => true} viewState={{ geometry }} onViewStateChange={vi.fn()} onGeometryRetire={vi.fn()}/>);

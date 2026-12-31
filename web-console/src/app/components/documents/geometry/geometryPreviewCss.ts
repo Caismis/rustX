@@ -3,6 +3,7 @@ export const geometryPreviewCss = {
   viewport: '@container/geometry relative flex-1 min-w-0 min-h-0 overflow-hidden bg-[var(--color-neutral-800)] [&_canvas]:absolute [&_canvas]:inset-0 [&_canvas]:block [&_canvas]:max-w-full',
   axes: 'absolute start-[8px] bottom-[8px] pointer-events-none',
   axisControl: 'group/axis cursor-pointer outline-none data-[axis=X]:text-destructive data-[axis=Y]:text-success data-[axis=Z]:text-blue-400',
+  axisDrag: 'fill-transparent [pointer-events:all] cursor-grab active:cursor-grabbing',
   axisHit: 'fill-transparent [pointer-events:all]',
   axisShaft: 'fill-none stroke-current stroke-2 pointer-events-none',
   axisHead: 'fill-current stroke-neutral-800 stroke-1 [stroke-linejoin:round] pointer-events-none group-focus-visible/axis:stroke-neutral-100 group-focus-visible/axis:stroke-2 group-hover/axis:stroke-neutral-100 group-hover/axis:stroke-2',

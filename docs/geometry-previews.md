@@ -146,7 +146,9 @@ stays in view. Only Fit, Focus and Reset reframe.
 Reset view restores the initial orthographic isometric framing and keeps current visibility.
 Three enlarged SVG arrows supply orientation and navigation, with no visible
 signed coordinate labels. Activate an arrow to align its positive axis; activate
-it again to reverse the view. Manual orbit updates the next action from the
+it again to reverse the view. As in Blender, dragging anywhere on the gizmo
+orbits on the turntable at the canvas drag speed. A press becomes a drag after
+four CSS pixels, and a drag never activates the arrow under its release. Manual orbit updates the next action from the
 actual camera direction. All six axis views use orthographic projection from
 the gizmo, menu or keypad. As in Blender's default Auto Perspective, an axis
 view entered from perspective returns to perspective on the next orbit or on
@@ -157,8 +159,9 @@ activation and a localized action name; projected pole axes remain addressable.
 The View control and Isometric item share the original cube icon. Reset has its
 own reset symbol and shares a menu group with Isometric. Each of the six standard
 directions highlights its actual cube face, including the three hidden faces;
-hidden edges are drawn explicitly. The mapping agrees with the viewer's
-positive-X/positive-Y/positive-Z isometric camera.
+hidden edges are drawn explicitly. The mapping agrees with the isometric
+camera, which looks from the Front, Right and Top octant of the active
+convention.
 Outlines uses four aligned right-angle corners and symmetric edge dashes. Its
 Chinese label and tooltip are simply “轮廓线”. Pointer activation of an axis
 does not draw a rectangular focus outline; keyboard focus remains distinguishable.
@@ -167,10 +170,16 @@ explicit unavailable/failure feedback remain accessible.
 ### Viewport navigation (#535)
 
 The shared delivery and Workbench viewer uses Blender's default middle-button
-gesture family and numeric keypad layout. The viewer retains its existing Y-up
-presentation and imported coordinates, transforms and units. Free orbit uses
-the Y-up turntable and retains the current projection. Top and Bottom use a
-screen-up vector along Z at the poles, and free orbit returns to the Y-up axis.
+gesture family and numeric keypad layout. STL, STEP, IGES and BREP use
+Blender's Z-up convention: Front looks along +Y, Right along −X and Top along
+−Z. glTF declares +Y up and +Z front, so GLB files and native STEP-to-GLB
+previews keep that convention. The convention is presentation only. Imported
+coordinates, transforms, units, properties, bounds and section axes are
+unchanged, and no file format is guessed to have a different up axis. Free
+orbit uses the turntable about the up axis and retains the current
+projection. Top and Bottom keep Front at the bottom of the screen, and free
+orbit returns to the up axis. A pose saved under the earlier Y-up convention
+restores as saved and the next orbit adopts the current axis.
 Auto Perspective follows Blender's default. Orbit Around Selection remains an
 optional Blender preference that the viewer does not adopt.
 Focus centers the visible selected subtree and sets its center as the orbit
@@ -193,8 +202,15 @@ target in place.
 | Numpad 1 / 3 / 7 | Front / Right / Top |
 | Ctrl + Numpad 1 / 3 / 7 | Back / Left / Bottom |
 | Numpad 5 | Toggle projection |
+| Numpad 9 | Opposite view. An axis view flips to its opposite; any other view turns 180° about the up axis |
 | Numpad 2 / 4 / 6 / 8 | Orbit in 15° steps |
+| Ctrl + Numpad 2 / 4 / 6 / 8 | Pan 25 / 32 / 32 / 25 CSS pixels, Blender's step |
+| Numpad + / − | Zoom 1.2× about the view center |
 | Numpad Divide | Use the Isolate toggle |
+| H | Hide the selected part |
+| Shift + H | Hide everything outside the selected part and its ancestors |
+| Alt + H | Show all, as the Show all button |
+| Drag the axis gizmo | Orbit |
 
 The middle action is chosen at pointerdown. Ctrl takes precedence over Shift,
 and the Pan toggle keeps its own state. Movement greater than four CSS pixels
@@ -215,8 +231,14 @@ the canvas moves keyboard focus to it, including a middle press that prevents
 the browser default. A toolbar click or the parts search therefore never
 swallows the next keypad view. Hover never moves focus. Physical keypad
 codes work with Num Lock on or off. Normal digits and slash remain available
-outside the viewport and in text inputs. The compact controls are available
-without a middle button or keypad. Pan, Outlines and Isolate share the same
+outside the viewport and in text inputs. Ctrl with the main-row plus and minus
+keys stays browser zoom. The View menu shows each direction's keypad keys and
+Numpad 5 beside the projections. Fit view, Isolate, Show all and Focus
+selected show their keys in tooltips, in English and Chinese. Menu keycaps are
+visual only, so accessible names stay the command names. The canvas
+description lists every shortcut. Hidden parts stay selected in the parts
+tree, and Shift+H keeps parts that were already hidden. The compact controls
+are available without a middle button or keypad. Pan, Outlines and Isolate share the same
 selected visual state. Navigation and the retained camera state stay with
 the current copy through parked-tab restoration and coarse-to-final
 adoption. They reuse the existing renderer, geometry and outline ownership.

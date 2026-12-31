@@ -5,21 +5,29 @@ import type { StandardView } from './viewport';
 const axisKeys = {
   Numpad1: ['front', 'back'], Numpad3: ['right', 'left'], Numpad7: ['top', 'bottom'],
 } as const satisfies Record<string, readonly [StandardView, StandardView]>;
-const orbitKeys = { Numpad2: 'down', Numpad4: 'left', Numpad6: 'right', Numpad8: 'up' } as const;
-type OrbitDirection = typeof orbitKeys[keyof typeof orbitKeys];
-type Shortcut = { kind: 'view'; view: StandardView } | { kind: 'orbit'; direction: OrbitDirection } |
-  { kind: 'fit' | 'focus' | 'projection' | 'isolate' };
+const stepKeys = { Numpad2: 'down', Numpad4: 'left', Numpad6: 'right', Numpad8: 'up' } as const;
+export type StepDirection = typeof stepKeys[keyof typeof stepKeys];
+export type Shortcut = { kind: 'view'; view: StandardView } | { kind: 'orbit' | 'pan'; direction: StepDirection } |
+  { kind: 'zoom'; direction: 'in' | 'out' } | { kind: 'hide'; target: 'selected' | 'unselected' | 'reveal' } |
+  { kind: 'fit' | 'focus' | 'projection' | 'isolate' | 'opposite' };
 
+/** Blender's default 3D Viewport keymap, keyed by physical code so Num Lock
+ * and keyboard layout do not matter. */
 export function viewportShortcut(event: Pick<KeyboardEvent, 'code' | 'altKey' | 'shiftKey' | 'metaKey' | 'ctrlKey' | 'isComposing'>): Shortcut | undefined {
-  if (event.isComposing || event.altKey || event.shiftKey || event.metaKey) return;
-  const key = event.code;
-  if (Object.hasOwn(axisKeys, key)) return { kind: 'view', view: axisKeys[key as keyof typeof axisKeys][event.ctrlKey ? 1 : 0] };
-  if (event.ctrlKey) return;
-  if (Object.hasOwn(orbitKeys, key)) return { kind: 'orbit', direction: orbitKeys[key as keyof typeof orbitKeys] };
+  const { code: key, altKey: alt, shiftKey: shift, ctrlKey: ctrl } = event;
+  if (event.isComposing || event.metaKey) return;
+  if (key === 'KeyH' && !ctrl) return alt ? shift ? undefined : { kind: 'hide', target: 'reveal' } : { kind: 'hide', target: shift ? 'unselected' : 'selected' };
+  if (alt || shift) return;
+  if (Object.hasOwn(axisKeys, key)) return { kind: 'view', view: axisKeys[key as keyof typeof axisKeys][ctrl ? 1 : 0] };
+  if (Object.hasOwn(stepKeys, key)) return { kind: ctrl ? 'pan' : 'orbit', direction: stepKeys[key as keyof typeof stepKeys] };
+  if (ctrl) return;
   switch (key) {
     case 'Home': return { kind: 'fit' };
     case 'NumpadDecimal': return { kind: 'focus' };
     case 'Numpad5': return { kind: 'projection' };
+    case 'Numpad9': return { kind: 'opposite' };
+    case 'NumpadAdd': return { kind: 'zoom', direction: 'in' };
+    case 'NumpadSubtract': return { kind: 'zoom', direction: 'out' };
     case 'NumpadDivide': return { kind: 'isolate' };
   }
 }
