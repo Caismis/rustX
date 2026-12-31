@@ -27,8 +27,11 @@ globalThis.onmessage = event => {
       decoder!.chunk(message.data, message.offset);
       globalThis.postMessage({ kind: 'stream-ack', offset: message.offset });
     } else if (message.kind === 'stream-end') {
-      completed = decoder!.finish(); const bytes = decoder!.previewSource ?? new Uint8Array(); decoder = undefined; ended = true;
-      complete({ data: { bytes, format: 'stl', deadline, preparePreview: true } } as MessageEvent);
+      completed = decoder!.finish();
+      const surface = decoder!.surface, bytes = decoder!.previewSource ?? new Uint8Array();
+      decoder = undefined; ended = true;
+      if (surface) globalThis.postMessage({ kind: 'surface', surface }, { transfer: [surface.positions.buffer, surface.normals.buffer, surface.sourceVertices.buffer, surface.normalVertices.buffer] });
+      complete({ data: { bytes, format: 'stl', deadline, preparePreview: !surface } } as MessageEvent);
     } else check(message.kind === 'stream-start');
   } catch (error) {
     ended = true; decoder = undefined;

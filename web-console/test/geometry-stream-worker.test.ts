@@ -42,6 +42,21 @@ it('refuses complete models before EOF and independently rejects invalid output 
   const next = parseGeometryStream(completed,new AbortController().signal); await flush(); const broken=model(); broken.meshes[0].positions[0]=NaN;
   StreamWorker.instances[1].onmessage!({data:{ok:true,model:broken}}); await expect(next).rejects.toMatchObject({code:'invalid'});
 });
+it('never shows a surface before the complete authorized source or with invalid attributes', async () => {
+  vi.stubGlobal('Worker', StreamWorker);
+  const show = vi.fn();
+  const early: GeometrySource = { consume: async (_sink, signal) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason))) };
+  const complete: GeometrySource = { consume: async () => ({ version: 'one' }) };
+  for (const source of [early, complete]) {
+    const pending = parseGeometryStream(source, new AbortController().signal, undefined, show);
+    await flush();
+    const positions = model().meshes[0].positions;
+    if (source === complete) positions[2] = NaN;
+    StreamWorker.instances.at(-1)!.onmessage!({ data: { kind: 'surface', surface: { error: 0, positions, normals: new Float32Array(9) } } });
+    await expect(pending).rejects.toMatchObject({ code: 'invalid' });
+    expect(show).not.toHaveBeenCalled();
+  }
+});
 it('keeps one absolute admission deadline across chunk acknowledgements', async () => {
   vi.stubGlobal('Worker', StreamWorker); vi.useFakeTimers();
   const source: GeometrySource = {consume: async (sink,signal) => {await sink.start({bytes:3,version:'one'}); for(let offset=0;offset<3;offset++)await sink.chunk(new Uint8Array([1]),offset); signal.throwIfAborted();return {version:'one'};}};

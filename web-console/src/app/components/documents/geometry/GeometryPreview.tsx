@@ -6,7 +6,7 @@ import type { PreviewViewState, PreviewViewStateProps } from '../../../../presen
 import { geometryFormat } from './format';
 import { importGlb } from './glb';
 import type { GeometrySource } from '../../../../../shared/geometry-source';
-import { parseGeometry, parseGeometryStream } from './parse';
+import { parseGeometry, parseGeometryStream, type GeometryLod } from './parse';
 import { disposeScene } from './scene-resources';
 import type { Section } from './section';
 import { GeometryError, type GeometryFailure } from './limits';
@@ -78,14 +78,15 @@ export default function GeometryPreview({ bytes, source, name, previewFormat, co
       const graphicsLost = () => { const publish = live(); retire(); if (publish) setState({ error: 'webgl' }); };
       if (format === 'glb') stage('importing');
       const streaming = source && format === 'stl';
-      const pending = streaming ? parseGeometryStream(source, controller.signal, stage) : format === 'glb' ? importGlb(bytes!, controller.signal, previewFormat === 'glb')
-        : parseGeometry(bytes!, format, controller.signal, stage, () => live() ? takeSource?.() : undefined, format === 'stl' || sectioned ? undefined : lod => {
-          if (live() && progressive) progressive.add(lod); else lod.dispose();
-        });
+      const onLod = sectioned ? undefined : (lod: GeometryLod) => {
+        if (live() && progressive) progressive.add(lod); else lod.dispose();
+      };
+      const pending = streaming ? parseGeometryStream(source, controller.signal, stage, onLod) : format === 'glb' ? importGlb(bytes!, controller.signal, previewFormat === 'glb')
+        : parseGeometry(bytes!, format, controller.signal, stage, () => live() ? takeSource?.() : undefined, format === 'stl' ? undefined : onLod);
       void pending.catch(() => {});
       try { graphics = prepareGeometryGraphics(format !== 'glb', graphicsLost, { visible: latest.current.visible }); }
       catch (error) { void pending.then(value => value.dispose(), () => {}); throw error; }
-      if (format !== 'glb' && format !== 'stl' && !sectioned) {
+      if ((streaming || format !== 'glb' && format !== 'stl') && onLod) {
         const props = latest.current;
         progressive = progressivePresentation({ visible: latest.current.visible, container: container.current!, graphics, current: live, copyId, labels: () => latest.current.t,
           saved: props.viewState.geometry?.copyId === copyId ? props.viewState.geometry : undefined,

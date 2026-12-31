@@ -1,6 +1,7 @@
 import { Color, SRGBColorSpace } from 'three';
 import { GEOMETRY_LIMITS as L, requireGeometry as check } from './limits';
-import { validateModel, type GeometryModel, type GeometryMesh } from './model';
+import { validateModel, validateModelStructure, type GeometryModel, type GeometryMesh } from './model';
+import { TiledSurface } from './tiled-surface';
 
 /** Sequential decoder: at most 83 header bytes / 49 record bytes survive a
  * binary chunk. ASCII retains a bounded token/name and decoded attribute pages. */
@@ -9,8 +10,8 @@ export class StlStreamDecoder {
   private prefix = new Uint8Array(0);
   private binary?: BinaryStl;
   private ascii?: AsciiStl;
-  /** Only large uncolored binary imports retain one Worker-owned source for
-   * the existing exact moving-view proof after the first GPU frame. */
+  private tiles?: TiledSurface;
+  get surface() { return this.tiles?.finish(); }
   previewSource?: Uint8Array<ArrayBuffer>;
   constructor(private readonly bytes: number) { check(Number.isSafeInteger(bytes) && bytes >= 0 && bytes <= L.sourceBytes, 'limit'); }
   chunk(data: Uint8Array<ArrayBuffer>, offset: number) {
@@ -24,27 +25,35 @@ export class StlStreamDecoder {
       const count = header.length >= 84 ? new DataView(header.buffer).getUint32(80, true) : 0;
       if (header.length >= 84 && 84 + count * 50 === this.bytes) {
         this.binary = new BinaryStl(header, count);
-        if (!this.binary.hasColors && count * 3 > L.preparationVertices) { this.previewSource = new Uint8Array(this.bytes); this.previewSource.set(header); }
+        if (!this.binary.hasColors && count * 3 > L.preparationVertices) {
+          if (count % 2 === 0) this.tiles = new TiledSurface(this.binary.positions, this.binary.normals);
+          else { this.previewSource = new Uint8Array(this.bytes); this.previewSource.set(header); }
+        }
       }
       else { this.ascii = new AsciiStl(); this.ascii.chunk(header); }
       this.prefix = new Uint8Array(0);
     }
-    if (this.previewSource) this.previewSource.set(data, this.offset - data.length);
-    if (this.binary) this.binary.chunk(data); else this.ascii!.chunk(data);
+    if (!this.binary) { this.ascii!.chunk(data); return; }
+    this.binary.chunk(data);
+    if (this.tiles && !this.tiles.append(this.binary.face)) {
+      this.tiles = undefined;
+      this.previewSource = this.binary.previewRecords(this.bytes);
+    } else if (this.previewSource) this.previewSource.set(data, this.offset - data.length);
   }
   finish(): GeometryModel {
     check(this.offset === this.bytes);
     const model = this.binary ? this.binary.finish() : this.ascii?.finish(); check(model, 'empty');
-    validateModel(model); return model;
+    if (this.binary) validateModelStructure(model); else validateModel(model);
+    return model;
   }
 }
 
 class BinaryStl {
-  private positions: Float32Array;
-  private normals: Float32Array;
+  readonly positions: Float32Array;
+  readonly normals: Float32Array;
   private colors?: Float32Array;
   private tail = new Uint8Array(0);
-  private face = 0;
+  face = 0;
   private defaultColor = [0, 0, 0];
   private color = new Color();
   get hasColors() { return this.colors !== undefined; }
@@ -73,11 +82,27 @@ class BinaryStl {
         color = [this.color.r, this.color.g, this.color.b];
       }
     }
-    for (let vertex = 0; vertex < 3; vertex++) for (let axis = 0; axis < 3; axis++) {
-      this.positions[base + vertex * 3 + axis] = view.getFloat32(start + 12 + vertex * 12 + axis * 4, true);
-      this.normals[base + vertex * 3 + axis] = view.getFloat32(start + axis * 4, true);
-      if (this.colors) this.colors[base + vertex * 3 + axis] = color[axis];
+    const nx = view.getFloat32(start, true), ny = view.getFloat32(start + 4, true), nz = view.getFloat32(start + 8, true);
+    check(Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz));
+    for (let i = 0; i < 9; i += 3) {
+      const at = start + 12 + i * 4;
+      const x = view.getFloat32(at, true), y = view.getFloat32(at + 4, true), z = view.getFloat32(at + 8, true);
+      check(Math.abs(x) <= L.coordinate && Math.abs(y) <= L.coordinate && Math.abs(z) <= L.coordinate);
+      this.positions[base + i] = x; this.positions[base + i + 1] = y; this.positions[base + i + 2] = z;
+      this.normals[base + i] = nx; this.normals[base + i + 1] = ny; this.normals[base + i + 2] = nz;
+      if (this.colors) this.colors.set(color, base + i);
     }
+  }
+  previewRecords(bytes: number) {
+    const result = new Uint8Array(bytes), view = new DataView(result.buffer);
+    view.setUint32(80, this.count, true);
+    for (let face = 0; face < this.face; face++) {
+      const offset = 84 + face * 50;
+      for (let i = 0; i < 3; i++) view.setFloat32(offset + i * 4, this.normals[face * 9 + i], true);
+      for (let i = 0; i < 9; i++) view.setFloat32(offset + 12 + i * 4, this.positions[face * 9 + i], true);
+    }
+    result.set(this.tail, 84 + this.face * 50);
+    return result;
   }
   chunk(data: Uint8Array) {
     if (this.tail.length) {

@@ -3,13 +3,13 @@ import { GEOMETRY_LIMITS as L, requireGeometry as check } from './limits';
 import { enableRangePicking, meshBounds } from './mesh-ranges';
 import { validateModelStructure, type GeometryModel, type GeometryNode, type GeometryPreviewData } from './model';
 
-export interface GeometryPreviewState { pending: boolean; geometry?: BufferGeometry; error: number }
+export interface GeometryPreviewState { pending: boolean; geometry?: BufferGeometry; error: number; exact?: boolean }
 const previews = new WeakMap<BufferGeometry, GeometryPreviewState>();
 export const geometryPreviewState = (geometry: BufferGeometry) => previews.get(geometry);
 export function takeGeometryPreview(geometry: BufferGeometry) {
   const state = previews.get(geometry);
   if (!state?.geometry) return;
-  const result = { geometry: state.geometry, error: state.error }; state.geometry = undefined; return result;
+  const result = { geometry: state.geometry, error: state.error, exact: state.exact }; state.geometry = undefined; return result;
 }
 
 function materials(root: Object3D[]): Set<Material> {
@@ -148,13 +148,13 @@ export function modelScene(model: GeometryModel) {
 
 export async function prepareModelScene(model: GeometryModel, signal: AbortSignal) {
   const steps = buildScene(model);
-  const { scheduler } = globalThis as typeof globalThis & { scheduler?: { yield(): Promise<void> } };
+  const { scheduler } = globalThis as typeof globalThis & { scheduler?: { postTask(task: () => void, options: { priority: 'background' }): Promise<void> } };
   let start = performance.now();
   for (;;) {
     const step = steps.next();
     if (step.done) return step.value;
     if (performance.now() - start < 6) continue;
-    if (scheduler?.yield) await scheduler.yield();
+    if (scheduler?.postTask) await scheduler.postTask(() => {}, { priority: 'background' });
     else await new Promise(resolve => setTimeout(resolve, 0));
     if (signal.aborted) steps.throw(signal.reason);
     start = performance.now();
@@ -210,7 +210,7 @@ function* buildScene(model: GeometryModel) {
           previews.set(meshes[index].geometry, { pending: true, error: 0 });
         }
       },
-      setPreview(index: number, data: GeometryPreviewData) {
+      setPreview(index: number, data: GeometryPreviewData, exact = false) {
         check(Number.isInteger(index) && index >= 0 && index < meshes.length);
         const original = meshes[index].geometry, state = previews.get(original), source = model.meshes[index];
         check(state?.pending && !state.geometry && !source.colors && source.groups.length === 0);
@@ -234,7 +234,7 @@ function* buildScene(model: GeometryModel) {
         for (const axis of ['x', 'y', 'z'] as const) if (Math.abs(box.min[axis] - sourceBox.min[axis]) > error || Math.abs(box.max[axis] - sourceBox.max[axis]) > error) return;
         const geometry = new BufferGeometry().setAttribute('position', new BufferAttribute(data.positions, 3)).setAttribute('normal', new BufferAttribute(data.normals, 3));
         geometry.addGroup(0, data.sourceVertices.length, 0); geometry.boundingBox = sourceBox.clone(); geometry.boundingSphere = original.boundingSphere!.clone();
-        state.geometry = geometry; state.error = error;
+        state.geometry = geometry; state.error = error; state.exact = exact && error === 0;
       },
       finishPreviews() { for (const mesh of meshes) { const state = previews.get(mesh.geometry); if (state) state.pending = false; } },
     };
