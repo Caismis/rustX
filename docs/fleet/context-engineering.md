@@ -81,13 +81,13 @@ Under [ADR 007](decisions.md#adr-007--each-fleet-has-exactly-one-dedicated-coord
 | Continuity | Which goals, decisions and open issues must survive across Runs? | Which working state remains relevant after a correction or handoff? |
 | Context capacity | What space is needed to reconcile multiple reports and retain outstanding decisions? | What space is needed for the current task, tool results and corrections? |
 | Automatic wakes | What triggers a coordination turn when several reports arrive together? | Which explicit requests warrant another execution turn? |
-| Model cost and exhaustion | Should the Fleet reserve capacity for escalation and final synthesis? What happens if that capacity runs out? | When should work pause, and how can a Member report the remaining blocker? |
+| Model cost and exhaustion | How much of the reserve is needed for escalation and final synthesis? What happens if that capacity runs out? | When should work pause, and how can a Member report the remaining blocker? |
 
-The trial figures below are comparison points. Evaluate them separately for each role and measure total Fleet cost. The Coordinator's budget policy remains open.
+The trial figures below are comparison points. Evaluate them separately for each role and measure total Fleet cost. ADR 013 reserves capacity within the Fleet budget. The amount and accounting remain open.
 
 ### Maintaining public Fleet information
 
-Under [ADR 008](decisions.md#adr-008--the-coordinator-maintains-public-fleet-information), the Coordinator maintains information that any Member can find even when the Coordinator is idle. A candidate approach uses a concise Board post with links to the relevant Tasks and public decisions. Pinning would highlight that post on the Board. Keep the detailed evidence with its source.
+Under [ADR 008](decisions.md#adr-008--the-coordinator-maintains-public-fleet-information), the Coordinator maintains information that any Member can find even when the Coordinator is idle. Under ADR 012, the Board carries public summaries and Tasks reference work and outcomes. A pin highlights an existing post. Keep the detailed evidence with its source.
 
 ```mermaid
 flowchart LR

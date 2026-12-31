@@ -1,8 +1,8 @@
 # Fleet Coordinator collaboration proposal
 
-**For review · 2026-12-30**
+**Partially accepted · 2026-12-31 · Pending implementation**
 
-[ADR 007 and ADR 008](decisions.md#adr-007--each-fleet-has-exactly-one-dedicated-coordinator) establish one dedicated Coordinator and its responsibility for public information. The behavior below is a proposal. [Current Fleet behavior](../fleets.md) still applies.
+[ADRs 007–013](decisions.md#adr-007--each-fleet-has-exactly-one-dedicated-coordinator) define the accepted role, creation, default routing, peer autonomy, asynchronous watches, public information and budget reserve. The detailed policies and [division of review and delivery](#technical-review-and-delivery) remain proposals. [Current Fleet behavior](../fleets.md) still applies.
 
 ## What the Coordinator owns
 
@@ -48,6 +48,25 @@ sequenceDiagram
 
 The Coordinator can deliver a well-supported negative answer. A missing report instead calls for an incomplete assessment. If the user requests R3, retain the earlier findings as history and ask only for checks affected by the change. A closed Task stays closed. Link any follow-up Task to the earlier work.
 
+## Technical review and delivery
+
+**Item 12 · Under review**
+
+Distinguish three questions. Does the evidence support a technical finding? What do the findings establish about the user's objective? Who can decide to adopt the result?
+
+| Participant | Proposed responsibility | Limit |
+| --- | --- | --- |
+| Authoring Member | Submit the result, inputs, exact revision, checks performed and evidence references. State limitations. | Label self-checks as such. They cannot satisfy an independent review requirement. |
+| Reviewing Member | Inspect the actual submission against the applicable criteria. Give a finding for each criterion, with evidence and any required correction. | A review is a duty on a Task. If independence is required, use a different qualified Member. Missing access or an unavailable reviewer leaves the check outstanding. |
+| Coordinator | Map criteria to current findings, reconcile scope and versions, identify gaps, seek clarification and present the supported conclusion. | Refer technical disputes to specialists. Do not rerun calculations, vote on correctness, waive a check or infer acceptance from a closed Task. |
+| Human or authorized decision maker | Decide whether to adopt, request rework or change a constraint. | The report records any authorized exception separately from the technical finding. |
+
+Use a direct reply for ordinary advice. For a deliverable, agree on the required checks when defining the work. Request a separate review Task when the user requires independence or the team agrees a consequential finding needs verification. Link the review to the submitted revision. If the version changes, retain the original review as history and request a new check where affected. A second Member alone cannot guarantee blind review.
+
+For example, a bearing specialist may report that R2 fails clearance. An independent reviewer can confirm the report is correct while also concluding R2 fails the requirement. The Coordinator can recommend against adopting R2 and cite both findings. If the reviewer instead identifies a wrong input, the clearance result remains unresolved. Ask for a corrected check. If all agreed criteria pass, report that scope and any limitations. Adoption still depends on the applicable authority.
+
+When the combined effect of two valid reports requires a new engineering judgment, create a specialist integration Task. For example, two passing component checks under different operating conditions cannot establish system performance. The Coordinator identifies the mismatch and asks for a common-condition assessment. It can deliver a partial report while that assessment is pending.
+
 ## A request and a watch
 
 Keep the public working record in Board and Tasks. A pin highlights an existing post. A watch is private execution state for the requester. It can be implemented without a second public plan, a standing monitor Agent or a model that reads every message.
@@ -71,7 +90,7 @@ These are proposed operations. The [current tool inventory](../fleets.md#delegat
 | Wait | Add one `fleet_watch` capability to register, inspect and cancel the requester's own waits. Use the same operation for Members awaiting peers. Keep triggers limited to identifiable requests, results and deadlines. |
 | Escalate | Use the existing Human interaction path for decisions. State the issue, options, effect on the objective and recommended next step. Native permissions still apply. |
 
-The Coordinator has no shell, editor, solver, access to another Session's transcript, or implicit right to broadcast. Prefer explicit recipients even for the Coordinator. Creating a Fleet would open a fresh dedicated Root. If unavailable, keep coordination requests pending, expose the interruption to the user and allow independent peer work where authorized. Prefer restoring the same Session. A user-directed replacement would need an exclusive handover and a new membership.
+The Coordinator has no shell, editor, solver, access to another Session's transcript, or implicit right to broadcast. Prefer explicit recipients even for the Coordinator. Creating a Fleet automatically opens a fresh dedicated Root. As a proposed recovery policy, if it becomes unavailable, keep coordination requests pending, expose the interruption to the user and allow independent peer work where authorized. Prefer restoring the same Session. A user-directed replacement would need an exclusive handover and a new membership.
 
 ### When the Coordinator runs
 
@@ -90,7 +109,7 @@ If the Coordinator is busy, queue the change for the next eligible step. If idle
 
 Apply the [role-specific context proposal](context-engineering.md#context-and-budget-questions-by-role). A Coordinator turn should start with the reason for resuming, the relevant objective and decisions, a short list of received and missing results, and the next unresolved choice. Pull cited public sources as needed. A Member receives its own technical brief and obtains detailed evidence under its own permissions. Do not inject all pinned posts into every request.
 
-Track context capacity, wake count and model cost separately by role and in total. Trial a small reserve within the Fleet cost ceiling for escalation and final reporting. A Member exhausting its allowance must still be able to leave a recorded result or blocker. If no funded Coordinator turn remains, show the outstanding work and request a user decision without another model call. Reserve size and replenishment need measurement.
+Track context capacity, wake count and model cost separately by role and in total. Reserve coordination capacity within the Fleet cost ceiling for escalation and final reporting under ADR 013. A Member exhausting its allowance must still be able to leave a recorded result or blocker. If no funded Coordinator turn remains, show the outstanding work and request a user decision without another model call. Reserve size and replenishment need measurement.
 
 ## Why these choices
 

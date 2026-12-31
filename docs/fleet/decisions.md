@@ -107,17 +107,17 @@ flowchart LR
     B -->|Outcome and reference| C
 ```
 
-The selection and replacement procedure, behavior during unavailability, default routing of user requests, management permissions and the `@all` exception remain open. Any replacement must preserve uniqueness and context isolation. The exact tool and hook lists and the handling of oversized or unrelated messages remain design work.
+ADR 009 settles initial selection and default routing. Replacement, behavior during unavailability, management permissions and the `@all` exception remain open. Any replacement must preserve uniqueness and context isolation. The exact tool and hook lists and the handling of oversized or unrelated messages remain design work.
 
 ### Follow-up · Coordinator and Member design reviews
 
 **Discussion scope · 2026-12-30 · Context Engineering and Budget**
 
-Use the [role references](#research--what-does-a-coordination-role-change) for ADR 007. Study Eta's Steward for synthesis, follow-up and handling unaddressed requests. Study JCode's Coordinator for a single seat, handover and explicit permission checks. Eta's Captain provides the reference for public information management in ADR 008. Fleet retains its dedicated Coordinator requirement. Default routing, succession and privileges remain open.
+Use the [role references](#research--what-does-a-coordination-role-change) for ADR 007. Study Eta's Steward for synthesis, follow-up and handling unaddressed requests. Study JCode's Coordinator for a single seat, handover and explicit permission checks. Eta's Captain provides the reference for public information management in ADR 008. Fleet retains its dedicated Coordinator requirement. Succession and privileges remain open.
 
 [Context Engineering](context-engineering.md#context-and-budget-questions-by-role) must address the Coordinator and Members separately. Review what each receives automatically, what it can retrieve, which tools and hooks can contribute information and what survives compaction or restart.
 
-Give the Coordinator its own budget discussion. If Members exhaust their allowance while resolving a conflict, can the Coordinator still receive the result, escalate an unresolved issue and summarize the outcome? Compare context capacity, automatic wakes and model cost separately. No reserve, exemption or numerical limit has been adopted.
+Give the Coordinator its own budget discussion. If Members exhaust their allowance while resolving a conflict, can the Coordinator still receive the result, escalate an unresolved issue and summarize the outcome? Compare context capacity, automatic wakes and model cost separately. ADR 013 adopts a reserve within the total Fleet budget. Its size and accounting remain open.
 
 ## ADR 008 · The Coordinator maintains public Fleet information
 
@@ -129,7 +129,37 @@ For example, two specialists publish conflicting interface values. The Coordinat
 
 Eta's Captain can [publish a notice without waking the group](https://github.com/0xfe-project/eta/blob/c1f65bd5b5d28155a70597ea7213da13c66ecfe4/apps/eta/src/captain/service.ts#L803-L824) and [consolidate project memory](https://github.com/0xfe-project/eta/blob/c1f65bd5b5d28155a70597ea7213da13c66ecfe4/apps/eta/src/captain/tools.ts#L1525-L1595). Consolidation [preserves pinned rules and rebuilds the index](https://github.com/0xfe-project/eta/blob/c1f65bd5b5d28155a70597ea7213da13c66ecfe4/packages/eta-harness/src/memory-consolidate.ts#L422-L458). Captain's [soft-delete tool requires approval](https://github.com/0xfe-project/eta/blob/c1f65bd5b5d28155a70597ea7213da13c66ecfe4/apps/eta/src/captain/tools.ts#L1477-L1503). Fleet adopts the public responsibility only. It grants no access to private Agent memory or other Fleets.
 
-The [context proposal](context-engineering.md#maintaining-public-fleet-information) explores using Board summaries and Task references. Who may pin, edit, archive or remove material, when to request approval and which changes warrant a wake remain open.
+ADR 012 adopts the Board and Task model described in the [context proposal](context-engineering.md#maintaining-public-fleet-information). Who may pin, edit, archive or remove material, when to request approval and which changes warrant a wake remain open.
+
+## ADR 009 · Create the Coordinator with the Fleet and route unaddressed work to it
+
+**Accepted · 2026-12-31 · Organization / Role and Communication · Pending implementation**
+
+Creating a Fleet automatically creates a fresh, dedicated Coordinator Root Session. This protects its context from unrelated history in the creator's Session. Route a user's unaddressed Fleet work request to the Coordinator by default. Honor explicit recipients and preserve an explicitly silent Board note. A lack of mentions alone cannot distinguish a work request from a note.
+
+## ADR 010 · Members collaborate directly through messages and Tasks
+
+**Accepted · 2026-12-31 · Work management · Pending implementation**
+
+Members can initiate and conduct peer collaboration independently. Use messages for lightweight questions and discussion. Use a Task for formal work whose ownership or deliverable needs tracking. A Member need not route a peer question through the Coordinator or create a Task just to get an answer. Assignment authority, refusal and reassignment remain open.
+
+## ADR 011 · Watch for selected events and involve the Coordinator on demand
+
+**Accepted · 2026-12-31 · Synchronization and Context Engineering · Pending implementation**
+
+Provide `fleet_watch` as a general asynchronous way for a requester to register what it is waiting for and end its turn. Runtime tracks the condition. The Coordinator can inspect state, receive a direct request or resume on a relevant event without subscribing to all Fleet traffic. A watch firing tells its owner to examine the outcome. It cannot establish technical success. Exact predicates, delivery, recovery and wake accounting remain open.
+
+## ADR 012 · Keep public information on the Board and in Tasks
+
+**Accepted · 2026-12-31 · Public information · Pending implementation**
+
+Board posts carry public discussion and summaries. A pin highlights an existing post. Tasks carry tracked work and references to outcomes. Members can find current information without replaying all discussion or asking the Coordinator. Pinning alone implies neither approval nor a wake. Editing, pin ownership and retention remain open.
+
+## ADR 013 · Reserve coordination capacity within the Fleet budget
+
+**Accepted · 2026-12-31 · Budget · Pending implementation**
+
+Protect a portion of the total Fleet budget for coordination so that Member work cannot consume the capacity needed for escalation and reporting. The reserve counts toward the overall ceiling. Its size, spending rules and replenishment remain open.
 
 ## Research · Topology and direct contact
 
@@ -211,11 +241,11 @@ A specialist's duties, the default recipient of a question and the authority to 
 
 Isolated checks exercised five Eta routing cases (Steward, explicit recipient, empty seat, departed Steward and sole member) and five Kun coordination cases (discussion, execution and automatic intent with no project inputs, a repository or a task). The other observations come from source review. No full service was run.
 
-ADR 007 settles the number and purpose of Coordinators. A separate routing question remains. When a user asks for a synthesis without naming anyone, should the Coordinator receive the request automatically? An intentionally silent Board note must remain silent.
+ADR 009 resolves the routing question raised by this comparison. The Coordinator receives unaddressed user work requests by default. An intentionally silent Board note stays silent.
 
 ## Research · How a Coordinator follows a request to an outcome
 
-**Open · 2026-12-30 · Collaboration model for ADR 007**
+**Research supporting ADRs 010 and 011 · 2026-12-30**
 
 Suppose two specialists must reconcile an interface change. Who needs to hear the question, who waits for each result, and what evidence allows the Coordinator to report an outcome? The same Session can play several parts in these references. A Fleet Coordinator remains dedicated to coordination.
 
@@ -244,15 +274,15 @@ Isolated checks exercised the pinned TypeScript and Rust functions with local fi
 
 Three adjacent mechanisms clarify the alternatives. [Kun](https://github.com/KunAgent/Kun/blob/0e7a5b7251b006d08be3af1cebf57c4afb35442c/kun/src/rooms/room-request-runner.ts#L136-L157) can complete a coordination request while its tasks are still queued. [Ekko Person Flow](https://github.com/EKKOLearnAI/ekko-studio/blob/cd89f31b8d74bdfeead496f9ef4c4b4676c2d15c/packages/server/src/modules/studio/services/person/stage-flows.ts#L236-L256) waits for persisted branch results in the same group before advancing. [Maka](https://github.com/apache/maka/blob/88205c6c9f17524b402021fa685b81943bf36535/plugins/agent/native/src/owner/rooms.rs#L1706-L1720) tells recipients who else was addressed so peers can divide the work directly.
 
-For discussion, should Fleet route ordinary replies to their requesters and activate the Coordinator only for explicit requests, unresolved conflicts, missing required results or a complete set of related outcomes? What should identify that set, and what should happen if the last wake credit was already spent? No new routing, acceptance or budget rule is adopted here.
+ADR 011 adopts selective involvement. Which exceptions trigger automatic reporting, how a watch identifies the required results and what happens after the last wake credit remain open.
 
 ## Proposal · Coordinator collaboration model
 
-**Under review · 2026-12-30 · Organization / Role, Context Engineering and Budget**
+**Partially accepted · 2026-12-31 · Organization / Role, Context Engineering and Budget**
 
 The [Coordinator proposal](coordinator.md) covers five responsibilities. The Coordinator clarifies the objective, organizes work, maintains public information, handles exceptions and delivers findings to the user. Members communicate directly. A requester can register a wait for specific replies or a set of required reports. Runtime checks the explicit references. Specialists judge technical validity and the Coordinator explains the outcome against the objective.
 
-The [interface example](coordinator.md#one-interface-change) distinguishes a missing check from a failed check. Review who must reply, when an invitation becomes a commitment, which exceptions wake the Coordinator, who can replace a pinned summary and how to fund a final report. The proposed tools, permissions, triggers and reserve remain open. ADRs 007 and 008 continue to define the accepted role.
+ADRs 009–013 record proposal items 3–4, 5–6, 7–8, 9 and 11 respectively. [Item 12 · Technical review and delivery](coordinator.md#technical-review-and-delivery) remains under review. ADR 007 already keeps specialist work outside the Coordinator. The proposal explains when to request an independent check, what the Coordinator can conclude from the findings and who may authorize adoption. None of those detailed rules is adopted here.
 
 ## Deferred · Nested Fleets
 
