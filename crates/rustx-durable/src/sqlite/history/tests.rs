@@ -486,6 +486,134 @@ fn non_contiguous_retention_tracks_exact_active_set() {
 }
 
 #[test]
+fn a_corrupt_fork_cannot_wait_for_its_own_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.sqlite");
+    let parent = SqliteConversationStore::open(ConversationId::generate(), &path).unwrap();
+    parent
+        .initialize(&[user_message("a", "first question")])
+        .unwrap();
+    let cut = parent.read_lineage_cut(SurfaceRevision::new(1)).unwrap();
+    let id = ConversationId::generate();
+    SqliteConversationStore::create_fork(&path, &id, &cut, 1).unwrap();
+    let child = SqliteConversationStore::open(id, &path).unwrap();
+    let connection = child.lock().unwrap();
+    connection
+        .execute_batch("PRAGMA ignore_check_constraints=ON")
+        .unwrap();
+    connection
+        .execute(
+            "UPDATE conversations SET parent_id=id WHERE id=rustx_conversation_row()",
+            [],
+        )
+        .unwrap();
+    assert!(crate::sqlite::forks::history(&connection).is_err());
+    drop(connection);
+    assert!(child.initialize_session().is_err());
+}
+
+#[test]
+fn cold_fork_readers_validate_even_an_intermediate_branch_without_local_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.sqlite");
+    let parent = SqliteConversationStore::open(ConversationId::generate(), &path).unwrap();
+    parent
+        .initialize(&[
+            user_message("one", "question"),
+            assistant_message("two", "answer"),
+        ])
+        .unwrap();
+    let revision = SurfaceRevision::new(2);
+    let source = parent.read_lineage_cut(revision).unwrap();
+    let mid = ConversationId::generate();
+    SqliteConversationStore::create_fork(&path, &mid, &source, 2).unwrap();
+    let branch = SqliteConversationStore::open(mid.clone(), &path).unwrap();
+    let cut = branch.read_lineage_cut(revision).unwrap();
+    let child = ConversationId::generate();
+    SqliteConversationStore::create_fork(&path, &child, &cut, 2).unwrap();
+    drop((branch, parent));
+    for field in [
+        "surface_generation",
+        "mutation",
+        "transcript_count",
+        "pending_count",
+        "inbound_seq",
+    ] {
+        let cold = dir.path().join(field);
+        std::fs::copy(&path, &cold).unwrap();
+        let db = rusqlite::Connection::open(&cold).unwrap();
+        assert_eq!(
+            db.execute(
+                "UPDATE conversations SET record=json_remove(record,?2) WHERE key=?1",
+                rusqlite::params![mid.as_str(), format!("$.{field}")]
+            )
+            .unwrap(),
+            1
+        );
+        drop(db);
+        let leaf = SqliteConversationStore::open_existing(child.clone(), &cold).unwrap();
+        assert!(leaf.read_lineage_cut(revision).is_err(), "{field}");
+    }
+}
+
+#[test]
+fn cold_readers_keep_the_exact_fork_cut_through_unchanged_nodes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.sqlite");
+    let cold = dir.path().join("cold.sqlite");
+    let parent = SqliteConversationStore::open(ConversationId::generate(), &path).unwrap();
+    let messages = [
+        user_message("one", "first question"),
+        assistant_message("two", "first answer"),
+        user_message("three", "edit here"),
+        assistant_message("four", "last answer"),
+    ];
+    parent.initialize(&messages).unwrap();
+    let checkpoint = checkpoint_fixture(&parent, "installed", 2, "earlier summary");
+    parent
+        .commit_projection(checkpoint_commit_fixture(&parent, checkpoint, None))
+        .unwrap();
+    let revision = SurfaceRevision::new(4);
+    let mut cut = parent.read_lineage_cut(revision).unwrap();
+    for _ in 0..5 {
+        let id = ConversationId::generate();
+        SqliteConversationStore::create_fork(&path, &id, &cut, 4).unwrap();
+        let branch = SqliteConversationStore::open(id, &path).unwrap();
+        cut = branch.read_lineage_cut(revision).unwrap();
+    }
+    let shorter = ConversationId::generate();
+    SqliteConversationStore::create_fork(&path, &shorter, &cut, 2).unwrap();
+    parent
+        .append_canonical(&user_message("five", "later parent input"))
+        .unwrap();
+    drop(parent);
+    std::fs::copy(&path, &cold).unwrap();
+    let barrier = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                barrier.wait();
+                let leaf =
+                    SqliteConversationStore::open_existing(cut.conversation_id.clone(), &cold)
+                        .unwrap();
+                let reopened = leaf.read_lineage_cut(revision).unwrap();
+                assert_eq!(reopened.canonical, messages);
+                assert_eq!(reopened.projections, cut.projections);
+                assert_eq!(reopened.turns, cut.turns);
+                assert_eq!(reopened.addresses, cut.addresses);
+                assert_eq!(
+                    leaf.capture_history_scope().unwrap().checkpoint_id,
+                    Some(CheckpointId::new("installed"))
+                );
+            });
+        }
+    });
+    let shorter = SqliteConversationStore::open_existing(shorter, &cold).unwrap();
+    assert_eq!(shorter.load_canonical().unwrap(), messages[..2]);
+    assert_eq!(shorter.capture_history_scope().unwrap().checkpoint_id, None);
+}
+
+#[test]
 fn multi_level_tree_fork_enforces_recursive_min_and_excludes_siblings() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("store.sqlite");
@@ -1369,13 +1497,84 @@ fn history_scope_reuses_verified_originals_only_while_the_pages_are_unchanged() 
         let next = store.capture_history_scope().unwrap();
         assert_eq!(next.readable_end_ordinal, 2);
         assert_eq!(next.checkpoint_id, scope.checkpoint_id);
+        assert_eq!(store.projection_activation(None).unwrap().0, 1);
         assert_eq!(take_candidate_decodes(), 0);
         let other = external.then(|| SqliteConversationStore::open(id, &path).unwrap());
         let writer = other.as_ref().unwrap_or(&store);
         assert_eq!(writer.lock().unwrap().execute(
             "UPDATE document_revisions SET content=json_quote('damaged') WHERE kind='checkpoint' AND seq=2", []
         ).unwrap(), 1);
+        assert!(store.projection_activation(None).is_err());
         assert!(store.capture_history_scope().is_err());
+    }
+}
+
+#[test]
+fn permission_activation_matches_the_checkpoint_on_both_sides_of_publication() {
+    use crate::sqlite::projection::take_candidate_decodes;
+
+    let store = store();
+    store
+        .initialize(&[
+            user_message("m1", "one"),
+            assistant_message("m2", "two"),
+            user_message("m3", "three"),
+            assistant_message("m4", "four"),
+        ])
+        .unwrap();
+    assert_eq!(store.projection_activation(None).unwrap().0, 0);
+    let publish = |id, summary| {
+        let candidate = checkpoint_fixture(&store, id, 2, summary);
+        store
+            .commit_projection(checkpoint_commit_fixture(&store, candidate, None))
+            .unwrap();
+    };
+    publish("first", "first summary");
+    let first = store.projection_head().unwrap().unwrap().activation;
+    let sequence = first.origin.completed_journal.0;
+    store.validate_head().unwrap();
+    take_candidate_decodes();
+    assert_eq!(store.projection_activation(Some(0)).unwrap().0, 0);
+    assert_eq!(
+        store.projection_activation(Some(sequence)).unwrap(),
+        first.activation
+    );
+    assert_eq!(store.projection_activation(None).unwrap(), first.activation);
+    assert_eq!(take_candidate_decodes(), 0);
+
+    store.append_canonical(&user_message("m5", "five")).unwrap();
+    store
+        .append_canonical(&assistant_message("m6", "six"))
+        .unwrap();
+    publish("second", "second summary");
+    assert_eq!(store.projection_activation(None).unwrap().0, 2);
+    assert_eq!(
+        store.projection_activation(Some(sequence)).unwrap(),
+        first.activation
+    );
+    assert_eq!(store.projection_activation(None).unwrap().0, 2);
+}
+
+#[test]
+fn permission_activation_rechecks_publication_after_head_validation() {
+    for field in ["$.operation_fingerprint", "$.activation_digest"] {
+        let store = store();
+        store.initialize(&[user_message("one", "one")]).unwrap();
+        commit_all_original_checkpoint(&store, "publication");
+        store.validate_head().unwrap();
+        assert_eq!(
+            store
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE entries SET record=json_set(record,?1,?2) WHERE context=3",
+                    [field, &"0".repeat(64)],
+                )
+                .unwrap(),
+            1
+        );
+        assert!(store.projection_head().is_err(), "{field}");
+        assert!(store.projection_activation(None).is_err(), "{field}");
     }
 }
 

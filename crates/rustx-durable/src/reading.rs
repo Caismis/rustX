@@ -268,7 +268,6 @@ pub struct LineageReadCut {
     pub read_cut: ConversationReadCut,
     pub conversation_id: ConversationId,
     pub surface_revision: rustx_conversation::SurfaceRevision,
-    pub messages: Vec<rustx_types::message::types::MessageBlock>,
     pub canonical: Vec<rustx_types::message::types::MessageBlock>,
     pub surface_history: Vec<rustx_conversation::SurfaceOp>,
     pub completed_responses: Vec<super::response::CompletedResponseProvenance>,

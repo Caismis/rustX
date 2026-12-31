@@ -623,7 +623,7 @@ pub fn page(
     if limit == 0 || limit > 64 {
         return Err(ConversationStoreError::InvalidContentRange);
     }
-    let cut = super::reading::committed_prefix(connection, conversation, upper)?;
+    let (cut, _) = super::reading::committed_prefix(connection, conversation, upper)?;
     check_holes(connection, &cut)?;
     let fork = super::forks::history(connection)?;
     let fork_turns = fork

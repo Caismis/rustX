@@ -81,13 +81,7 @@ fn read_at_cut(
     } else {
         revision
     };
-    let (ids, surface_history) =
-        super::canonical::ledger::replay_surface_history(connection, revision)?;
-    let referenced: BTreeSet<_> = surface_history
-        .iter()
-        .flat_map(SurfaceOp::message_ids)
-        .cloned()
-        .collect();
+    super::canonical::ledger::validate_surface_revision(connection, revision)?;
     let canonical = super::canonical::transcript::load_canonical_through(
         connection,
         seq_to_i64(revision.get())?,
@@ -95,10 +89,12 @@ fn read_at_cut(
     #[cfg(feature = "issue-387-profile")]
     super::session_profile::LINEAGE_MESSAGES
         .fetch_add(canonical.len() as u64, std::sync::atomic::Ordering::Relaxed);
-    if !canonical.iter().map(MessageBlock::id).eq(&ids) {
-        return Err(storage("Surface and canonical lineage disagree"));
-    }
-    let messages = canonical.clone();
+    let surface_history = canonical
+        .iter()
+        .map(|message| SurfaceOp::Append {
+            message_id: message.id().clone(),
+        })
+        .collect();
     let mut turns = inherited
         .as_ref()
         .map_or_else(Vec::new, |parent| parent.turns.clone());
@@ -107,7 +103,10 @@ fn read_at_cut(
         conversation,
         read_cut.journal,
     )?);
-    retain_turns(&mut turns, |id| referenced.contains(id));
+    if frozen.is_none() && !turns.is_empty() {
+        let referenced: BTreeSet<_> = canonical.iter().map(MessageBlock::id).collect();
+        retain_turns(&mut turns, |id| referenced.contains(id));
+    }
     let completed_responses = responses(
         connection,
         conversation,
@@ -132,22 +131,13 @@ fn read_at_cut(
         &adopted_batches,
         projection_len,
     ) as u64);
-    let mut projections = crate::projection::LineageProjections::default();
-    if let Some(parent) = inherited {
-        for checkpoint in parent.projections.iter() {
-            let checkpoint = checkpoint?;
-            if checkpoint.activation.ledger <= ledger {
-                projections.push(&checkpoint)?;
-            }
-        }
-    }
-    selected_projections(
+    let projections = selected_projections(
         connection,
         conversation,
         ledger,
         read_cut.journal,
         activation,
-        &mut projections,
+        inherited.as_ref().map(|parent| &parent.projections),
     )?;
     let source_journal_through = if ledger.0 == read_cut.ledger_through {
         read_cut.journal
@@ -185,7 +175,6 @@ fn read_at_cut(
         read_cut,
         conversation_id: conversation.clone(),
         surface_revision: revision,
-        messages,
         canonical,
         surface_history,
         completed_responses,
@@ -344,8 +333,8 @@ fn selected_projections(
     ledger: rustx_types::context::resources::LedgerFrontier,
     journal: u64,
     activation: Option<rustx_types::context::checkpoint::ProjectionActivationId>,
-    projections: &mut crate::projection::LineageProjections,
-) -> Result<(), ConversationStoreError> {
+    inherited: Option<&crate::projection::LineageProjections>,
+) -> Result<crate::projection::LineageProjections, ConversationStoreError> {
     let through = activation.unwrap_or(rustx_types::context::checkpoint::ProjectionActivationId(
         i64::MAX as u64,
     ));
@@ -357,6 +346,8 @@ fn selected_projections(
             rustx_types::context::resources::JournalFrontier(journal),
         )?;
     }
+    let mut projections = crate::projection::LineageProjections::default();
+    let mut parent = inherited;
     let mut after = rustx_types::context::checkpoint::ProjectionActivationId(0);
     loop {
         let page = crate::sqlite::projection::timeline_page(
@@ -373,10 +364,17 @@ fn selected_projections(
         if page.is_empty() {
             break;
         }
+        if let Some(parent) = parent.take() {
+            for checkpoint in parent.iter() {
+                let checkpoint = checkpoint?;
+                if checkpoint.activation.ledger <= ledger {
+                    projections.push(&checkpoint)?;
+                }
+            }
+        }
         after = page.last().unwrap().activation.activation;
         for record in page {
-            let checkpoint =
-                super::projection::activated(connection, record.activation.activation.0)?;
+            let checkpoint = super::projection::load_checkpoint(connection, record.activation)?;
             crate::sqlite::projection::validate_current_dependencies(
                 connection,
                 conversation,
@@ -395,7 +393,10 @@ fn selected_projections(
             "missing selected historical checkpoint".into(),
         ));
     }
-    Ok(())
+    match parent {
+        Some(parent) => parent.through(ledger.0, u64::MAX),
+        None => Ok(projections),
+    }
 }
 
 #[allow(clippy::too_many_lines)] // One native response evidence fold under the same SQLite snapshot.
@@ -409,7 +410,7 @@ fn responses(
     let wanted: BTreeSet<_> = canonical
         .iter()
         .filter_map(|message| match message {
-            MessageBlock::Assistant(assistant) => Some(assistant.id.clone()),
+            MessageBlock::Assistant(assistant) => Some(&assistant.id),
             _ => None,
         })
         .collect();
@@ -520,6 +521,6 @@ fn responses(
     }
     Ok(canonical
         .iter()
-        .filter_map(|message| completed.remove(&rustx_conversation::message_id_of(message)))
+        .filter_map(|message| completed.remove(message.id()))
         .collect())
 }

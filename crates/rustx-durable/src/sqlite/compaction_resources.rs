@@ -7,6 +7,7 @@ use crate::TranscriptCursor;
 use crate::context_resources::{
     JournalFrontier, LedgerFrontier, ResourceLimits, ResourcePage, ResourceReadCut, bound,
 };
+use crate::sqlite::statements::FixedStatements;
 use rustx_types::context::checkpoint::CanonicalDependency;
 use rustx_types::events::types::RuntimeEventEnvelope;
 use rustx_types::message::types::MessageBlock;
@@ -277,7 +278,7 @@ pub fn trajectory(
     let mut bytes = source.bytes;
     let mut result = Vec::new();
     for (position, message) in source.rows {
-        let transcript: Option<u64> = connection.query_row("SELECT position FROM ledger_entries WHERE message_id=?1 AND transcript_kind='message' AND position<=?2", params![message.id().as_str(), cut.transcript.get()], |r|r.get(0)).optional().map_err(|e|storage(e.to_string()))?;
+        let transcript: Option<u64> = connection.query_row_cached("SELECT position FROM ledger_entries WHERE message_id=?1 AND transcript_kind='message' AND position<=?2", params![message.id().as_str(), cut.transcript.get()], |r|r.get(0)).optional().map_err(|e|storage(e.to_string()))?;
         let mut query = connection.prepare_cached("SELECT wire_sequence,CASE WHEN octet_length(event_json)<=?4 THEN event_json END,octet_length(event_json) FROM conversation_entries WHERE event_message_id=?1 AND event_kind=?2 AND wire_sequence<=?3 ORDER BY wire_sequence DESC LIMIT 1").map_err(|e|storage(e.to_string()))?;
         let kind = match &message {
             MessageBlock::Assistant(_) => "assistant_message_committed",
@@ -442,7 +443,7 @@ impl ValidatedCut<'_> {
             });
         }
         let row: Option<(u64, String)> = connection
-            .query_row(
+            .query_row_cached(
                 "SELECT message_ordinal, rustx_content_digest(resolved_message_json)
              FROM canonical_messages WHERE message_id=?1 AND message_ordinal<=?2",
                 params![source.message_id.as_str(), cut.ledger.0],

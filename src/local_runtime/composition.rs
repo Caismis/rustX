@@ -734,7 +734,6 @@ impl LocalConversationCore {
             paths
                 .validate_resource_authority()
                 .map_err(|detail| LocalRuntimeError::Capability { detail })?;
-            let project_context_files = paths.project_context_files.clone();
             if let Some(default) = &runtime_config.agent.model {
                 SessionModelState::new(registry.clone(), default.clone())?;
             }
@@ -806,7 +805,7 @@ impl LocalConversationCore {
                     conversation_id.clone(),
                 ),
             ));
-            let subagent_catalog = paths.subagents.clone();
+            let subagent_catalog = &paths.subagents;
             let main_admission = runtime_config
                 .agent
                 .agents
@@ -814,7 +813,7 @@ impl LocalConversationCore {
                 .cloned()
                 .collect::<BTreeSet<_>>();
             let main_catalog = subagent_catalog.selected_definitions(&main_admission);
-            let mut workflows = paths.workflows.as_ref().clone();
+            let workflows = paths.workflows.as_ref();
             let model_timeout_policy = runtime_config.timeout_policy()?;
             let tool_deadline_policy = runtime_config.tool_deadline_policy()?;
             let mut subagents = crate::runtime::subagent::SubagentRegistry::new(
@@ -882,7 +881,7 @@ impl LocalConversationCore {
             crate::tools::native::register_workflow_sources(
                 &mut base_registry,
                 &workflow_runtime,
-                &workflows,
+                workflows,
             )
             .map_err(|error| LocalRuntimeError::NativeTools {
                 detail: format!("{error:?}"),
@@ -913,8 +912,8 @@ impl LocalConversationCore {
                     admitted_workflows: workflows.discovered_exposures(),
                     delegated_skills: delegated_skill_selections(
                         &runtime_config,
-                        &subagent_catalog,
-                        &workflows,
+                        subagent_catalog,
+                        workflows,
                     ),
                 },
                 skill_discovery,
@@ -934,7 +933,6 @@ impl LocalConversationCore {
             let outcome = async {
                 let mut retried = false;
                 let (capability_snapshot, resource_data) = loop {
-                    workflows = paths.workflows.as_ref().clone();
                     let mut candidate = capability
                         .prepare_startup_candidate(
                             paths.skills.clone(),
@@ -945,22 +943,23 @@ impl LocalConversationCore {
                         .map_err(|error| LocalRuntimeError::Capability {
                             detail: error.to_string(),
                         })?;
-                    validate_workflow_tool_name_collisions(&candidate, &workflows).map_err(
+                    validate_workflow_tool_name_collisions(&candidate, workflows).map_err(
                         |error| LocalRuntimeError::Capability {
                             detail: error.to_string(),
                         },
                     )?;
+                    let mut admitted = workflows.clone();
                     candidate
-                        .admit_workflows(&mut workflows, &subagent_catalog, &workflow_runtime)
+                        .admit_workflows(&mut admitted, subagent_catalog, &workflow_runtime)
                         .map_err(|detail| LocalRuntimeError::Capability { detail })?;
                     let prepared = PreparedRuntimeResources::new(
-                        project_context_files.clone(),
+                        paths.project_context_files.clone(),
                         None,
                         crate::context::ContextAssembly::new(),
                         candidate,
                     )
                     .with_subagent_catalog(subagent_catalog.clone())
-                    .with_workflow_catalog(workflows.clone())
+                    .with_workflow_catalog(admitted)
                     .with_managed_python_catalog(paths.managed_python.clone())
                     .with_configuration(
                         crate::runtime::resources::RuntimeConfiguration {
@@ -1006,12 +1005,6 @@ impl LocalConversationCore {
                         .unwrap_or_else(|| Arc::new(paths.credentials.clone())),
                     workflow_runtime,
                 ));
-                let initial_messages = tool_runtime
-                    .durable_store()
-                    .load_bootstrap_history()
-                    .map_err(|error| LocalRuntimeError::ToolRuntime {
-                        detail: error.to_string(),
-                    })?;
                 let runtime = ConversationRuntime::new_session_owned(RuntimeConversationConfig {
                     explicit_model: session_state.model.is_some(),
                     agent_id: runtime_config.agent_id.clone(),
@@ -1029,7 +1022,7 @@ impl LocalConversationCore {
                     capability: capability.clone(),
                     resources,
                     clock: Some(clock),
-                    initial_messages,
+                    initial_messages: Vec::new(),
                     subagents: Some(subagents),
                     role: ConversationRole::Root,
                 })?;

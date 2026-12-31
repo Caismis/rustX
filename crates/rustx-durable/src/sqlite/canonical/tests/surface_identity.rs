@@ -207,3 +207,63 @@ fn historical_surface_lineage_copy_keeps_original_operations() {
     destination.lock().unwrap().execute_batch("PRAGMA foreign_keys=OFF; UPDATE entries SET record=json_set(record,'$.id','relabelled') WHERE message_ordinal=1").unwrap();
     assert_surface_readers_reject(&destination);
 }
+
+#[test]
+fn historical_boundary_pages_count_only_ordinary_messages_in_the_selected_prefix() {
+    let source = store();
+    source
+        .initialize(&[
+            request_context_message("context", "hidden"),
+            user_message("first", "first body"),
+            request_context_message("more-context", "hidden"),
+            user_message("second", "second body"),
+            user_message("later", "outside the prefix"),
+        ])
+        .unwrap();
+    let through = SurfaceRevision::new(4);
+    let first = source
+        .load_user_message_boundaries_page(through, 0, 1)
+        .unwrap();
+    assert_eq!(first.next_offset, Some(1));
+    assert_eq!(first.boundaries.len(), 1);
+    assert_eq!(
+        first.boundaries[0].surface_revision,
+        SurfaceRevision::new(2)
+    );
+    assert_eq!(first.boundaries[0].message.id, MessageId::new("first"));
+    let second = source
+        .load_user_message_boundaries_page(through, 1, 1)
+        .unwrap();
+    assert_eq!(second.next_offset, None);
+    assert_eq!(second.boundaries.len(), 1);
+    assert_eq!(second.boundaries[0].surface_revision, through);
+    assert_eq!(second.boundaries[0].message.id, MessageId::new("second"));
+
+    source
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "UPDATE entries SET record=json_set(record,'$.id','changed') WHERE message_ordinal=5",
+        )
+        .unwrap();
+    assert_invalid_reference(&source.load_user_message_boundaries_page(through, 0, 1));
+}
+
+#[test]
+fn historical_reads_reject_a_surface_entry_without_a_canonical_ordinal() {
+    let source = store();
+    source.initialize(&[user_message("first", "body")]).unwrap();
+    source
+        .lock()
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO entries(context,kind,at,record)
+             VALUES(1,'message',0,json_object('surface_revision',0))",
+        )
+        .unwrap();
+    let through = SurfaceRevision::new(1);
+    assert_invalid_reference(&source.load_user_message_boundaries(through));
+    assert_invalid_reference(&source.load_user_message_boundaries_page(through, 0, 1));
+    assert_invalid_reference(&source.read_lineage_cut(through));
+    assert_invalid_reference(&source.initialize_session());
+}

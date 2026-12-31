@@ -205,9 +205,10 @@ timezone = "UTC"
       const restarted = await startApp(endpoint);
       if (new URL(restarted).href !== new URL(endpoint).href) throw new Error('Fixture restart changed the native endpoint.');
     };
-    const restartApp = async (whileStopped?: () => void) => {
-      app!.kill('SIGTERM');
+    const restartApp = async (whileStopped?: () => void, signal: 'SIGTERM' | 'SIGKILL' = 'SIGTERM') => {
+      app!.kill(signal);
       await exited(app!);
+      if (signal === 'SIGKILL' && app!.signalCode !== signal) throw new Error('Expected an abrupt App Server exit.');
       whileStopped?.();
       await startOnSameEndpoint();
     };

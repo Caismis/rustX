@@ -155,6 +155,27 @@ it('the attachment lifecycle lane rejects its thirty-third waiter without starvi
   s.client.disconnect(); await Promise.allSettled(openings);
 });
 
+it.each(['thread/fork', 'session/branch'] as const)('%s stays connected during a long history copy and never replays a lost reply', async method => {
+  const server = new Server();
+  servers.push(server);
+  await server.connect();
+  server.held.add(method);
+  vi.useFakeTimers();
+  const operation = server.client.request({
+    method, params: {session_id: 'A', node_id: 'node-A', surface_revision: '7',
+      boundary: {type: 'by_message_id', message_id: 'answer'}, side: 'after'},
+  }, 'session_transition');
+  const rejected = expect(operation).rejects.toBeInstanceOf(OutcomeUncertain);
+  await server.waitFor(method, 1);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(server.client.getSnapshot().connection).toBe('connected');
+  expect(server.client.getSnapshot().uncertain).toEqual([]);
+  server.socket.close();
+  await rejected;
+  expect(server.client.getSnapshot().uncertain).toEqual([expect.objectContaining({method})]);
+  expect(server.requests.filter(row => row.request.method === method)).toHaveLength(1);
+});
+
 it('real attachment response loss remains one uncertain mutation after an unbounded initialization wait', async () => {
   const s = new Server(); servers.push(s); await s.connect();
   s.held.add('thread/resume'); vi.useFakeTimers();

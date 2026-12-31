@@ -648,9 +648,14 @@ impl ConversationRuntime {
         validate_model_context(&config.model)
             .map_err(|error| ConversationRuntimeError::Context(error.message))?;
         let store = config.tool_runtime.durable_store();
-        store
-            .initialize(&config.initial_messages)
-            .map_err(|error| ConversationRuntimeError::Storage(error.to_string()))?;
+        if model_selection_owner == ModelSelectionOwner::Session
+            && config.initial_messages.is_empty()
+        {
+            config.tool_runtime.sqlite_store().initialize_session()
+        } else {
+            store.initialize(&config.initial_messages)
+        }
+        .map_err(|error| ConversationRuntimeError::Storage(error.to_string()))?;
         let clock = config
             .clock
             .unwrap_or_else(|| Arc::new(SystemClock) as Arc<dyn RuntimeClock>);
@@ -732,10 +737,7 @@ impl ConversationRuntime {
             .latest_primary_request()
             .map(|request_id| {
                 let permission = store.load_request_permission_state(request_id)?;
-                let activation = store.projection_head()?.map_or(
-                    crate::context::checkpoint::ProjectionActivationId(0),
-                    |head| head.activation.activation,
-                );
+                let activation = store.projection_activation(None)?;
                 Ok::<_, crate::durable::ConversationStoreError>((
                     (permission.projection_activation == activation)
                         .then_some(permission.permission_mode),
@@ -747,12 +749,8 @@ impl ConversationRuntime {
                 let (mode, task) = if let Some(evidence) = evidence {
                     evidence
                 } else if let Some(lineage) = store.lineage_request() {
-                    let seeded = store
-                        .projection_at_journal_cut(0)?
-                        .map(|head| head.activation.activation);
-                    let current = store
-                        .projection_head()?
-                        .map(|head| head.activation.activation);
+                    let seeded = store.projection_activation(Some(0))?;
+                    let current = store.projection_activation(None)?;
                     let mode = (seeded == current)
                         .then_some(lineage.permission_mode)
                         .flatten();

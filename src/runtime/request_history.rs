@@ -81,13 +81,6 @@ impl RequestHistory {
         &self,
         identity: &RequestIdentity,
     ) -> Result<Option<RequestSnapshot>, RequestHistoryError> {
-        self.get_durable(identity)
-    }
-
-    fn get_durable(
-        &self,
-        identity: &RequestIdentity,
-    ) -> Result<Option<RequestSnapshot>, RequestHistoryError> {
         match self.store.load_request_snapshot(&identity.request_id()) {
             Ok(snapshot) if snapshot.identity == *identity => Ok(Some(snapshot)),
             Ok(_) => Err(RequestHistoryError::Reconstruction(
@@ -109,11 +102,14 @@ impl RequestHistory {
         &self,
         identity: &RequestIdentity,
     ) -> Result<ModelRequest, RequestHistoryError> {
-        let snapshot = self
-            .get_durable(identity)?
-            .ok_or_else(|| RequestHistoryError::NotFound(identity.clone()))?;
+        let request_id = identity.request_id();
         self.store
-            .reconstruct_model_request(&snapshot.request_id)
-            .map_err(|error| RequestHistoryError::Reconstruction(error.to_string()))
+            .reconstruct_model_request(&request_id)
+            .map_err(|error| match error {
+                ConversationStoreError::RequestNotFound(missing) if missing == request_id => {
+                    RequestHistoryError::NotFound(identity.clone())
+                }
+                error => RequestHistoryError::Reconstruction(error.to_string()),
+            })
     }
 }

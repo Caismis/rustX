@@ -181,6 +181,49 @@ fn compaction_candidate(store: &SqliteConversationStore, retired: usize) -> Chec
 }
 
 #[test]
+fn cold_observation_request_after_compaction_keeps_only_one_copy_of_the_tail() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("after-compaction.sqlite");
+    let conversation = ConversationId::generate();
+    let open = || SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+    let store = open();
+    let messages: Vec<_> = (0..16)
+        .map(|i| user_message(&format!("item-{i}"), "archive"))
+        .collect();
+    store.initialize(&messages).unwrap();
+    let candidate = compaction_candidate(&store, 4);
+    store
+        .commit_projection(checkpoint_commit_fixture(&store, candidate, None))
+        .unwrap();
+    store
+        .append_canonical(&user_message("new", "after compaction"))
+        .unwrap();
+    let frozen = selected(&store, "cold");
+    drop(store);
+    let store = open();
+    let start = start(&store, &frozen).started.sequence;
+    assert!(document(&store, &frozen).unwrap()["input"].is_object());
+    drop(store);
+    let store = open();
+    assert_eq!(
+        store.load_request_snapshot(&frozen.request_id).unwrap(),
+        frozen
+    );
+    let page = store
+        .request_field_page_at(
+            RequestFieldSource::Trace(start),
+            start,
+            &["messages".into()],
+            12,
+            2,
+        )
+        .unwrap();
+    assert_eq!(page.total, 14);
+    assert_eq!(page.fields[0].value["message_id"], "item-15");
+    assert_eq!(page.fields[1].value["message_id"], "new");
+}
+
+#[test]
 fn compaction_keeps_new_inbound_visible_even_when_installed_after_adoption() {
     let store = store();
     store
@@ -468,6 +511,133 @@ fn assistant(zero: f64) -> ModelInputMessage {
             },
         )],
     }))
+}
+
+#[test]
+fn cold_checkpoint_selection_preserves_the_exact_tool_json() {
+    for compact in [false, true] {
+        let ordered = json!({"first": 1, "last": 2});
+        check_tool_json(compact, ordered.clone(), ordered.clone());
+        check_tool_json(compact, ordered, json!({"last": 2, "first": 1}));
+        check_tool_json(compact, json!({"zero": 0.0}), json!({"zero": -0.0}));
+    }
+}
+
+fn install_tool_checkpoint(store: &SqliteConversationStore, compact: bool, before: Value) {
+    use rustx_types::context::checkpoint::{
+        CheckpointBlockIndex, CheckpointCallCoordinate, CheckpointMessageOccurrence,
+    };
+    use rustx_types::message::types::{ContentBlockIndex, ToolCallOccurrenceRef, ToolMessageBlock};
+    use rustx_types::model::projected::{CanonicalMessageRef, DerivedModelMessage};
+    use rustx_types::tools::types::ToolResultContent;
+    let ModelInputMessage::Canonical(call) = assistant(1.0) else {
+        unreachable!()
+    };
+    let mut result = crate::sqlite::test_support::success_result("test");
+    result.content = vec![ToolResultContent::Json { value: before }];
+    let tool = MessageBlock::Tool(ToolMessageBlock {
+        id: MessageId::new("result"),
+        occurrence: ToolCallOccurrenceRef::new(
+            MessageId::new("same-id"),
+            ContentBlockIndex::new(0),
+        ),
+        tool_call_id: ToolCallId::new("same-call"),
+        tool_id: ToolId::new("same-tool"),
+        result: result.into(),
+    });
+    store
+        .initialize(&[
+            user_message("retired", "retired"),
+            call,
+            tool.clone(),
+            user_message("after", "after"),
+        ])
+        .unwrap();
+    let mut candidate = if compact {
+        compaction_candidate(store, 1)
+    } else {
+        checkpoint_fixture(store, "noncompact", 1, "context")
+    };
+    let mut items = candidate
+        .items
+        .iter()
+        .map(|i| i.unwrap().into_owned())
+        .collect::<Vec<_>>();
+
+    items[2].result_call = Some(CheckpointCallCoordinate {
+        message: CheckpointMessageOccurrence {
+            checkpoint_id: candidate.checkpoint_id.clone(),
+            item_index: 1,
+        },
+        block: CheckpointBlockIndex(0),
+    });
+    items[2].message = CheckpointMessage::Derived(Box::new(DerivedModelMessage {
+        message: ProjectedMessage::from(&tool),
+        sources: [CanonicalMessageRef::of(store.conversation_id(), &tool)].into(),
+        checkpoint_sources: [].into(),
+        transformations: vec![],
+    }));
+    candidate.items = items.try_into().unwrap();
+    store
+        .commit_projection(checkpoint_commit_fixture(store, candidate, None))
+        .unwrap();
+    store
+        .append_canonical(&user_message("last", "last"))
+        .unwrap();
+}
+
+fn check_tool_json(compact: bool, before: Value, after: Value) {
+    use rustx_types::tools::types::ToolResultContent;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("test.sqlite");
+    let conversation = ConversationId::generate();
+    let open = || SqliteConversationStore::open(conversation.clone(), &path).unwrap();
+    let store = open();
+    install_tool_checkpoint(&store, compact, before);
+    let mut request = selected(&store, "derived");
+    let history = store.projected_history().unwrap();
+    let mut model = ModelRequest {
+        response_schema: None,
+        response_byte_limit: None,
+        prompt_fallback_authorization:
+            rustx_types::model::types::PromptFallbackAuthorization::default(),
+        continuation_source: None,
+        images: request.images.clone(),
+        invocation: request.invocation.clone(),
+        messages: history.messages.clone(),
+        tools: request.tool_definitions.clone(),
+        effective_system_prompt: request.effective_system_prompt.clone(),
+        continuation: request.continuation.clone(),
+    };
+    let ModelInputMessage::Derived(derived) = model.messages.iter_mut().nth(2).unwrap() else {
+        unreachable!()
+    };
+    let ProjectedMessage::Tool { result, .. } = &mut derived.message else {
+        unreachable!()
+    };
+    result.content = vec![ToolResultContent::Json { value: after }];
+    request.freeze_input(&conversation, &model).unwrap();
+    request.tool_associations =
+        crate::model::occurrence::freeze_associations(&history, &request.request_id, &model, None)
+            .unwrap();
+    assert_eq!(request.input[2], history.input_manifest[2]);
+    drop(store);
+    let store = open();
+    start(&store, &request);
+    drop(store);
+    let store = open();
+    let saved = store.load_request_snapshot(&request.request_id).unwrap();
+    assert_eq!(
+        serde_json::to_vec(&saved.input).unwrap(),
+        serde_json::to_vec(&request.input).unwrap()
+    );
+    let replay = store
+        .reconstruct_model_request(&request.request_id)
+        .unwrap();
+    assert_eq!(
+        serde_json::to_vec(&replay.messages).unwrap(),
+        serde_json::to_vec(&model.messages).unwrap()
+    );
 }
 
 #[test]
@@ -900,6 +1070,46 @@ fn activation_budget_survives_reopen_retries_and_failed_starts() {
 }
 
 #[test]
+fn stored_input_checks_the_byte_limit_and_json_container_before_decoding() {
+    use crate::sqlite::request::input::read;
+    use sha2::{Digest, Sha256};
+
+    let store = store();
+    store.initialize(&[user_message("seed", "seed")]).unwrap();
+    let request = selected(&store, "read-limit");
+    start(&store, &request);
+    let connection = store.lock().unwrap();
+    for (value, container) in [
+        (json!(["水"]), true),
+        (json!({"cut": 1}), true),
+        (json!("[]"), false),
+        (json!(null), false),
+        (json!(1), false),
+    ] {
+        let bytes = value.to_string();
+        let digest = format!("{:x}", Sha256::digest(bytes.as_bytes()));
+        assert_eq!(
+            connection
+                .execute(
+                    "UPDATE document_revisions SET content=json_set(content,'$.input',json(?1))
+             WHERE kind='request' AND key=?2",
+                    [bytes.as_str(), request.request_id.as_str()],
+                )
+                .unwrap(),
+            1
+        );
+        assert!(matches!(
+            read(&connection, &request, &digest, bytes.len() - 1),
+            Err(ConversationStoreError::ResourceBoundExceeded(_))
+        ));
+        assert_eq!(
+            read(&connection, &request, &digest, bytes.len()).is_ok(),
+            container
+        );
+    }
+}
+
+#[test]
 fn frozen_cuts_survive_new_activations_and_verify_the_original_bytes_after_reopen() {
     use crate::sqlite::request::snapshot::load_request_snapshot_bounded;
     use crate::sqlite::test_support::commit_non_contiguous_checkpoint;
@@ -1239,4 +1449,63 @@ fn frozen_cut_reads_verify_originals_without_materializing_canonical_bodies() {
     store
         .reconstruct_model_request(&request.request_id)
         .unwrap();
+}
+
+#[test]
+fn a_warm_projection_rejects_reordered_context_and_rolls_back() {
+    use crate::sqlite::test_support::{context_start_snapshot, request_context_message};
+    let store = store();
+    store
+        .initialize(&[
+            user_message("old", "retired"),
+            user_message("new", "retained"),
+        ])
+        .unwrap();
+    store
+        .commit_projection(checkpoint_commit_fixture(
+            &store,
+            compaction_candidate(&store, 1),
+            None,
+        ))
+        .unwrap();
+    let context = [
+        request_context_message("first", "first"),
+        request_context_message("second", "second"),
+    ];
+    let mut request = context_start_snapshot(
+        store.load_head().unwrap().revision.next().next(),
+        context.iter().map(|m| m.id().clone()).collect(),
+    );
+    let history = store.projected_history().unwrap();
+    request.history_cut = history.cut;
+    let mut selected = history.input_manifest;
+    let mut messages = history.messages;
+    for item in context.iter().rev() {
+        let msg = ModelInputMessage::Canonical(item.clone());
+        selected = selected.append(store.conversation_id(), &msg);
+        messages.push(msg);
+    }
+    let model = ModelRequest {
+        response_schema: None,
+        response_byte_limit: None,
+        prompt_fallback_authorization:
+            rustx_types::model::types::PromptFallbackAuthorization::default(),
+        continuation_source: None,
+        images: request.images.clone(),
+        invocation: request.invocation.clone(),
+        messages,
+        tools: request.tool_definitions.clone(),
+        effective_system_prompt: request.effective_system_prompt.clone(),
+        continuation: request.continuation.clone(),
+    };
+    request
+        .freeze_selected_input(store.conversation_id(), &model, &selected)
+        .unwrap();
+    let before = store.load_head().unwrap();
+    assert!(matches!(
+        store.commit_model_turn_start(&context, &request, Utc::now()),
+        Err(ConversationStoreError::InvalidReference(_))
+    ));
+    assert_eq!(store.load_head().unwrap().revision, before.revision);
+    assert!(document(&store, &request).is_none());
 }

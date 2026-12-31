@@ -672,8 +672,11 @@ state machine described below. M9c supervision/quiescence is delivered in the
 runtime coordinator section below.
 
 The reader checks the stored input digest before expansion. A native
-selection that still shares its verified prefix can reference the saved
-history cut. Its digest covers the full ordered JSON input, including scoped
+selection can reference a verified prefix at its saved history cut. After
+reopening, a Derived value must match the checkpoint's serialized message
+and provenance to reuse that prefix. JSON object order and the sign of zero
+can change the bytes even when typed values compare equal.
+The digest covers the full ordered JSON input, including scoped
 message identities, body digests and Derived provenance. The 64 MiB request
 budget counts the expanded bytes. Edits, request-only insertions and unverified
 selections require independent admission and store literal items. Both shapes
@@ -690,6 +693,14 @@ the checkpoint base. The reader follows the saved range through the request's
 ledger frontier, skips aborted Assistants, then adds the request-local Context.
 It rejects missing ordinals and digest or size mismatches. Later activations,
 appends and writes to a different branch cannot change the selection.
+
+Trace pages retain the original request ordinals. An inspector may seek
+by ledger position within a verified prefix only when each position
+contributes one Original. It invalidates its proof and rendered bytes on
+a changed SQLite data version or local write. Switching conversation or
+replacing the database selects a fresh reader. Each read still checks
+access, the request start and the authorized cut. A preview can never
+authorize dispatch, retry or recovery.
 
 The active history owner advances a running digest over new items. A new
 activation, shorter cut or owner epoch change discards the proof. Head reads

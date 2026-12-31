@@ -200,6 +200,22 @@ impl ProjectionStore for SqliteConversationStore {
         })
     }
 
+    fn projection_activation(
+        &self,
+        through: Option<u64>,
+    ) -> Result<rustx_types::context::checkpoint::ProjectionActivationId, ConversationStoreError>
+    {
+        self.read_transaction(|transaction| {
+            let originals = projection::history_originals(
+                transaction,
+                through,
+                Some(&self.conn.history_cache),
+            )?;
+            Ok(originals.map_or_else(Default::default, |head| {
+                rustx_types::context::checkpoint::ProjectionActivationId(head.generation)
+            }))
+        })
+    }
     fn projection_at_journal_cut(
         &self,
         through: u64,

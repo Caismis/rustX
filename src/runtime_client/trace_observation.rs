@@ -127,22 +127,19 @@ fn request_field_source<'a>(
 }
 
 struct RequestView<'a> {
-    request: u64,
-    previous: Option<(&'a dyn ConversationStore, u64, u64)>,
+    previous_prompt: Option<Part<'a>>,
     value: serde_json::Value,
     dynamic: bool,
     deferred: bool,
-    content: Vec<crate::observation::cut::ContentBinding>,
-    collections: Vec<crate::observation::cut::CollectionFrontier>,
+    messages: crate::observation::cut::CollectionFrontier,
 }
 fn request_view<'a>(
     store: &'a dyn ConversationStore,
     cut: &ViewSources,
     sequence: u64,
 ) -> Result<RequestView<'a>, RuntimeClientError> {
-    let request = sequence;
     let header = store
-        .request_summary_header_at(request, cut.through)
+        .request_preview_at(sequence, cut.through)
         .map_err(RuntimeClientError::observation_store_error)?;
     let mut value = header.value;
     let mut deferred = header.deferred;
@@ -150,6 +147,7 @@ fn request_view<'a>(
         .observation_request_predecessor_at(sequence, cut.through)
         .map_err(RuntimeClientError::observation_store_error)?;
     let previous = preceding_source(store, predecessor.as_ref(), cut.through);
+    let mut previous_prompt = None;
     if let Some(previous_header) = predecessor
         .map(|header| header.presentation(false))
         .or_else(|| {
@@ -168,13 +166,21 @@ fn request_view<'a>(
                 )
                 .map_err(RuntimeClientError::observation_store_error)?;
             deferred |= field.deferred;
+            previous_prompt = Some(Part::Native {
+                store: source,
+                through,
+                request: previous,
+                path: field.path,
+                length: field.encoded_bytes,
+                dynamic: false,
+            });
             field.value
         } else {
             serde_json::Value::Null
         };
     }
     let outcome = store
-        .request_outcome_header_at(request, cut.through)
+        .request_outcome_header_at(sequence, cut.through)
         .map_err(RuntimeClientError::observation_store_error)?;
     if let Some(outcome) = &outcome {
         value["usage"] =
@@ -194,13 +200,11 @@ fn request_view<'a>(
         deferred |= outcome.failure_deferred;
     }
     Ok(RequestView {
-        request,
-        previous,
+        previous_prompt,
         value,
         dynamic: outcome.is_some(),
         deferred,
-        content: header.content,
-        collections: header.collections,
+        messages: header.messages,
     })
 }
 fn page(
@@ -220,15 +224,10 @@ fn page(
     let source = request_view(store, cut, sequence)?;
     let value = serde_json::json!({"id":format!("trace:{sequence}"),"kind":"request","request":source.value,"tool":null,"messages":[],"truncated":source.deferred});
     Ok(CheckpointPage {
-        collections: source
-            .collections
-            .into_iter()
-            .map(|mut frontier| {
-                frontier.domain = format!("{domain}.request.{}", frontier.domain);
-                frontier
-            })
-            .collect(),
-
+        collections: vec![crate::observation::cut::CollectionFrontier {
+            domain: format!("{domain}.request.messages"),
+            ..source.messages
+        }],
         read_cut: cut.clone(),
         domain: domain.into(),
         total: 1,
@@ -237,16 +236,9 @@ fn page(
                 body_complete: None,
                 key: None,
                 offset: 0,
-                identity: format!("trace:{}", source.request),
+                identity: format!("trace:{sequence}"),
                 value: Some(value),
-                content: source
-                    .content
-                    .into_iter()
-                    .map(|mut binding| {
-                        binding.path.insert(0, "request".into());
-                        binding
-                    })
-                    .collect(),
+                content: Vec::new(),
                 deferred: source.deferred,
             }]
         } else {
@@ -340,10 +332,16 @@ fn field_read(
     let (item_offset, path) = selection;
     let (offset, max_bytes) = range;
     let (store, request, through, parent) = request_field_source(store, cut, sequence, parent)?;
-    let header = store
-        .request_field_header_at(RequestFieldSource::Trace(request), through, &parent)
+    let page = store
+        .request_field_page_at(
+            RequestFieldSource::Trace(request),
+            through,
+            &parent,
+            item_offset,
+            1,
+        )
         .map_err(RuntimeClientError::observation_store_error)?;
-    let mut selected = if header.children_total == 0 {
+    let mut selected = if page.total == 0 {
         if item_offset != 0 || !path.is_empty() {
             return Err(RuntimeClientError::InvalidRequest {
                 message: "scalar request selection must use item zero and empty path".into(),
@@ -351,16 +349,7 @@ fn field_read(
         }
         parent
     } else {
-        store
-            .request_field_page_at(
-                RequestFieldSource::Trace(request),
-                through,
-                &parent,
-                item_offset,
-                1,
-            )
-            .map_err(RuntimeClientError::observation_store_error)?
-            .fields
+        page.fields
             .into_iter()
             .next()
             .ok_or(RuntimeClientError::InvalidRange)?
@@ -413,11 +402,10 @@ fn parts<'a>(
     store: &'a dyn ConversationStore,
     cut: &ViewSources,
     sequence: u64,
-    source: &RequestView<'a>,
 ) -> Result<Vec<Part<'a>>, RuntimeClientError> {
     let fields = store
         .request_field_page_at(
-            RequestFieldSource::Frozen(source.request),
+            RequestFieldSource::Frozen(sequence),
             cut.through,
             &[],
             0,
@@ -429,6 +417,7 @@ fn parts<'a>(
             message: "request DTO field count exceeds its closed contract".into(),
         });
     }
+    let mut source = request_view(store, cut, sequence)?;
     let mut parts = vec![Part::Inline(
         format!("{{\"id\":\"trace:{sequence}\",\"kind\":\"request\",\"request\":{{").into_bytes(),
     )];
@@ -446,31 +435,18 @@ fn parts<'a>(
                 serde_json::to_vec(&source.value[name]).expect("finite identity"),
             ));
         } else if name == "previous_system_prompt" {
-            if let Some((previous_store, previous, through)) = source.previous {
-                match previous_store.request_field_header_at(
-                    RequestFieldSource::Frozen(previous),
-                    through,
-                    &["effective_system_prompt".into()],
-                ) {
-                    Ok(header) => parts.push(Part::Native {
-                        store: previous_store,
-                        through,
-                        request: previous,
-                        path: vec!["effective_system_prompt".into()],
-                        length: header.encoded_bytes,
-                        dynamic: false,
-                    }),
-                    Err(error) => return Err(RuntimeClientError::observation_store_error(error)),
-                }
-            } else {
-                parts.push(Part::Inline(b"null".to_vec()));
-            }
+            parts.push(
+                source
+                    .previous_prompt
+                    .take()
+                    .unwrap_or_else(|| Part::Inline(b"null".to_vec())),
+            );
         } else {
             let dynamic =
                 source.dynamic && matches!(name.as_str(), "usage" | "failure" | "generation");
             let length = if dynamic {
                 store
-                    .request_outcome_read_at(source.request, cut.through, &field.path, 0, 1)
+                    .request_outcome_read_at(sequence, cut.through, &field.path, 0, 1)
                     .map_err(RuntimeClientError::observation_store_error)?
                     .readable_end
             } else {
@@ -479,7 +455,7 @@ fn parts<'a>(
             parts.push(Part::Native {
                 store,
                 through: cut.through,
-                request: source.request,
+                request: sequence,
                 path: field.path,
                 length,
                 dynamic,
@@ -512,8 +488,7 @@ fn read(
             message: "Trace detail read names its complete indexed request record".into(),
         });
     }
-    let source = request_view(store, cut, sequence)?;
-    let parts = parts(store, cut, sequence, &source)?;
+    let parts = parts(store, cut, sequence)?;
     let end = parts
         .iter()
         .try_fold(0u64, |total, part| total.checked_add(part.length()))
@@ -849,6 +824,37 @@ mod tests {
             .clone();
         let cut = history_cut(&store).unwrap();
         (store, cut, record_id)
+    }
+
+    #[test]
+    fn an_empty_request_input_reads_as_an_empty_array() {
+        use crate::durable::CanonicalStore;
+        let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+        store.initialize(&[]).unwrap();
+        crate::runtime_client::response::tests::request(&store, "empty", 0, None);
+        let projection = super::super::trace::TraceProjection::new(&store).unwrap();
+        let page = projection.page(None, 32).unwrap();
+        let request = page
+            .records
+            .iter()
+            .find(|r| r.kind == crate::observation::trace::TraceKind::Request)
+            .unwrap();
+        let sequence = request.id.strip_prefix("trace:").unwrap();
+        let domain = format!("trace.records.{sequence}.detail.request.messages");
+        let cut = history_cut(&store).unwrap();
+        let first = history_value_read(&store, &cut, &domain, 0, &[], (0, 1)).unwrap();
+        let last = history_value_read(&store, &cut, &domain, 0, &[], (1, 1)).unwrap();
+        assert_eq!(first.readable_end, 2);
+        assert_eq!(first.next_offset, Some(1));
+        assert_eq!(last.next_offset, None);
+        let decode = |chunk: CheckpointValueChunk| {
+            base64::engine::general_purpose::STANDARD
+                .decode(chunk.bytes_base64)
+                .unwrap()
+        };
+        assert_eq!([decode(first), decode(last)].concat(), b"[]");
+        assert!(history_value_read(&store, &cut, &domain, 1, &[], (0, 2)).is_err());
+        assert!(history_value_read(&store, &cut, &domain, 0, &["blocks".into()], (0, 2)).is_err());
     }
 
     #[test]

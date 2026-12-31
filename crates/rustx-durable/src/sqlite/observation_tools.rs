@@ -355,32 +355,22 @@ fn argument_reference(
     block: u32,
 ) -> Result<Option<rustx_types::observation::content::ContentRef>, ConversationStoreError> {
     use rustx_types::observation::content::{
-        CanonicalContentComponent, ContentRepresentation, ContentSource,
+        CanonicalContentComponent::Payload,
+        ContentRepresentation::{CanonicalJsonV1, RawJsonUtf8},
     };
-    let source = ContentSource::CanonicalMessageBlock {
-        locator: CanonicalContentLocator::ByLedgerPosition { position: ledger },
-        block_index: rustx_types::message::types::ContentBlockIndex::new(block),
-        component: CanonicalContentComponent::Payload,
-    };
-    let raw = crate::sqlite::content::canonical_descriptor_at_position(
+    let locator = CanonicalContentLocator::ByLedgerPosition { position: ledger };
+    let mut fields = super::content::MessageFields::from_resolved_position(
         connection,
         conversation,
-        &source,
-        ContentRepresentation::RawJsonUtf8,
+        &locator,
         ledger,
-    )?;
-    let reference = match raw.filter(|reference| reference.readable_end > 0) {
-        Some(raw) => Some(raw),
-        None => crate::sqlite::content::canonical_descriptor_at_position(
-            connection,
-            conversation,
-            &source,
-            ContentRepresentation::CanonicalJsonV1,
-            ledger,
-        )?,
-    };
-    Ok(reference)
+    );
+    match fields.descriptor(Payload, block, RawJsonUtf8)? {
+        Some(raw) if raw.readable_end > 0 => Ok(Some(raw)),
+        _ => fields.descriptor(Payload, block, CanonicalJsonV1),
+    }
 }
+
 fn arguments(
     connection: &Connection,
     conversation: &ConversationId,

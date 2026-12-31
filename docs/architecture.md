@@ -29,10 +29,23 @@ reuses the request's own history cut when admission has verified its complete
 prefix. A scoped checkpoint supplies unmodified projected items. Canonical
 messages between that checkpoint and the saved frontier supply the rest of
 the history. The document retains compiled summaries, request-local additions
-and exact exceptions. Reopening checks both the stored encoding and the full
-ordered input before returning the same logical snapshot to history, trace and
-archive readers. The [long-context measurements](../benchmarks/runtime/session-cost/long-context.md)
+and exact exceptions. Reconstructing a request checks the stored encoding
+and the full ordered input. The [long-context measurements](../benchmarks/runtime/session-cost/long-context.md)
 separate write savings from the cost of verifying a cold read.
+
+The [trace reader](../crates/rustx-durable/src/sqlite/observation_request/frozen_read.rs)
+resolves a preview or a range of messages from the same selection. A complete
+detail shares one reconstruction across reads on the same connection. For
+large requests, the reader indexes the preview and streams the complete
+detail to a temporary file. A client can seek directly to the next byte.
+The file belongs to that reader and disappears with the detail. Recovery
+and export continue to use the durable request.
+
+Editing and Fork read the usage and request settings at the selected
+boundary to calculate context occupancy. A new Session copies its history.
+A node within a Session refers to its parent through the saved cutoff.
+Successive unchanged nodes with the same cutoff can share one read of
+that immutable history.
 
 ### Carriers and consumers
 

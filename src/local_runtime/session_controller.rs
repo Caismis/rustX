@@ -506,8 +506,9 @@ impl SessionController {
             .catalog
             .lock()
             .await
-            .lineage(id, node)
-            .map(|(node, _)| node)?;
+            .selected_lineage(id, node)?
+            .0
+            .clone();
         if node.archived {
             return Err(SessionError::Catalog {
                 detail: "archived Threads cannot execute".into(),

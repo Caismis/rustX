@@ -1450,7 +1450,7 @@ fn publication_header_reuses_one_body_capture() {
             };
         }
         let before = fixture.store.observation_read_cut().unwrap();
-        observation::take_publication_capture_work();
+        observation::index::take_publication_captures();
         let mut candidate = fixture.candidate(None);
         if tool {
             candidate.boundary = None;
@@ -1464,8 +1464,8 @@ fn publication_header_reuses_one_body_capture() {
             "{kind}"
         );
         assert_eq!(
-            observation::take_publication_capture_work(),
-            (1, 0),
+            observation::index::take_publication_captures(),
+            1,
             "{kind}"
         );
         let actual = publication_display_rows(&fixture.store);
@@ -1511,12 +1511,12 @@ fn publication_header_keeps_shared_failure_repair_and_custom_trigger_order() {
             fixture.store.lock().unwrap().execute_batch(sql).unwrap();
         }
         original.store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER original_display_order AFTER INSERT ON entries BEGIN SELECT NEW.message_ordinal; END").unwrap();
-        observation::take_publication_capture_work();
+        observation::index::take_publication_captures();
         let settle = |fixture: &FinalFixture| {
             fixture.store.settle_model_turn(fixture.candidate(None)).unwrap()
         };
         let actual = settle(&prepared);
-        let work = observation::take_publication_capture_work();
+        let work = observation::index::take_publication_captures();
         let expected = settle(&original);
         assert_eq!(
             publication_display_rows(&prepared.store),
@@ -1538,7 +1538,7 @@ fn publication_header_keeps_shared_failure_repair_and_custom_trigger_order() {
             prepared.store.load_canonical().unwrap(),
             original.store.load_canonical().unwrap()
         );
-        assert_eq!(work, (1, 0), "{fault}");
+        assert_eq!(work, 1, "{fault}");
         if fault == "header_before_t" {
             let connection = prepared.store.lock().unwrap();
             assert!(

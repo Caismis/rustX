@@ -2013,7 +2013,7 @@ fn missing_frozen_original_ledger_dependency_fails_closed() {
     assert!(matches!(
         missing_message_store.reconstruct_model_request(&missing_snapshot.request_id),
         Err(ConversationStoreError::InvalidReference(detail))
-            if detail.contains("message missing-request-message is unavailable")
+            if detail == "incomplete historical Tail at frozen cut"
     ));
 }
 

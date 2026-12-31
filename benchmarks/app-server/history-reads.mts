@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
+import {execFileSync, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {connectRemote} from '../../web-console/test/e2e/shell-actions.ts';
@@ -7,11 +7,13 @@ import {routeWorkspaceHost} from '../../web-console/test/e2e/workspace-host.ts';
 import {appendFileSync, cpSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as delay} from 'node:timers/promises';
+import {AppServerRequestError} from '../../tui/src/app-server/client.ts';
 import {AppServerHost} from '../../tui/src/app-server/host.ts';
 import {startDogfood} from '../../web-console/test/e2e/dogfood-server.ts';
 
-const [seed, count, output, left, right] = process.argv.slice(2);
+const [seed, count, output, left, right, seedBuild = left] = process.argv.slice(2);
 assert.ok(['1000', '10000', '100000'].includes(count) && existsSync(seed));
 assert.ok(!existsSync(output));
 const scratch = mkdtempSync(join(tmpdir(), 'history-reads-'));
@@ -23,20 +25,35 @@ function selectBuild(path: string) {
   rmSync(executable, {force: true});
   symlinkSync(resolve(path), executable, 'dir');
 }
-selectBuild(left);
+selectBuild(seedBuild);
 const fixture = await startDogfood('session_history_cost');
 const runtime = join(fixture.directory, 'runtime');
+const sessions = join(runtime, 'sessions');
 const observe = () => AppServerHost.connectRemote({endpoint: fixture.endpoint, token: fixture.token});
 const earlier = 'Check the old ledger';
+const uncompressed = 'Preserve the earlier work';
 const observation = 'SAVED-OBSERVATION-水';
 const original = 'Keep this first version';
 const finalAnswer = 'First version ready.';
 const edit = 'Send the revised version';
+const interrupted = 'Recover the interrupted read';
+const submission = 'Continue from the saved conversation';
+const submittedAnswer = 'Conversation continued.';
 const file = join(fixture.workspaceA, 'observation.txt');
 const deadline = 600_000;
+const archive = process.env.RUSTX_MEASURE_ARCHIVE_RPC === '1';
 const note = (...message: unknown[]) => console.log(new Date().toISOString(), ...message);
 type Host = Awaited<ReturnType<typeof observe>>;
 type Scope = {session_id: string; node_id: string};
+const conversations = new Map<string, string>();
+function scopeOf(thread: {sessionId: string; nodeId: string; id: string}): Scope {
+  conversations.set(thread.nodeId, thread.id);
+  return {session_id: thread.sessionId, node_id: thread.nodeId};
+}
+
+function save(name: string, signal: 'SIGKILL' | 'SIGTERM' = 'SIGTERM') {
+  return fixture.restartApp(() => cpSync(sessions, join(scratch, name, 'sessions'), {recursive: true}), signal);
+}
 
 async function seedHistory() {
   const host = await observe();
@@ -46,7 +63,7 @@ async function seedHistory() {
   await host.renameSession(session.id, 'Original history');
   await host.shutdown();
   note('created session');
-  const database = join(runtime, 'sessions', session.id, 'store.sqlite');
+  const database = join(sessions, session.id, 'store.sqlite');
   await fixture.restartApp(() => {
     writeFileSync(fixture.settings, readFileSync(fixture.settings, 'utf8')
       .replaceAll('context_window = 128000', 'context_window = 16000000'));
@@ -60,9 +77,9 @@ async function seedHistory() {
   note('seeded', count);
   await fixture.bindExecution(session.id, fixture.workspaceA);
   writeFileSync(file, observation + '\n' + '漢字 observation.\n'.repeat(400));
-  const live = await observe();
+  let live = await observe();
   try {
-    const view = await live.attach(session.id, thread.nodeId, undefined, thread.id);
+    let view = await live.attach(session.id, thread.nodeId, undefined, thread.id);
     let turns = 0;
     const send = async (text: string) => {
       const last = view.state.attempt?.attemptId;
@@ -81,7 +98,11 @@ async function seedHistory() {
       }
     };
     await send(earlier);
-    await send('Preserve the earlier work');
+    await send(uncompressed);
+    await live.shutdown();
+    await save('uncompressed');
+    live = await observe();
+    view = await live.attach(session.id, thread.nodeId, undefined, thread.id);
     const receipt = await view.compactContext();
     assert.ok(receipt);
     note('compacted');
@@ -95,23 +116,43 @@ async function seedHistory() {
     await live.shutdown();
   }
   writeFileSync(file, 'replaced after the read');
-  return {session_id: session.id, node_id: thread.nodeId};
+  assert.equal(session.id, thread.sessionId);
+  return scopeOf(thread);
 }
 
 async function latest(host: Host, scope: Scope) {
   return (await host.client.call('session/history', {...scope, at: {type: 'latest'}, limit: 32}, 'session_history')).window.page;
 }
 
-async function branch(host: Host, scope: Scope) {
+function savedRequests(root: Scope) {
+  const db = new DatabaseSync(join(scratch, 'root', 'sessions', root.session_id, 'store.sqlite'), {readOnly: true});
+  try {
+    const requests = db.prepare(`SELECT json_type(content,'$.input') AS kind,
+      octet_length(content->'$.input') AS input_bytes, octet_length(content) AS request_bytes
+      FROM document_revisions WHERE kind='request' ORDER BY document_id`).all();
+    assert.equal(requests.length, 5);
+    record({requests});
+  } finally {
+    db.close();
+  }
+}
+
+async function lastResponse(host: Host, scope: Scope) {
   const rows = await latest(host, scope);
   const closing = rows.entries.findLast(entry => entry.completed_response)?.completed_response;
-  assert.ok(closing);
+  assert.ok(closing?.closing_message_id);
+  return closing;
+}
+
+async function branch(host: Host, scope: Scope) {
+  const closing = await lastResponse(host, scope);
   const {session, thread} = await host.client.call('session/branch', {
     ...scope, boundary: closing.closing_locator, surface_revision: closing.surface_revision, side: 'after',
   }, 'session_transition');
   assert.equal(session.id, scope.session_id);
   assert.notEqual(thread.nodeId, scope.node_id);
-  return {session_id: session.id, node_id: thread.nodeId};
+  assert.equal(session.id, thread.sessionId);
+  return scopeOf(thread);
 }
 
 async function branches(root: Scope) {
@@ -119,15 +160,49 @@ async function branches(root: Scope) {
   try {
     let leaf = root;
     await host.attach(root.session_id, root.node_id);
+    const originalId = (await lastResponse(host, root)).closing_message_id;
     for (let depth = 1; depth <= 5; depth++) {
       leaf = await branch(host, leaf);
       if (depth === 5) await host.openNode(leaf.session_id, leaf.node_id);
       note('fork depth', depth);
     }
-    return leaf;
+    assert.equal((await lastResponse(host, leaf)).closing_message_id, originalId);
+    return {leaf, originalId};
   } finally {
     await host.shutdown();
   }
+}
+
+async function crash(host: Host, root: Scope) {
+  const view = await host.attach(root.session_id, root.node_id);
+  await host.client.call('inbound/queue', {target: view.target, inputId: 'to-interrupt',
+    content: [{type: 'text', text: interrupted}]}, 'inbound_accepted');
+  await fixture.gate('crash', deadline);
+  await save('crash', 'SIGKILL');
+  await fixture.release('crash');
+  await host.shutdown();
+  note('killed after the next request reached the provider');
+}
+
+async function verifyRecovery(host: Host, root: Scope) {
+  const {page} = await host.client.call('session/traceHistory', {...root, limit: 32}, 'session_trace_history');
+  const requests = page.records.filter(r => r.kind === 'request');
+  assert.equal(requests.length, 6);
+  const row = requests.at(-1)!;
+  assert.equal(row.state, 'incomplete');
+  const detail = (await host.client.call('session/traceHistoryDetail',
+    {...root, record_id: row.id}, 'session_trace_history_detail')).page;
+  const domain = detail.domain + '.request.messages';
+  const total = Number(detail.collections.find(c => c.domain === domain)!.total);
+  const {chunk} = await host.client.call('session/traceValueRead',
+    {...root, cut: detail.read_cut, domain, item_offset: total - 1, path: [], offset: 0, max_bytes: 65536},
+    'checkpoint_value_chunk');
+  const last = Buffer.from(chunk.bytes_base64, 'base64');
+  assert.ok(chunk.next_offset == null);
+  assert.equal(last.length, chunk.readable_end);
+  assert.ok(last.includes(interrupted));
+  const digest = createHash('sha256').update(last).digest('hex');
+  return {digest, bytes: last.length, state: row.state};
 }
 
 type Counters = Record<string, number>;
@@ -145,13 +220,22 @@ function evidence(value: unknown): Evidence {
   const bytes = Buffer.from(JSON.stringify(value));
   return {bytes: bytes.length, digest: createHash('sha256').update(bytes).digest('hex')};
 }
+function bytesEvidence({bytes, times}: {bytes: Buffer; times: number[]}) {
+  const rest = times.slice(1).sort((a, b) => a - b);
+  const percentile = (p: number) => rest[Math.ceil(p * rest.length) - 1];
+  return {digest: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.length,
+    parts: times.length, firstMs: times[0], restP50Ms: percentile(0.50), restP95Ms: percentile(0.95)};
+}
+const missing = new Set<string>();
 function check(side: number, phase: string, digest: string) {
-  if (side) assert.equal(digest, checks.get(phase), phase);
+  if (side && !missing.has(phase)) assert.equal(digest, checks.get(phase), phase);
   else checks.set(phase, digest);
 }
 function work(before: Counters, after: Counters) {
   return Object.fromEntries(['frozen_inputs', 'reconstructions', 'reconstructed_originals',
-    'parent_reads', 'lineage_messages', 'statements', 'open_attempts'].map(key => [key, after[key] - before[key]]));
+    'parent_reads', 'lineage_messages', 'statements', 'open_attempts',
+    ...Object.keys(after).filter(key => key.startsWith('resume_'))]
+    .map(key => [key, after[key] - (before[key] ?? 0)]));
 }
 const checks = new Map<string, string>();
 const millis = (ms: number) => Math.round(ms * 1000) / 1000;
@@ -160,13 +244,24 @@ function record(data: object) {
 }
 
 function observer(host: Host, side: number) {
-  const requests: {method: string; ms: number; error?: string}[] = [];
+  const requests: {method: string; start: number; ms: number; conversation?: string; error?: string}[] = [];
   const pending = new Set<object>();
-  const time = async <T,>(phase: string, operation: () => Promise<T>, describe?: (result: T) => Evidence) => {
+  const time = async <T,>(phase: string, operation: () => Promise<T>,
+      describe?: (result: T) => Evidence | {firstVisibleMs: number; interactiveMs: number}) => {
     const before = await counters(host);
     const from = requests.length;
     const start = performance.now();
-    const result = await operation();
+    let result: T;
+    try {
+      result = await operation();
+    } catch (error) {
+      if (!(error instanceof AppServerRequestError)) throw error;
+      const ms = millis(performance.now() - start);
+      const delta = work(before, await counters(host));
+      note(side, phase, ms, delta.frozen_inputs, delta.reconstructions, error.kind);
+      record({side, phase, ms, ...delta, error: error.kind});
+      throw error;
+    }
     const ms = millis(performance.now() - start);
     if (phase.startsWith('web/')) {
       const until = performance.now() + deadline;
@@ -179,9 +274,13 @@ function observer(host: Host, side: number) {
     const after = await counters(host);
     const countersDelta = work(before, after);
     const evidence = describe?.(result);
-    if (evidence?.digest) check(side, phase, evidence.digest);
+    if (evidence && 'digest' in evidence) check(side, phase, evidence.digest);
+    const rpc = requests.slice(from).map(({start: sent, ...request}) => ({
+      ...request, sentMs: millis(sent - start), receivedMs: millis(sent - start + request.ms),
+    }));
+    const resumeMs = rpc.filter(r => r.method === 'thread/resume').map(r => r.ms);
     note(side, phase, ms, countersDelta.frozen_inputs, countersDelta.reconstructions, countersDelta.parent_reads);
-    record({side, phase, ms, settledMs, ...countersDelta, ...evidence, rpc: requests.slice(from)});
+    record({side, phase, ms, settledMs, ...countersDelta, ...evidence, rpc, resumeMs});
     return result;
   };
   return {time, requests, inFlight: pending};
@@ -190,77 +289,122 @@ async function audit(host: Host, scope: Scope, side: number, binary: string) {
   const {time} = observer(host, side);
   const summary = await time('rpc/timeline', async () => (await host.client.call('session/traceHistory',
     {...scope, limit: 32}, 'session_trace_history')).page, result => evidence(result.records));
+  const timeline = await time('rpc/timeline-warm', async () => (await host.client.call('session/traceHistory',
+    {...scope, limit: 32}, 'session_trace_history')).page, result => evidence(result.records));
+  assert.deepEqual(timeline.records, summary.records);
   const requests = summary.records.filter(r => r.kind === 'request');
   assert.equal(requests.length, 5);
   for (const row of requests) assert.ok(row.request?.usage);
   assert.ok(summary.records.some(r => r.kind === 'compaction'));
   for (const [label, row] of [['before', requests[0]], ['after', requests.at(-1)!]] as const) {
     const name = 'rpc/' + label + '-';
-    const page = await time(name + 'summary', async () => (await host.client.call('session/traceHistoryDetail',
-      {...scope, record_id: row.id}, 'session_trace_history_detail')).page, result => evidence(result.items));
-    assert.equal(page.items[0].identity, row.id);
-    const cut = page.read_cut;
-    const domain = page.domain + '.request.messages';
+    const limited = label === 'before' && count === '100000'
+      && readFileSync(join(binary, 'revision'), 'utf8').trim() === '48606b7dd14780c9a6258d8429d717669890fd48';
+    const probe = async <T,>(phase: string, operation: () => Promise<T>, describe: (result: T) => Evidence) => {
+      try {
+        return await time(phase, operation, describe);
+      } catch (error) {
+        if (!limited || !(error instanceof AppServerRequestError) || error.kind !== 'observation_unavailable') throw error;
+        missing.add(phase);
+      }
+    };
+    const summary = async () => (await host.client.call('session/traceHistoryDetail',
+      {...scope, record_id: row.id}, 'session_trace_history_detail')).page;
+    const page = await probe(name + 'summary', summary, result => evidence(result.items));
+    const again = await probe(name + 'summary-warm', summary, result => evidence(result.items));
+    assert.deepEqual(page?.items, again?.items);
+    if (page) assert.equal(page.items[0].identity, row.id);
+    const cut = page?.read_cut ?? timeline.read_cut;
+    assert.ok(cut);
+    const detailDomain = page?.domain ?? 'trace.records.' + row.id.slice(6) + '.detail';
+    const domain = detailDomain + '.request.messages';
     const messages = (offset: number) => host.client.call('session/tracePage',
         {...scope, cut, domain, offset, limit: 16}, 'checkpoint_page').then(r => r.page);
-    const first = await time(name + 'first', () => messages(0), result => evidence(result.items));
-    const n = Number(first.total);
-    const tail = await time(name + 'last', () => messages(n - 2), result => evidence(result.items));
-    assert.ok(tail.next_offset == null);
-    const read = async (selection: string, index: number) => {
+    const first = await probe(name + 'first', () => messages(0), result => evidence(result.items));
+    const n = Number(first?.total ?? Number(count) + 2);
+    const tail = await probe(name + 'last', () => messages(n - 2), result => evidence(result.items));
+    if (tail) assert.ok(tail.next_offset == null);
+    const read = async (selection: string, index: number, path: string[] = [], client = host.client) => {
       const buffers = [];
+      const times: number[] = [];
       let offset = 0;
       for (;;) {
-        const {chunk} = await host.client.call('session/traceValueRead',
-          {...scope, cut, domain: selection, item_offset: index, path: [], offset, max_bytes: 65536}, 'checkpoint_value_chunk');
+        const start = performance.now();
+        const {chunk} = await client.call('session/traceValueRead',
+          {...scope, cut, domain: selection, item_offset: index, path, offset, max_bytes: 65536}, 'checkpoint_value_chunk');
+        times.push(millis(performance.now() - start));
         assert.equal(chunk.offset, offset);
         const bytes = Buffer.from(chunk.bytes_base64, 'base64');
         assert.ok(bytes.length);
         buffers.push(bytes);
         offset += bytes.length;
+        if (buffers.length % 100 === 0) note(side, name + 'stream', offset, chunk.readable_end);
         if (chunk.next_offset == null) {
           assert.equal(offset, chunk.readable_end);
           break;
         }
         assert.equal(chunk.next_offset, offset);
       }
-      return {bytes: Buffer.concat(buffers), parts: buffers.length};
+      return {bytes: Buffer.concat(buffers), times};
     };
     const ordinal = label === 'before' ? n - 2 : n - 1;
-    const value = await time(name + 'message', () => read(domain, ordinal),
-      result => ({...evidence(JSON.parse(result.bytes.toString())), parts: result.parts}));
-    assert.ok(value.bytes.includes(label === 'before' ? earlier : original));
+    const fresh = await observe();
+    const cold = await probe(name + 'message-cold', () => read(domain, ordinal, [], fresh.client), bytesEvidence);
+    await fresh.shutdown();
+    const value = await probe(name + 'message', () => read(domain, ordinal), bytesEvidence);
+    assert.deepEqual(value?.bytes, cold?.bytes);
+    if (value) assert.ok(value.bytes.includes(label === 'before' ? earlier : original));
+    const text = await probe(name + 'field', () => read(domain, ordinal, ['blocks', '0', 'text', 'text']), bytesEvidence);
+    if (text) assert.equal(JSON.parse(text.bytes.toString()), label === 'before' ? earlier : original);
+    const split = label === 'before' ? await probe(name + 'split', () => read(domain, 100), bytesEvidence) : undefined;
     if (label === 'before') {
       assert.ok(n >= Number(count));
-      const native = execFileSync(join(binary, 'tests'), ['--ignored', '--nocapture', '--test-threads=1', 'audit_session_reads'], {
+      if (split) assert.ok(split.times.length > 1 && split.bytes.includes('字段内容'.repeat(8000)));
+      const native = spawnSync(join(binary, 'tests'), ['--ignored', '--nocapture', '--test-threads=1', 'audit_session_reads'], {
         encoding: 'utf8', timeout: deadline,
         env: {...process.env, RUSTX_MEASURE_SESSION: join(scratch, 'root', 'sessions', scope.session_id, 'store.sqlite'),
           RUSTX_MEASURE_IDENTITY: JSON.stringify({attempt_id: row.location.attempt_id, turn: row.location.step_id,
             retry_number: row.request!.retry_number}),
           RUSTX_MEASURE_SEQUENCE: row.id.slice(6), RUSTX_MEASURE_CONVERSATION: cut.source_cut.read.conversation_id},
       });
-      assert.match(native, /test result: ok. 1 passed/);
-      const rows = [...native.matchAll(/NATIVE (\{.*\})/g)];
-      assert.equal(rows.length, 2);
+      if (native.error) throw native.error;
+      const rows = [...native.stdout.matchAll(/NATIVE (\{.*\})/g)];
+      if (native.status !== 0) {
+        assert.ok(limited, native.stderr);
+        assert.match(native.stderr, /native (?:observation source encoding unavailable|source index limit reached|source indexing deadline reached)/);
+        assert.equal(rows.length, 1);
+        missing.add('native/frozen-detail');
+        record({side, phase: 'native/frozen-detail', error: 'observation_unavailable'});
+      } else {
+        assert.match(native.stdout, /test result: ok. 1 passed/);
+        assert.equal(rows.length, 2);
+      }
       for (const match of rows) {
         const {phase, before, after, ms, ...rest} = JSON.parse(match[1]);
         check(side, phase, rest.digest);
         note(side, phase, millis(ms), rest.bytes);
         record({side, phase, ms: millis(ms), ...rest, ...work(before, after)});
       }
-    } else {
-      assert.ok(n < Number(count));
-      const full = await time(name + 'full', () => read(page.domain, 0),
-        result => ({digest: createHash('sha256').update(result.bytes).digest('hex'),
-          bytes: result.bytes.length, parts: result.parts}));
+    } else assert.ok(n < Number(count));
+    if (first) record({side, phase: name + 'messages', count: n});
+    if (label === 'after' || archive) {
+      const full = await probe(name + 'full', () => read(detailDomain, 0), bytesEvidence);
+      const repeat = await probe(name + 'full-warm', () => read(detailDomain, 0), bytesEvidence);
+      assert.deepEqual(repeat?.bytes, full?.bytes);
+      if (!full) continue;
+      assert.ok(value);
       const detail = JSON.parse(full.bytes.toString());
       assert.equal(detail.id, row.id);
       assert.equal(detail.request.messages.length, n);
-      assert.deepEqual(detail.request.messages.at(-1), JSON.parse(value.bytes.toString()));
-      assert.ok(full.bytes.includes(observation) && !full.bytes.includes('replaced after the read'));
-      assert.ok(full.bytes.includes(original) && !full.bytes.includes(finalAnswer));
+      assert.deepEqual(detail.request.messages[ordinal], JSON.parse(value.bytes.toString()));
+      if (split) assert.deepEqual(detail.request.messages[100], JSON.parse(split.bytes.toString()));
+      if (label === 'before') {
+        assert.ok(full.bytes.includes('axiomledger718') && !full.bytes.includes(original));
+      } else {
+        assert.ok(full.bytes.includes(observation) && !full.bytes.includes('replaced after the read'));
+        assert.ok(full.bytes.includes(original) && !full.bytes.includes(finalAnswer));
+      }
     }
-    record({side, phase: name + 'messages', count: n});
   }
 }
 
@@ -268,16 +412,19 @@ const webRequire = createRequire(new URL('../../web-console/package.json', impor
 const {chromium, expect} = webRequire('@playwright/test') as typeof import('@playwright/test');
 
 async function webOpen(browser: import('@playwright/test').Browser, url: string, scope: Scope,
-    side: number, host: Host, phase: string, action?: 'trace' | 'edit' | 'fork') {
+    side: number, host: Host, phase: string, action?: 'trace' | 'edit' | 'fork' | 'send') {
   const {time, requests, inFlight} = observer(host, side);
-  const source = phase.includes('leaf') ? 'leaf' : 'root';
+  const source = phase.slice('web/'.length).split('-')[0];
   const context = await browser.newContext({viewport: {width: 1440, height: 1000}, locale: 'en-US'});
   await context.addInitScript(() => localStorage.setItem('rustx-locale-v1', 'en'));
   const page = await context.newPage();
   page.setDefaultTimeout(deadline);
   const errors: string[] = [];
-  let child: string | undefined;
-  let branch: string | undefined;
+  let resumed: string | undefined;
+  let child: {id: string; sessionId: string} | undefined;
+  const starts: string[] = [];
+  const transitions: string[] = [];
+  let branch: {id: string; nodeId: string} | undefined;
   page.on('pageerror', error => errors.push(error.message));
   page.on('websocket', socket => {
     if (socket.url() !== new URL(fixture.endpoint).href) return;
@@ -286,6 +433,8 @@ async function webOpen(browser: import('@playwright/test').Browser, url: string,
       const rpc = JSON.parse(payload.toString());
       if (rpc.method && rpc.id != null) {
         const sent = {method: rpc.method, start: performance.now()};
+        if (rpc.method === 'turn/start') starts.push(rpc.params.target.conversation_id);
+        if (rpc.method === 'session/branch' || rpc.method === 'thread/fork') transitions.push(rpc.params.node_id);
         pending.set(rpc.id, sent);
         if (rpc.method !== 'session/traceLive') inFlight.add(sent);
       }
@@ -296,19 +445,52 @@ async function webOpen(browser: import('@playwright/test').Browser, url: string,
       if (!req) return;
       pending.delete(id);
       inFlight.delete(req);
-      requests.push({method: req.method, ms: millis(performance.now() - req.start), error: error?.data?.kind});
+      const conversation = result?.target?.conversation_id ?? result?.conversation_id
+        ?? result?.checkpoint?.snapshot.conversation_id ?? result?.session?.active_conversation_id;
+      requests.push({...req, conversation, ms: millis(performance.now() - req.start), error: error?.data?.kind});
       if (error && !(req.method === 'session/history' && error.data?.kind === 'stale_runtime')) {
         errors.push(req.method + ' ' + JSON.stringify(error).slice(0, 200));
       }
-      if (req.method === 'thread/fork') child = result?.session.id;
-      if (req.method === 'session/branch') branch = result?.thread.nodeId;
+      if (req.method === 'thread/resume') resumed = result?.target.conversation_id;
+      if (req.method === 'thread/fork') child = result?.thread;
+      if (req.method === 'session/branch') branch = result?.thread;
     });
   });
   const button = (name: string) => page.getByRole('button', {name, exact: true});
   const tab = (name: string) => page.getByRole('tab', {name, exact: true});
   const visible = (value: string) => page.getByText(value, {exact: true}).waitFor({state: 'visible'});
   const message = page.getByRole('textbox', {name: 'Message', exact: true});
-  const article = page.getByRole('article', {name: 'Your message'}).filter({hasText: original});
+  const beforeCompaction = source === 'uncompressed';
+  const answer = beforeCompaction ? 'Evidence confirmed.' : finalAnswer;
+  const painted = (answer: string, session = scope.session_id) => page.evaluate(async ({answer, session, deadline}) => {
+    const visible = () => {
+      if (!document.querySelector(`button[data-session-id="${CSS.escape(session)}"][aria-current="page"]`)) return false;
+      for (const article of document.querySelectorAll('[data-assistant-message]')) {
+        if (!article.textContent?.includes(answer)) continue;
+        const nodes = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
+        for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
+          if (node.textContent?.trim() !== answer ||
+              !node.parentElement?.checkVisibility({opacityProperty: true, visibilityProperty: true})) continue;
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          const rect = range.getBoundingClientRect();
+          const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+          if (rect.width && rect.height && hit && article.contains(hit)) return true;
+        }
+      }
+      return false;
+    };
+    const end = performance.now() + deadline;
+    let previous = false;
+    while (performance.now() < end) {
+      await new Promise(requestAnimationFrame);
+      const current = visible();
+      if (previous && current) return;
+      previous = current;
+    }
+    throw new Error('No visible answer in ' + session + ': ' + answer);
+  }, {answer, session, deadline});
+  const article = page.getByRole('article', {name: 'Your message'}).filter({hasText: beforeCompaction ? uncompressed : original});
   try {
     await routeWorkspaceHost(page, fixture);
     await page.goto(url, {waitUntil: 'domcontentloaded'});
@@ -316,12 +498,55 @@ async function webOpen(browser: import('@playwright/test').Browser, url: string,
     await connectRemote(page, fixture.endpoint, fixture.token);
     const row = page.locator('button[data-session-id="' + scope.session_id + '"]');
     await row.waitFor();
+    assert.equal(await page.locator('[data-assistant-message]').filter({hasText: answer}).count(), 0);
+    assert.equal(resumed, undefined);
     await time(phase, async () => {
+      const start = performance.now();
       await row.click();
-      await visible(finalAnswer);
+      await painted(answer);
+      const firstVisibleMs = millis(performance.now() - start);
+      if (source === 'recovery') await visible(interrupted);
+      await visible(answer);
       await expect(message).toBeEditable({timeout: deadline});
       await expect(article.getByRole('button', {name: 'Edit message'})).toBeEnabled({timeout: deadline});
-    });
+      const controlsMs = millis(performance.now() - start);
+      const conversation = conversations.get(scope.node_id);
+      assert.ok(conversation);
+      const subscribed = () => requests.find(r => r.method === 'session/subscribe' && r.conversation === conversation);
+      while (!subscribed()) {
+        assert.ok(performance.now() - start < deadline, 'missing subscription');
+        await delay(10);
+      }
+      return {firstVisibleMs, controlsMs, interactiveMs: millis(performance.now() - start)};
+    }, result => result);
+    assert.ok(resumed);
+    assert.equal(resumed, conversations.get(scope.node_id), phase);
+    for (const rpc of requests) {
+      if (!rpc.error && ['session/read', 'session/history', 'session/checkpoint', 'thread/resume'].includes(rpc.method))
+        assert.equal(rpc.conversation, resumed, rpc.method);
+    }
+    if (action === 'send') {
+      const gate = source + '-send-' + side;
+      const before = (await fixture.control('state')).requestCount;
+      await message.fill(submission);
+      const send = button('Send');
+      await expect(send).toBeEnabled({timeout: deadline});
+      await time('web/' + source + '-send', async () => {
+        await send.click();
+        await fixture.gate(gate, deadline);
+      });
+      await time('web/' + source + '-send-reply', async () => {
+        await fixture.release(gate);
+        await painted(submittedAnswer);
+      });
+      await visible(submission);
+      await visible(submittedAnswer);
+      await expect(message).toBeEditable({timeout: deadline});
+      assert.equal((await fixture.control('state')).requestCount, before + 1);
+      assert.deepEqual(starts, [conversations.get(scope.node_id)]);
+      assert.equal(branch, undefined);
+      assert.equal(child, undefined);
+    }
     if (action === 'trace') {
       const ledger = page.getByRole('table', {name: 'Trace ledger', exact: true});
       const inspector = page.getByRole('complementary', {name: 'Event details', exact: true});
@@ -349,21 +574,31 @@ async function webOpen(browser: import('@playwright/test').Browser, url: string,
       await time('web/fork', async () => {
         await button('Branch into a new Session').last().click();
         await page.locator('button[data-session-id][aria-current="page"]:not([data-session-id="' + scope.session_id + '"])').waitFor();
-        assert.ok(child && child !== scope.session_id);
-        await visible(finalAnswer);
+        assert.ok(child && child.sessionId !== scope.session_id);
+        await painted(finalAnswer, child.sessionId);
         await visible('Saved observation verified.');
         await expect(message).toBeEditable({timeout: deadline});
       });
+      assert.deepEqual(transitions, [scope.node_id]);
+      assert.equal(resumed, child?.id);
+      assert.deepEqual(starts, []);
     }
     if (action === 'edit') {
       await article.getByRole('button', {name: 'Edit message'}).click();
       await article.getByRole('textbox').fill(edit);
-      for (const [label, control, reply] of [
-        ['edit', button('Retry'), 'Revised version ready.'],
-        ['retry', button('Regenerate').last(), 'Regenerated version ready.'],
+      const regenerate = () => {
+        assert.ok(branch?.id);
+        const owner = '[' + JSON.stringify(branch.id) + ',';
+        return page.locator(`[data-turn-tail^=${JSON.stringify(owner)}]`)
+          .getByRole('button', {name: 'Regenerate', exact: true});
+      };
+      for (const [label, reply] of [
+        ['edit', 'Revised version ready.'],
+        ['retry', 'Regenerated version ready.'],
       ] as const) {
         const gate = source + '-' + label + '-' + side;
-        const parent = branch ?? scope.node_id;
+        const parent = branch?.nodeId ?? scope.node_id;
+        const control = label === 'edit' ? page.locator('article form').getByRole('button', {name: 'Retry', exact: true}) : regenerate();
         await expect(control).toBeEnabled({timeout: deadline});
         await time('web/' + source + '-' + label, async () => {
           await control.click();
@@ -371,10 +606,15 @@ async function webOpen(browser: import('@playwright/test').Browser, url: string,
         });
         await time('web/' + source + '-' + label + '-reply', async () => {
           await fixture.release(gate);
-          await visible(reply);
-          await expect(button('Regenerate').last()).toBeEnabled({timeout: deadline});
+          await painted(reply);
+          await expect(regenerate()).toBeEnabled({timeout: deadline});
         });
-        assert.ok(branch && branch !== parent);
+        assert.ok(branch && branch.nodeId !== parent && branch.nodeId !== scope.node_id);
+        assert.equal(resumed, branch.id);
+        assert.equal(transitions.at(-1), parent);
+        assert.equal(starts.at(-1), branch.id);
+        assert.equal(starts.length, label === 'edit' ? 1 : 2);
+        assert.equal(transitions.length, starts.length);
         await visible(edit);
         await expect(page.getByText(finalAnswer, {exact: true})).toHaveCount(0);
       }
@@ -384,7 +624,7 @@ async function webOpen(browser: import('@playwright/test').Browser, url: string,
     }
     assert.deepEqual(errors, []);
   } catch (error) {
-    console.error(errors, requests.slice(-9), (await page.locator('body').innerText()).slice(-680));
+    console.error(phase, errors, requests.slice(-9));
     throw error;
   } finally {
     await context.close();
@@ -397,35 +637,64 @@ async function exercise(root: Scope) {
     preview: {host: '127.0.0.1', port: 0, strictPort: false}});
   const url = web.resolvedUrls.local[0];
   const browser = await chromium.launch({executablePath: process.env.RUSTX_CHROME_BIN ?? '/usr/bin/google-chrome', headless: true});
-  const save = (name: string) => fixture.restartApp(() => cpSync(runtime, join(scratch, name), {recursive: true}));
-  const reset = async (name: string, binary: string) => {
+  const reset = async (name: string, binary: string, side?: number) => {
+    let start = 0;
     await fixture.restartApp(() => {
       selectBuild(binary);
-      rmSync(runtime, {recursive: true});
-      cpSync(join(scratch, name), runtime, {recursive: true});
+      rmSync(sessions, {recursive: true});
+      cpSync(join(scratch, name, 'sessions'), sessions, {recursive: true});
+      start = performance.now();
     });
-    return observe();
+    const ms = millis(performance.now() - start);
+    const host = await observe();
+    if (side !== undefined) record({side, phase: 'start/' + name, ms, ...work({}, await counters(host))});
+    return host;
   };
   try {
     await save('root');
-    const leaf = await branches(root);
+    savedRequests(root);
+    const {leaf, originalId} = await branches(root);
     await save('leaf');
-    record({count: Number(count), browser: browser.version()});
+    await crash(await reset('root', seedBuild), root);
+    record({count: Number(count), browser: browser.version(), archive,
+      builds: [left, right, seedBuild].map(directory => readFileSync(join(directory, 'revision'), 'utf8').trim())});
     for (const [side, binary] of [left, right].entries()) {
-      let host = await reset('root', binary);
-      await audit(host, root, side, binary);
+      const before = (await fixture.control('state')).requestCount;
+      let host = await reset('crash', binary, side);
+      await webOpen(browser, url, root, side, host, 'web/recovery-cold');
+      await observer(host, side).time('rpc/recovery', () => verifyRecovery(host, root), result => result);
+      await webOpen(browser, url, root, side, host, 'web/recovery-warm');
+      assert.equal((await fixture.control('state')).requestCount, before);
+      await host.shutdown();
+      host = await reset('uncompressed', binary, side);
+      await webOpen(browser, url, root, side, host, 'web/uncompressed-cold');
+      await webOpen(browser, url, root, side, host, 'web/uncompressed-warm');
       await host.shutdown();
       host = await reset('root', binary);
+      await audit(host, root, side, binary);
+      await host.shutdown();
+      host = await reset('root', binary, side);
       await webOpen(browser, url, root, side, host, 'web/root-cold', 'trace');
       await webOpen(browser, url, root, side, host, 'web/root-warm', 'fork');
+      assert.equal((await lastResponse(host, root)).closing_message_id, originalId);
       await host.shutdown();
       host = await reset('root', binary);
       await webOpen(browser, url, root, side, host, 'web/root-for-edit', 'edit');
+      assert.equal((await lastResponse(host, root)).closing_message_id, originalId);
       await host.shutdown();
-      host = await reset('leaf', binary);
+      host = await reset('leaf', binary, side);
       await webOpen(browser, url, leaf, side, host, 'web/leaf-cold');
       await webOpen(browser, url, leaf, side, host, 'web/leaf-warm', 'edit');
+      assert.equal((await lastResponse(host, leaf)).closing_message_id, originalId);
       await host.shutdown();
+      for (const image of ['uncompressed', 'root', 'leaf', 'crash']) {
+        const source = image === 'crash' ? 'recovery' : image;
+        host = await reset(image, binary);
+        const beforeSend = (await fixture.control('state')).requestCount;
+        await webOpen(browser, url, image === 'leaf' ? leaf : root, side, host, 'web/' + source + '-before-send', 'send');
+        assert.equal((await fixture.control('state')).requestCount, beforeSend + 1);
+        await host.shutdown();
+      }
     }
   } finally {
     await browser.close();

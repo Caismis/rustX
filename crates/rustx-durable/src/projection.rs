@@ -1,6 +1,7 @@
 //! Immutable checkpoint content, activation lineage and idempotent local receipts.
 mod lineage;
 use chrono::{DateTime, Utc};
+pub(crate) use lineage::CheckpointOriginals;
 pub use lineage::LineageProjections;
 use rustx_types::context::checkpoint::{
     CheckpointCandidate, CheckpointItem, CheckpointMessage, ProjectionActivation,

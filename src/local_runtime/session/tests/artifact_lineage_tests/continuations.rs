@@ -34,7 +34,7 @@ fn nested_copy(
             .prepare_fork_session(
                 &state(),
                 &cut,
-                cut.messages.last().unwrap().id(),
+                cut.canonical.last().unwrap().id(),
                 LineageSide::Before,
             )
             .unwrap();

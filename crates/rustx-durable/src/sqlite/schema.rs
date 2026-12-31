@@ -21,10 +21,80 @@ use super::{
 use crate::ConversationStoreError;
 use rusqlite::{Connection, TransactionBehavior, params};
 use rustx_types::runtime::identity::ConversationId;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
+
+#[derive(PartialEq, Eq)]
+pub(super) struct Database {
+    device: u64,
+    inode: u64,
+    created: Option<SystemTime>,
+}
+
+impl Database {
+    pub(super) fn identify(path: &Path) -> Result<Self, ConversationStoreError> {
+        // Closing a separate descriptor for the database would release POSIX
+        // locks owned by SQLite. Read the file identity without opening it.
+        let metadata = std::fs::metadata(path).map_err(|error| storage(error.to_string()))?;
+        Ok(Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            created: metadata.created().ok(),
+        })
+    }
+}
+
+struct OpenTrace {
+    file: Database,
+    version: u64,
+    store: SqliteConversationStore,
+}
+
+fn data_version(store: &SqliteConversationStore) -> Result<u64, ConversationStoreError> {
+    version(&*store.lock()?, "PRAGMA main.data_version")
+}
+
+/// Retains one read-only SQLite connection for the viewer's current conversation.
+#[derive(Clone, Default)]
+pub struct TraceReader(Arc<Mutex<Option<OpenTrace>>>);
+
+impl TraceReader {
+    /// # Errors
+    /// Returns an error when the selected conversation cannot be opened or checked.
+    pub fn open(
+        &self,
+        conversation: &ConversationId,
+        path: &Path,
+    ) -> Result<SqliteConversationStore, ConversationStoreError> {
+        use nix::fcntl::{AT_FDCWD, AtFlags};
+        use nix::unistd::{AccessFlags, faccessat};
+
+        let file = Database::identify(path)?;
+        let mut slot = self
+            .0
+            .lock()
+            .map_err(|_| storage("trace reader unavailable"))?;
+        if let Some(current) = slot.as_ref()
+            && current.store.conversation_id == *conversation
+            && current.file == file
+            && faccessat(AT_FDCWD, path, AccessFlags::R_OK, AtFlags::AT_EACCESS).is_ok()
+            && data_version(&current.store)? == current.version
+        {
+            return Ok(current.store.clone());
+        }
+        *slot = None;
+        let store = SqliteConversationStore::open_existing(conversation.clone(), path)?;
+        *slot = Some(OpenTrace {
+            file,
+            version: data_version(&store)?,
+            store: store.clone(),
+        });
+        Ok(store)
+    }
+}
 
 pub fn register_integrity_function(connection: &Connection) -> Result<(), ConversationStoreError> {
     use rusqlite::functions::FunctionFlags;
@@ -670,6 +740,43 @@ macro_rules! initial_record {
     };
 }
 
+macro_rules! fork_record {
+    ($observed:literal, $journal:literal) => {
+        concat!(
+            "json_set(",
+            initial_record!(),
+            ",'$.initialized',1,'$.seed',json(:seed),'$.surface_revision',:ledger,
+              '$.surface_generation',0,'$.parent_position',:position,'$.parent_ledger',:ledger,
+              '$.parent_observed_through',",
+            $observed,
+            ",'$.parent_journal',",
+            $journal,
+            ",'$.parent_projection',:projection)"
+        )
+    };
+}
+
+pub(super) fn unchanged_fork(
+    connection: &Connection,
+    position: u64,
+    ledger: u64,
+    projection: u64,
+) -> Result<bool, ConversationStoreError> {
+    connection.query_row_cached(
+        concat!(
+            "SELECT EXISTS(SELECT 1 FROM conversations c
+             WHERE c.id=rustx_conversation_row() AND c.parent_through=:position AND c.record=",
+            fork_record!("c.record->>'$.parent_observed_through'", "c.record->>'$.parent_journal'"),
+            " AND NOT EXISTS(SELECT 1 FROM entries e WHERE e.conversation_id=c.id)
+              AND NOT EXISTS(SELECT 1 FROM documents d WHERE d.owner_id=c.id AND d.scope_kind='conversation'))"
+        ),
+        rusqlite::named_params! {
+            ":position": position, ":ledger": ledger, ":projection": projection, ":seed": super::canonical::EMPTY_SEED
+        },
+        |row| row.get(0),
+    ).map_err(|error| super::sqlite_error(&error, "check unchanged fork"))
+}
+
 pub fn bind_identity(
     connection: &mut Connection,
     conversation_id: &ConversationId,
@@ -773,7 +880,7 @@ impl SqliteConversationStore {
         )?;
         let observed_through = parent.read_cut.through;
         let observed_journal = parent.read_cut.journal;
-        let observed_projection = parent.projections.last_activation;
+        let observed_projection = parent.projections.activation();
         let conversation = conversation.clone();
         source.write_batch(move |tx| {
             let parent_through = if retained == 0 {
@@ -789,22 +896,19 @@ impl SqliteConversationStore {
             let inserted = tx.execute(
                 concat!(
                     "INSERT INTO conversations(key,parent_id,parent_through,record)
-                     SELECT ?1,id,?2,json_set(",
-                    initial_record!(),
-                    ",'$.initialized',1,'$.seed',json(?3),'$.surface_revision',?4,
-                       '$.surface_generation',0,'$.parent_position',?2,
-                       '$.parent_ledger',?4,'$.parent_observed_through',?5,'$.parent_journal',?6,'$.parent_projection',?7)
-                     FROM conversations WHERE id=rustx_conversation_row() AND retired_at IS NULL"
+                     SELECT :conversation,id,:position,",
+                    fork_record!(":observed", ":journal"),
+                    " FROM conversations WHERE id=rustx_conversation_row() AND retired_at IS NULL"
                 ),
-                params![
-                    conversation.as_str(),
-                    parent_through,
-                    super::canonical::EMPTY_SEED,
-                    retained,
-                    observed_through,
-                    observed_journal,
-                    observed_projection
-                ],
+                rusqlite::named_params! {
+                    ":conversation": conversation.as_str(),
+                    ":position": parent_through,
+                    ":seed": super::canonical::EMPTY_SEED,
+                    ":ledger": retained,
+                    ":observed": observed_through,
+                    ":journal": observed_journal,
+                    ":projection": observed_projection,
+                },
             )
             .map_err(|error| super::sqlite_error(&error, "create tree fork"))?;
             if inserted != 1 {

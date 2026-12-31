@@ -512,8 +512,9 @@ impl SessionRuntimeManager {
         for _ in 0..3 {
             let (input, expected_settings) = {
                 let catalog = self.sessions.catalog.blocking_lock();
+                let (_, state) = catalog.selected_lineage(session, None).map_err(error)?;
                 (
-                    catalog.lineage(session, None).map_err(error)?.1.input(),
+                    state.input(),
                     catalog.settings_revision(session).map_err(error)?,
                 )
             };

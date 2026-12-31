@@ -609,12 +609,17 @@ pub fn reconstruct_request_start_reference(
     let (mut snapshot, bytes) = configuration::full(transaction, &json, configuration::MAX_BYTES)?;
     validate_snapshot_identity(&snapshot)?;
     validate_request_start_metadata(&snapshot, envelope)?;
-    snapshot.input = input::load(
+    let stored = input::read(
         transaction,
-        &envelope.conversation_id,
         &snapshot,
         &input_digest,
         configuration::MAX_BYTES - bytes + 2,
+    )?;
+    (snapshot.input, _) = stored.select(
+        transaction,
+        &envelope.conversation_id,
+        &snapshot,
+        input::Selection::Complete,
     )?;
     reconstruct_snapshot_input(transaction, &envelope.conversation_id, &snapshot)
 }
@@ -736,15 +741,21 @@ impl SqliteConversationStore {
         validate_accepted_continuation_source(transaction, &self.conversation_id, snapshot)?;
         let frozen = projection::validate_warm_selection(
             transaction,
+            context,
             &self.conversation_id,
             snapshot,
             &self.conn.history_cache,
             admission_epoch,
         )?;
         let warm = frozen.is_some();
-        if !warm {
-            projection::validate_request_selection(transaction, &self.conversation_id, snapshot)?;
-        }
+        let frozen = match frozen {
+            Some(history) => Some(history),
+            None => projection::validate_request_selection(
+                transaction,
+                &self.conversation_id,
+                snapshot,
+            )?,
+        };
         let tail = super::journal::read_tail(transaction, &self.conversation_id)?;
         let through = sequence_from_i64(tail.through)?;
         let retry_message_id =

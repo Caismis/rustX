@@ -2,9 +2,9 @@
 
 use crate::sqlite::statements::FixedStatements;
 #[cfg(any(test, feature = "test-hooks"))]
-use index::record_descriptor_work;
+pub use index::descriptor_work;
 #[cfg(any(test, feature = "test-hooks"))]
-pub use index::{descriptor_work, take_publication_capture_work};
+use index::record_descriptor_work;
 use rusqlite::Transaction;
 #[cfg(test)]
 pub mod tests;
@@ -188,7 +188,7 @@ fn has_text_preview(message: &MessageBlock) -> bool {
         MessageBlock::Tool(_)=>false,
     }
 }
-fn identity(connection: &Connection) -> Result<ConversationId, ConversationStoreError> {
+pub(super) fn identity(connection: &Connection) -> Result<ConversationId, ConversationStoreError> {
     let id: String = connection
         .query_row_cached("SELECT rustx_conversation()", [], |row| row.get(0))
         .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
@@ -654,24 +654,19 @@ pub fn message(
         .transpose()
 }
 fn block_header(
-    connection: &Connection,
-    conversation: &ConversationId,
-    position: u64,
+    fields: &mut crate::sqlite::content::MessageFields<'_>,
     message: &MessageBlock,
     index: usize,
 ) -> Result<crate::observation::MessageBlockHeader, ConversationStoreError> {
-    use rustx_types::observation::content::{ContentRepresentation as Rep, ContentSource};
+    use rustx_types::observation::content::{
+        CanonicalContentComponent::{BlockMetadata, Payload},
+        ContentRepresentation as Rep,
+    };
     let (kind, field, value) = canonical_blocks::shape(message, index)
         .ok_or_else(|| storage("canonical block coordinate is absent"))?;
     let block_index = rustx_types::message::types::ContentBlockIndex::new(
         u32::try_from(index).map_err(|_| storage("canonical block index exhausted"))?,
     );
-    let locator = message_locator(message.id(), position);
-    let source = ContentSource::CanonicalMessageBlock {
-        component: rustx_types::observation::content::CanonicalContentComponent::Payload,
-        locator: locator.clone(),
-        block_index,
-    };
     let representations: &[Rep] = match kind {
         "text" | "reasoning" | "refusal" => &[Rep::Utf8Text],
         "tool_call" => &[Rep::RawJsonUtf8, Rep::CanonicalJsonV1],
@@ -680,13 +675,7 @@ fn block_header(
     };
     let mut content = Vec::new();
     for &representation in representations {
-        if let Some(reference) = crate::sqlite::content::canonical_descriptor_at_position(
-            connection,
-            conversation,
-            &source,
-            representation,
-            position,
-        )? {
+        if let Some(reference) = fields.descriptor(Payload, block_index.get(), representation)? {
             let mut path = vec!["value".into()];
             if representation == Rep::BinaryBytes {
                 path.push("binary".into());
@@ -701,26 +690,16 @@ fn block_header(
             });
         }
     }
-    if value.is_none() {
-        let metadata_source = ContentSource::CanonicalMessageBlock {
-            component: rustx_types::observation::content::CanonicalContentComponent::BlockMetadata,
-            locator,
-            block_index,
-        };
-        if let Some(reference) = crate::sqlite::content::canonical_descriptor_at_position(
-            connection,
-            conversation,
-            &metadata_source,
-            Rep::CanonicalJsonV1,
-            position,
-        )? {
-            content.push(crate::observation::cut::ContentBinding {
-                source_path: None,
-                path: vec!["value".into()],
-                content_ref: reference.into(),
-                deferred: true,
-            });
-        }
+    if value.is_none()
+        && let Some(reference) =
+            fields.descriptor(BlockMetadata, block_index.get(), Rep::CanonicalJsonV1)?
+    {
+        content.push(crate::observation::cut::ContentBinding {
+            source_path: None,
+            path: vec!["value".into()],
+            content_ref: reference.into(),
+            deferred: true,
+        });
     }
     let header = crate::observation::MessageBlockHeader {
         block_index,
@@ -782,8 +761,15 @@ pub fn blocks_by_locator(
     }
     let start = usize::try_from(offset).map_err(|_| ConversationStoreError::SequenceExhausted)?;
     let end = count.min(start.saturating_add(limit));
+    let locator = message_locator(message.id(), position);
+    let mut fields = crate::sqlite::content::MessageFields::from_resolved_position(
+        connection,
+        conversation,
+        &locator,
+        position,
+    );
     let headers = (start..end)
-        .map(|index| block_header(connection, conversation, position, &message, index))
+        .map(|index| block_header(&mut fields, &message, index))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(crate::observation::MessageBlockHeaderPage {
         cut: at.clone(),
@@ -1040,6 +1026,13 @@ fn tools_by_locator_at(
     let mut headers = Vec::new();
     let mut more = false;
     let mut remaining = 786_432usize - 1024;
+    let locator = message_locator(message.id(), position);
+    let mut fields = crate::sqlite::content::MessageFields::from_resolved_position(
+        connection,
+        &at.read.conversation_id,
+        &locator,
+        position,
+    );
     for (index, proposal) in
         canonical::tools::calls(owner).filter(|(index, _)| *index as u64 >= offset)
     {
@@ -1069,13 +1062,7 @@ fn tools_by_locator_at(
         {
             return Err(storage("oversized canonical Tool header"));
         }
-        let call = block_header(
-            connection,
-            &at.read.conversation_id,
-            position,
-            &message,
-            index as usize,
-        )?;
+        let call = block_header(&mut fields, &message, index as usize)?;
         if call.kind != "tool_call" {
             return Err(storage("canonical Tool call block owner differs"));
         }
@@ -1142,11 +1129,14 @@ pub fn window(
 ) -> Result<crate::observation::ObservationWindow, ConversationStoreError> {
     let limit = limit(requested)?;
     let selected = super::reading::select_window(connection, conversation, at, limit)?;
-    let mut captured = cut(connection, conversation)?;
-    captured.ledger_through = selected.cut.ledger_through;
-    captured.surface_revision = selected.cut.surface_revision;
-    captured.transcript_total = selected.cut.transcript_total;
-    captured.read = selected.cut;
+    let captured = ObservationReadCut {
+        ledger_through: selected.cut.ledger_through,
+        surface_revision: selected.cut.surface_revision,
+        transcript_total: selected.cut.transcript_total,
+        read: selected.cut,
+        inherited_through: crate::TranscriptCursor::new(selected.inherited_through),
+    };
+    validate_canonical_provenance(connection, &captured)?;
     let upper = crate::TranscriptCursor::new(
         captured
             .read
@@ -1154,13 +1144,15 @@ pub fn window(
             .checked_add(1)
             .ok_or(ConversationStoreError::SequenceExhausted)?,
     );
-    let mut page = transcript(
+    let mut page = transcript_at(
         connection,
         conversation,
         &captured,
         Some(selected.before.map_or(upper, |before| before.min(upper))),
         limit,
+        None,
     )?;
+    let fetched = page.headers.len();
     if let crate::reading::ConversationWindowAt::Newer { after, .. } = at {
         page.headers.retain(|header| header.cursor > *after);
     }
@@ -1176,31 +1168,16 @@ pub fn window(
             "message is not readable at its native transcript position".into(),
         ));
     }
-    if let Some(first) = page.headers.first() {
-        let older: bool = connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM visible_transcript WHERE position<?1)",
-                [seq_to_i64(first.cursor.get())?],
-                |row| row.get(0),
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        page.next_cursor = older.then_some(first.cursor);
+    if page.headers.len() < fetched
+        && let Some(first) = page.headers.first()
+    {
+        page.next_cursor = Some(first.cursor);
     }
-    let newer_cursor = if let Some(last) = page.headers.last() {
-        let newer: bool = connection
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM visible_transcript WHERE position>?1 AND position<=?2)",
-                params![
-                    seq_to_i64(last.cursor.get())?,
-                    seq_to_i64(captured.read.transcript)?
-                ],
-                |row| row.get(0),
-            )
-            .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        newer.then_some(last.cursor)
-    } else {
-        None
-    };
+    let newer_cursor = super::reading::newer_cursor(
+        connection,
+        &captured.read,
+        page.headers.last().map(|header| header.cursor),
+    )?;
     Ok(crate::observation::ObservationWindow {
         cut: captured,
         page,
@@ -1593,15 +1570,7 @@ impl TranscriptRowProof {
 #[path = "observation_source_read_tests.rs"]
 mod source_read_tests;
 
-#[cfg(any(test, feature = "test-hooks"))]
-mod publication_header;
-
-#[cfg(any(test, feature = "test-hooks"))]
-pub use index::{PublicationHeader, message_header_bytes};
 pub use store::response_identity_fields;
-
-#[cfg(any(test, feature = "test-hooks"))]
-thread_local! { static PUBLICATION_CAPTURE_WORK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0,0)) }; }
 
 #[cfg(any(test, feature = "test-hooks"))]
 thread_local! {

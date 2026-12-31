@@ -35,13 +35,10 @@ pub(super) fn header_capture_fixture() -> (SqliteConversationStore, RequestSnaps
     (store, snapshot)
 }
 pub(super) fn captured_header_rows(connection: &Connection, sequence: u64) -> Vec<Vec<u8>> {
-    let count: u64 = connection
-        .query_row(
-            "SELECT json_array_length(content,'$.input') FROM request_documents WHERE wire_sequence=?1",
-            [sequence],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let count =
+        observation_request::page_at(connection, sequence, sequence, &["messages".into()], 0, 1)
+            .unwrap()
+            .total;
     (0..count)
         .map(|ordinal| {
             let header = observation_request::field_header_at(

@@ -128,31 +128,6 @@ impl SurfaceOp {
     }
 }
 
-/// Applies one Surface operation to an active identity order.
-///
-/// This is the single definition of what an operation *means*. Every reader
-/// of a retained operation log — durable reconstruction, seed validation, and
-/// the Session lineage cut — replays through here, so no two of them can
-/// disagree about the Surface a history denotes.
-///
-/// # Errors
-///
-/// Returns the reason the operation does not apply to `active`. The caller
-/// wraps it in its own error domain.
-pub fn apply_surface_op(active: &mut Vec<MessageId>, operation: &SurfaceOp) -> Result<(), String> {
-    match operation {
-        SurfaceOp::Append { message_id } => {
-            if active.contains(message_id) {
-                return Err(format!(
-                    "Surface Append repeats active message {message_id}"
-                ));
-            }
-            active.push(message_id.clone());
-        }
-    }
-    Ok(())
-}
-
 /// An ordinary canonical-cache append or historical-read violation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SurfaceError {

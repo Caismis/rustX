@@ -1,6 +1,5 @@
-use super::super::PublicationHeader;
-#[cfg(any(test, feature = "test-hooks"))]
 use crate::CanonicalStore;
+use crate::observation::MessageHeader;
 use crate::observation::{bounded::bounded_bytes, preflight::required_budget};
 use crate::sqlite::SqliteConversationStore;
 use crate::sqlite::observation::index::{index_message, index_message_capture};
@@ -10,7 +9,7 @@ use rustx_types::message::types::{AssistantContentBlock, AssistantMessageBlock, 
 use rustx_types::runtime::identity::{ConversationId, MessageId, ToolCallId, ToolId};
 use rustx_types::tools::types::ToolCall;
 
-fn captured(message: &MessageBlock) -> (SqliteConversationStore, PublicationHeader) {
+fn captured(message: &MessageBlock) -> (SqliteConversationStore, MessageHeader) {
     let store = SqliteConversationStore::in_memory(ConversationId::new(
         "conv_36524fd8-f674-7fc2-8125-06d01fee0e18",
     ))
@@ -27,9 +26,17 @@ fn captured(message: &MessageBlock) -> (SqliteConversationStore, PublicationHead
                 ],
             )
             .unwrap();
-        index_message_capture(&connection, message, Some(1), true, None, None, false)
-            .unwrap()
-            .unwrap()
+        index_message(&connection, message, Some(1)).unwrap();
+        super::capture_message_header(
+            &connection,
+            &store.conversation_id,
+            message,
+            Some(1),
+            None,
+            None,
+        )
+        .unwrap()
+        .header
     };
     (store, draft)
 }
@@ -45,106 +52,40 @@ fn bytes(store: &SqliteConversationStore) -> Vec<u8> {
         .unwrap()
 }
 #[test]
-fn publication_header_reuse_bounds_a_wide_entry_cursor() {
+fn a_wide_cursor_retains_the_admitted_display_until_final_publication() {
     let (store, draft, message) = captured_at_budget(16_383);
-    assert_eq!(bounded_bytes(&draft.header, 16_384).unwrap(), bytes(&store));
+    assert_eq!(bounded_bytes(&draft, 16_384).unwrap(), bytes(&store));
     let connection = store.lock().unwrap();
-    let transaction = connection.unchecked_transaction().unwrap();
     let cursor = crate::TranscriptCursor::new(9_007_199_254_740_991);
-    transaction.execute(
+    connection.execute(
         "UPDATE entries SET id=?1,transcript_kind='message',transcript_rank=1 WHERE message_ordinal=1",
         [cursor.get()],
     ).unwrap();
-    transaction.execute(
-        "UPDATE entries SET header_json=CAST(json_set(header_json,'$.transcript_cursor',?1) AS BLOB) WHERE message_ordinal=1",
-        [cursor.get()],
-    ).unwrap();
-    let patched = super::super::message(&transaction, message.id())
-        .unwrap()
-        .unwrap();
-    assert_eq!(patched.transcript_cursor, Some(cursor));
-    assert!(patched.display.is_some());
-    assert!(serde_json::to_vec(&patched).unwrap().len() <= 16_384);
-    assert!(required_budget(&patched, 128 * 1024).unwrap() > 16_384);
-    assert!(bounded_bytes(&patched, 16_384).is_none());
-    draft.rebind(&transaction, &message, 1).unwrap();
-    let rebound: Vec<u8> = transaction
-        .query_row(
-            "SELECT header_json FROM entries WHERE message_ordinal=1",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let header = super::super::message(&transaction, message.id())
-        .unwrap()
-        .unwrap();
-    assert_eq!(header.transcript_cursor, Some(cursor));
-    assert!(header.display.is_none());
-    assert_eq!(bounded_bytes(&header, 16_384).unwrap(), rebound);
-    index_message(&transaction, &message, Some(1)).unwrap();
-    let original: Vec<u8> = transaction
-        .query_row(
-            "SELECT header_json FROM entries WHERE message_ordinal=1",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(rebound, original);
-    transaction.rollback().unwrap();
-}
-
-#[test]
-fn publication_header_recapture_admits_the_permanent_transcript_cursor_before_reuse() {
-    let (store, draft, message) = captured_at_budget(16_383);
-    assert_eq!(bounded_bytes(&draft.header, 16_384).unwrap(), bytes(&store));
-    let connection = store.lock().unwrap();
-    let transaction = connection.unchecked_transaction().unwrap();
-    let cursor = crate::TranscriptCursor::new(9_007_199_254_740_991);
-    transaction.execute(
-        "UPDATE entries SET id=?1,transcript_kind='message',transcript_rank=1 WHERE message_ordinal=1",
-        [cursor.get()],
-    ).unwrap();
-    let prepared = index_message_capture(
-        &transaction,
+    index_message_capture(
+        &connection,
+        &store.conversation_id,
         &message,
         Some(1),
-        true,
         Some(cursor),
         None,
-        false,
+        true,
     )
-    .unwrap()
     .unwrap();
-    let admitted = super::super::message(&transaction, message.id())
+    let admitted = super::super::message(&connection, message.id())
         .unwrap()
         .unwrap();
     assert_eq!(admitted.transcript_cursor, Some(cursor));
-    assert!(admitted.display.is_none());
-    assert!(bounded_bytes(&admitted, 16_384).is_some());
-    prepared.rebind(&transaction, &message, 1).unwrap();
-    let rebound: Vec<u8> = transaction
-        .query_row(
-            "SELECT header_json FROM entries WHERE message_ordinal=1",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let header = super::super::message(&transaction, message.id())
+    assert!(admitted.display.is_some());
+    assert!(serde_json::to_vec(&admitted).unwrap().len() <= 16_384);
+    assert!(bounded_bytes(&admitted, 16_384).is_none());
+    index_message(&connection, &message, Some(1)).unwrap();
+    let published = super::super::message(&connection, message.id())
         .unwrap()
         .unwrap();
-    assert_eq!(header.transcript_cursor, Some(cursor));
-    assert!(header.display.is_none());
-    assert_eq!(bounded_bytes(&header, 16_384).unwrap(), rebound);
-    index_message(&transaction, &message, Some(1)).unwrap();
-    let original: Vec<u8> = transaction
-        .query_row(
-            "SELECT header_json FROM entries WHERE message_ordinal=1",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(rebound, original);
-    transaction.rollback().unwrap();
+    assert_eq!(published.transcript_cursor, Some(cursor));
+    assert!(published.display.is_none());
+    drop(connection);
+    assert_eq!(bounded_bytes(&published, 16_384).unwrap(), bytes(&store));
 }
 
 fn raw_message(name_length: usize) -> MessageBlock {
@@ -168,9 +109,9 @@ fn raw_message(name_length: usize) -> MessageBlock {
     })
 }
 
-fn captured_at_budget(budget: usize) -> (SqliteConversationStore, PublicationHeader, MessageBlock) {
+fn captured_at_budget(budget: usize) -> (SqliteConversationStore, MessageHeader, MessageBlock) {
     let (_, initial) = captured(&raw_message(2_000));
-    let initial_budget = required_budget(&initial.header, 128 * 1024).unwrap();
+    let initial_budget = required_budget(&initial, 128 * 1024).unwrap();
     let name_length = 2_000_usize
         .checked_add(budget)
         .unwrap()
@@ -178,8 +119,8 @@ fn captured_at_budget(budget: usize) -> (SqliteConversationStore, PublicationHea
         .unwrap();
     let message = raw_message(name_length);
     let (store, draft) = captured(&message);
-    assert_eq!(required_budget(&draft.header, 128 * 1024), Some(budget));
-    assert!(draft.header.display.is_some());
+    assert_eq!(required_budget(&draft, 128 * 1024), Some(budget));
+    assert!(draft.display.is_some());
     (store, draft, message)
 }
 
@@ -209,9 +150,9 @@ fn canonical_append_preserves_the_original_header_admission_before_cursor_patch(
 }
 
 #[test]
-fn publication_header_pretrim_draft_restores_display_after_shorter_original_raw_binding() {
+fn final_header_restores_display_after_shorter_original_raw_binding() {
     let (store, draft, message) = captured_at_budget(16_386);
-    assert!(bounded_bytes(&draft.header, 16_384).is_none());
+    assert!(bounded_bytes(&draft, 16_384).is_none());
     assert!(
         super::super::message(&store.lock().unwrap(), message.id())
             .unwrap()
@@ -230,7 +171,7 @@ fn publication_header_pretrim_draft_restores_display_after_shorter_original_raw_
         },
     )
     .unwrap();
-    draft.rebind(&connection, &message, 1).unwrap();
+    index_message(&connection, &message, Some(1)).unwrap();
     let restored = super::super::message(&connection, message.id())
         .unwrap()
         .unwrap();
@@ -239,20 +180,6 @@ fn publication_header_pretrim_draft_restores_display_after_shorter_original_raw_
         "pre-trim display survives the shorter exact descriptor"
     );
     assert!(required_budget(&restored, 128 * 1024).unwrap() <= 16_384);
-    let rebound: Vec<u8> = connection
-        .query_row(
-            "SELECT header_json FROM entries WHERE message_ordinal=1",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    index_message(&connection, &message, Some(1)).unwrap();
-    let original: Vec<u8> = connection
-        .query_row(
-            "SELECT header_json FROM entries WHERE message_ordinal=1",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(rebound, original);
+    drop(connection);
+    assert_eq!(bounded_bytes(&restored, 16_384).unwrap(), bytes(&store));
 }

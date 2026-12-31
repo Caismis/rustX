@@ -3,9 +3,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::projection::CheckpointOriginals;
 use rusqlite::types::Value;
 use rusqlite::{Connection, params_from_iter};
-use rustx_types::context::checkpoint::{CheckpointCandidate, CheckpointMessage};
 use rustx_types::message::types::{AssistantContentBlock, ContentBlockIndex, MessageBlock};
 use rustx_types::runtime::identity::{CheckpointId, ConversationId, MessageId, ToolId};
 use rustx_types::tools::types::CODE_MODE_TOOL_ID;
@@ -121,7 +121,7 @@ pub(super) fn load_ledger_segments(
             UNION ALL
             SELECT chain.depth + 1, c.parent_id, min(coalesce(chain.through, c.parent_through), c.parent_through)
             FROM chain JOIN main.conversations c ON c.id = chain.id
-            WHERE c.parent_id IS NOT NULL
+            WHERE c.parent_id < c.id
         )
         SELECT c.key, c.id, chain.depth, coalesce(chain.through, (
             SELECT coalesce(max(id),0) FROM main.entries INDEXED BY entries_by_conversation
@@ -132,7 +132,8 @@ pub(super) fn load_ledger_segments(
             WHERE conversation_id=c.id AND id>=m.id AND message_ordinal IS NOT NULL
             ORDER BY id DESC LIMIT 1
         ) ELSE coalesce(m.id,0) END, coalesce(m.message_ordinal,0),
-        CASE WHEN m.id IS NULL THEN 1
+        CASE WHEN c.parent_id>=c.id THEN 0
+             WHEN m.id IS NULL THEN 1
              WHEN chain.depth = 0 THEN c.parent_id IS NULL OR (
                  m.id IS (
                      SELECT id FROM main.entries INDEXED BY entries_by_surface_revision
@@ -208,43 +209,16 @@ pub(super) fn load_ledger_segments(
     Ok(segments)
 }
 
-pub(super) struct CheckpointOriginals {
-    pub id: CheckpointId,
-    pub generation: u64,
-    pub base_frontier: u64,
-    pub ids: Vec<MessageId>,
-}
-
-impl CheckpointOriginals {
-    pub(super) fn verified(
-        candidate: &CheckpointCandidate,
-        generation: u64,
-    ) -> Result<Arc<Self>, ConversationStoreError> {
-        let mut ids = Vec::new();
-        for item in candidate.items.iter() {
-            if let CheckpointMessage::Original(reference) = &item?.message {
-                ids.push(reference.message_id.clone());
-            }
-        }
-        Ok(Arc::new(Self {
-            id: candidate.checkpoint_id.clone(),
-            generation,
-            base_frontier: candidate.base_frontier.0,
-            ids,
-        }))
-    }
-}
-
 fn effective_head_checkpoint(
     tx: &Connection,
     owner: &super::history_cache::Owner,
     is_fork: bool,
 ) -> Result<Option<Arc<CheckpointOriginals>>, ConversationStoreError> {
-    let local = super::projection::history_originals(tx, Some(owner))?;
+    let local = super::projection::history_originals(tx, None, Some(owner))?;
     if local.is_some() || !is_fork {
         return Ok(local);
     }
-    Ok(super::forks::history(tx)?.and_then(|parent| parent.originals.clone()))
+    Ok(super::forks::history(tx)?.and_then(|parent| parent.projections.originals().cloned()))
 }
 
 fn decode_canonical_row(

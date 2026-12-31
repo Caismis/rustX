@@ -65,17 +65,18 @@ impl SessionCatalog {
         id: &SessionId,
         timestamp: DateTime<Utc>,
     ) -> Result<bool, SessionError> {
-        let mut next = self.document.clone();
-        let session = next
-            .sessions
-            .get_mut(id)
-            .ok_or_else(|| SessionError::UnknownSession {
-                session_id: id.clone(),
-            })?;
+        let session =
+            self.document
+                .sessions
+                .get(id)
+                .ok_or_else(|| SessionError::UnknownSession {
+                    session_id: id.clone(),
+                })?;
         if timestamp <= activity_at(session) {
             return Ok(false);
         }
-        session.last_prompt_at = Some(timestamp);
+        let mut next = self.document.clone();
+        next.sessions[id].last_prompt_at = Some(timestamp);
         let committed = self.commit(next);
         if committed.is_ok() || committed.as_ref().is_err_and(SessionError::committed) {
             self.summary_invalidations.record_change(id, true);

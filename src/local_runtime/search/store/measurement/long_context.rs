@@ -58,7 +58,7 @@ fn audit_session_reads() {
         1,
         format!("{:x}", Sha256::digest(&bytes)),
     );
-    drop((bytes, request));
+    drop(bytes);
 
     let before = sample();
     let start = Instant::now();
@@ -76,9 +76,10 @@ fn audit_session_reads() {
                 65_536,
             )
             .unwrap();
-        assert!(!chunk.bytes.is_empty());
+        assert!(chunk.end_offset > offset);
         parts += 1;
         offset += chunk.bytes.len() as u64;
+        assert_eq!(chunk.end_offset, offset);
         digest.update(&chunk.bytes);
         if chunk.next_offset.is_none() {
             assert_eq!(chunk.readable_end, offset);
@@ -86,14 +87,26 @@ fn audit_session_reads() {
         }
         assert_eq!(chunk.next_offset, Some(offset));
     }
+    let digest = digest.finalize();
     report(
         "native/frozen-detail",
         before,
         start.elapsed().as_secs_f64() * 1000.0,
         offset,
         parts,
-        format!("{:x}", digest.finalize()),
+        format!("{digest:x}"),
     );
+    let frozen = store.load_request_snapshot(&identity.request_id()).unwrap();
+    let raw = rustx_durable::sqlite::observation_request::legacy_request_source_bytes(
+        &store.lock().unwrap(),
+        sequence,
+        &id,
+        &request.messages,
+        &frozen,
+    )
+    .unwrap();
+    assert_eq!(offset, raw.len() as u64);
+    assert_eq!(digest, Sha256::digest(&raw));
 }
 
 #[tokio::test]

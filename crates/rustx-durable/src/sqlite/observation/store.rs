@@ -1,5 +1,6 @@
 use crate::sqlite::canonical::ordinary_user_by_id;
 use crate::sqlite::canonical::transcript::TRANSCRIPT_ATTEMPTS_SQL;
+use crate::sqlite::observation_request::RequestPart;
 use crate::sqlite::statements::FixedStatements;
 use crate::sqlite::{
     SqliteConversationStore, content, observation, observation_delivery, observation_event,
@@ -75,6 +76,7 @@ impl SqliteConversationStore {
         source: RequestFieldSource,
         through: u64,
         path: &[String],
+        part: RequestPart,
         inspect: impl FnOnce(&observation_request::RequestRead) -> Result<T, ConversationStoreError>,
     ) -> Result<T, ConversationStoreError> {
         let mut cache = self
@@ -83,7 +85,7 @@ impl SqliteConversationStore {
             .lock()
             .map_err(|_| storage("request inspection cache poisoned"))?;
         let (RequestFieldSource::Frozen(sequence) | RequestFieldSource::Trace(sequence)) = source;
-        let request = cache.get(connection, sequence, through)?;
+        let request = cache.get(connection, sequence, through, part)?;
         if matches!(source, RequestFieldSource::Trace(_))
             && let Some(resolved) = request.resolved_field(
                 connection,
@@ -288,18 +290,19 @@ impl ObservationStore for SqliteConversationStore {
             observation_trace::context(transaction, cut, source_sequence, offset, limit)
         })
     }
-    fn request_summary_header_at(
+    fn request_preview_at(
         &self,
         source_sequence: u64,
         through: u64,
-    ) -> Result<crate::observation::RequestObservationHeader, ConversationStoreError> {
+    ) -> Result<crate::observation::RequestPreview, ConversationStoreError> {
         self.read_transaction(|connection| {
             self.request_inspection(
                 connection,
                 RequestFieldSource::Frozen(source_sequence),
                 through,
                 &[],
-                observation_request::RequestRead::header,
+                RequestPart::Messages(0..crate::observation::HEADER_PAGE_MAX),
+                observation_request::RequestRead::preview,
             )
         })
     }
@@ -310,7 +313,14 @@ impl ObservationStore for SqliteConversationStore {
         path: &[String],
     ) -> Result<crate::observation::RequestObservationField, ConversationStoreError> {
         self.read_transaction(|connection| {
-            self.request_inspection(connection, source, through, path, |read| read.field(path))
+            self.request_inspection(
+                connection,
+                source,
+                through,
+                path,
+                RequestPart::field(path),
+                |read| read.field(path),
+            )
         })
     }
     fn request_field_page_at(
@@ -322,9 +332,14 @@ impl ObservationStore for SqliteConversationStore {
         limit: usize,
     ) -> Result<crate::observation::RequestObservationPage, ConversationStoreError> {
         self.read_transaction(|connection| {
-            self.request_inspection(connection, source, through, path, |read| {
-                read.page(path, offset, limit)
-            })
+            self.request_inspection(
+                connection,
+                source,
+                through,
+                path,
+                RequestPart::page(path, offset, limit)?,
+                |read| read.page(path, offset, limit),
+            )
         })
     }
     fn request_value_read_at(
@@ -336,9 +351,14 @@ impl ObservationStore for SqliteConversationStore {
         max_bytes: u32,
     ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError> {
         self.read_transaction(|connection| {
-            self.request_inspection(connection, source, through, path, |read| {
-                read.read(path, offset, max_bytes)
-            })
+            self.request_inspection(
+                connection,
+                source,
+                through,
+                path,
+                RequestPart::field(path),
+                |read| read.read(path, offset, max_bytes),
+            )
         })
     }
     fn request_outcome_header_at(
@@ -413,6 +433,7 @@ impl ObservationStore for SqliteConversationStore {
                 RequestFieldSource::Frozen(sequence),
                 through,
                 path,
+                RequestPart::field(path),
                 |read| read.field(path),
             )
         })
@@ -441,6 +462,7 @@ impl ObservationStore for SqliteConversationStore {
                 RequestFieldSource::Frozen(sequence),
                 through,
                 &[],
+                RequestPart::Complete,
                 observation_request::RequestRead::header,
             )
         })
@@ -460,6 +482,7 @@ impl ObservationStore for SqliteConversationStore {
                 RequestFieldSource::Frozen(sequence),
                 through,
                 path,
+                RequestPart::page(path, offset, limit)?,
                 |read| read.page(path, offset, limit),
             )
         })
@@ -479,6 +502,7 @@ impl ObservationStore for SqliteConversationStore {
                 RequestFieldSource::Frozen(sequence),
                 through,
                 path,
+                RequestPart::field(path),
                 |read| read.read(path, offset, max_bytes),
             )
         })

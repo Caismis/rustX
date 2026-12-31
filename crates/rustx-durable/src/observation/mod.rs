@@ -554,6 +554,13 @@ pub struct InheritedModelPage {
     pub next_offset: Option<u64>,
 }
 
+/// Bounded Trace presentation. Exact field sizes belong to the full inspection.
+pub struct RequestPreview {
+    pub value: serde_json::Value,
+    pub messages: CollectionFrontier,
+    pub deferred: bool,
+}
+
 /// One immutable allowlisted request inspection field at its native start cut.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RequestObservationHeader {

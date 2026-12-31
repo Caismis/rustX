@@ -11,9 +11,7 @@ use super::SessionPersistentState;
 use super::SessionSnapshot;
 use super::SessionSummary;
 use super::creation::{conversation_allocation_path, session_database_path};
-use crate::conversation::SurfaceOp;
 use crate::conversation::SurfaceRevision;
-use crate::conversation::message_id_of;
 use crate::durable::CanonicalStore;
 use crate::durable::InboxStore;
 use crate::durable::LineageSeed;
@@ -21,12 +19,10 @@ use crate::durable::preview::preview_of;
 use crate::message::types::InboundKind;
 use crate::message::types::MessageBlock;
 use crate::runtime::identity::ConversationId;
-use crate::runtime::identity::MessageId;
 use crate::runtime::identity::SessionId;
 use crate::runtime::identity::SessionNodeId;
 use chrono::DateTime;
 use chrono::Utc;
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -431,14 +427,8 @@ fn snapshot_of(session: &PersistedSession) -> Result<SessionSnapshot, SessionErr
 }
 
 pub(super) fn seed_preview(seed: &LineageSeed) -> Option<String> {
-    let ledger: BTreeMap<MessageId, &MessageBlock> = seed
-        .canonical()
-        .iter()
-        .map(|message| (message_id_of(message), message))
-        .collect();
-    for operation in seed.surface_history() {
-        let SurfaceOp::Append { message_id } = operation;
-        if let Some(MessageBlock::User(user)) = ledger.get(message_id)
+    for message in seed.canonical() {
+        if let MessageBlock::User(user) = message
             && user.kind == InboundKind::Message
         {
             return preview_of(user);

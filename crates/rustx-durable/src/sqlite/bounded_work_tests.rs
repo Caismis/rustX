@@ -143,6 +143,45 @@ fn bounded_work_actual_warm_request_and_tool_turn_sql() {
 }
 
 #[test]
+fn projected_history_reads_only_new_messages_after_the_checkpoint() {
+    let store = store();
+    store
+        .initialize(&[
+            user_message("first", "original"),
+            user_message("second", "retained"),
+        ])
+        .unwrap();
+    commit_non_contiguous_checkpoint(&store, "checkpoint", 0, 0..1, "summary");
+    store
+        .append_canonical(&user_message("three", "one more"))
+        .unwrap();
+    let initial = store.projected_history().unwrap();
+    let read = || {
+        store.begin_query_work();
+        let history = store.projected_history().unwrap();
+        let reads: Vec<_> = store
+            .finish_query_work()
+            .into_iter()
+            .filter(|(sql, _)| sql.contains("FROM canonical_messages"))
+            .map(|(_, (calls, rows, _))| (calls, rows))
+            .collect();
+        (history.input_manifest, reads)
+    };
+    let (unchanged, work) = read();
+    assert_eq!(initial.input_manifest, unchanged);
+    assert_eq!(work, []);
+    let next = user_message("four", "next");
+    store.append_canonical(&next).unwrap();
+    let (extended, work) = read();
+    assert_eq!(work, [(1, 1)]);
+    let expected = unchanged.append(
+        store.conversation_id(),
+        &rustx_types::model::input::ModelInputMessage::Canonical(next),
+    );
+    assert_eq!(extended, expected);
+}
+
+#[test]
 fn bounded_work_actual_warm_turn_sql_calls_are_flat_with_fixed_selected_input() {
     assert_warm_request_and_tool_turn_sql(true);
 }

@@ -49,27 +49,35 @@ pub fn reconstruct_snapshot_input(
         count.set((requests + 1, originals));
     });
     snapshot
-        .reconstruct_with(|source| {
-            if &source.conversation_id != conversation {
-                return Err(
-                    crate::model::snapshot::RequestReconstructionError::Conversation(
-                        "frozen source scope mismatch".into(),
-                    ),
-                );
-            }
-            #[cfg(any(test, feature = "test-hooks"))]
-            REQUEST_INPUT_RECONSTRUCTIONS.with(|count| {
-                let (requests, originals) = count.get();
-                count.set((requests, originals + 1));
-            });
-            #[cfg(feature = "issue-387-profile")]
-            crate::sqlite::session_profile::ORIGINALS
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            load_message(connection, &source.message_id).map_err(|e| {
-                crate::model::snapshot::RequestReconstructionError::Conversation(e.to_string())
-            })
-        })
+        .reconstruct_with(|source| load_original(connection, conversation, source))
         .map_err(|e| ConversationStoreError::InvalidReference(e.to_string()))
+}
+
+pub(in crate::sqlite) fn load_original(
+    connection: &Connection,
+    conversation: &ConversationId,
+    source: &rustx_types::model::projected::CanonicalMessageRef,
+) -> Result<
+    rustx_types::message::types::MessageBlock,
+    crate::model::snapshot::RequestReconstructionError,
+> {
+    if &source.conversation_id != conversation {
+        return Err(
+            crate::model::snapshot::RequestReconstructionError::Conversation(
+                "frozen source scope mismatch".into(),
+            ),
+        );
+    }
+    #[cfg(any(test, feature = "test-hooks"))]
+    REQUEST_INPUT_RECONSTRUCTIONS.with(|count| {
+        let (requests, originals) = count.get();
+        count.set((requests, originals + 1));
+    });
+    #[cfg(feature = "issue-387-profile")]
+    crate::sqlite::session_profile::ORIGINALS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    load_message(connection, &source.message_id).map_err(|e| {
+        crate::model::snapshot::RequestReconstructionError::Conversation(e.to_string())
+    })
 }
 
 pub fn validate_accepted_continuation_source(
@@ -123,7 +131,12 @@ pub fn load_request_snapshot(
     conversation: &ConversationId,
     request_id: &RequestId,
 ) -> Result<RequestSnapshot, ConversationStoreError> {
-    load_request_snapshot_bounded(connection, conversation, request_id, 64 * 1024 * 1024)
+    load_request_snapshot_bounded(
+        connection,
+        conversation,
+        request_id,
+        configuration::MAX_BYTES,
+    )
 }
 
 fn load_snapshot_start(
@@ -155,13 +168,72 @@ fn load_snapshot_start(
     Ok((sequence_from_i64(sequence)?, event_json))
 }
 
-#[allow(clippy::too_many_lines)]
 pub fn load_request_snapshot_bounded(
     connection: &Connection,
     conversation: &ConversationId,
     request_id: &RequestId,
     max_bytes: usize,
 ) -> Result<RequestSnapshot, ConversationStoreError> {
+    read_frozen_bounded(connection, conversation, request_id, max_bytes)?
+        .select(connection, conversation, super::input::Selection::Complete)
+        .map(|(snapshot, _)| snapshot)
+}
+
+pub(in crate::sqlite) struct FrozenRequest {
+    pub metadata: RequestSnapshot,
+    input: super::input::Stored,
+}
+
+impl FrozenRequest {
+    pub(in crate::sqlite) fn select(
+        mut self,
+        connection: &Connection,
+        scope: &ConversationId,
+        selection: super::input::Selection<'_>,
+    ) -> Result<(RequestSnapshot, usize), ConversationStoreError> {
+        let (input, total) = self
+            .input
+            .select(connection, scope, &self.metadata, selection)?;
+        self.metadata.input = input;
+        Ok((self.metadata, total))
+    }
+}
+
+pub(in crate::sqlite) fn read_frozen(
+    connection: &Connection,
+    conversation: &ConversationId,
+    request_id: &RequestId,
+) -> Result<FrozenRequest, ConversationStoreError> {
+    read_frozen_bounded(
+        connection,
+        conversation,
+        request_id,
+        configuration::MAX_BYTES,
+    )
+}
+
+macro_rules! request_metadata {
+    ($select:literal) => {
+        concat!(
+            "WITH envelope AS MATERIALIZED (
+                SELECT json_extract(content,'$.snapshot','$.manifest_digest','$.input_digest') AS parts, position, scope
+                FROM addressed_revisions WHERE kind='request' AND key=?1 AND scope=rustx_conversation_row()
+            ), request AS (
+                SELECT parts->0 AS snapshot_json, parts->>1 AS digest, parts->>2 AS input_digest,
+                       position, scope FROM envelope
+            ) ",
+            $select
+        )
+    };
+}
+
+#[allow(clippy::too_many_lines)]
+fn read_frozen_bounded(
+    connection: &Connection,
+    conversation: &ConversationId,
+    request_id: &RequestId,
+    max_bytes: usize,
+) -> Result<FrozenRequest, ConversationStoreError> {
     // Check the metadata budget before SQLite returns an owned JSON value.
     let metadata_limit = max_bytes.min(64 * 1024 * 1024);
     #[cfg(any(test, feature = "test-hooks"))]
@@ -169,17 +241,16 @@ pub fn load_request_snapshot_bounded(
         let (queries, bytes) = work.get();
         work.set((queries + 1, bytes));
     });
-    let size = configuration::MATERIALIZED_BYTES_SQL;
     let sql = format!(
-        "SELECT CASE WHEN ({size})<=?2 THEN snapshot_json END,position,
+        request_metadata!(
+            "SELECT CASE WHEN ({size})<=?2 THEN snapshot_json END,position,
                 CASE WHEN typeof(digest)='text' AND octet_length(digest)=64 THEN digest ELSE '' END,
                 coalesce(({size})>67108864,1),
                 CASE WHEN typeof(input_digest)='text' AND octet_length(input_digest)=64
                      THEN input_digest ELSE '' END
-          FROM (SELECT content->'$.snapshot' AS snapshot_json, position,
-                       content->>'$.manifest_digest' AS digest, content->>'$.input_digest' AS input_digest
-                FROM addressed_revisions WHERE kind='request' AND key=?1
-                  AND scope=rustx_conversation_row())"
+          FROM request"
+        ),
+        size = configuration::MATERIALIZED_BYTES_SQL
     );
     let (json, started_sequence, digest, native_oversized, input_digest): (
         Option<String>,
@@ -232,7 +303,7 @@ pub fn load_request_snapshot_bounded(
         ));
     }
     let (sequence, event_json) = load_snapshot_start(connection, request_id, started_sequence)?;
-    let (mut snapshot, metadata_bytes) = configuration::full(connection, &json, max_bytes)?;
+    let (snapshot, metadata_bytes) = configuration::full(connection, &json, max_bytes)?;
     let input_budget = max_bytes
         .min(configuration::MAX_BYTES)
         .checked_sub(metadata_bytes.saturating_sub(2))
@@ -264,14 +335,11 @@ pub fn load_request_snapshot_bounded(
             "normalized frozen request metadata contains selected input".into(),
         ));
     }
-    snapshot.input = super::input::load(
-        connection,
-        conversation,
-        &snapshot,
-        &input_digest,
-        input_budget,
-    )?;
-    Ok(snapshot)
+    let input = super::input::read(connection, &snapshot, &input_digest, input_budget)?;
+    Ok(FrozenRequest {
+        metadata: snapshot,
+        input,
+    })
 }
 
 pub const REQUEST_START_PROBE_SQL: &str =
@@ -444,12 +512,13 @@ pub fn read_request_snapshot_with_validation(
     });
     let row: Option<StoredSnapshotRow> = transaction
         .query_row_cached(
-            "SELECT CASE WHEN octet_length(content->'$.snapshot')<=67125850 THEN content->'$.snapshot' END, started.wire_sequence,
+            request_metadata!(
+                "SELECT CASE WHEN octet_length(snapshot_json)<=67125850 THEN snapshot_json END, started.wire_sequence,
                     (SELECT wire_sequence FROM conversation_entries WHERE event_request_id=?1 AND event_kind='model_request_completed' ORDER BY wire_sequence LIMIT 1),
-                    CASE WHEN octet_length(content->>'$.manifest_digest')=64 THEN content->>'$.manifest_digest' ELSE '' END,
-                    CASE WHEN octet_length(content->>'$.input_digest')=64 THEN content->>'$.input_digest' ELSE '' END
-             FROM addressed_revisions d LEFT JOIN conversation_entries started ON started.position=d.position AND started.conversation_id=d.scope
-             WHERE d.kind='request' AND key=?1 AND scope=rustx_conversation_row()",
+                    CASE WHEN typeof(digest)='text' AND octet_length(digest)=64 THEN digest ELSE '' END,
+                    CASE WHEN typeof(input_digest)='text' AND octet_length(input_digest)=64 THEN input_digest ELSE '' END
+                 FROM request d LEFT JOIN conversation_entries started ON started.position=d.position AND started.conversation_id=d.scope"
+            ),
             [request_id.as_str()],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, read_manifest_digest(row, 3)?, row.get(4)?)),
         )

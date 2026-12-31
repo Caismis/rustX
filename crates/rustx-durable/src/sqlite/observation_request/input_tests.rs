@@ -29,13 +29,17 @@ use rustx_types::model::structured::{
     PreparedResponseSchema, ResponseSchema, StructuredOutputStrategy,
 };
 use rustx_types::model::types::ModelRequest;
-use rustx_types::runtime::identity::{ArtifactId, MessageId};
+use rustx_types::runtime::identity::{ArtifactId, ConversationId, MessageId};
 use rustx_types::tools::types::{
     ManagedOutputContinuation, ModelToolResultContent, ToolExecutionStatus, ToolResultContent,
 };
 use serde_json::{Value, json};
 
 fn read(store: &SqliteConversationStore, start: u64, path: &[&str]) -> Value {
+    serde_json::from_slice(&read_bytes(store, start, path)).unwrap()
+}
+
+fn read_bytes(store: &SqliteConversationStore, start: u64, path: &[&str]) -> Vec<u8> {
     let path: Vec<_> = path.iter().map(|part| (*part).to_owned()).collect();
     let mut bytes = Vec::new();
     loop {
@@ -51,7 +55,7 @@ fn read(store: &SqliteConversationStore, start: u64, path: &[&str]) -> Value {
         bytes.extend_from_slice(&chunk.bytes);
         if chunk.next_offset.is_none() {
             assert_eq!(bytes.len() as u64, chunk.readable_end);
-            return serde_json::from_slice(&bytes).unwrap();
+            return bytes;
         }
         assert_eq!(chunk.next_offset, Some(bytes.len() as u64));
     }
@@ -205,11 +209,7 @@ fn frozen_fixture(store: &SqliteConversationStore) -> (RequestSnapshot, ModelReq
 fn cached_input_expires_when_an_external_connection_removes_its_frozen_catalog() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("input.sqlite");
-    let store = SqliteConversationStore::open(
-        rustx_types::runtime::identity::ConversationId::generate(),
-        &path,
-    )
-    .unwrap();
+    let store = SqliteConversationStore::open(ConversationId::generate(), &path).unwrap();
     store
         .initialize(&[user_message("original", "committed input")])
         .unwrap();
@@ -387,18 +387,372 @@ fn frozen_occurrences_read_the_model_projection_across_pages_and_ranges() {
         read(&store, start, &["effective_system_prompt", "text"]),
         request.effective_system_prompt
     );
-    assert_eq!(BUILDS.with(std::cell::Cell::get), 1);
+    assert_eq!(BUILDS.with(std::cell::Cell::get), 0);
     store
         .append_canonical(&user_message("later", "another input"))
         .unwrap();
     assert_eq!(read(&store, start, &["messages", "0", "blocks"]), blocks);
+    assert_eq!(BUILDS.with(std::cell::Cell::get), 0);
+}
+
+#[test]
+fn adjacent_trace_reads_reuse_verified_history_until_a_write() {
+    let store = store();
+    let messages: Vec<_> = (0..256)
+        .map(|i| user_message(&format!("id-{i}"), &format!("history {i}")))
+        .collect();
+    store.initialize(&messages).unwrap();
+    let frozen = inspection_request_snapshot(&store, 0, "tools");
+    let start = store
+        .commit_model_turn_start(&[], &frozen, Utc::now())
+        .unwrap()
+        .started
+        .sequence;
+    let lookup = |index: usize| {
+        store.begin_query_work();
+        let field = read(&store, start, &["messages", &index.to_string(), "blocks"]);
+        let work = store.finish_query_work();
+        assert!(field.to_string().contains(&format!("history {index}")));
+        work.values().map(|v| v.1).sum::<usize>()
+    };
+    assert!(lookup(255) >= messages.len());
+    assert!(lookup(254) < messages.len());
+    assert!(lookup(0) < messages.len());
+    store.lock().unwrap().execute(
+        "UPDATE entries SET record=json_set(record,'$.message.content[0].text','changed') WHERE message_ordinal=128", []
+    ).unwrap();
+    assert!(
+        store
+            .request_value_read_at(
+                RequestFieldSource::Frozen(start),
+                start,
+                &["messages".into(), "254".into()],
+                0,
+                128
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn a_window_after_an_aborted_answer_keeps_the_selected_ordinal() {
+    let store = store();
+    let MessageBlock::Assistant(mut partial) =
+        crate::sqlite::test_support::assistant_message("aborted", "discarded")
+    else {
+        unreachable!()
+    };
+    partial.aborted = true;
+    store
+        .initialize(&[
+            user_message("a", "first"),
+            MessageBlock::Assistant(partial),
+            user_message("b", "second"),
+            user_message("c", "third"),
+        ])
+        .unwrap();
+    let frozen = inspection_request_snapshot(&store, 0, "tools");
+    let start = store
+        .commit_model_turn_start(&[], &frozen, Utc::now())
+        .unwrap()
+        .started
+        .sequence;
+    for (index, id) in [("0", "a"), ("2", "c"), ("1", "b")] {
+        let item = read(&store, start, &["messages", index]);
+        assert_eq!(item["message_id"], id);
+        assert_eq!(item["request_occurrence"]["item_index"].to_string(), index);
+    }
+}
+
+#[test]
+fn a_cold_trace_window_crosses_the_installed_checkpoint_and_frozen_tail() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("trace.sqlite");
+    let id = ConversationId::generate();
+    let writer = SqliteConversationStore::open(id.clone(), &path).unwrap();
+    writer
+        .initialize(&[
+            user_message("one", "before"),
+            user_message("two", "old 1"),
+            user_message("three", "old 2"),
+            user_message("four", "retained"),
+        ])
+        .unwrap();
+    crate::sqlite::test_support::commit_non_contiguous_checkpoint(
+        &writer,
+        "summary",
+        1,
+        1..3,
+        "compacted 水",
+    );
+    writer
+        .append_canonical(&user_message("five", "tail"))
+        .unwrap();
+    let frozen = inspection_request_snapshot(&writer, 0, "tools");
+    let start = writer
+        .commit_model_turn_start(&[], &frozen, Utc::now())
+        .unwrap()
+        .started
+        .sequence;
+    writer
+        .append_canonical(&user_message("later", "excluded"))
+        .unwrap();
+    drop(writer);
+
+    let reader = SqliteConversationStore::open_existing(id, &path).unwrap();
+    let page = || {
+        reader
+            .request_field_page_at(
+                RequestFieldSource::Trace(start),
+                start,
+                &["messages".into()],
+                1,
+                3,
+            )
+            .unwrap()
+    };
+    let take = crate::sqlite::request::snapshot::take_request_input_reconstructions;
+    let _ = take();
+    let window = page();
+    let selected = ["1", "2", "3"].map(|index| read(&reader, start, &["messages", index]));
+    assert_eq!(take().0, 0);
+    let full = read(&reader, start, &[]);
+    assert_eq!(take().0, 1);
+    let messages = full["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 4);
+    assert_eq!(&messages[1..], &selected);
+    assert!(messages[1].to_string().contains("compacted 水"));
+    assert_eq!(messages[2]["message_id"], "four");
+    assert_eq!(messages[3]["message_id"], "five");
+    assert_eq!(
+        serde_json::to_value(window).unwrap(),
+        serde_json::to_value(page()).unwrap()
+    );
+}
+
+#[test]
+fn trace_windows_match_the_complete_request_at_the_original_ordinals() {
+    let store = store();
+    let history: Vec<_> = (0..73)
+        .map(|i| user_message(&format!("id-{i}"), &format!("输入 {i} 🌿")))
+        .collect();
+    store.initialize(&history).unwrap();
+    let frozen = inspection_request_snapshot(&store, 0, "tools");
+    let start = store
+        .commit_model_turn_start(&[], &frozen, Utc::now())
+        .unwrap()
+        .started
+        .sequence;
+    let source = RequestFieldSource::Trace(start);
+    let page = |offset| {
+        store
+            .request_field_page_at(source, start, &["messages".into()], offset, 13)
+            .map(|page| serde_json::to_value(page).unwrap())
+    };
+    let item = |index: usize| read(&store, start, &["messages", &index.to_string()]);
+    let take = crate::sqlite::request::snapshot::take_request_input_reconstructions;
+    let _ = take();
+    let last = item(72);
+    assert_eq!(take(), (0, 1));
+    let preview = store.request_preview_at(start, start).unwrap();
+    assert_eq!(preview.messages.total, 73);
+    assert_eq!(take(), (0, 32));
+    let pages = [0, 17, 28, 63, 72, 73].map(|offset| page(offset).unwrap());
+    let past_end =
+        || store.request_value_read_at(source, start, &["messages".into(), "73".into()], 0, 1024);
+    assert!(matches!(
+        past_end(),
+        Err(crate::ConversationStoreError::InvalidReference(_))
+    ));
+    assert_eq!(pages[3]["fields"][0]["path"], json!(["messages", "63"]));
+    assert_eq!(
+        pages[4]["fields"][0]["value"]["request_occurrence"]["item_index"],
+        72
+    );
+    assert!(page(74).is_err());
+    let schema = read(&store, start, &["tools", "1", "input_schema", "value"]);
+    assert_eq!(take().0, 0);
+    let full = store
+        .request_summary_header(&frozen.request_id, start)
+        .unwrap();
+    assert_eq!(take(), (1, 73));
+    assert_eq!(preview.value, full.value);
+    assert_eq!(preview.deferred, full.deferred);
+    assert_eq!(preview.messages, full.collections[0]);
+    assert!(matches!(
+        past_end(),
+        Err(crate::ConversationStoreError::InvalidReference(_))
+    ));
+    assert_eq!(
+        pages,
+        [0, 17, 28, 63, 72, 73].map(|offset| page(offset).unwrap())
+    );
+    assert_eq!(item(72), last);
+    assert_eq!(
+        read(&store, start, &["tools", "1", "input_schema", "value"]),
+        schema
+    );
+    let (rebuilt, resolved) = take();
+    assert_eq!(rebuilt, 0);
+    assert!(resolved < history.len());
+
+    let bytes = read_bytes(&store, start, &[]);
+    assert_eq!(bytes.len() as u64, full.encoded_bytes);
+    let all: Value = serde_json::from_slice(&bytes).unwrap();
+    let messages = read_bytes(&store, start, &["messages"]);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&messages).unwrap(),
+        all["messages"]
+    );
+    assert_eq!(read_bytes(&store, start, &["@16"]), messages);
+    assert_eq!(read(&store, start, &["@16", "@72"]), last);
+    assert_eq!(read(&store, start, &["messages", "@72"]), last);
+    let header = store
+        .request_field_header_at(source, start, &["messages".into()])
+        .unwrap();
+    assert_eq!(header.encoded_bytes, messages.len() as u64);
+    assert_eq!(header.children_total, 73);
+    assert!(matches!(
+        store.request_value_read_at(source, start, &[], full.encoded_bytes + 1, 1),
+        Err(crate::ConversationStoreError::InvalidContentRange)
+    ));
+    let eof = store
+        .request_value_read_at(source, start, &[], full.encoded_bytes, 1)
+        .unwrap();
+    assert_eq!(eof.bytes, [] as [u8; 0]);
+    assert_eq!(eof.next_offset, None);
+    assert_eq!(take().0, 0);
+
+    let request = store.reconstruct_model_request(&frozen.request_id).unwrap();
+    let expected = super::legacy_request_source_bytes(
+        &store.lock().unwrap(),
+        start,
+        store.conversation_id(),
+        &request.messages,
+        &frozen,
+    )
+    .unwrap();
+    assert_eq!(bytes, expected);
+}
+
+#[test]
+fn restored_session_with_the_same_name_and_cut_cannot_reuse_old_trace_bytes() {
+    let directory = tempfile::tempdir().unwrap();
+    let active = directory.path().join("active");
+    let path = active.join("session.sqlite");
+    let id = ConversationId::generate();
+    let write = |text| {
+        std::fs::create_dir(&active).unwrap();
+        let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
+        store.initialize(&[user_message("same-id", text)]).unwrap();
+        let frozen = inspection_request_snapshot(&store, 0, "tools");
+        store
+            .commit_model_turn_start(&[], &frozen, Utc::now())
+            .unwrap()
+            .started
+            .sequence
+    };
+    let start = write("archived content");
+    let reader = crate::sqlite::TraceReader::default();
+    let first = reader.open(&id, &path).unwrap();
+    let message = |store| read(store, start, &["messages", "0"]);
+    let archived = message(&first);
+    assert!(archived.to_string().contains("archived content"));
+    std::fs::rename(&active, directory.path().join("archive")).unwrap();
+    assert!(reader.open(&id, &path).is_err());
+    assert_eq!(write("restored content"), start);
+    let second = reader.open(&id, &path).unwrap();
+    let restored = message(&second).to_string();
+    assert!(restored.contains("restored content"));
+    assert!(!restored.contains("archived content"));
+    assert_eq!(message(&first), archived);
+    assert!(reader.open(&ConversationId::generate(), &path).is_err());
+}
+
+#[test]
+fn a_warm_reader_requires_the_same_file_access_as_a_fresh_open() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.sqlite");
+    let id = ConversationId::generate();
+    let writer = SqliteConversationStore::open(id.clone(), &path).unwrap();
+    writer
+        .initialize(&[user_message("a", "first"), user_message("b", "second")])
+        .unwrap();
+    let (_, start) =
+        crate::sqlite::observation::tests::inspection::inspection_request(&writer, 0, "tools");
+    drop(writer);
+    let reader = crate::sqlite::TraceReader::default();
+    let fetch = |item| {
+        reader.open(&id, &path)?.request_value_read_at(
+            RequestFieldSource::Frozen(start),
+            start,
+            &["messages".into(), item],
+            0,
+            1024,
+        )
+    };
+    assert!(fetch("0".into()).is_ok());
+    let allowed = std::fs::metadata(&path).unwrap().permissions();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let fresh = SqliteConversationStore::open_existing(id.clone(), &path).is_ok();
+    assert_eq!(fetch("1".into()).is_ok(), fresh);
+    std::fs::set_permissions(&path, allowed).unwrap();
+    assert!(fetch("1".into()).is_ok());
+}
+
+#[test]
+fn trace_reader_shares_full_ranges_until_a_writer_changes_the_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.sqlite");
+    let id = ConversationId::generate();
+    let writer = SqliteConversationStore::open(id.clone(), &path).unwrap();
+    writer.initialize(&[user_message("a", "原文")]).unwrap();
+    let frozen = inspection_request_snapshot(&writer, 0, "frozen tools");
+    let start = writer
+        .commit_model_turn_start(&[], &frozen, Utc::now())
+        .unwrap()
+        .started
+        .sequence;
+    let reader = crate::sqlite::TraceReader::default();
+    let read = |through, offset| {
+        reader.open(&id, &path)?.request_value_read_at(
+            RequestFieldSource::Frozen(start),
+            through,
+            &[],
+            offset,
+            1024,
+        )
+    };
+    BUILDS.with(|value| value.set(0));
+    let first = read(start, 0).unwrap();
+    let second = read(start, 512).unwrap();
+    assert_eq!(&first.bytes[512..], &second.bytes[..512]);
+    assert!(read(start - 1, 0).is_err());
+    assert_eq!(read(start, 0).unwrap().bytes, first.bytes);
+    assert_eq!(BUILDS.with(std::cell::Cell::get), 1);
+    writer
+        .append_canonical(&user_message("b", "newer"))
+        .unwrap();
+    assert_eq!(read(start, 0).unwrap().bytes, first.bytes);
     assert_eq!(BUILDS.with(std::cell::Cell::get), 2);
+    let other = rusqlite::Connection::open(&path).unwrap();
+    assert!(
+        other
+            .execute(
+                "DELETE FROM document_revisions WHERE kind='tool-catalog'",
+                []
+            )
+            .unwrap()
+            > 0
+    );
+    assert!(read(start, 0).is_err());
 }
 
 #[test]
 fn frozen_png_is_atomic_shared_across_forks_and_checked_on_restore() {
     use crate::sqlite::request::snapshot::load_request_snapshot_bounded;
-    use rustx_types::runtime::identity::ConversationId;
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("images.sqlite");
     let id = ConversationId::generate();
@@ -495,4 +849,38 @@ fn frozen_png_is_atomic_shared_across_forks_and_checked_on_restore() {
     assert!(load(limit).is_err());
     cx.execute("DELETE FROM request_images", []).unwrap();
     assert!(load(limit).is_err());
+}
+
+#[test]
+fn a_tool_field_preserves_its_header_across_window_and_archive_reads() {
+    let store = store();
+    let (frozen, _) = frozen_fixture(&store);
+    let start = store
+        .commit_model_turn_start(&[], &frozen, Utc::now())
+        .unwrap()
+        .started
+        .sequence;
+    let header = |field: &str, index: &str| {
+        store
+            .request_field_header_at(
+                RequestFieldSource::Trace(start),
+                start,
+                &[field.to_owned(), index.to_owned()],
+            )
+            .unwrap()
+    };
+    let cold = header("messages", "@2");
+    let full = read(&store, start, &[]);
+    assert_eq!(
+        full["messages"][2],
+        read(&store, start, &["messages", "@2"])
+    );
+    assert_eq!(cold.collections.len(), 1);
+    for (field, ordinal) in [("messages", "2"), ("messages", "@2"), ("@16", "@2")] {
+        let warm = header(field, ordinal);
+        assert_eq!(warm.path, [field, ordinal]);
+        assert_eq!(cold.encoded_bytes, warm.encoded_bytes);
+        assert_eq!(cold.collections.len(), warm.collections.len());
+        assert_eq!(cold.value, warm.value);
+    }
 }

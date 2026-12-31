@@ -206,10 +206,7 @@ impl SessionController {
                 let through = cut.read.journal;
                 let activation_at = |journal| {
                     store
-                        .projection_at_journal_cut(journal)
-                        .map(|head| {
-                            head.map_or_else(Default::default, |head| head.activation.activation)
-                        })
+                        .projection_activation(Some(journal))
                         .map_err(SessionError::Store)
                 };
                 let active = activation_at(through)?;

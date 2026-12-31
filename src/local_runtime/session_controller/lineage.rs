@@ -2,8 +2,7 @@ use super::{
     SessionController, SessionError, SessionId, SessionNode, SessionNodeId, SessionPersistentState,
     SessionSnapshot, SessionTransitionResult,
 };
-use crate::durable::{CanonicalStore, ObservationStore, ProjectionStore};
-use crate::message::types::{MessageBlock, UserContentBlock};
+use crate::durable::{CanonicalStore, ProjectionStore};
 
 impl SessionController {
     /// Read the exact immutable node under the catalog lock. The existing native
@@ -278,24 +277,18 @@ impl SessionController {
             }
         }
         let (mut prepared, editor_content, origin) = if let Some(message) = boundary {
-            let store = crate::durable::SqliteConversationStore::open_existing(
-                node.conversation_id.clone(),
-                &snapshot.database_path(id),
-            )
-            .map_err(SessionError::Store)?;
-            let position = store
-                .message_ledger_position(message)
-                .map_err(SessionError::Store)?
-                .filter(|position| *position <= source.read_cut.ledger_through)
-                .ok_or_else(|| SessionError::Seed {
-                    detail: "Exact canonical lineage boundary is unavailable".into(),
+            let index = source
+                .canonical
+                .iter()
+                .rposition(|entry| entry.id() == message)
+                .ok_or_else(|| SessionError::UnknownBoundary {
+                    message_id: message.clone(),
                 })?;
             let source_locator =
-                crate::observation::content::CanonicalContentLocator::ByLedgerPosition { position };
-            let retained = position - u64::from(side == super::super::session::LineageSide::Before);
-            let retained = usize::try_from(retained).map_err(|_| SessionError::Seed {
-                detail: "Lineage boundary exceeds platform size".into(),
-            })?;
+                crate::observation::content::CanonicalContentLocator::ByLedgerPosition {
+                    position: index as u64 + 1,
+                };
+            let retained = index + usize::from(side == super::super::session::LineageSide::After);
             let (prepared, editor) = if tree {
                 snapshot.prepare_tree_node(id, settings, source, message, side)?
             } else {
@@ -343,29 +336,11 @@ impl SessionController {
             }
         }
         let editor_result = (|| {
-            let source_registry = snapshot.upload_registry(id)?;
+            let source_registry;
             let registry = if tree {
+                source_registry = snapshot.upload_registry(id)?;
                 &source_registry
             } else {
-                let destination = crate::durable::SqliteConversationStore::open_existing(
-                    prepared.conversation_id.clone(),
-                    &prepared.database_path,
-                )
-                .map_err(SessionError::Store)?;
-                let messages = destination.load_canonical().map_err(SessionError::Store)?;
-                let references = messages
-                    .iter()
-                    .filter_map(|m| match m {
-                        MessageBlock::User(u) => Some(u.content.as_slice()),
-                        _ => None,
-                    })
-                    .chain(editor_content.as_deref())
-                    .flatten()
-                    .filter_map(|b| match b {
-                        UserContentBlock::UploadedFile(f) => Some(f),
-                        _ => None,
-                    });
-                prepared.uploads = source_registry.inherit(references).map_err(upload_error)?;
                 &prepared.uploads
             };
             editor_content

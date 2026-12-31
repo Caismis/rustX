@@ -123,11 +123,11 @@ pub trait ObservationStore: Send + Sync + 'static {
         offset: u64,
         limit: usize,
     ) -> Result<crate::observation::TraceRequestContextPage, ConversationStoreError>;
-    fn request_summary_header_at(
+    fn request_preview_at(
         &self,
         source_sequence: u64,
         through: u64,
-    ) -> Result<crate::observation::RequestObservationHeader, ConversationStoreError>;
+    ) -> Result<crate::observation::RequestPreview, ConversationStoreError>;
     fn request_field_header_at(
         &self,
         source: RequestFieldSource,

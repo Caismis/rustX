@@ -196,6 +196,7 @@ impl SessionController {
 
     pub(crate) async fn read_trace_observation<T: Send + 'static>(
         &self,
+        reader: crate::durable::sqlite::TraceReader,
         id: &SessionId,
         node: Option<&SessionNodeId>,
         read: impl FnOnce(
@@ -225,13 +226,11 @@ impl SessionController {
         #[cfg(test)]
         let gate = self.trace_observation_read_gate.lock().unwrap().clone();
         tokio::task::spawn_blocking(move || {
-            let store = crate::durable::SqliteConversationStore::open_existing(
-                access.conversation_id.clone(),
-                &access.database_path,
-            )
-            .map_err(SessionError::Store)?
-            .with_lifecycle(access.allocation)
-            .with_lineage_request(lineage_request);
+            let store = reader
+                .open(&access.conversation_id, &access.database_path)
+                .map_err(SessionError::Store)?
+                .with_lifecycle(access.allocation)
+                .with_lineage_request(lineage_request);
             #[cfg(test)]
             if let Some(gate) = gate {
                 gate.enter();

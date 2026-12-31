@@ -112,7 +112,7 @@ fn mixed_auxiliary_terminal_never_replaces_primary_occupancy_statistics_or_trace
         )
         .unwrap();
     assert!(matches!(
-        store.request_summary_header_at(
+        store.request_preview_at(
             auxiliary_start.request.started_sequence,
             auxiliary_start.event.sequence
         ),

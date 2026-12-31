@@ -1288,6 +1288,7 @@ mod scheduled_workflow;
 pub mod schema;
 #[cfg(not(any(test, feature = "test-hooks")))]
 mod schema;
+pub use schema::TraceReader;
 mod script;
 #[cfg(feature = "issue-387-profile")]
 pub mod session_profile;

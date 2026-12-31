@@ -161,12 +161,17 @@ impl AppServerConnection {
                 }
                 let (conversation_id, page) = self
                     .sessions
-                    .read_trace_observation(&session_id, node_id.as_ref(), move |store| {
-                        let cut = crate::runtime_client::trace_observation::history_cut(store)?;
-                        crate::runtime_client::trace_observation::history_detail(
-                            store, &cut, &record_id,
-                        )
-                    })
+                    .read_trace_observation(
+                        self.trace_reader.clone(),
+                        &session_id,
+                        node_id.as_ref(),
+                        move |store| {
+                            let cut = crate::runtime_client::trace_observation::history_cut(store)?;
+                            crate::runtime_client::trace_observation::history_detail(
+                                store, &cut, &record_id,
+                            )
+                        },
+                    )
                     .await
                     .map_err(session_error)?;
                 Ok(MethodResult::SessionTraceHistoryDetail {
@@ -485,9 +490,12 @@ impl AppServerConnection {
         let (node, upper) = self.history_bound(session, node).await?;
         let (_, result) = self
             .sessions
-            .read_trace_observation(session, Some(&node), move |store| {
-                read(store, upper.as_ref())
-            })
+            .read_trace_observation(
+                self.trace_reader.clone(),
+                session,
+                Some(&node),
+                move |store| read(store, upper.as_ref()),
+            )
             .await
             .map_err(session_error)?;
         result.map_err(client_error)
@@ -505,7 +513,12 @@ impl AppServerConnection {
         let (session, node, store_cut) = self.history_field_source(session, node, cut).await?;
         let (_, result) = self
             .sessions
-            .read_trace_observation(&session, Some(&node), move |store| read(store, &store_cut))
+            .read_trace_observation(
+                self.trace_reader.clone(),
+                &session,
+                Some(&node),
+                move |store| read(store, &store_cut),
+            )
             .await
             .map_err(session_error)?;
         result.map_err(client_error)

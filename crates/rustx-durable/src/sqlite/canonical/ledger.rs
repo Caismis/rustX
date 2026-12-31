@@ -2,7 +2,8 @@
 
 pub(super) mod seed_copy;
 
-use crate::sqlite::history::{CheckpointOriginals, LedgerSegment, load_ledger_segments};
+use crate::projection::CheckpointOriginals;
+use crate::sqlite::history::{LedgerSegment, load_ledger_segments};
 use crate::sqlite::history_cache;
 use crate::sqlite::inbox::pending_message_exists;
 use crate::sqlite::statements::FixedStatements;
@@ -99,7 +100,7 @@ pub(in crate::sqlite) fn head_frontier(
             "canonical frontier metadata is missing or inconsistent".into(),
         ));
     }
-    let checkpoint = projection::history_originals(connection, cache)?;
+    let checkpoint = projection::history_originals(connection, None, cache)?;
     let base = checkpoint
         .as_ref()
         .map_or(0, |checkpoint| checkpoint.base_frontier);
@@ -710,9 +711,9 @@ pub(super) fn append_message_entry<T>(
     let _ = optional_display_layout(transaction, || {
         observation::index::index_message_capture(
             transaction,
+            &observation::identity(transaction)?,
             message,
             Some(ordinal),
-            false,
             transcript_cursor,
             adopting.map(observation::index::Adoption::Live),
             !final_publication,
@@ -842,7 +843,10 @@ pub fn reconstruct_surface(
     connection: &Connection,
     revision: SurfaceRevision,
 ) -> Result<Vec<MessageId>, ConversationStoreError> {
-    Ok(replay_surface_history(connection, revision)?.0)
+    Ok(load_surface_history(connection, revision)?
+        .into_iter()
+        .map(|SurfaceOp::Append { message_id }| message_id)
+        .collect())
 }
 
 pub fn surface_append_operation(
@@ -859,26 +863,33 @@ pub fn surface_append_operation(
     })
 }
 
-pub fn replay_surface_history(
+pub(in crate::sqlite) fn validate_surface_revision(
     connection: &Connection,
     revision: SurfaceRevision,
-) -> Result<(Vec<MessageId>, Vec<SurfaceOp>), ConversationStoreError> {
-    let history = load_surface_history(connection, revision)?;
-    let active = history
-        .iter()
-        .map(|entry| entry.introduces().clone())
-        .collect();
-    Ok((active, history))
+) -> Result<(), ConversationStoreError> {
+    validate_surface_head(connection, revision)?;
+    let count: u64 = connection
+        .query_row_cached(
+            "SELECT count(*) FROM ledger_entries WHERE surface_revision<=?1",
+            [seq_to_i64(revision.get())?],
+            |row| row.get(0),
+        )
+        .map_err(|error| crate::sqlite::sqlite_error(&error, "count Surface entries"))?;
+    if count != revision.get() {
+        return Err(ConversationStoreError::InvalidReference(format!(
+            "Surface revision {revision} has {count} entries"
+        )));
+    }
+    Ok(())
 }
 
-/// Reconstructs the logical append history from canonical entry positions.
-pub fn load_surface_history(
+fn validate_surface_head(
     connection: &Connection,
     revision: SurfaceRevision,
-) -> Result<Vec<SurfaceOp>, ConversationStoreError> {
+) -> Result<(), ConversationStoreError> {
     let (Some(head_revision), _) = surface_and_ledger(connection, None)? else {
         if revision == SurfaceRevision::INITIAL {
-            return Ok(Vec::new());
+            return Ok(());
         }
         return Err(ConversationStoreError::InvalidReference(format!(
             "Surface revision {revision} has no durable head"
@@ -890,6 +901,15 @@ pub fn load_surface_history(
             "Surface revision {revision} is newer than head {head_revision}"
         )));
     }
+    Ok(())
+}
+
+/// Reconstructs the logical append history from canonical entry positions.
+pub fn load_surface_history(
+    connection: &Connection,
+    revision: SurfaceRevision,
+) -> Result<Vec<SurfaceOp>, ConversationStoreError> {
+    validate_surface_head(connection, revision)?;
     let mut statement = connection
         .prepare_cached(
             "SELECT surface_revision, message_id, CASE WHEN surface_revision=message_ordinal THEN json_extract(message_json,'$.id') END

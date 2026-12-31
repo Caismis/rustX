@@ -89,6 +89,11 @@ pub trait ProjectionStore: Send + Sync + 'static {
         ),
         ConversationStoreError,
     >;
+    /// Verified activation at a journal cut or the current head. Zero denotes no checkpoint.
+    fn projection_activation(
+        &self,
+        through: Option<u64>,
+    ) -> Result<rustx_types::context::checkpoint::ProjectionActivationId, ConversationStoreError>;
     fn projection_at_journal_cut(
         &self,
         through: u64,

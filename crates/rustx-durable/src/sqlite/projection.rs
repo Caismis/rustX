@@ -3,6 +3,7 @@
 mod coverage;
 mod pages;
 mod store;
+use super::request::input::FrozenHistory;
 use super::{
     Connection, ConversationStoreError, OptionalExtension, Transaction, decode, encode,
     nonnegative, params, seq_to_i64, sqlite_error, storage,
@@ -569,7 +570,7 @@ pub(super) fn activated(
     )
 }
 
-fn load_checkpoint(
+pub(super) fn load_checkpoint(
     connection: &Connection,
     activation: ProjectionActivation,
 ) -> Result<ProjectionCheckpoint, ConversationStoreError> {
@@ -1318,14 +1319,15 @@ fn history_head(
 pub(super) struct VerifiedOriginals {
     epoch: u64,
     fingerprint: String,
-    originals: Arc<super::history::CheckpointOriginals>,
+    originals: Arc<crate::projection::CheckpointOriginals>,
 }
 
 pub(super) fn history_originals(
     connection: &Connection,
+    through: Option<u64>,
     owner: Option<&super::history_cache::Owner>,
-) -> Result<Option<Arc<super::history::CheckpointOriginals>>, ConversationStoreError> {
-    let current = journal_frontier(connection, i64::MAX as u64)?;
+) -> Result<Option<Arc<crate::projection::CheckpointOriginals>>, ConversationStoreError> {
+    let current = journal_frontier(connection, through.unwrap_or(i64::MAX as u64))?;
     let Some((activation, stored)) = history_head(connection, current.as_ref())? else {
         return Ok(None);
     };
@@ -1334,7 +1336,7 @@ pub(super) fn history_originals(
     }
     let generation = activation.activation.0;
     let load = || {
-        super::history::CheckpointOriginals::verified(&stored.candidate(connection)?, generation)
+        crate::projection::CheckpointOriginals::verified(&stored.candidate(connection)?, generation)
     };
     let Some(owner) = owner else {
         return load().map(Some);
@@ -1377,7 +1379,7 @@ pub fn auxiliary_history(
 pub(super) struct CachedHistory {
     epoch: u64,
     history: HistoricalModelInput,
-    frozen: super::request::input::FrozenHistory,
+    frozen: FrozenHistory,
 }
 
 fn native_history(
@@ -1395,9 +1397,7 @@ fn native_history(
         .map_err(|_| storage("native selected history owner"))?;
     let load = || {
         let checkpoint = history_head(connection, current.as_ref())?;
-        let history = stored_prefix(connection, scope, checkpoint.as_ref())?;
-        let frozen = super::request::input::FrozenHistory::checkpoint(&history)?;
-        Ok::<_, ConversationStoreError>((history, frozen))
+        stored_prefix(connection, scope, checkpoint.as_ref())
     };
     let (mut history, mut frozen) = match slot.as_ref() {
         Some(CachedHistory {
@@ -1550,6 +1550,9 @@ pub(super) fn visit_history_tail(
     sql: &str,
     mut visit: impl FnMut(&rusqlite::Row<'_>) -> Result<(), ConversationStoreError>,
 ) -> Result<(), ConversationStoreError> {
+    if after == through {
+        return Ok(());
+    }
     let failed = |e: rusqlite::Error| sqlite_error(&e, e.to_string());
     let mut query = connection.prepare_cached(sql).map_err(failed)?;
     let mut rows = query.query(params![after.0, through.0]).map_err(failed)?;
@@ -1616,7 +1619,7 @@ fn history_at(
     connection: &Connection,
     scope: &ConversationId,
     expected: &crate::projection::RequestHistoryCut,
-) -> Result<HistoricalModelInput, ConversationStoreError> {
+) -> Result<(HistoricalModelInput, FrozenHistory), ConversationStoreError> {
     let mut cut = super::compaction_resources::cut(connection, scope, None)?;
     if expected.ledger > cut.ledger || expected.activation != cut.projection_activation {
         return Err(invalid(
@@ -1636,9 +1639,9 @@ fn history_at(
             "request history cut disagrees with projection authority",
         ));
     }
-    let mut history = stored_prefix(connection, scope, checkpoint.as_ref())?;
+    let (mut history, frozen) = stored_prefix(connection, scope, checkpoint.as_ref())?;
     append_history_delta(connection, scope, cut.ledger, &mut history, None)?;
-    Ok(history)
+    Ok((history, frozen))
 }
 
 fn compile_history(
@@ -1679,7 +1682,7 @@ fn stored_prefix(
     connection: &Connection,
     scope: &ConversationId,
     checkpoint: Option<&(ProjectionActivation, pages::Stored)>,
-) -> Result<HistoricalModelInput, ConversationStoreError> {
+) -> Result<(HistoricalModelInput, FrozenHistory), ConversationStoreError> {
     let selected = checkpoint
         .map(
             |(activation, stored)| -> Result<_, ConversationStoreError> {
@@ -1694,7 +1697,9 @@ fn stored_prefix(
             },
         )
         .transpose()?;
-    history_prefix(scope, selected)
+    let history = history_prefix(scope, selected)?;
+    let frozen = FrozenHistory::checkpoint(&history)?;
+    Ok((history, frozen))
 }
 
 fn history_prefix(
@@ -1966,11 +1971,12 @@ fn activation_at_journal_cut(
 /// Any unsupported edit or mutation evidence uses the full independent validator.
 pub(super) fn validate_warm_selection(
     connection: &Connection,
+    context: &[rustx_types::message::types::MessageBlock],
     scope: &ConversationId,
     snapshot: &crate::model::snapshot::RequestSnapshot,
     owner: &super::history_cache::Owner,
     epoch: u64,
-) -> Result<Option<super::request::input::FrozenHistory>, ConversationStoreError> {
+) -> Result<Option<FrozenHistory>, ConversationStoreError> {
     use rustx_types::model::projected::FrozenModelInput;
     let Some(origin) = &snapshot.input.origin else {
         return Ok(None);
@@ -2011,37 +2017,32 @@ pub(super) fn validate_warm_selection(
     {
         return Ok(None);
     }
-    let mut seen = std::collections::BTreeSet::new();
-    for index in history.input_manifest.len()..snapshot.input.len() {
-        let FrozenModelInput::Original(reference) = &snapshot.input[index] else {
+    let start = history.input_manifest.len();
+    if snapshot.input.len() != start + snapshot.contributions.len() {
+        return Ok(None);
+    }
+    for (offset, contribution) in snapshot.contributions.iter().enumerate() {
+        let FrozenModelInput::Original(reference) = &snapshot.input[start + offset] else {
             return Ok(None);
         };
-        if !snapshot.request_context_ids.contains(&reference.message_id)
-            && !snapshot
-                .contributions
-                .iter()
-                .any(|c| c.message_id == reference.message_id)
+        if contribution.message_id != reference.message_id {
+            return Err(invalid("native selected Context is out of order"));
+        }
+        let stored;
+        let message = if let Some(message) = context
+            .get(offset)
+            .filter(|m| m.id() == &reference.message_id)
         {
-            return Err(invalid("native selected append is not admitted Context"));
-        }
-        if !seen.insert(reference.message_id.clone()) {
-            return Err(invalid("duplicate native selected Context"));
-        }
-        let message = super::canonical::ledger::load_message(connection, &reference.message_id)?;
+            message
+        } else {
+            stored = super::canonical::ledger::load_message(connection, &reference.message_id)?;
+            &stored
+        };
         if reference.conversation_id != *scope
-            || !reference.matches(&message)
+            || !reference.matches(message)
             || !matches!(message,rustx_types::message::types::MessageBlock::User(user) if matches!(user.kind,rustx_types::message::types::InboundKind::Context(_)))
         {
             return Err(invalid("native selected Context integrity"));
-        }
-    }
-    for id in snapshot
-        .request_context_ids
-        .iter()
-        .chain(snapshot.contributions.iter().map(|c| &c.message_id))
-    {
-        if !seen.contains(id) {
-            return Ok(None);
         }
     }
     Ok(Some(frozen.clone()))
@@ -2050,33 +2051,23 @@ pub(super) fn validate_warm_selection(
 /// Validate selection without repeating any dynamic semantic transformation.
 /// The frozen bodies remain Agent-owned; this checks their immutable history origins and order.
 #[allow(clippy::too_many_lines)]
-pub fn validate_request_selection(
+pub(super) fn validate_request_selection(
     connection: &Connection,
     scope: &ConversationId,
     snapshot: &crate::model::snapshot::RequestSnapshot,
-) -> Result<(), ConversationStoreError> {
+) -> Result<Option<FrozenHistory>, ConversationStoreError> {
     use rustx_types::model::{input::ModelInputMessage, projected::FrozenModelInput};
     #[cfg(any(test, feature = "test-hooks"))]
     let _stage = crate::sqlite::query_work::time_stage("full_validation");
-    let history = history_at(connection, scope, &snapshot.history_cut)?;
+    let (history, mut frozen) = history_at(connection, scope, &snapshot.history_cut)?;
     let historical_len = history.messages.len();
     let mut expected = history.messages;
-    let mut core_ids = Vec::new();
-    for id in snapshot
-        .contributions
-        .iter()
-        .map(|r| &r.message_id)
-        .chain(snapshot.request_context_ids.iter())
-    {
-        if !core_ids.contains(id) {
-            core_ids.push(id.clone());
-        }
-    }
-    for id in core_ids {
-        if expected.canonical_position(&id).is_some() {
+    for contribution in &snapshot.contributions {
+        let id = &contribution.message_id;
+        if expected.canonical_position(id).is_some() {
             continue;
         }
-        let message = super::canonical::ledger::load_message(connection, &id)?;
+        let message = super::canonical::ledger::load_message(connection, id)?;
         if !matches!(&message,rustx_types::message::types::MessageBlock::User(user) if matches!(user.kind,rustx_types::message::types::InboundKind::Context(_)))
         {
             return Err(invalid(
@@ -2158,7 +2149,12 @@ pub fn validate_request_selection(
             ));
         }
     }
-    Ok(())
+    if super::request::input::exact_prefix(&snapshot.input, &history.input_manifest)? {
+        frozen.extend(&history.input_manifest)?;
+        Ok(Some(frozen))
+    } else {
+        Ok(None)
+    }
 }
 
 /// Original completion or inherited installation selects the actual native head.
