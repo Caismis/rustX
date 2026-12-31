@@ -351,6 +351,10 @@ claims, results, and commit-time dispositions. Command handlers use the
 admitted Execution Client. MCP handlers use the existing transport owner.
 The App Server exposes the rule catalog and native Trace projection.
 
+The [lifecycle hook ADRs](hooks/decisions.md) record two accepted extensions
+pending implementation. `BeforeModelRequest` supplies temporary context for a
+logical model step. `AfterRun` observes a successfully completed Attempt.
+
 ## Native invocation ownership
 
 | Concern | Owner |
