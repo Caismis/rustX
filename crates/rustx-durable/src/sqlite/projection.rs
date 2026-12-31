@@ -1323,26 +1323,38 @@ pub(super) struct VerifiedOriginals {
 
 pub(super) fn history_originals(
     connection: &Connection,
-    owner: &super::history_cache::Owner,
+    owner: Option<&super::history_cache::Owner>,
 ) -> Result<Option<Arc<super::history::CheckpointOriginals>>, ConversationStoreError> {
     let current = journal_frontier(connection, i64::MAX as u64)?;
     let Some((activation, stored)) = history_head(connection, current.as_ref())? else {
         return Ok(None);
     };
-    let epoch = owner.capture(connection)?;
+    if !stored.published {
+        return Err(invalid("unpublished checkpoint"));
+    }
+    let generation = activation.activation.0;
+    let load = || {
+        super::history::CheckpointOriginals::verified(&stored.candidate(connection)?, generation)
+    };
+    let Some(owner) = owner else {
+        return load().map(Some);
+    };
+    let Some(epoch) = owner.stable_epoch(connection)? else {
+        return load().map(Some);
+    };
     let mut slot = owner
         .originals
         .lock()
         .map_err(|_| storage("checkpoint originals owner"))?;
     if let Some(cached) = slot.as_ref()
-        && epoch != u64::MAX
         && cached.epoch == epoch
         && cached.originals.id == activation.checkpoint_id
+        && cached.originals.generation == generation
         && cached.fingerprint == stored.fingerprint
     {
         return Ok(Some(Arc::clone(&cached.originals)));
     }
-    let originals = super::history::CheckpointOriginals::verified(&stored.candidate(connection)?)?;
+    let originals = load()?;
     *slot = Some(VerifiedOriginals {
         epoch,
         fingerprint: stored.fingerprint,
@@ -1362,6 +1374,12 @@ pub fn auxiliary_history(
     native_history(connection, scope, owner, true)
 }
 
+pub(super) struct CachedHistory {
+    epoch: u64,
+    history: HistoricalModelInput,
+    frozen: super::request::input::FrozenHistory,
+}
+
 fn native_history(
     connection: &Connection,
     scope: &ConversationId,
@@ -1377,16 +1395,21 @@ fn native_history(
         .map_err(|_| storage("native selected history owner"))?;
     let load = || {
         let checkpoint = history_head(connection, current.as_ref())?;
-        stored_prefix(connection, scope, checkpoint.as_ref())
+        let history = stored_prefix(connection, scope, checkpoint.as_ref())?;
+        let frozen = super::request::input::FrozenHistory::checkpoint(&history)?;
+        Ok::<_, ConversationStoreError>((history, frozen))
     };
-    let mut history = match slot.as_ref() {
-        Some((prior, history))
-            if epoch != u64::MAX
-                && *prior == epoch
-                && history.cut.activation == cut.projection_activation
-                && history.cut.ledger <= cut.ledger =>
+    let (mut history, mut frozen) = match slot.as_ref() {
+        Some(CachedHistory {
+            epoch: prior,
+            history,
+            frozen,
+        }) if epoch != u64::MAX
+            && *prior == epoch
+            && history.cut.activation == cut.projection_activation
+            && history.cut.ledger <= cut.ledger =>
         {
-            history.clone()
+            (history.clone(), frozen.clone())
         }
         _ => load()?,
     };
@@ -1411,23 +1434,22 @@ fn native_history(
             return Err(invalid("incompatible historical projection boundary"));
         }
         if history.cut.ledger > cut.ledger {
-            history = load()?;
+            (history, frozen) = load()?;
         }
     }
-    append_history_delta(
-        connection,
-        scope,
-        cut.ledger,
-        &mut history,
-        Some((owner, epoch)),
-    )?;
+    append_history_delta(connection, scope, cut.ledger, &mut history, Some(owner))?;
     owner
         .frontier
         .store(cut.ledger.0, std::sync::atomic::Ordering::Release);
     owner
         .journal_frontier
         .store(cut.journal.0, std::sync::atomic::Ordering::Release);
-    *slot = Some((epoch, history.clone()));
+    frozen.extend(&history.input_manifest)?;
+    *slot = Some(CachedHistory {
+        epoch,
+        history: history.clone(),
+        frozen,
+    });
     Ok((history, cut))
 }
 
@@ -1521,55 +1543,69 @@ fn append_history_message(
     Ok(())
 }
 
+pub(super) fn visit_history_tail(
+    connection: &Connection,
+    mut after: LedgerFrontier,
+    through: LedgerFrontier,
+    sql: &str,
+    mut visit: impl FnMut(&rusqlite::Row<'_>) -> Result<(), ConversationStoreError>,
+) -> Result<(), ConversationStoreError> {
+    let failed = |e: rusqlite::Error| sqlite_error(&e, e.to_string());
+    let mut query = connection.prepare_cached(sql).map_err(failed)?;
+    let mut rows = query.query(params![after.0, through.0]).map_err(failed)?;
+    while let Some(row) = rows.next().map_err(failed)? {
+        let position: u64 = row.get(0).map_err(failed)?;
+        if after.0.checked_add(1) != Some(position) {
+            return Err(invalid("noncontiguous historical Tail"));
+        }
+        visit(row)?;
+        after = LedgerFrontier(position);
+    }
+    if after != through {
+        return Err(invalid("incomplete historical Tail at frozen cut"));
+    }
+    Ok(())
+}
+
 fn append_history_delta(
     connection: &Connection,
     scope: &ConversationId,
     through: LedgerFrontier,
     history: &mut HistoricalModelInput,
-    cache: Option<(&super::history_cache::Owner, u64)>,
+    cache: Option<&super::history_cache::Owner>,
 ) -> Result<(), ConversationStoreError> {
     let local_bodies;
-    let bodies = if let Some((owner, _)) = cache {
+    let bodies = if let Some(owner) = cache {
         &owner.bodies
     } else {
         local_bodies = rustx_conversation::bodies::CanonicalBodies::default();
         &local_bodies
     };
-    let mut after = history.cut.ledger;
     let mut pending = std::collections::BTreeMap::new();
-    let mut query = connection
-        .prepare_cached(
-            "SELECT message_ordinal, message_id, resolved_message_json FROM canonical_messages
-             WHERE message_ordinal>?1 AND message_ordinal<=?2 ORDER BY message_ordinal",
-        )
-        .map_err(|e| storage(e.to_string()))?;
-    let mut rows = query
-        .query(params![after.0, through.0])
-        .map_err(|e| storage(e.to_string()))?;
-    while let Some(row) = rows.next().map_err(|e| storage(e.to_string()))? {
-        let (position, message) = super::compaction_resources::history_message(row)?;
-        if after.0.checked_add(1) != Some(position) {
-            return Err(invalid("noncontiguous historical Tail"));
-        }
-        if !message.is_aborted_assistant() {
-            append_history_message(scope, history, &mut pending, bodies, message)?;
-        }
-        after = LedgerFrontier(position);
-    }
+    visit_history_tail(
+        connection,
+        history.cut.ledger,
+        through,
+        "SELECT message_ordinal, message_id, resolved_message_json FROM canonical_messages
+         WHERE message_ordinal>?1 AND message_ordinal<=?2 ORDER BY message_ordinal",
+        |row| {
+            let (_, message) = super::compaction_resources::history_message(row)?;
+            if !message.is_aborted_assistant() {
+                append_history_message(scope, history, &mut pending, bodies, message)?;
+            }
+            Ok(())
+        },
+    )?;
     if !pending.is_empty() {
         return Err(invalid(
             "canonical Tail ends inside an incomplete Tool batch",
         ));
     }
-    if after != through {
-        return Err(invalid("incomplete historical Tail at frozen cut"));
+    if cache.is_some() && (history.cut.ledger != through || history.input_manifest.origin.is_none())
+    {
+        history.input_manifest.certify_selection();
     }
-    history.cut.ledger = after;
-    if let Some((owner, epoch)) = cache {
-        history
-            .input_manifest
-            .certify_selection(owner.id, epoch, history.cut.clone());
-    }
+    history.cut.ledger = through;
     history.messages = history
         .input_manifest
         .messages_with_preparation(&history.messages);
@@ -1928,63 +1964,57 @@ fn activation_at_journal_cut(
 
 /// Certifies an unchanged native history plus explicit newly committed Context delta.
 /// Any unsupported edit or mutation evidence uses the full independent validator.
-pub fn validate_warm_selection(
+pub(super) fn validate_warm_selection(
     connection: &Connection,
     scope: &ConversationId,
     snapshot: &crate::model::snapshot::RequestSnapshot,
     owner: &super::history_cache::Owner,
     epoch: u64,
-) -> Result<bool, ConversationStoreError> {
+) -> Result<Option<super::request::input::FrozenHistory>, ConversationStoreError> {
     use rustx_types::model::projected::FrozenModelInput;
-    use rustx_types::model::selected_input::{InputNodeKind, SelectionEdit};
     let Some(origin) = &snapshot.input.origin else {
-        return Ok(false);
+        return Ok(None);
     };
     if owner.epoch.load(std::sync::atomic::Ordering::Acquire) != epoch
-        || origin.owner != owner.id
-        || origin.epoch != epoch
-        || origin.cut != snapshot.history_cut
         || epoch == u64::MAX
         || !snapshot.selected_fingerprint_matches()
     {
-        return Ok(false);
+        return Ok(None);
     }
     let slot = owner
         .history
         .lock()
         .map_err(|_| storage("native selected history owner"))?;
-    let Some((cached_epoch, history)) = slot.as_ref() else {
-        return Ok(false);
+    let Some(CachedHistory {
+        epoch: cached_epoch,
+        history,
+        frozen,
+    }) = slot.as_ref()
+    else {
+        return Ok(None);
     };
-    let same_root = match (&origin.baseline, &history.input_manifest.root) {
-        (None, None) => true,
-        (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
-        _ => false,
+    let Some(baseline) = &history.input_manifest.origin else {
+        return Ok(None);
     };
     if *cached_epoch != epoch
-        || history.cut != origin.cut
-        || !same_root
+        || history.cut != snapshot.history_cut
+        || !Arc::ptr_eq(origin, baseline)
+        || !snapshot
+            .input
+            .shares_frozen_prefix(history.input_manifest.root.as_ref())
         || snapshot.unresolved_output_carryover.is_some()
     {
-        return Ok(false);
+        return Ok(None);
     }
     if (!history.tool_associations.is_empty() || !snapshot.tool_associations.is_empty())
         && !snapshot.tool_associations.certifies(origin, snapshot)
     {
-        return Ok(false);
+        return Ok(None);
     }
-    let mut expected = history.input_manifest.len();
     let mut seen = std::collections::BTreeSet::new();
-    for edit in &snapshot.input.edits {
-        let SelectionEdit::Append { index, node } = edit;
-        if *index != expected {
-            return Err(invalid("native selected append order"));
-        }
-        let InputNodeKind::Leaf(value) = &node.kind else {
-            return Ok(false);
-        };
-        let Some(FrozenModelInput::Original(reference)) = value.as_deref() else {
-            return Ok(false);
+    for index in history.input_manifest.len()..snapshot.input.len() {
+        let FrozenModelInput::Original(reference) = &snapshot.input[index] else {
+            return Ok(None);
         };
         if !snapshot.request_context_ids.contains(&reference.message_id)
             && !snapshot
@@ -2004,10 +2034,6 @@ pub fn validate_warm_selection(
         {
             return Err(invalid("native selected Context integrity"));
         }
-        expected += 1;
-    }
-    if expected != snapshot.input.len() {
-        return Err(invalid("native selected append count"));
     }
     for id in snapshot
         .request_context_ids
@@ -2015,10 +2041,10 @@ pub fn validate_warm_selection(
         .chain(snapshot.contributions.iter().map(|c| &c.message_id))
     {
         if !seen.contains(id) {
-            return Ok(false);
+            return Ok(None);
         }
     }
-    Ok(true)
+    Ok(Some(frozen.clone()))
 }
 
 /// Validate selection without repeating any dynamic semantic transformation.
@@ -2029,9 +2055,9 @@ pub fn validate_request_selection(
     scope: &ConversationId,
     snapshot: &crate::model::snapshot::RequestSnapshot,
 ) -> Result<(), ConversationStoreError> {
+    use rustx_types::model::{input::ModelInputMessage, projected::FrozenModelInput};
     #[cfg(any(test, feature = "test-hooks"))]
     let _stage = crate::sqlite::query_work::time_stage("full_validation");
-    use rustx_types::model::{input::ModelInputMessage, projected::FrozenModelInput};
     let history = history_at(connection, scope, &snapshot.history_cut)?;
     let historical_len = history.messages.len();
     let mut expected = history.messages;

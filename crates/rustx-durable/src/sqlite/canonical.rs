@@ -632,7 +632,7 @@ impl CanonicalStore for SqliteConversationStore {
             let (frontier, checkpoint) =
                 ledger::head_frontier(transaction, Some(&self.conn.history_cache))?;
             let mut ordered = Vec::with_capacity(unresolved.len());
-            ledger::visit_active(transaction, &frontier, checkpoint.as_ref(), |value| {
+            ledger::visit_active(transaction, &frontier, checkpoint.as_deref(), |value| {
                 if let Some(id) = unresolved.take(&MessageId::new(value)) {
                     ordered.push(id);
                 }

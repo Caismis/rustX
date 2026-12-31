@@ -137,7 +137,6 @@ pub struct InputNode {
     skew: bool,
     pub frozen_count: usize,
     metrics: OnceLock<InputMetrics>,
-    pub digest: OnceLock<[u8; 32]>,
 }
 #[derive(Debug, Clone)]
 pub enum InputNodeKind {
@@ -164,7 +163,6 @@ impl Clone for InputNode {
             skew: self.skew,
             frozen_count: self.frozen_count,
             metrics: OnceLock::new(),
-            digest: OnceLock::new(),
         }
     }
 }
@@ -439,7 +437,6 @@ impl InputNode {
             skew: true,
             frozen_count: 0,
             metrics: OnceLock::new(),
-            digest: OnceLock::new(),
         })
     }
     fn leaf(value: FrozenModelInput, actual: Option<Arc<ModelInputMessage>>) -> Arc<Self> {
@@ -458,7 +455,6 @@ impl InputNode {
             skew: true,
             frozen_count: 1,
             metrics: OnceLock::new(),
-            digest: OnceLock::new(),
         })
     }
     fn branch(left: Arc<Self>, right: Arc<Self>) -> Arc<Self> {
@@ -475,7 +471,6 @@ impl InputNode {
             kind: InputNodeKind::Branch { left, right },
             actual: None,
             stored: None,
-            digest: OnceLock::new(),
         })
     }
     fn append(root: Arc<Self>, leaf: Arc<Self>) -> Arc<Self> {
@@ -615,7 +610,6 @@ impl InputNode {
     }
     fn get_mut(node: &mut Arc<Self>, index: usize) -> &mut FrozenModelInput {
         let node = Arc::make_mut(node);
-        node.digest.take();
         node.metrics.take();
         node.actual = None;
         node.stored = None;
@@ -636,15 +630,9 @@ impl InputNode {
 
 #[derive(Debug)]
 pub struct SelectionOrigin {
-    pub owner: u64,
-    pub epoch: u64,
-    pub cut: crate::context::resources::RequestHistoryCut,
-    pub baseline: Option<Arc<InputNode>>,
+    count: usize,
 }
-#[derive(Debug, Clone)]
-pub enum SelectionEdit {
-    Append { index: usize, node: Arc<InputNode> },
-}
+
 /// Exact ordered frozen input with constant-allocation append and persistent edits.
 /// Serialization retains the original logical flat-array representation.
 #[derive(Debug, Clone, Default)]
@@ -653,7 +641,6 @@ pub struct SelectedInputManifest {
     semantic: Option<Sha256>,
     history: HistoryStorage,
     pub origin: Option<Arc<SelectionOrigin>>,
-    pub edits: imbl::Vector<SelectionEdit>,
 }
 impl PartialEq for SelectedInputManifest {
     fn eq(&self, other: &Self) -> bool {
@@ -675,7 +662,6 @@ impl SelectedInputManifest {
             semantic: Some(Sha256::new()),
             history: HistoryStorage::default(),
             origin: None,
-            edits: imbl::Vector::new(),
         };
         for message in messages {
             selected = selected.append(scope, message);
@@ -740,15 +726,10 @@ impl SelectedInputManifest {
         self.history.resident_bytes
     }
     fn append_leaf(&mut self, leaf: Arc<InputNode>) {
-        let index = self.len();
-        self.root = Some(self.root.take().map_or_else(
-            || leaf.clone(),
-            |root| InputNode::append(root, leaf.clone()),
-        ));
-        if self.origin.is_some() {
-            self.edits
-                .push_back(SelectionEdit::Append { index, node: leaf });
-        }
+        self.root = Some(match self.root.take() {
+            Some(root) => InputNode::append(root, leaf),
+            None => leaf,
+        });
     }
     /// Replaces one actual occurrence; semantic SHA is recomputed at final freeze.
     #[must_use]
@@ -769,7 +750,6 @@ impl SelectedInputManifest {
         selected.root = Some(InputNode::replace(self.root.as_ref().unwrap(), index, leaf));
         selected.semantic = None;
         selected.origin = None;
-        selected.edits.clear();
         selected
     }
     /// Inserts one actual occurrence at the producer's explicit insertion point.
@@ -801,7 +781,6 @@ impl SelectedInputManifest {
             Arc::new(message.clone()),
         );
         selected.origin = None;
-        selected.edits.clear();
         selected.semantic = None;
         selected
     }
@@ -832,14 +811,9 @@ impl SelectedInputManifest {
     }
     /// Appends a frozen occurrence without a producer semantic certificate.
     pub fn push(&mut self, item: FrozenModelInput) {
-        let leaf = InputNode::leaf(item, None);
-        self.root = Some(self.root.take().map_or_else(
-            || leaf.clone(),
-            |root| InputNode::append(root, leaf.clone()),
-        ));
+        self.append_leaf(InputNode::leaf(item, None));
         self.semantic = None;
         self.origin = None;
-        self.edits.clear();
     }
     /// Clears all occurrences and certificates.
     pub fn clear(&mut self) {
@@ -872,7 +846,6 @@ impl IndexMut<usize> for SelectedInputManifest {
         assert!(index < self.len(), "native input index");
         self.semantic = None;
         self.origin = None;
-        self.edits.clear();
         InputNode::get_mut(self.root.as_mut().unwrap(), index)
     }
 }
@@ -1205,20 +1178,16 @@ impl SelectedModelInput {
         let (Some(selected), Some(baseline)) = (&self.0.origin, &history.origin) else {
             return false;
         };
-        if !Arc::ptr_eq(selected, baseline) || !history.edits.is_empty() {
-            return false;
-        }
-        let mut expected = history.len();
-        for edit in &self.0.edits {
-            let SelectionEdit::Append { index, node } = edit;
-            if *index != expected
-                || !matches!(node.actual.as_deref(),Some(ModelInputMessage::Canonical(crate::message::types::MessageBlock::User(user))) if matches!(user.kind,crate::message::types::InboundKind::Context(_)))
-            {
-                return false;
-            }
-            expected += 1;
-        }
-        expected == self.len()
+        Arc::ptr_eq(selected, baseline)
+            && baseline.count == history.len()
+            && self.shares_prefix(history.root.as_ref())
+            && (history.len()..self.len()).all(|index| {
+                let Some(ModelInputMessage::Canonical(MessageBlock::User(user))) = self.get(index)
+                else {
+                    return false;
+                };
+                matches!(user.kind, crate::message::types::InboundKind::Context(_))
+            })
     }
     /// Adds genuine scoped immutable evidence to a cold actual-only input.
     #[must_use]
@@ -1242,7 +1211,6 @@ impl SelectedModelInput {
             history: self.0.history.clone(),
             semantic: None,
             origin: None,
-            edits: imbl::Vector::new(),
         }
     }
     /// Borrows ordered values, pinning spilled bodies in this view. Use
@@ -1296,7 +1264,6 @@ impl SelectedModelInput {
         self.2 = BorrowedBodies::default();
         self.0.semantic = None;
         self.0.origin = None;
-        self.0.edits.clear();
         let remaining = self.len();
         ModelManifestIterMut {
             remaining,
@@ -1324,7 +1291,6 @@ impl SelectedModelInput {
         ));
         self.0.semantic = None;
         self.0.origin = None;
-        self.0.edits.clear();
     }
     pub fn clear(&mut self) {
         *self = Self::default();
@@ -1342,7 +1308,6 @@ impl SelectedModelInput {
         ));
         self.0.semantic = None;
         self.0.origin = None;
-        self.0.edits.clear();
     }
     #[must_use]
     pub fn first(&self) -> Option<&ModelInputMessage> {
@@ -1369,7 +1334,6 @@ impl SelectedModelInput {
         ));
         self.0.semantic = None;
         self.0.origin = None;
-        self.0.edits.clear();
     }
     /// Exact established flat semantic SHA; immutable native prefixes retain its state.
     #[must_use]
@@ -1421,7 +1385,6 @@ impl SelectedModelInput {
                 history: self.0.history.clone(),
                 semantic: None,
                 origin: None,
-                edits: imbl::Vector::new(),
             },
             self.1.clone(),
             BorrowedBodies::default(),
@@ -1515,7 +1478,6 @@ impl IndexMut<usize> for SelectedModelInput {
         assert!(index < self.len(), "model input index");
         self.0.semantic = None;
         self.0.origin = None;
-        self.0.edits.clear();
         self.2 = BorrowedBodies::default();
         actual_mut(self.0.root.as_mut().unwrap(), index)
     }
@@ -1523,7 +1485,6 @@ impl IndexMut<usize> for SelectedModelInput {
 fn actual_mut(node: &mut Arc<InputNode>, index: usize) -> &mut ModelInputMessage {
     let node = Arc::make_mut(node);
     node.metrics.take();
-    node.digest.take();
     if matches!(node.kind, InputNodeKind::Leaf(_)) {
         if node.stored.is_some() {
             node.restore_mut();
@@ -1652,7 +1613,6 @@ impl<'a> Iterator for ModelManifestIterMut<'a> {
         loop {
             let node = self.pending.pop()?;
             node.metrics.take();
-            node.digest.take();
             node.frozen_count = 0;
             if node.stored.is_some() {
                 node.restore_mut();
@@ -1746,19 +1706,8 @@ pub fn node_at(node: &Arc<InputNode>, index: usize) -> &Arc<InputNode> {
     }
 }
 impl SelectedInputManifest {
-    pub fn certify_selection(
-        &mut self,
-        owner: u64,
-        epoch: u64,
-        cut: crate::context::resources::RequestHistoryCut,
-    ) {
-        self.origin = Some(Arc::new(SelectionOrigin {
-            owner,
-            epoch,
-            cut,
-            baseline: self.root.clone(),
-        }));
-        self.edits.clear();
+    pub fn certify_selection(&mut self) {
+        self.origin = Some(Arc::new(SelectionOrigin { count: self.len() }));
     }
 }
 

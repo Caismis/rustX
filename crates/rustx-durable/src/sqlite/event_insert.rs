@@ -16,7 +16,7 @@ use rustx_types::events::types::EphemeralObservation;
 /// caller's pinned transaction, so external DDL cannot race the proof.
 pub struct Guard {
     installed: Option<SchemaVersions>,
-    history: Arc<super::history_cache::Owner>,
+    pub(super) history: Arc<super::history_cache::Owner>,
 }
 impl Guard {
     pub(super) fn new(

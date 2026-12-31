@@ -1,10 +1,8 @@
 use super::statements::FixedStatements;
 use super::{Arc, AtomicU64, Connection, ConversationStoreError, Mutex, Ordering, storage};
 
-static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
 pub struct Owner {
     pub bodies: Arc<rustx_conversation::bodies::CanonicalBodies>,
-    pub id: u64,
     pub epoch: AtomicU64,
     pub frontier: AtomicU64,
     pub journal_frontier: AtomicU64,
@@ -14,13 +12,12 @@ pub struct Owner {
     verified_order: AtomicU64,
     inherited_transcript: Mutex<Option<(u64, (i64, i64))>>,
     pub(super) originals: Mutex<Option<super::projection::VerifiedOriginals>>,
-    pub history: Mutex<Option<(u64, crate::projection::HistoricalModelInput)>>,
+    pub(super) history: Mutex<Option<super::projection::CachedHistory>>,
 }
 impl Owner {
     pub(super) fn new(fork: Option<i64>) -> Arc<Self> {
         Arc::new(Self {
             bodies: Arc::default(),
-            id: NEXT_OWNER.fetch_add(1, Ordering::Relaxed),
             epoch: AtomicU64::new(0),
             frontier: AtomicU64::new(0),
             journal_frontier: AtomicU64::new(0),
@@ -42,7 +39,7 @@ impl Owner {
         self.released_epoch
             .store(self.epoch.load(Ordering::Acquire), Ordering::Release);
     }
-    fn inherited_epoch(
+    pub(super) fn stable_epoch(
         &self,
         connection: &Connection,
     ) -> Result<Option<u64>, ConversationStoreError> {
@@ -61,7 +58,7 @@ impl Owner {
         let Some(row) = self.fork else {
             return super::history::load_ledger_segments(connection, None);
         };
-        let Some(epoch) = self.inherited_epoch(connection)? else {
+        let Some(epoch) = self.stable_epoch(connection)? else {
             return super::history::load_ledger_segments(connection, None);
         };
         let verified = self.verified_order.load(Ordering::Acquire) == epoch;
@@ -75,7 +72,7 @@ impl Owner {
         &self,
         connection: &Connection,
     ) -> Result<(i64, i64), ConversationStoreError> {
-        let Some(epoch) = self.inherited_epoch(connection)? else {
+        let Some(epoch) = self.stable_epoch(connection)? else {
             return super::forks::transcript_bounds(connection);
         };
         let mut memo = self

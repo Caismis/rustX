@@ -103,7 +103,7 @@ async fn measure_million_token_window() {
             assert_eq!(refs, [(0, 1)]);
             assert_eq!(original, 6);
         } else {
-            assert!(refs.is_empty());
+            assert_eq!(refs, []);
             assert_eq!(original, count + 3 + 2 * i);
         }
         primaries.push(driver.reconstruct_request(&s.identity).unwrap());
@@ -115,10 +115,13 @@ async fn measure_million_token_window() {
     let start = std::time::Instant::now();
     let saved = store.read_request_snapshots(None, 4).unwrap().snapshots;
     let read_us = start.elapsed().as_micros();
-    assert!(saved == snapshots);
+    assert_eq!(saved, snapshots);
     let start = std::time::Instant::now();
     for (s, expected) in snapshots.iter().zip(primaries) {
-        assert!(store.reconstruct_model_request(&s.request_id).unwrap() == expected);
+        assert_eq!(
+            store.reconstruct_model_request(&s.request_id).unwrap(),
+            expected
+        );
     }
     println!(
         "recovery {}",

@@ -46,6 +46,7 @@ pub fn canonical_body_identity(
     writer.finish()
 }
 
+#[derive(Clone)]
 pub struct DigestWriter {
     digest: sha2::Sha256,
     bytes: usize,
@@ -60,6 +61,11 @@ impl Default for DigestWriter {
     }
 }
 impl DigestWriter {
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
     #[must_use]
     pub fn finish(self) -> (usize, sha2::digest::Output<sha2::Sha256>) {
         use sha2::Digest;

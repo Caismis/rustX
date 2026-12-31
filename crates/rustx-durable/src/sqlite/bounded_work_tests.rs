@@ -815,16 +815,39 @@ fn bounded_work_new_reads_preserve_typed_cancellation_and_rollback() {
 
     let store = store();
     store.initialize(&[user_message("seed", "seed")]).unwrap();
+    let mut request = progress_request_snapshot(
+        "cancelled-read",
+        "1",
+        0,
+        store.load_head().unwrap().revision,
+        vec![],
+    );
+    freeze_native_input(&store, &mut request);
+    store
+        .commit_model_turn_start(&[], &request, Utc::now())
+        .unwrap();
     let mut connection = store.lock().unwrap();
-    let transaction = connection.transaction().unwrap();
-    TARGET.with(|value| value.set(Some(canonical::HUMAN_ACTIVITY_SQL)));
-    transaction.trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(arm_interrupt));
-    transaction
+    TARGET.with(|value| value.set(Some("rustx_content_digest(resolved_message_json)")));
+    connection.trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(arm_interrupt));
+    connection
         .progress_handler(1, Some(|| INTERRUPT.with(|pending| pending.replace(false))))
         .unwrap();
-    let result = canonical::ledger::append_message_and_surface(
+    let read = request::snapshot::load_request_snapshot(
+        &connection,
+        store.conversation_id(),
+        &request.request_id,
+    );
+    assert!(TARGET.with(|value| value.get().is_none()));
+    assert_eq!(
+        read.unwrap_err(),
+        ConversationStoreError::OperationCancelled
+    );
+    let transaction = connection.transaction().unwrap();
+    TARGET.with(|value| value.set(Some(canonical::HUMAN_ACTIVITY_SQL)));
+    let result = append_validation::Batch::begin(&store.conn.append_validation).append(
         &transaction,
         &user_message("cancelled", "cancelled"),
+        None,
     );
     transaction.trace_v2(TraceEventCodes::empty(), None);
     transaction

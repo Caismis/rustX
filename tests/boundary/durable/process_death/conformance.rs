@@ -284,6 +284,11 @@ fn committed_todo_suppression_survives_process_death() {
     assert_eq!(model_request_start_count(&durable), 10);
     assert_eq!(todo_status_count(&durable), 1);
     assert_eq!(todo_emission_count(&durable), 1);
+    let saved = durable.request_snapshots().pop().unwrap();
+    let request = durable
+        .store()
+        .reconstruct_model_request(&saved.request_id)
+        .unwrap();
     let head_before = durable
         .store()
         .latest_contribution_emission(
@@ -317,6 +322,20 @@ fn committed_todo_suppression_survives_process_death() {
     assert_eq!(model_request_start_count(&durable), 11);
     assert_eq!(todo_status_count(&durable), 1);
     assert_eq!(todo_emission_count(&durable), 1);
+    assert_eq!(
+        durable
+            .store()
+            .load_request_snapshot(&saved.request_id)
+            .unwrap(),
+        saved
+    );
+    assert_eq!(
+        durable
+            .store()
+            .reconstruct_model_request(&saved.request_id)
+            .unwrap(),
+        request
+    );
     let head_after = durable
         .store()
         .latest_contribution_emission(
@@ -1685,8 +1704,23 @@ fn compaction_never_refreshes_resource_derived_authority() {
         snapshots.len() >= 2,
         "one request before and one after compaction"
     );
-    let first = system_prompt(&durable, 0);
-    let last = system_prompt(&durable, snapshots.len() - 1);
+    let frozen_prompt = |index: usize, summaries: usize| {
+        let request = durable
+            .store()
+            .reconstruct_model_request(&snapshots[index].request_id)
+            .unwrap();
+        assert_eq!(
+            request
+                .messages
+                .iter()
+                .filter(|item| matches!(item, crate::model::ModelInputMessage::Derived(_)))
+                .count(),
+            summaries
+        );
+        request.effective_system_prompt
+    };
+    let first = frozen_prompt(0, 0);
+    let last = frozen_prompt(snapshots.len() - 1, 1);
     assert!(first.contains("R1 project instructions."));
     assert!(first.contains("R1 alpha summary"));
     assert_eq!(

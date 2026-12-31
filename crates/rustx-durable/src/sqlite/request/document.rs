@@ -3,7 +3,7 @@ use rustx_types::model::images::{ResolvedImages, preserves_frozen_bindings};
 use rustx_types::model::projected::{
     FrozenModelInput, ProjectedMessage, ProjectedUserKind, SemanticTransformation,
 };
-use rustx_types::model::selected_input::{InputNode, SelectedInputManifest};
+use rustx_types::model::selected_input::InputNode;
 use rustx_types::runtime::identity::{MessageId, RequestId};
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -204,7 +204,7 @@ pub(super) fn freeze(
     let input_digest = {
         #[cfg(any(test, feature = "test-hooks"))]
         let _stage = crate::sqlite::query_work::time_stage("hash_input");
-        input_digest(input)
+        format!("{:x}", Sha256::digest(input.as_bytes()))
     };
     let document = RequestDocument {
         snapshot: serde_json::from_str(json).map_err(|error| storage(error.to_string()))?,
@@ -241,58 +241,6 @@ pub(super) fn freeze(
 #[cfg(test)]
 #[path = "input_relation_tests.rs"]
 mod tests;
-
-pub(super) fn encode_input(snapshot: &RequestSnapshot) -> Result<String, ConversationStoreError> {
-    #[cfg(any(test, feature = "test-hooks"))]
-    let _stage = crate::sqlite::query_work::time_stage("encode_input");
-    if snapshot
-        .input
-        .root
-        .as_ref()
-        .is_some_and(|root| root.frozen_count != root.count)
-    {
-        return Err(ConversationStoreError::InvalidReference(
-            "selected input lacks bounded frozen evidence".into(),
-        ));
-    }
-    super::configuration::encode(&snapshot.input, super::configuration::MAX_BYTES)
-}
-
-fn input_digest(json: &str) -> String {
-    format!("{:x}", Sha256::digest(json.as_bytes()))
-}
-
-pub(super) fn load_input(
-    connection: &Connection,
-    request: &RequestId,
-    digest: &str,
-    max_bytes: usize,
-) -> Result<SelectedInputManifest, ConversationStoreError> {
-    let json: Option<String> = connection
-        .query_row_cached(
-            "SELECT CASE WHEN octet_length(content->'$.input')<=?2
-                               AND json_type(content,'$.input')='array'
-                         THEN content->'$.input' END
-             FROM addressed_revisions WHERE kind='request' AND key=?1
-               AND scope=rustx_conversation_row()",
-            params![request.as_str(), max_bytes],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| sqlite_error(&error, error.to_string()))?
-        .flatten();
-    let json = json.ok_or_else(|| {
-        crate::context_resources::bound(
-            "historical frozen request input exceeds materialization bound",
-        )
-    })?;
-    if input_digest(&json) != digest {
-        return Err(ConversationStoreError::InvalidReference(
-            "frozen request input integrity mismatch".into(),
-        ));
-    }
-    crate::sqlite::decode(&json, "frozen request selected input")
-}
 
 pub(crate) fn position(
     connection: &Connection,

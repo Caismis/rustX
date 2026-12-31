@@ -3756,22 +3756,26 @@ fn append_retains_checkpoint_original_dependency_validation() {
         ))
         .unwrap();
     store.append_canonical(&message(4)).unwrap();
-    {
-        let connection = store.lock().unwrap();
-        let full = crate::durable::sqlite::canonical::ledger::load_head(&connection).unwrap();
-        assert_eq!(
-            full.active_message_ids,
-            vec![MessageId::new("M1"), MessageId::new("M4")]
-        );
-        assert_eq!(
-            crate::durable::sqlite::canonical::ledger::append_head(&connection).unwrap(),
-            (full.revision, full.compaction_generation)
-        );
-        connection.execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM entries WHERE message_id='M1'; PRAGMA foreign_keys=ON").unwrap();
-        assert!(
-            matches!(crate::durable::sqlite::canonical::ledger::append_head(&connection), Err(ConversationStoreError::InvalidReference(detail)) if detail.contains("Original dependency"))
-        );
-    }
+    let full = store.load_head().unwrap();
+    assert_eq!(
+        full.active_message_ids,
+        vec![MessageId::new("M1"), MessageId::new("M4")]
+    );
+    assert_eq!(store.validate_head().unwrap(), full.revision);
+    assert_eq!(
+        store
+            .projection_head()
+            .unwrap()
+            .unwrap()
+            .activation
+            .activation
+            .0,
+        full.compaction_generation
+    );
+    store.lock().unwrap().execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM entries WHERE message_id='M1'; PRAGMA foreign_keys=ON").unwrap();
+    assert!(
+        matches!(store.validate_head(), Err(ConversationStoreError::InvalidReference(detail)) if detail.contains("Original dependency"))
+    );
     assert!(store.append_canonical(&message(5)).is_err());
     assert!(
         !crate::durable::sqlite::canonical::ledger::ledger_message_exists(
@@ -3934,7 +3938,10 @@ fn native_history_actual_leases_canonical_ledger_allocations_before_and_after_re
 
 #[test]
 fn selected_history_crosses_8192_on_warm_and_cold_reads() {
-    let store = store();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("history.sqlite");
+    let id = ConversationId::generate();
+    let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
     store.initialize(&[]).unwrap();
     let messages: Vec<_> = (1..=8192).map(message).collect();
     store.append_canonical_batch(&messages).unwrap();
@@ -3942,7 +3949,8 @@ fn selected_history_crosses_8192_on_warm_and_cold_reads() {
     store.append_canonical(&message(8193)).unwrap();
     let warm = store.projected_history().unwrap();
     assert_eq!(warm.messages.len(), 8193);
-    *store.conn.history_cache.history.lock().unwrap() = None;
+    drop(store);
+    let store = SqliteConversationStore::open_existing(id, &path).unwrap();
     assert_eq!(
         store.projected_history().unwrap().messages.to_vec(),
         warm.messages.to_vec()

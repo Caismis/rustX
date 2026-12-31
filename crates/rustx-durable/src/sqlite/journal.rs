@@ -851,6 +851,7 @@ pub(super) fn persist_event_tx_with_requests(
     } else {
         validate_event_reference_with_requests(
             requests,
+            Some(&guard.history),
             &event,
             canonical.as_ref().map(|entry| entry.message.message),
         )?;

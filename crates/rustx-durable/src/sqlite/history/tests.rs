@@ -1795,3 +1795,69 @@ fn warm_fork_receipts_do_not_recount_the_parent_transcript() {
     let large = measure(2048);
     assert_eq!(large, small);
 }
+
+#[test]
+fn warm_checkpoint_ids_keep_selection_order_across_append_and_rollback() {
+    let store = store();
+    store
+        .initialize(&[
+            user_message("z", "one"),
+            user_message("a", "two"),
+            user_message("mid", "three"),
+        ])
+        .unwrap();
+    commit_all_original_checkpoint(&store, "ordered");
+    assert!(store.capture_history_scope().unwrap().is_ordinal_active(2));
+    store
+        .append_canonical(&user_message("tail", "four"))
+        .unwrap();
+    let expected = ["z", "a", "mid", "tail"].map(MessageId::new);
+    assert_eq!(store.load_head().unwrap().active_message_ids, expected);
+    {
+        let mut connection = store.lock().unwrap();
+        let transaction = connection.transaction().unwrap();
+        assert_eq!(transaction.execute(
+            "UPDATE document_revisions SET content=json_quote('damaged') WHERE kind='checkpoint' AND seq=2",[]
+        ).unwrap(),1);
+        assert!(
+            crate::sqlite::canonical::ledger::head_frontier(
+                &transaction,
+                Some(&store.conn.history_cache)
+            )
+            .is_err()
+        );
+        transaction.rollback().unwrap();
+    }
+    assert_eq!(store.load_head().unwrap().active_message_ids, expected);
+    commit_non_contiguous_checkpoint(&store, "retire", 1, 1..3, "short");
+    let head = store.load_head().unwrap();
+    assert_eq!(head.compaction_generation, 2);
+    assert_eq!(head.active_message_ids, ["z", "tail"].map(MessageId::new));
+}
+
+#[test]
+fn rolled_back_checkpoint_repair_cannot_certify_a_damaged_page() {
+    let store = store();
+    store
+        .initialize(&[user_message("one", "original")])
+        .unwrap();
+    commit_all_original_checkpoint(&store, "proof");
+    let mut connection = store.lock().unwrap();
+    let page: String = connection
+        .query_row(
+            "SELECT content FROM document_revisions WHERE kind='checkpoint' AND seq=2",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let replace = "UPDATE document_revisions SET content=?1 WHERE kind='checkpoint' AND seq=2";
+    assert_eq!(connection.execute(replace, [r#""damaged""#]).unwrap(), 1);
+    let savepoint = connection.savepoint().unwrap();
+    assert_eq!(savepoint.execute(replace, [page]).unwrap(), 1);
+    let read = |db: &rusqlite::Connection| {
+        crate::sqlite::canonical::ledger::head_frontier(db, Some(&store.conn.history_cache))
+    };
+    read(&savepoint).unwrap();
+    savepoint.finish().unwrap();
+    assert!(read(&connection).is_err());
+}

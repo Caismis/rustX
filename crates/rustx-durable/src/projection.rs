@@ -89,6 +89,7 @@ pub struct CheckpointEvidence {
     pub fingerprint: String,
     pub prefix_coverage: Option<rustx_types::context::coverage::PrefixCoverage>,
     pub summary_metadata: Option<rustx_types::message::types::CompactionSummaryMetadata>,
+    pub(crate) trailing_originals: usize,
     pub(crate) coordinates: std::collections::BTreeMap<
         usize,
         (

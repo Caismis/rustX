@@ -1,6 +1,6 @@
 //! Immutable Request Snapshot storage, bounded reads, and identity validation.
 
-use super::{configuration, document, validate_request_start_metadata};
+use super::{configuration, validate_request_start_metadata};
 use crate::ConversationStoreError;
 use crate::model::snapshot::RequestSnapshot;
 use crate::sqlite::canonical::ledger::load_message;
@@ -258,7 +258,13 @@ pub fn load_request_snapshot_bounded(
             "normalized frozen request metadata contains selected input".into(),
         ));
     }
-    snapshot.input = document::load_input(connection, request_id, &input_digest, input_budget)?;
+    snapshot.input = super::input::load(
+        connection,
+        conversation,
+        &snapshot,
+        &input_digest,
+        input_budget,
+    )?;
     Ok(snapshot)
 }
 

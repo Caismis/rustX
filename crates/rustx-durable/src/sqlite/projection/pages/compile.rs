@@ -3,7 +3,7 @@ use super::{
     Stored, de,
 };
 use crate::projection::CheckpointEvidence;
-use rustx_types::context::checkpoint::{CheckpointCompiler, CompiledCheckpoint};
+use rustx_types::context::checkpoint::{CheckpointCompiler, CheckpointMessage, CompiledCheckpoint};
 use serde::de::{DeserializeSeed, Error, MapAccess, Visitor};
 
 struct Candidate<'a> {
@@ -33,6 +33,8 @@ impl<'de> Visitor<'de> for Items<'_, '_> {
     }
     fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<usize, A::Error> {
         let mut count = 0;
+        let mut last = None;
+        let mut trailing = 0;
         let cut = &self.candidate.read_cut;
         let mut resolve = crate::sqlite::compaction_resources::dependencies(
             self.connection,
@@ -47,15 +49,31 @@ impl<'de> Visitor<'de> for Items<'_, '_> {
                 &item,
             )
             .map_err(A::Error::custom)?;
+            let mut original = None;
             self.compiler
-                .push(&item, &mut resolve)
+                .push(&item, |source, body| {
+                    let fact = resolve(source, body)?;
+                    if matches!(&item.message, CheckpointMessage::Original(reference) if source == reference) {
+                        original = Some(fact.frontier.0);
+                    }
+                    Ok::<_, ConversationStoreError>(fact)
+                })
                 .map_err(A::Error::custom)?;
+            trailing = match original {
+                Some(n) if last == n.checked_sub(1) => trailing + 1,
+                Some(_) => 1,
+                None => 0,
+            };
+            last = original;
             if !item.call_sources.is_empty() || item.result_call.is_some() {
                 self.evidence
                     .coordinates
                     .insert(count, (item.call_sources, item.result_call));
             }
             count += 1;
+        }
+        if last == Some(self.candidate.base_frontier.0) {
+            self.evidence.trailing_originals = trailing;
         }
         Ok(count)
     }
@@ -104,6 +122,7 @@ impl<'de> Visitor<'de> for Candidate<'_> {
             fingerprint: self.stored.fingerprint.clone(),
             prefix_coverage: None,
             summary_metadata: None,
+            trailing_originals: 0,
             coordinates: std::collections::BTreeMap::new(),
         };
         let count = map.next_value_seed(Items {

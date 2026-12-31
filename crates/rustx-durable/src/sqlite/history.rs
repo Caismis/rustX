@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -24,20 +23,6 @@ use crate::history::{
 };
 
 const IN_BATCH_SIZE: usize = 500;
-
-const RESOLVED_HISTORY_MESSAGE_SQL: &str = "CASE
-    WHEN seg.is_local = 0 AND m.context = 2 THEN rustx_inherited_context(m.message_json)
-    WHEN m.tool_result_position IS NULL THEN m.message_json
-    ELSE (
-        SELECT json_set(m.message_json, '$.result', e.event_json->'$.event.result')
-        FROM main.entries e
-        WHERE e.conversation_id = m.conversation_id
-          AND e.id = m.tool_result_position
-          AND e.event_kind = 'tool_execution_completed'
-          AND json_type(e.event_json, '$.event.result') = 'object'
-          AND rustx_content_digest(e.event_json->'$.event.result') = m.record->>'$.tool_result.digest'
-    )
-END";
 
 const RESOLVED_PHYSICAL_MESSAGE_SQL: &str = "CASE
     WHEN m.message_ordinal IS NULL THEN NULL
@@ -93,22 +78,18 @@ fn active_segments(segments: &[LineageSegment]) -> Vec<&LineageSegment> {
 fn segments_cte(
     segments: &[&LineageSegment],
 ) -> Result<(String, Vec<Value>), ConversationStoreError> {
-    let mut values_sql = String::new();
-    let mut params = Vec::with_capacity(segments.len() * 3);
-    for (index, segment) in segments.iter().enumerate() {
-        if index > 0 {
-            values_sql.push_str(", ");
-        }
-        let base = index * 3;
-        let _ = write!(values_sql, "(?{}, ?{}, ?{})", base + 1, base + 2, base + 3);
+    let values_sql = std::iter::repeat_n("(?, ?)", segments.len())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut params = Vec::with_capacity(segments.len() * 2);
+    for segment in segments {
         params.push(Value::Text(segment.conversation_id.as_str().to_owned()));
         params.push(Value::Integer(seq_to_i64(segment.entry_through)?));
-        params.push(Value::Integer(i64::from(segment.is_local)));
     }
     let cte = format!(
-        "WITH v(conv_key, entry_through, is_local) AS (VALUES {values_sql}),
-        seg(conv_id, conv_key, entry_through, is_local) AS (
-            SELECT c.id, c.key, v.entry_through, v.is_local
+        "WITH v(conv_key, entry_through) AS (VALUES {values_sql}),
+        seg(conv_id, conv_key, entry_through) AS (
+            SELECT c.id, c.key, v.entry_through
             FROM v
             JOIN main.conversations c ON c.key = v.conv_key
         )"
@@ -229,22 +210,25 @@ pub(super) fn load_ledger_segments(
 
 pub(super) struct CheckpointOriginals {
     pub id: CheckpointId,
-    base_frontier: u64,
-    ids: BTreeSet<MessageId>,
+    pub generation: u64,
+    pub base_frontier: u64,
+    pub ids: Vec<MessageId>,
 }
 
 impl CheckpointOriginals {
     pub(super) fn verified(
         candidate: &CheckpointCandidate,
+        generation: u64,
     ) -> Result<Arc<Self>, ConversationStoreError> {
-        let mut ids = BTreeSet::new();
+        let mut ids = Vec::new();
         for item in candidate.items.iter() {
             if let CheckpointMessage::Original(reference) = &item?.message {
-                ids.insert(reference.message_id.clone());
+                ids.push(reference.message_id.clone());
             }
         }
         Ok(Arc::new(Self {
             id: candidate.checkpoint_id.clone(),
+            generation,
             base_frontier: candidate.base_frontier.0,
             ids,
         }))
@@ -256,7 +240,7 @@ fn effective_head_checkpoint(
     owner: &super::history_cache::Owner,
     is_fork: bool,
 ) -> Result<Option<Arc<CheckpointOriginals>>, ConversationStoreError> {
-    let local = super::projection::history_originals(tx, owner)?;
+    let local = super::projection::history_originals(tx, Some(owner))?;
     if local.is_some() || !is_fork {
         return Ok(local);
     }
@@ -279,7 +263,12 @@ fn decode_canonical_row(
             "canonical message {stored_message_id} at entry {entry_id} failed indirect tool result verification"
         ))
     })?;
-    let message: MessageBlock = decode(&json, "canonical history message")?;
+    let mut message: MessageBlock = decode(&json, "canonical history message")?;
+    if conv_key != scope.conversation_id.as_str()
+        && let Some(reset) = crate::lineage_remap::reset_directory(&message)
+    {
+        message = reset;
+    }
     let actual_id = message.id();
     if actual_id.as_str() != stored_message_id {
         return Err(ConversationStoreError::InvalidReference(format!(
@@ -348,7 +337,7 @@ fn query_records(
     };
     let sql = format!(
         "{cte}
-        SELECT seg.conv_key, m.id, m.message_ordinal, m.message_id, m.at, {RESOLVED_HISTORY_MESSAGE_SQL}
+        SELECT seg.conv_key, m.id, m.message_ordinal, m.message_id, m.at, {RESOLVED_PHYSICAL_MESSAGE_SQL}
         FROM seg
         CROSS JOIN main.entries m INDEXED BY entries_message_ordinal
           ON m.conversation_id = seg.conv_id

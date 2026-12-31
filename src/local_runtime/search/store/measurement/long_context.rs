@@ -53,7 +53,7 @@ fn write_sample(
     let mut sources = 0;
     let mut originals = 0;
     let mut derived = 0;
-    for value in history.input_manifest.iter() {
+    for value in &history.input_manifest {
         match value {
             FrozenModelInput::Original(_) => originals += 1,
             FrozenModelInput::Derived(d) => {
@@ -126,4 +126,56 @@ fn write_sample(
             .sum::<usize>(),
         sources
     );
+}
+
+#[test]
+#[ignore = "manual breakdown of reference serialization and hashing"]
+fn measure_reference_cost() {
+    use sha2::{Digest, Sha256};
+
+    fn measure(kind: &str, messages: usize, count: usize, value: &impl serde::Serialize) {
+        for sample in -1..=5 {
+            let start = Instant::now();
+            let encoded = serde_json::to_vec(value).unwrap();
+            let encode_us = start.elapsed().as_micros();
+            let start = Instant::now();
+            std::hint::black_box(Sha256::digest(&encoded));
+            let hash_us = start.elapsed().as_micros();
+            println!(
+                "reference {}",
+                serde_json::json!({
+                    "messages": messages, "kind": kind, "count": count,
+                    "sample": sample, "bytes": encoded.len(),
+                    "encode_us": encode_us, "hash_us": hash_us,
+                })
+            );
+        }
+    }
+
+    for count in [1_000, 10_000, 100_000] {
+        let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+        corpus(&store, count);
+        let original = store.projected_history().unwrap().input_manifest;
+        assert_eq!(original.len(), count);
+        assert!(
+            original
+                .iter()
+                .all(|item| matches!(item, FrozenModelInput::Original(_)))
+        );
+        measure("originals", count, count, &original);
+        drop(original);
+        commit_non_contiguous_checkpoint(
+            &store,
+            "partial",
+            1,
+            1..count - 8,
+            "retired compilation notes",
+        );
+        let sparse = store.projected_history().unwrap().input_manifest;
+        let FrozenModelInput::Derived(item) = &sparse[1] else {
+            panic!("expected source-bearing projection")
+        };
+        assert_eq!(item.sources.len(), count - 9);
+        measure("sources", count, item.sources.len(), &item.sources);
+    }
 }

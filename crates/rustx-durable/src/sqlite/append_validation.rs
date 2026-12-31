@@ -92,9 +92,7 @@ impl Batch {
         let epoch = self.owner.epoch.load(Ordering::Acquire);
         let (ledger, checkpoint) = head_frontier(transaction, Some(&self.owner.history))?;
         let revision = SurfaceRevision::new(nonnegative(ledger.ordinal, "canonical frontier")?);
-        let generation = checkpoint
-            .as_ref()
-            .map_or(0, |head| head.activation.activation.0);
+        let generation = checkpoint.as_ref().map_or(0, |head| head.generation);
         let reusable = versions.schema.main == self.owner.installed_schema && epoch != u64::MAX;
         if self.proof.is_some_and(|proof| {
             reusable

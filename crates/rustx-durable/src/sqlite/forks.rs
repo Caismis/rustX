@@ -33,7 +33,8 @@ CREATE TEMP VIEW canonical_messages AS
     SELECT * FROM main.canonical_messages
     UNION ALL
     SELECT m.id, rustx_conversation(), m.*,
-        CASE WHEN m.context=2 THEN rustx_inherited_context(m.message_json)
+        CASE WHEN m.context=2 AND json_type(m.record,'$.message.kind.context.agent_status') IS NOT NULL
+             THEN rustx_inherited_context(m.message_json)
              WHEN m.tool_result_position IS NULL THEN m.message_json ELSE (
             SELECT json_set(m.message_json,'$.result',e.event_json->'$.event.result')
             FROM main.entries e
@@ -165,7 +166,7 @@ impl FrozenParent {
                 && item.activation.ledger.0 <= self.ledger
             {
                 projections.push(&item)?;
-                last = Some(item.candidate);
+                last = Some(item);
             }
         }
         let completed_responses = cut
@@ -180,7 +181,12 @@ impl FrozenParent {
             adopted_batches,
             originals: last
                 .as_ref()
-                .map(super::history::CheckpointOriginals::verified)
+                .map(|item| {
+                    super::history::CheckpointOriginals::verified(
+                        &item.candidate,
+                        item.activation.activation.0,
+                    )
+                })
                 .transpose()?,
             projections,
             completed_responses,

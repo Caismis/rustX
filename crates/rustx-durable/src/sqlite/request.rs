@@ -10,6 +10,7 @@ use rusqlite::OptionalExtension;
 pub mod configuration;
 pub mod contribution;
 pub(crate) mod document;
+pub(super) mod input;
 pub mod snapshot;
 
 use self::contribution::{
@@ -24,8 +25,7 @@ use self::snapshot::{
 use super::RequestStartFaultOperation;
 use super::canonical::canonical_observation_batch;
 use super::canonical::ledger::{
-    append_message_and_surface, load_message, load_message_tx, transcript_visible_message,
-    validate_canonical_frontier,
+    load_message, load_message_tx, transcript_visible_message, validate_canonical_frontier,
 };
 pub use super::journal::{
     ValidatedRequestStart, is_terminal, persist_event_tx, persist_event_tx_deferred,
@@ -160,6 +160,16 @@ impl RequestStore for SqliteConversationStore {
         #[cfg(any(test, feature = "test-hooks"))]
         let _stage = crate::sqlite::query_work::time_stage("commit_start");
         validate_snapshot_identity(snapshot)?;
+        if snapshot
+            .input
+            .root
+            .as_ref()
+            .is_some_and(|root| root.frozen_count != root.count)
+        {
+            return Err(ConversationStoreError::InvalidReference(
+                "selected input lacks bounded frozen evidence".into(),
+            ));
+        }
         validate_request_context(snapshot, context)?;
         validate_contribution_start(snapshot, context)?;
         let store = self.clone();
@@ -243,6 +253,7 @@ impl RequestStore for SqliteConversationStore {
             }
             let (mut persisted, input) = store.insert_fresh_start_tx(
                 transaction,
+                &mut validation,
                 &context,
                 &snapshot,
                 timestamp,
@@ -383,22 +394,7 @@ impl RequestStore for SqliteConversationStore {
     ) -> Result<rustx_types::model::types::ModelRequest, ConversationStoreError> {
         self.read_transaction(|transaction| {
             let snapshot = load_request_snapshot(transaction, &self.conversation_id, request_id)?;
-            snapshot
-                .reconstruct_with(|reference| {
-                    if reference.conversation_id != self.conversation_id {
-                        return Err(
-                            crate::model::snapshot::RequestReconstructionError::Conversation(
-                                "foreign frozen Original scope".to_owned(),
-                            ),
-                        );
-                    }
-                    load_message(transaction, &reference.message_id).map_err(|error| {
-                        crate::model::snapshot::RequestReconstructionError::Conversation(
-                            error.to_string(),
-                        )
-                    })
-                })
-                .map_err(|error| ConversationStoreError::InvalidReference(error.to_string()))
+            reconstruct_snapshot_input(transaction, &self.conversation_id, &snapshot)
         })
     }
     fn read_request_snapshots(
@@ -613,9 +609,10 @@ pub fn reconstruct_request_start_reference(
     let (mut snapshot, bytes) = configuration::full(transaction, &json, configuration::MAX_BYTES)?;
     validate_snapshot_identity(&snapshot)?;
     validate_request_start_metadata(&snapshot, envelope)?;
-    snapshot.input = document::load_input(
+    snapshot.input = input::load(
         transaction,
-        request_id,
+        &envelope.conversation_id,
+        &snapshot,
         &input_digest,
         configuration::MAX_BYTES - bytes + 2,
     )?;
@@ -703,6 +700,7 @@ impl SqliteConversationStore {
     fn insert_fresh_start_tx(
         &self,
         transaction: &rusqlite::Transaction<'_>,
+        validation: &mut Option<super::append_validation::Batch>,
         context: &[MessageBlock],
         snapshot: &RequestSnapshot,
         timestamp: DateTime<Utc>,
@@ -722,7 +720,11 @@ impl SqliteConversationStore {
                     "request-scoped context must use a hidden Context-kind User message".to_owned(),
                 ));
             }
-            append_message_and_surface(transaction, message)?;
+            validation
+                .get_or_insert_with(|| {
+                    super::append_validation::Batch::begin(&self.conn.append_validation)
+                })
+                .append(transaction, message, None)?;
         }
         #[cfg(any(test, feature = "test-hooks"))]
         if self.consume_request_start_fault(RequestStartFaultOperation::AfterContextAppend) {
@@ -732,13 +734,14 @@ impl SqliteConversationStore {
         }
         validate_canonical_frontier(transaction, snapshot.canonical_frontier)?;
         validate_accepted_continuation_source(transaction, &self.conversation_id, snapshot)?;
-        let warm = projection::validate_warm_selection(
+        let frozen = projection::validate_warm_selection(
             transaction,
             &self.conversation_id,
             snapshot,
             &self.conn.history_cache,
             admission_epoch,
         )?;
+        let warm = frozen.is_some();
         if !warm {
             projection::validate_request_selection(transaction, &self.conversation_id, snapshot)?;
         }
@@ -746,8 +749,8 @@ impl SqliteConversationStore {
         let through = sequence_from_i64(tail.through)?;
         let retry_message_id =
             reading::attempt_prompt(transaction, &snapshot.identity.attempt_id, through)?;
-        let input_json = document::encode_input(snapshot)?;
-        let configuration = configuration::persist(transaction, snapshot, input_json.len())?;
+        let input = input::freeze(snapshot, frozen)?;
+        let configuration = configuration::persist(transaction, snapshot, input.bytes)?;
         let json = &configuration.json;
         let start_sequence = sequence_from_i64(
             tail.through
@@ -761,7 +764,7 @@ impl SqliteConversationStore {
             start_sequence,
             snapshot,
             &configuration,
-            &input_json,
+            &input.json,
             retry_message_id.as_ref(),
         )?;
         let configuration = &configuration.documents;

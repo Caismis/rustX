@@ -2,7 +2,7 @@
 
 pub(super) mod seed_copy;
 
-use crate::sqlite::history::{LedgerSegment, load_ledger_segments};
+use crate::sqlite::history::{CheckpointOriginals, LedgerSegment, load_ledger_segments};
 use crate::sqlite::history_cache;
 use crate::sqlite::inbox::pending_message_exists;
 use crate::sqlite::statements::FixedStatements;
@@ -18,6 +18,7 @@ use rustx_types::events::types::RuntimeEventEnvelope;
 use rustx_types::message::types::{InboundKind, MessageBlock, UserSource};
 use rustx_types::runtime::identity::{AttemptId, MessageId, ToolCallId, ToolId, TurnId};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 pub fn ensure_surface_head(transaction: &Transaction<'_>) -> Result<(), ConversationStoreError> {
     let (surface, ledger) = surface_and_ledger(transaction, None)?;
@@ -91,17 +92,17 @@ fn surface_and_ledger(
 pub(in crate::sqlite) fn head_frontier(
     connection: &Connection,
     cache: Option<&history_cache::Owner>,
-) -> Result<(Ledger, Option<crate::projection::ProjectionCheckpoint>), ConversationStoreError> {
+) -> Result<(Ledger, Option<Arc<CheckpointOriginals>>), ConversationStoreError> {
     let (revision, ledger) = surface_and_ledger(connection, cache)?;
     if revision.is_none_or(|revision| revision != ledger.ordinal) && ledger.ordinal != 0 {
         return Err(ConversationStoreError::InvalidReference(
             "canonical frontier metadata is missing or inconsistent".into(),
         ));
     }
-    let checkpoint = projection::head(connection)?;
+    let checkpoint = projection::history_originals(connection, cache)?;
     let base = checkpoint
         .as_ref()
-        .map_or(0, |checkpoint| checkpoint.candidate.base_frontier.0);
+        .map_or(0, |checkpoint| checkpoint.base_frontier);
     if base > nonnegative(ledger.ordinal, "canonical frontier")? {
         return Err(ConversationStoreError::InvalidReference(
             "checkpoint base exceeds canonical frontier".into(),
@@ -176,23 +177,19 @@ fn visit_suffix(
 pub(super) fn visit_active(
     connection: &Connection,
     ledger: &Ledger,
-    checkpoint: Option<&crate::projection::ProjectionCheckpoint>,
+    checkpoint: Option<&CheckpointOriginals>,
     mut visit: impl FnMut(&str) -> Result<(), ConversationStoreError>,
 ) -> Result<(), ConversationStoreError> {
-    use rustx_types::context::checkpoint::CheckpointMessage;
     let mut base = 0;
     if let Some(checkpoint) = checkpoint {
-        base = seq_to_i64(checkpoint.candidate.base_frontier.0)?;
-        for item in checkpoint.candidate.items.iter() {
-            let item = item?;
-            if let CheckpointMessage::Original(reference) = &item.message {
-                if !ledger_message_exists(connection, &reference.message_id)? {
-                    return Err(ConversationStoreError::InvalidReference(
-                        "missing checkpoint Original dependency".into(),
-                    ));
-                }
-                visit(reference.message_id.as_str())?;
+        base = seq_to_i64(checkpoint.base_frontier)?;
+        for id in &checkpoint.ids {
+            if !ledger_message_exists(connection, id)? {
+                return Err(ConversationStoreError::InvalidReference(
+                    "missing checkpoint Original dependency".into(),
+                ));
             }
+            visit(id.as_str())?;
         }
     }
     visit_suffix(connection, base, ledger, visit)
@@ -202,17 +199,13 @@ pub(in crate::sqlite) fn active_owner(
     connection: &Connection,
     owner: &MessageId,
 ) -> Result<bool, ConversationStoreError> {
-    use rustx_types::context::checkpoint::CheckpointMessage;
     let (ledger, checkpoint) = head_frontier(connection, None)?;
     let mut base = 0;
     if let Some(checkpoint) = checkpoint {
-        for item in checkpoint.candidate.items.iter() {
-            if matches!(&item?.message, CheckpointMessage::Original(reference) if &reference.message_id == owner)
-            {
-                return ledger_message_exists(connection, owner);
-            }
+        if checkpoint.ids.contains(owner) {
+            return ledger_message_exists(connection, owner);
         }
-        base = seq_to_i64(checkpoint.candidate.base_frontier.0)?;
+        base = seq_to_i64(checkpoint.base_frontier)?;
     }
     connection.query_row_cached("SELECT EXISTS(SELECT 1 FROM ledger_entries WHERE message_id=?1 AND message_ordinal>?2 AND message_ordinal<=?3)", params![owner.as_str(), base, ledger.ordinal], |row| row.get(0)).map_err(|error| storage(error.to_string()))
 }
@@ -220,7 +213,7 @@ pub(in crate::sqlite) fn active_owner(
 pub(in crate::sqlite) fn validate_checkpoint_head(
     connection: &Connection,
     ledger: &Ledger,
-    checkpoint: &crate::projection::ProjectionCheckpoint,
+    checkpoint: &CheckpointOriginals,
 ) -> Result<(), ConversationStoreError> {
     visit_active(connection, ledger, Some(checkpoint), |_| Ok(()))
 }
@@ -228,14 +221,14 @@ pub(in crate::sqlite) fn validate_checkpoint_head(
 pub(super) fn materialize_head(
     connection: &Connection,
     ledger: &Ledger,
-    checkpoint: Option<crate::projection::ProjectionCheckpoint>,
+    checkpoint: Option<Arc<CheckpointOriginals>>,
 ) -> Result<DurableConversationHead, ConversationStoreError> {
     #[cfg(any(test, feature = "test-hooks"))]
     HEAD_MATERIALIZATIONS.with(|count| count.set(count.get() + 1));
     let mut ids = Vec::new();
     let mut seen = BTreeSet::new();
     let mut remaining = crate::context_resources::ResourceLimits::default().total_bytes;
-    visit_active(connection, ledger, checkpoint.as_ref(), |value| {
+    visit_active(connection, ledger, checkpoint.as_deref(), |value| {
         let id = MessageId::new(value);
         if seen.insert(id.clone()) {
             remaining = remaining
@@ -251,8 +244,7 @@ pub(super) fn materialize_head(
     })?;
     Ok(DurableConversationHead {
         revision: SurfaceRevision::new(nonnegative(ledger.ordinal, "canonical frontier")?),
-        compaction_generation: checkpoint
-            .map_or(0, |checkpoint| checkpoint.activation.activation.0),
+        compaction_generation: checkpoint.map_or(0, |checkpoint| checkpoint.generation),
         active_message_ids: ids,
     })
 }
@@ -263,29 +255,6 @@ thread_local! { static HEAD_MATERIALIZATIONS: std::cell::Cell<usize> = const { s
 #[cfg(any(test, feature = "test-hooks"))]
 pub fn take_head_materializations() -> usize {
     HEAD_MATERIALIZATIONS.with(|count| count.replace(0))
-}
-
-/// Appending needs the frontier, not an owned copy of every active identity.
-/// Without a checkpoint the ledger UNIQUE identity constraint supplies the
-/// uniqueness proof, and the durable identity frontier records how far every
-/// identity has already been validated; only the tail after it is visited.
-pub fn append_head(
-    connection: &Connection,
-) -> Result<(SurfaceRevision, u64), ConversationStoreError> {
-    let (ledger, checkpoint) = head_frontier(connection, None)?;
-    if let Some(checkpoint) = checkpoint {
-        validate_checkpoint_head(connection, &ledger, &checkpoint)?;
-        return Ok((
-            SurfaceRevision::new(nonnegative(ledger.ordinal, "canonical frontier")?),
-            checkpoint.activation.activation.0,
-        ));
-    }
-    let count = validate_append_identities(connection, &ledger, false)?;
-    record_identity_frontier(connection, ledger.ordinal, count)?;
-    Ok((
-        SurfaceRevision::new(nonnegative(ledger.ordinal, "canonical frontier")?),
-        0,
-    ))
 }
 
 /// Read-only validation of the same head an append would use.
@@ -439,6 +408,7 @@ pub fn canonical_generation_owner(
 
 pub fn validate_tool_dependency(
     transaction: &Transaction<'_>,
+    history: Option<&history_cache::Owner>,
     call_id: &ToolCallId,
     envelope: &RuntimeEventEnvelope,
     expected: Option<&ToolId>,
@@ -448,10 +418,10 @@ pub fn validate_tool_dependency(
         (Some(attempt), Some(turn)) => {
             match canonical_generation_owner(transaction, call_id, attempt, turn)? {
                 Some(owner) => canonical_message_tool_id(transaction, &owner, call_id)?,
-                None => seeded_surface_tool_id(transaction, call_id)?,
+                None => seeded_surface_tool_id(transaction, call_id, history)?,
             }
         }
-        _ => canonical_surface_tool_id(transaction, call_id)?,
+        _ => canonical_surface_tool_id(transaction, call_id, history)?,
     };
     let dependency = crate::sqlite::journal::runtime_event_dependency_name(&envelope.event);
     match (owner, expected) {
@@ -470,6 +440,7 @@ pub fn validate_tool_dependency(
 fn seeded_surface_tool_id(
     transaction: &Transaction<'_>,
     call_id: &ToolCallId,
+    history: Option<&history_cache::Owner>,
 ) -> Result<Option<ToolId>, ConversationStoreError> {
     let exists = transaction.query_row_cached(
         "SELECT EXISTS(SELECT 1 FROM entries m INDEXED BY entries_tool_owner
@@ -482,7 +453,7 @@ fn seeded_surface_tool_id(
         |row| row.get(0),
     ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
     if exists {
-        canonical_surface_tool_id(transaction, call_id)
+        canonical_surface_tool_id(transaction, call_id, history)
     } else {
         Ok(None)
     }
@@ -491,17 +462,14 @@ fn seeded_surface_tool_id(
 pub fn canonical_surface_tool_id(
     transaction: &Transaction<'_>,
     call_id: &ToolCallId,
+    history: Option<&history_cache::Owner>,
 ) -> Result<Option<ToolId>, ConversationStoreError> {
-    let (ledger, checkpoint) = head_frontier(transaction, None)?;
+    let (ledger, checkpoint) = head_frontier(transaction, history)?;
     let base = checkpoint
         .as_ref()
-        .map_or(0, |checkpoint| checkpoint.candidate.base_frontier.0);
-    for item in checkpoint.iter().flat_map(|c| c.candidate.items.iter()) {
-        if let rustx_types::context::checkpoint::CheckpointMessage::Original(reference) =
-            &item?.message
-            && let Some(tool) =
-                canonical_message_tool_id(transaction, &reference.message_id, call_id)?
-        {
+        .map_or(0, |checkpoint| checkpoint.base_frontier);
+    for id in checkpoint.iter().flat_map(|c| &c.ids) {
+        if let Some(tool) = canonical_message_tool_id(transaction, id, call_id)? {
             return Ok(Some(tool));
         }
     }
@@ -539,21 +507,6 @@ fn canonical_message_tool_id(
             .map(|(_, call)| call.tool_id.clone()),
         _ => None,
     })
-}
-
-pub fn append_message_and_surface(
-    transaction: &Transaction<'_>,
-    message: &MessageBlock,
-) -> Result<Option<TranscriptCursor>, ConversationStoreError> {
-    append_message_with_head(
-        transaction,
-        message,
-        None,
-        append_head(transaction)?,
-        false,
-        |entry| entry.insert(transaction, None),
-    )
-    .map(|(cursor, ())| cursor)
 }
 
 pub fn append_message_with_head<T>(

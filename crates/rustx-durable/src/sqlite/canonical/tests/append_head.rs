@@ -22,8 +22,8 @@ fn append_frontier_matches_materialized_head_with_sparse_positions() {
         .unwrap();
     let full = load_head(&connection).unwrap();
     assert_eq!(
-        append_head(&connection).unwrap(),
-        (full.revision, full.compaction_generation)
+        validate_head(&connection, &store.conn.history_cache).unwrap(),
+        full.revision
     );
     assert_eq!(
         full.active_message_ids,
@@ -55,7 +55,10 @@ fn append_frontier_rejects_corrupt_identity_bytes_and_rolls_back() {
             let connection = store.conn.lock().unwrap();
             connection.execute_batch(&format!("PRAGMA foreign_keys=OFF; UPDATE entries SET record=json_set(record,'$.id',{expression}); PRAGMA foreign_keys=ON")).unwrap();
             assert!(load_head(&connection).is_err(), "{expression}");
-            assert!(append_head(&connection).is_err(), "{expression}");
+            assert!(
+                validate_head(&connection, &store.conn.history_cache).is_err(),
+                "{expression}"
+            );
         }
         assert!(store.append_canonical(&user_message("b", "B")).is_err());
         let connection = store.conn.lock().unwrap();
@@ -75,7 +78,12 @@ fn append_frontier_crosses_8192_without_losing_identities() {
             load_head(&connection).unwrap().active_message_ids.len(),
             8192
         );
-        assert_eq!(append_head(&connection).unwrap().0.get(), 8192);
+        assert_eq!(
+            validate_head(&connection, &store.conn.history_cache)
+                .unwrap()
+                .get(),
+            8192
+        );
     }
     for id in ["last", "excess"] {
         store.append_canonical(&user_message(id, id)).unwrap();
@@ -98,7 +106,12 @@ fn append_frontier_crosses_8192_without_losing_identities() {
     assert_eq!(ids.len(), 8194);
     assert_eq!(ids[0].as_str(), "id-1");
     assert_eq!(ids[8193].as_str(), "excess");
-    assert_eq!(append_head(&connection).unwrap().0.get(), 8194);
+    assert_eq!(
+        validate_head(&connection, &store.conn.history_cache)
+            .unwrap()
+            .get(),
+        8194
+    );
     assert_eq!(
         connection
             .query_row(
@@ -121,7 +134,7 @@ fn append_frontier_retains_inconsistent_revision_rejection() {
             .execute("UPDATE conversations SET record=json_set(record,'$.surface_revision',2) WHERE rowid=1", [])
             .unwrap();
         assert!(load_head(&connection).is_err());
-        assert!(append_head(&connection).is_err());
+        assert!(validate_head(&connection, &store.conn.history_cache).is_err());
     }
     assert!(store.append_canonical(&user_message("b", "B")).is_err());
     assert!(!ledger_message_exists(&store.conn.lock().unwrap(), &MessageId::new("b")).unwrap());
