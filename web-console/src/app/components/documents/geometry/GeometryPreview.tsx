@@ -125,7 +125,7 @@ export default function GeometryPreview({ bytes, source, name, previewFormat, co
           const inspection = mounted?.inspect();
           setState(value => ({ ...value, ...selection, inspection, section: patch.section, sectionEmpty }));
         } else if (sectionChanged) setState(value => ({ ...value, section: patch.section, sectionEmpty }));
-      }, graphicsLost, { visible: latest.current.visible, generated: format !== 'glb', upAxis: format === 'glb' ? 'y' : 'z', pendingPreview: !!startPreview, onFirstGpuReady:()=>{if(live())startPreview?.();}, graphics,
+      }, graphicsLost, { visible: latest.current.visible, generated: format !== 'glb', upAxis: sourceFormat === 'glb' ? 'y' : 'z', pendingPreview: !!startPreview, onFirstGpuReady:()=>{if(live())startPreview?.();}, graphics,
         materialPrimitives: 'scenes' in loaded ? loaded.materialPrimitives : undefined });
       const ownerDocument = container.current!.ownerDocument;
       if (latest.current.visible && lodSeed?.focusedAxis && ownerDocument.activeElement === ownerDocument.body) mounted.focusAxis(lodSeed.focusedAxis);
@@ -139,7 +139,7 @@ export default function GeometryPreview({ bytes, source, name, previewFormat, co
       void prepared.then(() => { if (!live() || !mounted) return; mounted.refreshPreview(); });
     })().catch(failed);
     return () => { signal.removeEventListener('abort', retire); retire(); };
-  }, [bytes, source, format, previewFormat, copyId, signal]);
+  }, [bytes, source, sourceFormat, format, previewFormat, copyId, signal]);
   useEffect(() => { active.current?.relabel(t); }, [t]);
   const views: StandardView[] = ['isometric', 'front', 'back', 'left', 'right', 'top', 'bottom'];
   const numpad = (key: string) => [`${t.numpad} ${key}`];

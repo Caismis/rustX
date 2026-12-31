@@ -172,10 +172,12 @@ explicit unavailable/failure feedback remain accessible.
 The shared delivery and Workbench viewer uses Blender's default middle-button
 gesture family and numeric keypad layout. STL, STEP, IGES and BREP use
 Blender's Z-up convention: Front looks along +Y, Right along −X and Top along
-−Z. glTF declares +Y up and +Z front, so GLB files and native STEP-to-GLB
-previews keep that convention. The convention is presentation only. Imported
-coordinates, transforms, units, properties, bounds and section axes are
-unchanged, and no file format is guessed to have a different up axis. Free
+−Z. glTF declares +Y up and +Z front, so authored GLB files keep that
+convention. A native STEP-to-GLB preview carries the STEP coordinates
+unchanged and uses Z-up like a direct STEP preview. The convention is
+presentation only. Imported coordinates, transforms, units, properties,
+bounds and section axes are unchanged, and no file format is guessed to have
+a different up axis. Free
 orbit uses the turntable about the up axis and retains the current
 projection. Top and Bottom keep Front at the bottom of the screen, and free
 orbit returns to the up axis. A pose saved under the earlier Y-up convention
@@ -523,7 +525,9 @@ Workbench STEP/STP preview. The browser independently admits that GLB through
 the ordinary geometry viewer. The preview keeps the original file label and
 uses meters for glTF coordinates. A declared shape must transfer to actual
 topology. A wire or point may transfer successfully without contributing
-triangles, while an empty transfer fails the preview. Other preview sources
+triangles, while an empty transfer fails the preview. The converter writes
+STEP axes into the GLB without rotation, so the viewer presents the preview in
+STEP's Z-up convention rather than glTF's Y-up. Other preview sources
 use the existing importers. Operators can opt into Linux native STEP-to-GLB
 conversion in `RUSTX_WORKSPACE_HOST_CONFIG` via
 `stepPreviewConverter: { executable, threads: 1 | 8 }`: the Host holds one
