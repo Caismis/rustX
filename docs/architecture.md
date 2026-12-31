@@ -31,7 +31,10 @@ messages between that checkpoint and the saved frontier supply the rest of
 the history. The document retains compiled summaries, request-local additions
 and exact exceptions. Reconstructing a request checks the stored encoding
 and the full ordered input. The [long-context measurements](../benchmarks/runtime/session-cost/long-context.md)
-separate write savings from the cost of verifying a cold read.
+separate write savings from the cost of verifying a cold read. The
+[reopen and inspection paths](../benchmarks/runtime/session-cost/resume.md)
+describe which reads depend on the visible page, the active checkpoint,
+the inherited prefix and the frozen selection.
 
 The [trace reader](../crates/rustx-durable/src/sqlite/observation_request/frozen_read.rs)
 resolves a preview or a range of messages from the same selection. A complete
