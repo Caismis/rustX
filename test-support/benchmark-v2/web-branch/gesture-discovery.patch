@@ -1,0 +1,229 @@
+--- a/web-console/test/card-menu.test.tsx
++++ b/web-console/test/card-menu.test.tsx
+@@ -6,5 +6,5 @@
+ afterEach(cleanup);
+
+-function Harness({ disabled, token }: { disabled: boolean; token: string }) {
++function Harness({ disabled }: { disabled: boolean }) {
+   const [selected, setSelected] = useState<string[]>([]);
+   return (
+@@ -16,5 +16,5 @@
+           { id: 'move-scope', label: 'Move to Workspace', disabled },
+         ]}
+-        onSelect={id => setSelected(current => [...current, `${token}:${id}`])}
++        onSelect={id => setSelected(current => [...current, id])}
+       />
+       <output data-testid="selected">{selected.join(',')}</output>
+@@ -27,6 +27,4 @@
+ }
+
+-const press = { button: 0, pointerId: 1, isPrimary: true };
+-
+ function openMenu() {
+   fireEvent.click(screen.getByRole('button', { name: 'Actions for global-guide' }));
+@@ -34,89 +32,6 @@
+ }
+
+-function finishPress(row: HTMLButtonElement) {
+-  fireEvent.pointerUp(row, press);
+-  fireEvent.click(row);
+-}
+-
+-it('keeps the pressed row and its selection closure through pointerdown, pointerup and click', () => {
+-  const ui = render(<Harness disabled={false} token="opened" />);
+-  const item = openMenu();
+-  fireEvent.pointerDown(item, press);
+-  fireEvent.pointerDown(item, { button: 0, pointerId: 2, isPrimary: false });
+-  ui.rerender(<Harness disabled={true} token="replacement" />);
+-  const kept = screen.getByRole('menuitem', { name: 'Move to Workspace' }) as HTMLButtonElement;
+-  expect(kept).toBe(item);
+-  expect(kept.disabled).toBe(false);
+-  finishPress(kept);
+-  expect(selected()).toBe('opened:move-scope');
+-  expect(screen.queryByRole('menuitem')).toBeNull();
+-});
+-
+-it('enables an open action and uses the settled closure when a pending catalog refresh finishes', () => {
+-  const ui = render(<Harness disabled={true} token="pending" />);
+-  const item = openMenu();
+-  expect(item.disabled).toBe(true);
+-  ui.rerender(<Harness disabled={false} token="settled" />);
+-  const enabled = screen.getByRole('menuitem', { name: 'Move to Workspace' }) as HTMLButtonElement;
+-  expect(enabled.disabled).toBe(false);
+-  fireEvent.pointerDown(enabled, press);
+-  fireEvent.pointerUp(enabled, press);
+-  fireEvent.click(enabled);
+-  expect(selected()).toBe('settled:move-scope');
+-  expect(screen.queryByRole('menuitem')).toBeNull();
+-});
+-
+-it('follows a settled disable while the menu is open and no pointer gesture is active', () => {
+-  const ui = render(<Harness disabled={false} token="opened" />);
+-  openMenu();
+-  ui.rerender(<Harness disabled={true} token="settled" />);
+-  expect((screen.getByRole('menuitem', { name: 'Move to Workspace' }) as HTMLButtonElement).disabled).toBe(true);
+-});
+-
+-it('does not keep a disabled press or a cancelled press', () => {
+-  const ui = render(<Harness disabled={true} token="pending" />);
+-  const disabled = openMenu();
+-  fireEvent.pointerDown(disabled, press);
+-  fireEvent.pointerUp(disabled, press);
+-  fireEvent.click(disabled);
+-  expect(selected()).toBe('');
+-  ui.rerender(<Harness disabled={false} token="settled" />);
+-  const enabled = screen.getByRole('menuitem', { name: 'Move to Workspace' }) as HTMLButtonElement;
+-  fireEvent.pointerDown(enabled, press);
+-  ui.rerender(<Harness disabled={true} token="cancelled" />);
+-  expect(enabled.disabled).toBe(false);
+-  fireEvent.pointerCancel(enabled, press);
+-  expect(enabled.disabled).toBe(true);
+-  expect(selected()).toBe('');
+-});
+-
+-it('drops the held row when the pointer is released on another row', () => {
+-  const ui = render(<Harness disabled={false} token="opened" />);
+-  openMenu();
+-  const copy = screen.getByRole('menuitem', { name: 'Edit display information' }) as HTMLButtonElement;
+-  const move = screen.getByRole('menuitem', { name: 'Move to Workspace' }) as HTMLButtonElement;
+-  fireEvent.pointerDown(move, press);
+-  ui.rerender(<Harness disabled={true} token="replacement" />);
+-  expect(move.disabled).toBe(false);
+-  fireEvent.pointerUp(copy, press);
+-  expect(selected()).toBe('');
+-  expect(move.disabled).toBe(true);
+-});
+-
+-it('releases the held row when the pointer is released outside after a refresh disables it', () => {
+-  const ui = render(<Harness disabled={false} token="opened" />);
+-  const item = openMenu();
+-  fireEvent.pointerDown(item, press);
+-  ui.rerender(<Harness disabled={true} token="replacement" />);
+-  expect(item.disabled).toBe(false);
+-  fireEvent.pointerUp(document.body, press);
+-  expect(item.disabled).toBe(true);
+-  expect(selected()).toBe('');
+-  fireEvent(item, new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+-  expect(selected()).toBe('');
+-});
+-
+ it('closes on Escape and selects once from a keyboard click', () => {
+-  render(<Harness disabled={false} token="opened" />);
++  render(<Harness disabled={false} />);
+   openMenu();
+   fireEvent.keyDown(document, { key: 'Escape' });
+@@ -124,5 +39,5 @@
+   expect(selected()).toBe('');
+   fireEvent.click(openMenu(), { detail: 0 });
+-  expect(selected()).toBe('opened:move-scope');
++  expect(selected()).toBe('move-scope');
+   expect(screen.queryByRole('menuitem')).toBeNull();
+ });
+diff --git a/web-console/test/e2e/menu-gesture.spec.ts b/web-console/test/e2e/menu-gesture.spec.ts
+deleted file mode 100644
+--- a/web-console/test/e2e/menu-gesture.spec.ts
++++ /dev/null
+@@ -1,58 +0,0 @@
+-import { expect, test, type Locator, type Page } from '@playwright/test';
+-
+-const origin = `http://127.0.0.1:${process.env.RUSTX_E2E_FIXTURE_PORT ?? 5174}`;
+-
+-async function center(locator: Locator) {
+-  const box = await locator.boundingBox();
+-  if (!box) throw new Error('menu row has no box');
+-  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+-}
+-
+-async function open(page: Page) {
+-  await page.getByRole('button', { name: 'Actions for guide' }).click();
+-}
+-
+-test('a real pointer keeps the pressed menu row and follows a settled enable', async ({ page }) => {
+-  await page.goto(`${origin}/test/fixtures/menu-gesture.html`);
+-  await open(page);
+-  await page.evaluate(() => window.menuGesture.setDisabled(true));
+-  const pending = page.getByRole('menuitem', { name: 'Move' });
+-  await expect(pending).toBeDisabled();
+-  await page.evaluate(() => { window.menuGesture.setToken('settled'); window.menuGesture.setDisabled(false); });
+-  await expect(pending).toBeEnabled();
+-  const settled = await center(pending);
+-  await page.mouse.move(settled.x, settled.y);
+-  await page.mouse.down();
+-  await page.mouse.up();
+-  await expect(page.getByTestId('selected')).toHaveText('settled:move');
+-
+-  await page.evaluate(() => { window.menuGesture.setToken('opened'); window.menuGesture.setDisabled(false); });
+-  await open(page);
+-  const pressed = page.getByRole('menuitem', { name: 'Move' });
+-  const at = await center(pressed);
+-  await page.mouse.move(at.x, at.y);
+-  await page.mouse.down();
+-  await page.evaluate(() => { window.menuGesture.setToken('replacement'); window.menuGesture.setDisabled(true); });
+-  await expect(pressed).toBeEnabled();
+-  await page.mouse.up();
+-  await expect(page.getByTestId('selected')).toHaveText('opened:move');
+-
+-  await page.evaluate(() => { window.menuGesture.setToken('outside'); window.menuGesture.setDisabled(false); });
+-  await open(page);
+-  const outside = page.getByRole('menuitem', { name: 'Move' });
+-  await expect(outside).toBeEnabled();
+-  const again = await center(outside);
+-  await page.mouse.move(again.x, again.y);
+-  await page.mouse.down();
+-  await page.evaluate(() => window.menuGesture.setDisabled(true));
+-  await expect(outside).toBeEnabled();
+-  await page.mouse.move(8, 8);
+-  await page.mouse.up();
+-  await expect(page.getByTestId('selected')).toHaveText('opened:move');
+-  await expect(outside).toBeDisabled();
+-
+-  await page.getByRole('menuitem', { name: 'Edit' }).click();
+-  await expect(page.getByRole('menuitem', { name: 'Rename' })).toBeVisible();
+-  await page.evaluate(() => window.menuGesture.setDisabled(true));
+-  await expect(page.getByRole('menuitem', { name: 'Move' })).toBeDisabled();
+-});
+diff --git a/web-console/test/fixtures/menu-gesture.tsx b/web-console/test/fixtures/menu-gesture.tsx
+deleted file mode 100644
+--- a/web-console/test/fixtures/menu-gesture.tsx
++++ /dev/null
+@@ -1,26 +0,0 @@
+-import { useState } from 'react';
+-import { createRoot } from 'react-dom/client';
+-import { CardMenu } from '../../src/presentation/catalog/CardMenu';
+-import '../../src/components/ui/coss.css';
+-import '../../src/presentation/theme/base.css';
+-import '../../src/presentation/theme/typography.css';
+-import '../../src/presentation/theme/shiki.css';
+-import '../../src/presentation/theme/reset.css';
+-
+-function Harness() {
+-  const [disabled, setDisabled] = useState(false);
+-  const [token, setToken] = useState('opened');
+-  const [selected, setSelected] = useState('');
+-  window.menuGesture = { setDisabled, setToken };
+-  return <>
+-    <CardMenu label="Actions for guide" items={[
+-      { id: 'edit', label: 'Edit', submenu: [{ id: 'rename', label: 'Rename' }] },
+-      { id: 'move', label: 'Move', disabled },
+-    ]} onSelect={id => setSelected(`${token}:${id}`)} />
+-    <output data-testid="selected">{selected}</output>
+-  </>;
+-}
+-
+-declare global { interface Window { menuGesture: { setDisabled: (disabled: boolean) => void; setToken: (token: string) => void } } }
+-
+-createRoot(document.getElementById('root')!).render(<Harness />);
+diff --git a/web-console/test/fixtures/menu-gesture.html b/web-console/test/fixtures/menu-gesture.html
+deleted file mode 100644
+--- a/web-console/test/fixtures/menu-gesture.html
++++ /dev/null
+@@ -1 +0,0 @@
+-<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style data-fixture-ua-chrome>button:not([class]){all:revert;font:inherit;color:inherit}</style><title>Menu gesture</title></head><body><div id="root"></div><script type="module" src="./menu-gesture.tsx"></script></body></html>
+--- a/web-console/test/e2e/shard-weights.json
++++ b/web-console/test/e2e/shard-weights.json
+@@ -68,5 +68,4 @@
+   "mcp-scope.spec.ts": 8.5,
+   "mcp-startup.spec.ts": 29.8,
+-  "menu-gesture.spec.ts": 1.7,
+   "message-attachments.spec.ts": 17.3,
+   "message-controls.spec.ts": 8.2,

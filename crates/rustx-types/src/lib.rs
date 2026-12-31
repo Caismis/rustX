@@ -10,6 +10,10 @@
     clippy::must_use_candidate
 )]
 
+#[cfg(test)]
+#[path = "../../../test-support/property_runs.rs"]
+mod property_runs;
+
 pub mod events {
     pub mod interaction;
     pub mod review;

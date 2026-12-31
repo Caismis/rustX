@@ -9,6 +9,8 @@
  * missing, extra or altered, and never overwrites an existing build output.
  * `check` (browser-tests.sh) re-verifies the installed files before Playwright
  * starts, so a prepared run never uses an output merely because it exists.
+ * `install-executables` (the TUI and App Server protocol jobs) verifies the same archive against the
+ * identity fields that determine the Rust executables and installs only those.
  *
  * Node native addons are not packaged: `pnpm install` rebuilds them from the
  * lockfile in every job (the package's own install script), so only the Node
@@ -26,8 +28,8 @@ export const MANIFEST = 'browser-prepared.json';
 /** Installed copy of the manifest that browser-tests.sh re-verifies. */
 export const INSTALLED_MANIFEST = 'target/browser-prepared.json';
 /** The exact Cargo invocation whose outputs are packaged. */
-export const CARGO_BUILD = ['build', '--workspace', '--bins', '--example', 'document_artifact_fixture', '--locked'];
-/** Executables of that build that the fixtures, Product Host and App Server exec. */
+export const CARGO_BUILD = ['build', '--workspace', '--bins', '--example', 'document_artifact_fixture', '--example', 'generate_app_server_protocol', '--locked'];
+/** Executables of that build that the fixtures, Product Host, App Server and protocol check exec. */
 export const EXECUTABLES = [
   'target/debug/rustx',
   'target/debug/rustx-execution-client',
@@ -36,6 +38,7 @@ export const EXECUTABLES = [
   'target/debug/workflow-renderer',
   'target/debug/rustx-code-mode-worker',
   'target/debug/examples/document_artifact_fixture',
+  'target/debug/examples/generate_app_server_protocol',
 ];
 const BUNDLE = 'web-console/dist';
 
@@ -53,6 +56,9 @@ export interface Identity {
   /** Checksums of the sources that define dependencies, features and profiles. */
   sources: Record<string, string>;
 }
+/** The identity fields that determine the packaged Rust executables. */
+export const NATIVE_IDENTITY = ['commit', 'platform', 'arch', 'rust', 'cargo', 'build', 'sources'] as const;
+export type NativeIdentity = Pick<Identity, typeof NATIVE_IDENTITY[number]>;
 /**
  * Settings that change what Cargo, rustc, the C toolchain or Vite produce.
  * The preparation build refuses to run under any of them, so its identity's
@@ -93,22 +99,28 @@ export function buildEnvironment(environment: NodeJS.ProcessEnv = process.env) {
 export function expectedIdentity(root = repository): Identity {
   const web = join(root, 'web-console');
   return {
+    ...nativeIdentity(root),
+    node: { version: process.version, abi: process.versions.modules },
+    pnpm: run('pnpm', ['--version'], web),
+    playwright: JSON.parse(readFileSync(join(web, 'node_modules/@playwright/test/package.json'), 'utf8')).version,
+  };
+}
+/** The part of the identity a consumer of the executables alone requires; it needs no Web toolchain. */
+export function nativeIdentity(root = repository): NativeIdentity {
+  return {
     commit: run('git', ['rev-parse', 'HEAD'], root),
     platform: platform(),
     arch: arch(),
     rust: pinnedRust(root),
     cargo: { profile: 'dev', command: `cargo ${CARGO_BUILD.join(' ')}`, features: 'default', debuginfo: 'stripped' },
     build: 'repository-defaults',
-    node: { version: process.version, abi: process.versions.modules },
-    pnpm: run('pnpm', ['--version'], web),
-    playwright: JSON.parse(readFileSync(join(web, 'node_modules/@playwright/test/package.json'), 'utf8')).version,
     sources: Object.fromEntries(['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml', 'web-console/package.json', 'web-console/pnpm-lock.yaml', 'web-console/vite.config.ts']
       .map(file => [file, existsSync(join(root, file)) ? sha256(join(root, file)) : 'absent'])),
   };
 }
 
 /** Differences between a manifest's identity and the required one, by field. */
-export function identityErrors(actual: Identity, expected: Identity): string[] {
+export function identityErrors<T extends NativeIdentity>(actual: T, expected: T): string[] {
   const errors: string[] = [];
   const compare = (path: string, a: unknown, b: unknown) => {
     if (typeof b === 'object' && b !== null) {
@@ -186,23 +198,34 @@ export function pack(stage: string, root = repository) {
   return manifest;
 }
 
-/** Shard: verify the staged archive against this checkout, then install it. */
-export function install(stage: string, root = repository, expected = expectedIdentity(root)) {
+function verifiedInstall(stage: string, root: string, expected: NativeIdentity, identity: (prepared: Identity) => NativeIdentity, files: (manifest: Manifest) => string[]) {
   const path = join(stage, MANIFEST);
   if (!existsSync(path)) throw new Error(`No prepared browser manifest at ${path}`);
   const manifest = JSON.parse(readFileSync(path, 'utf8')) as Manifest;
   if (manifest.schema !== 1) throw new Error(`Unsupported prepared manifest schema ${String(manifest.schema)}`);
-  const errors = [...identityErrors(manifest.identity, expected), ...fileErrors(manifest, stage)];
-  for (const file of Object.keys(manifest.files)) if (existsSync(join(root, file))) errors.push(`${file}: a build output already exists; a prepared run installs only into a clean checkout`);
+  const errors = [...identityErrors(identity(manifest.identity), expected), ...fileErrors(manifest, stage)];
+  for (const file of files(manifest)) if (existsSync(join(root, file))) errors.push(`${file}: a build output already exists; a prepared run installs only into a clean checkout`);
   if (errors.length) throw new Error(`Refusing prepared browser inputs:\n${errors.join('\n')}`);
-  for (const file of Object.keys(manifest.files)) {
+  for (const file of files(manifest)) {
     mkdirSync(dirname(join(root, file)), { recursive: true });
     copyFileSync(join(stage, file), join(root, file));
     if (manifest.files[file].executable) chmodSync(join(root, file), 0o755);
   }
-  mkdirSync(dirname(join(root, INSTALLED_MANIFEST)), { recursive: true });
-  writeFileSync(join(root, INSTALLED_MANIFEST), readFileSync(path));
   return manifest;
+}
+
+/** Shard: verify the staged archive against this checkout, then install it. */
+export function install(stage: string, root = repository, expected = expectedIdentity(root)) {
+  const manifest = verifiedInstall(stage, root, expected, prepared => prepared, prepared => Object.keys(prepared.files));
+  mkdirSync(dirname(join(root, INSTALLED_MANIFEST)), { recursive: true });
+  writeFileSync(join(root, INSTALLED_MANIFEST), readFileSync(join(stage, MANIFEST)));
+  return manifest;
+}
+
+/** TUI and protocol check: verify the same archive against the native identity, then install only the executables. */
+export function installExecutables(stage: string, root = repository, expected = nativeIdentity(root)) {
+  const native = (prepared: Identity) => Object.fromEntries(NATIVE_IDENTITY.map(key => [key, prepared[key]])) as NativeIdentity;
+  return verifiedInstall(stage, root, expected, native, () => EXECUTABLES);
 }
 
 /** browser-tests.sh: the installed inputs still match this checkout exactly. */
@@ -219,7 +242,8 @@ if (import.meta.main) {
   const [command, stage] = process.argv.slice(2);
   const manifest = command === 'pack' && stage ? pack(resolve(stage))
     : command === 'install' && stage ? install(resolve(stage))
-      : command === 'check' ? check()
-        : (() => { throw new Error('usage: browser-artifact.ts pack <stage> | install <stage> | check'); })();
+      : command === 'install-executables' && stage ? installExecutables(resolve(stage))
+        : command === 'check' ? check()
+          : (() => { throw new Error('usage: browser-artifact.ts pack <stage> | install <stage> | install-executables <stage> | check'); })();
   console.log(`${command}: ${Object.keys(manifest.files).length} prepared files for ${manifest.identity.commit} (${manifest.identity.platform}/${manifest.identity.arch}, Rust ${manifest.identity.rust}, Node ABI ${manifest.identity.node.abi})`);
 }

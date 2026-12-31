@@ -1,0 +1,14 @@
+source	role	base_or_updated	revision_or_body_sha256	subject
+754	evolution	c23cfb6153eb39eb8e20c12f56977f9170661dad	32626e8efa20f8d1719b22b56aa52b41cdf11f7c	feat: unify scoped settings, tool access and delegation across local sessions
+755	evolution	704dfd5f4baa4fd3d62e86ed1d98e927c9603fb1	7e6e7fdc62b892c0d93e72cf60f2438215dd88e5	feat(terminal): separate bounded Bash from supervised Jobs
+756	evolution	7e6e7fdc62b892c0d93e72cf60f2438215dd88e5	fbd7c851781f71c4868a6d2b120e4345cbfa4c8f	feat(agents): delegate to built-in roles and bind reports to activations
+758	evolution	fbd7c851781f71c4868a6d2b120e4345cbfa4c8f	8bdf768c357b7b63e80039874b55965e492fd1e1	feat(workflows): admit workflows on demand and keep runs distinct
+759	evolution	8bdf768c357b7b63e80039874b55965e492fd1e1	13014b7a748f3959077bdaab7e0b67806b2ef156	feat(sessions): contact local peers and inspect recent final answers
+761	evolution	32626e8efa20f8d1719b22b56aa52b41cdf11f7c	928fbc1d077c751867afa9fd9980a6709c181f3c	Align Web Console session UX with Harness and preserve context across capability changes
+762	paired	2026-12-28T15:52:38Z	a9fcb415593da00019c219a93dec5945c09b290c2ee24b50228da8da5622afb0	[Architecture] M1 — Build a shared, fork-aware conversation search index
+763	paired	2026-12-28T12:51:46Z	b420102c533d16296519941f92ebbd0d2837e27e7868539c82ca7d8d9d83ad07	[Architecture] M2 — Recover conversation history after compaction with tools and automatic recall
+764	paired	2026-12-28T12:51:47Z	d39a2eb79be3a2a24988fa276ab13155b8e6bde2ad49c6a1619fb38b87c7c499	[Architecture] M3 — Search across sessions and navigate to exact messages from the sidebar
+765	reference	928fbc1d077c751867afa9fd9980a6709c181f3c	6903a61aed0d1cab16b673b30d0fe4da8e3fc03b	feat(search): add conversation recall and sidebar message search
+766	paired	2026-12-29T01:06:48Z	7b16dce3d78bccafbacaf4500288e388b3a4ec7fe4a2a390747cbbf2540ab590	[Architecture] P1 — Fast-path routine file, Bash and MCP operations in Automatic mode
+767	paired	2026-12-29T01:06:49Z	6d610d89d7c6efe78748a4305ff442cc4c89bc598e31bef1b8b6cf65c3f5ecac	[Architecture] P2 — Unify per-invocation authorization across Agent, Code Mode and Workflow
+768	paired	2026-12-29T01:06:50Z	4625fff3e5752c7dc72d233019183c9730a2507adbba58835030b0e15729d617	[Architecture] P3 — Remove elevation_reason and make permission escalation runtime-owned

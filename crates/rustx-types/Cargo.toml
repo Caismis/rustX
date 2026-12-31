@@ -53,6 +53,7 @@ imbl = { version = "7.0.0", features = ["serde"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 toml = "0.8"
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
+proptest.workspace = true
 
 [features]
 issue-387-profile = []

@@ -1,0 +1,10 @@
+{
+  "bad": [
+    "OWNERSHIP lock poison=false cancellation=accepted settled",
+    "OWNERSHIP lock parked cancellation=NoCurrentAttempt"
+  ],
+  "good": [
+    "OWNERSHIP lock poison=false cancellation=accepted settled",
+    "OWNERSHIP lock poison=true cancellation=accepted settled"
+  ]
+}

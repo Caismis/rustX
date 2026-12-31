@@ -1,0 +1,11 @@
+--- a/src/tools/native/ask_user.rs
++++ b/src/tools/native/ask_user.rs
+@@ -131,6 +131,6 @@
+ impl AskUserInput {
+     fn from_wire(arguments: &serde_json::Value) -> Result<Self, String> {
+-        let input: Self = serde_path_to_error::deserialize(arguments)
+-            .map_err(|error| malformed_arguments(error.path()))?;
++        let input: Self = serde_json::from_value(arguments.clone())
++            .map_err(|error| format!("invalid {ASK_USER_NAME} arguments: {error}"))?;
+         validate_questionnaire(&input.specification()).map_err(invalid_arguments)?;
+         Ok(input)

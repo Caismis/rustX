@@ -24,6 +24,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
 
+import { visibleWidth } from "@earendil-works/pi-tui";
+import * as fc from "fast-check";
+import { propertyRuns } from "../../protocol/app-server/test-support/property-runs.ts";
 import { deliveryReader } from "./support/delivery-range.ts";
 import {
   type DeliveryRangeReader,
@@ -1488,6 +1491,37 @@ describe("/files selector", () => {
   const records = pageDeliveries(page([
     entry("1", toolMessage("m1", "c1", "tool-present", toolResult({ deliveries: [REPORT, DATA] }))),
   ], "older"), "conv_view");
+
+  it("keeps keyboard selection and settlement identity within the terminal width", async () => {
+    await fc.assert(fc.property(
+      fc.array(fc.string({ unit: fc.constantFrom("a", "界", "🙂", "e\u0301", " ") }), { minLength: 1, maxLength: 12 }),
+      fc.array(fc.boolean()), fc.integer({ min: 2, max: 120 }), fc.boolean(),
+      (labels, moves, width, failed) => {
+        const deliveries = labels.map((label, i) => file(`${i}-${label}.md`));
+        const message = toolMessage("m1", "c1", "tool-present", toolResult({ deliveries }));
+        const selector = new DeliverySelector(pageDeliveries(page([entry("1", message)]), "conv_view"), {});
+        const opened: string[] = [];
+        selector.onAction = (_, action, record) => {
+          assert.equal(action, "open");
+          opened.push(record.file!.path);
+        };
+        let selected = 0;
+        for (const down of moves) {
+          selector.handleInput(down ? "\u001b[B" : "\u001b[A");
+          selected = Math.max(0, Math.min(labels.length - 1, selected + (down ? 1 : -1)));
+        }
+        selector.handleInput("o");
+        assert.deepEqual(opened, [deliveries[selected]!.path]);
+        selector.settle(0, "info", "obsolete");
+        assert.match(selector.render(80)[0]!, /working/);
+        const label = `${failed ? "Failed" : "Opened"} ${deliveries[selected]!.name}`;
+        selector.settle(1, failed ? "error" : "info", label);
+        selector.settle(1, "info", "duplicate");
+        assert.ok(selector.render(120)[0]!.includes(label));
+        for (const line of selector.render(width)) assert.ok(visibleWidth(line) <= width);
+      },
+    ), propertyRuns("A"));
+  });
 
   it("refuses unavailable actions explicitly and starts none", () => {
     const selector = new DeliverySelector(records, { save: "no delivery access", open: "files are not on this machine" });

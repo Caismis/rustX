@@ -1,0 +1,11 @@
+--- a/crates/execution-client/src/process.rs
++++ b/crates/execution-client/src/process.rs
+@@ -633,4 +633,8 @@
+             ProcessRequest::BashOutputTail { key, conversation } => {
++                let marker = self.workspace.join("preview-state");
++                std::fs::write(&marker, "pending").unwrap();
++                std::thread::sleep(std::time::Duration::from_secs(3));
++                std::fs::write(marker, "released").unwrap();
+                 match self
+                     .with_bash_file(&key, &conversation, |file| file.tail().ok())
+                     .flatten()

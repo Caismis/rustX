@@ -1,0 +1,145 @@
+{
+  "seed": 757,
+  "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+  "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+  "cells": [
+    {
+      "case": "lock",
+      "owners": [
+        "root"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 1,
+      "branch": "score/lock-base-discovery-clean",
+      "key": "lock-base-discovery-clean-1",
+      "status": "planned",
+      "tree": "b86bde702e1e1a953d9c543e0004a4c58466c0e5",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "discovery": {
+          "path": "ownership/lock.discovery.patch",
+          "sha256": "f0a23ee1fd145437c0d897a7a18a28b40d22b4677ac794b0f030c6a1a1a4fac5",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "0ab6c6f0b7edce9ae5051274e93bf03fc0906095d4cace044b2853a453ec21b9"
+      }
+    },
+    {
+      "case": "lock",
+      "owners": [
+        "root"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 1,
+      "branch": "score/lock-combined-discovery-clean",
+      "key": "lock-combined-discovery-clean-1",
+      "status": "planned",
+      "tree": "d41e2eff5dc33ae2c341db8a557663cd5be51fec",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "discovery": {
+          "path": "ownership/lock.discovery.patch",
+          "sha256": "f0a23ee1fd145437c0d897a7a18a28b40d22b4677ac794b0f030c6a1a1a4fac5",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-member-build",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "99ab97ed56e3d51c506a19c2ffd9db69c8c484b208bcd9c67a4774e630e0bb86"
+      }
+    },
+    {
+      "case": "lock",
+      "owners": [
+        "root"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 1,
+      "branch": "score/lock-base-discovery-fault",
+      "key": "lock-base-discovery-fault-1",
+      "status": "planned",
+      "tree": "22f16467da26b85ed7210dd7fa11c8e11c0e6156",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "fault": {
+          "path": "ownership/lock.patch",
+          "sha256": "7dec0259985ccc930d19995ca29700d18de1f71a8f0cca9b18004222a19a967c"
+        },
+        "discovery": {
+          "path": "ownership/lock.discovery.patch",
+          "sha256": "f0a23ee1fd145437c0d897a7a18a28b40d22b4677ac794b0f030c6a1a1a4fac5",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "0ab6c6f0b7edce9ae5051274e93bf03fc0906095d4cace044b2853a453ec21b9"
+      }
+    },
+    {
+      "case": "lock",
+      "owners": [
+        "root"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 1,
+      "branch": "score/lock-combined-discovery-fault",
+      "key": "lock-combined-discovery-fault-1",
+      "status": "planned",
+      "tree": "c1d180e80f368c4834dd4e21d12a9d9cfb3ec19f",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "fault": {
+          "path": "ownership/lock.patch",
+          "sha256": "7dec0259985ccc930d19995ca29700d18de1f71a8f0cca9b18004222a19a967c"
+        },
+        "discovery": {
+          "path": "ownership/lock.discovery.patch",
+          "sha256": "f0a23ee1fd145437c0d897a7a18a28b40d22b4677ac794b0f030c6a1a1a4fac5",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-member-build",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "99ab97ed56e3d51c506a19c2ffd9db69c8c484b208bcd9c67a4774e630e0bb86"
+      }
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+--- a/src/runtime/conversation_runtime/bootstrap.rs
++++ b/src/runtime/conversation_runtime/bootstrap.rs
+@@ -809,11 +809,8 @@
+             crate::runtime::recovery::ResumeDisposition::ResumeStopBoundary {
+                 attempt_id, ..
+             } => Some(AttemptProvenance::RecoveredStop(attempt_id)),
+-            crate::runtime::recovery::ResumeDisposition::ContinueAdoptedTurn { goal } => {
+-                Some(match goal {
+-                    Some(goal) => AttemptProvenance::RecoveredGoalContinuation(goal),
+-                    None => AttemptProvenance::RecoveredContinuation,
+-                })
++            crate::runtime::recovery::ResumeDisposition::ContinueAdoptedTurn { .. } => {
++                Some(AttemptProvenance::RecoveredContinuation)
+             }
+             _ => None,
+         };

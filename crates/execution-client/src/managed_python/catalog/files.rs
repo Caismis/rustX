@@ -1,6 +1,6 @@
 //! Conditional directory publication for small, editable tool packages.
 use super::super::{
-    PERMISSIONS_FILE, PackageDirectory, REQUIREMENTS_FILE, SERVER_FILE, hex_digest,
+    DirectoryLock, PERMISSIONS_FILE, PackageDirectory, REQUIREMENTS_FILE, SERVER_FILE, hex_digest,
 };
 use rustix::fs::{self, AtFlags, Mode, OFlags, RenameFlags};
 use sha2::{Digest, Sha256};
@@ -123,7 +123,9 @@ pub(super) fn publish(
     let agents = child(&base, ".agents")?;
     let tools = child(&agents, "tools")?;
     let fd = tools.descriptor();
-    fs::flock(fd, fs::FlockOperation::NonBlockingLockExclusive)?;
+    let file = File::from(fd.try_clone()?);
+    file.try_lock()?;
+    let _lock = DirectoryLock(file);
     let stale = || io::Error::other("Python package changed. Reload before saving.");
     let old = expected
         .map(|rev| {

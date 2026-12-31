@@ -1,0 +1,10 @@
+{
+  "bad": [
+    "OWNERSHIP compaction pending=Busy",
+    "OWNERSHIP compaction joined=Busy"
+  ],
+  "good": [
+    "OWNERSHIP compaction pending=Busy",
+    "OWNERSHIP compaction joined=accepted"
+  ]
+}

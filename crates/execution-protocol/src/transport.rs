@@ -404,6 +404,27 @@ mod tests {
     use crate::ClientRequest;
 
     #[test]
+    fn fuzz_replay_disposition_prefixes() {
+        use crate::CancelDisposition;
+        let body = include_bytes!("../../../fuzz/corpus/execution_protocol/crossed");
+        let mut frame = u32::try_from(body.len()).unwrap().to_be_bytes().to_vec();
+        frame.extend_from_slice(body);
+        for end in 1..frame.len() {
+            let error = read_optional_record::<CancelDisposition>(&mut &frame[..end]).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        }
+        let mut reader = frame.as_slice();
+        assert_eq!(
+            read_optional_record(&mut reader).unwrap(),
+            Some(CancelDisposition::AlreadyCrossed)
+        );
+        assert_eq!(
+            read_optional_record::<CancelDisposition>(&mut reader).unwrap(),
+            None
+        );
+    }
+
+    #[test]
     fn oversize_prefix_rejects_before_allocating_or_reading() {
         let over = u32::try_from(MAX_RECORD_BYTES).unwrap() + 1;
         for declared in [0u32, 1, over, u32::MAX] {

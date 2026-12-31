@@ -1355,7 +1355,8 @@ pnpm generate
 
 `pnpm check` regenerates and fails on artifact drift. `pnpm typecheck` checks the
 Rust-produced JSON literals against `ProtocolMessage[]` and `HostUploadEnvelope[]`
-in temporary TypeScript files. CI runs both. Rust conformance tests round-trip the
+in temporary TypeScript files. CI runs both; its drift check, `pnpm check:prepared`,
+uses the generator that the browser preparation job built for the same commit. Rust conformance tests round-trip the
 wire messages and validate them against the generated schema.
 Questionnaire `FiniteNumber` uses canonical hexadecimal binary64 strings and
 `ExactInteger` uses canonical decimal strings, preserving values beyond JS's

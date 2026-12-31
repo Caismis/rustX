@@ -1,0 +1,11 @@
+--- a/src/goal.rs
++++ b/src/goal.rs
+@@ -262,7 +262,7 @@
+             .inner
+             .store
+             .load_goal()?
+-            .filter(|goal| goal.phase == GoalPhase::Active && &goal.reference == expected)
++            .filter(|goal| goal.phase == GoalPhase::Active && goal.reference.id == expected.id)
+         else {
+             return Ok(None);
+         };

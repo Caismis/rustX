@@ -1,3 +1,4 @@
+use super::resume_activity::ResumeActivity;
 use super::{
     AgentId, CancellationReason, CancellationSignal, ConversationId, GuidanceTicket, PoisonError,
     RegistryState, ResolvedSubagentSpec, SubagentExecutionProfile, SubagentId, SubagentLifecycle,
@@ -60,13 +61,24 @@ impl AgentRecord {
     /// never release activation N+1, and no proof clears an abandoned
     /// publication or a failed admission.
     fn unavailable(&self, activation: &SubagentRecord, awaiting_physical_proof: bool) -> bool {
-        (self.resuming.is_none() && activation.lifecycle.is_terminal() && awaiting_physical_proof)
-            || activation.lifecycle == SubagentLifecycle::Disconnected
+        self.unavailable_for_wait(activation, awaiting_physical_proof)
             || (activation.lifecycle == SubagentLifecycle::Running
                 && activation
                     .control
                     .as_ref()
-                    .is_none_or(tokio::sync::mpsc::UnboundedSender::is_closed))
+                    .is_some_and(tokio::sync::mpsc::UnboundedSender::is_closed))
+    }
+
+    // The driver drops its receiver before the registry publishes its result.
+    // A waiter needs the settlement decision even after commands stop flowing.
+    fn unavailable_for_wait(
+        &self,
+        activation: &SubagentRecord,
+        awaiting_physical_proof: bool,
+    ) -> bool {
+        (self.resuming.is_none() && activation.lifecycle.is_terminal() && awaiting_physical_proof)
+            || activation.lifecycle == SubagentLifecycle::Disconnected
+            || (activation.lifecycle == SubagentLifecycle::Running && activation.control.is_none())
             || activation.publication_abandoned
             || (activation.lifecycle.is_terminal() && !activation.physical_settlement_proven)
             || self.resuming.as_ref().is_some_and(|reservation| {
@@ -861,7 +873,12 @@ impl SubagentRegistry {
             .get(id)
             .ok_or_else(|| AgentControlError::Unknown(id.clone()))?;
         let activation = &state.records[state.index[&agent.latest_activation]];
-        if agent.unavailable(activation, state.has_recovery_obligation_for(id)) {
+        let awaiting_proof = state.has_recovery_obligation_for(id);
+        let unavailable = match selection {
+            ActivationSelection::Wait => agent.unavailable_for_wait(activation, awaiting_proof),
+            ActivationSelection::InterruptIntent => agent.unavailable(activation, awaiting_proof),
+        };
+        if unavailable {
             return Err(AgentControlError::Settlement);
         }
         if let Some(reservation) = &agent.resuming {
@@ -1224,7 +1241,7 @@ impl SubagentRegistry {
                                 cancellation,
                                 completion,
                                 admission,
-                                ResumeActivity::new_under_lock(self),
+                                self.resume_activity.reserve(&state, &self.state_version),
                             )
                         }
                         _ => return Err(AgentControlError::Stopping),
@@ -1946,30 +1963,5 @@ impl SubagentRegistry {
         self.reconcile_recovered_settlements();
         self.start_recovery_reconciliation();
         Ok(())
-    }
-}
-
-struct ResumeActivity {
-    count: Arc<std::sync::atomic::AtomicUsize>,
-    changes: tokio::sync::watch::Sender<u64>,
-}
-impl ResumeActivity {
-    fn new_under_lock(registry: &SubagentRegistry) -> Self {
-        registry
-            .resume_activity
-            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        registry
-            .state_version
-            .send_modify(|revision| *revision += 1);
-        Self {
-            count: registry.resume_activity.clone(),
-            changes: registry.state_version.clone(),
-        }
-    }
-}
-impl Drop for ResumeActivity {
-    fn drop(&mut self) {
-        self.count.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
-        self.changes.send_modify(|revision| *revision += 1);
     }
 }

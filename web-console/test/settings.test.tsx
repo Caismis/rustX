@@ -1,3 +1,5 @@
+import * as fc from 'fast-check';
+import { propertyRuns } from '../../protocol/app-server/test-support/property-runs';
 import { standaloneEntries } from '../src/app/resources/shared/inventory';
 import { providerAction } from './settings-harness';
 import { chooseCossOption } from './coss-select';
@@ -634,6 +636,45 @@ it('WorkspaceFollowGlobal shows inherited values read-only with their native sou
   expect(screen.getByRole('form', { name: 'Context' }).dataset.draft).toBe('true');
   await expectNoWriteBeforeSave(subject);
 });
+
+it('shows the reread value and offers review after uncertain workspace resets', async () => {
+  await fc.assert(fc.property(fc.constantFrom('ack', 'reject', 'unknown'), fc.constantFrom('UTC', 'Asia/Tokyo', 'Europe/Paris'),
+    async (outcome, timezone) => {
+      let writing = false;
+      let reread = false;
+      const subject = cfg3Client(async (op, source) => {
+        if (writing && op.method === 'configuration/sourcesRead') reread = true;
+        if (op.method !== 'configuration/sourceWrite') return;
+        writing = true;
+        const workspace = source.workspace!;
+        workspace.revision = 'workspace-2';
+        if (outcome === 'reject') throw new Error('Context locked');
+        delete workspace.authored!.agent!.context!.time;
+        if (outcome === 'unknown') throw new OutcomeUncertain();
+        return { type: 'sources_written', revision: workspace.revision, configuration_revision: '1' };
+      });
+      subject.source.workspace!.authored = { agent: { context: { time: { timezone } } } };
+      try {
+        await open(subject, 'Advanced');
+        followGlobalSettings();
+        fireEvent.click(screen.getByRole('button', { name: 'Clear workspace overrides' }));
+        await waitForSettingsRevision('workspace-2');
+        expect(reread).toBe(true);
+        expect(sourceWrites(subject)).toHaveLength(1);
+        expect(sourceWrites(subject)[0]).toMatchObject({params:{mutation:{mutation:{unit:'time', authored:null}}}});
+        if (outcome !== 'ack') {
+          const review = await screen.findByRole('button', {name:outcome === 'reject' ? 'Keep customization' : 'Review workspace settings'});
+          await waitFor(() => expect(review).toHaveProperty('disabled', false));
+          fireEvent.click(review);
+        }
+        await waitFor(() => {
+          expect(screen.getByRole('switch', {name:'Follow global settings'}).getAttribute('aria-checked')).toBe(String(outcome === 'ack'));
+          expect(screen.getByLabelText('Time zone (IANA)')).toHaveProperty('value', outcome === 'reject' ? timezone : '');
+        });
+        expect(sourceWrites(subject)).toHaveLength(1);
+      } finally { cleanup(); }
+    }), propertyRuns('C'));
+}, 30000 * propertyRuns('C').numRuns);
 
 it('WorkspaceFollowGlobal commits clearing multiple overrides sequentially after confirmation', async () => {
   let rev = 1;

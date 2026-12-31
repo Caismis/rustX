@@ -1,0 +1,997 @@
+{
+  "attempts": [
+    {
+      "run": 52307980657,
+      "attempt": 1,
+      "url": "https://github.com/Caismis/rustX/actions/runs/52307980657/attempts/1",
+      "arm": "B",
+      "pair": 1,
+      "cache": "cold",
+      "outcome": "success",
+      "revision": "5fa26c8c3c6b5ffb076c42ece799e0a75fd1863a",
+      "source": "0802e2324eb0f6ac6b5df706073d13fb392e617c",
+      "wall_s": 3624.0,
+      "runner_min": 406.117,
+      "queue_s": 1622.0,
+      "path": [
+        "Verification plan",
+        "Deterministic contracts (Linux)",
+        "Deterministic contracts (shard 1/3)",
+        "Deterministic contracts coverage",
+        "Experimental verdict"
+      ],
+      "spare_s": {
+        "rust-contracts": 775.0,
+        "rust-boundaries": 1238.0,
+        "production-proofs": 3006.0,
+        "rust-contracts-post": 1406.0,
+        "native-conformance": 1032.0,
+        "formal-verification": 3375.0
+      },
+      "build_s": {
+        "rust-contracts": 2797.0,
+        "rust-boundaries": 2335.0,
+        "rust-contracts-post": 2152.0
+      },
+      "slowest_shard_s": {
+        "rust-contracts": 744.0,
+        "rust-boundaries": 311.0,
+        "browser": 1337.0
+      },
+      "upload_s": 34.0,
+      "download_s": 191.0,
+      "pack_s": 56.0,
+      "restore_s": 139.0,
+      "cache_s": 121.0,
+      "failures": [],
+      "checks": {
+        "members": [
+          2077,
+          "981c417d62ba8f6379674079862eb4b01266e462c59de6aa3a98ea9305fb4b7e"
+        ],
+        "loom": [
+          3,
+          "a61b1eb213931a1a7674f12c2b5e1fc793cabb1107831f593df5073c3c77a9ff"
+        ],
+        "models": [
+          27,
+          "9b6a9ac67eb3b8a76eb6b1eada5c85d0d7185944d403cab271bcdc8781ff048c"
+        ],
+        "fleet": [
+          14,
+          "4873a43da8f4e484173837c6d6d167d3ac3a7985e3aa97248377ec8953e137e5"
+        ],
+        "provider_passed": [
+          1,
+          "3f054a8e6d320a8089542944d510f9925dc0ec1163739180203aecff087130c3"
+        ],
+        "traces": [
+          8,
+          "5e5a10ac81718066b13f0f5e17d7d97234fc53d8ec0d5dd7202fafd77b5d1232"
+        ],
+        "verus_verified": [
+          3,
+          "96fe2fe6a0926b1038f6eaffa79cae9a153dfbbd976c519222a0aacb3ca652c6"
+        ],
+        "common_jobs": [
+          27,
+          "485d8b2b69880064c6d99c1c72bd11233d5e4996331f36879a79c2a02e08cac9"
+        ],
+        "contracts": [
+          5820,
+          "0f15278832900a5ae67ba573ea0ea4c0e5c92151d9e2bd78b5e07af7fa02bf91"
+        ],
+        "boundaries": [
+          827,
+          "33d0bd0c2a427a296bcea7e5470817ad86dbd2335b34250b8a5a2be338b7f2ec"
+        ],
+        "browser": [
+          911,
+          "8f4589cc145d4396b62feadf487efee9e79b0e4364162a7802e0044c9b9e2bf6"
+        ],
+        "browser_skipped": [
+          3,
+          "eaade7da40cd4fcab647512bd177f3b82c7cd39b7557a372451a3cb80fdbd567"
+        ],
+        "witnesses": [
+          144,
+          "97f2af97ab954a5fd53a80300e4c78dd56e38f84af7143d86c5e5583f1af78f8"
+        ]
+      }
+    },
+    {
+      "run": 52318684026,
+      "attempt": 1,
+      "url": "https://github.com/Caismis/rustX/actions/runs/52318684026/attempts/1",
+      "arm": "B",
+      "pair": 1,
+      "cache": "warm",
+      "outcome": "failure",
+      "revision": "5fa26c8c3c6b5ffb076c42ece799e0a75fd1863a",
+      "source": "0802e2324eb0f6ac6b5df706073d13fb392e617c",
+      "wall_s": 2858.0,
+      "runner_min": 347.6,
+      "queue_s": 1970.0,
+      "path": [
+        "Verification plan",
+        "Deterministic contracts (doctests + members)",
+        "Experimental verdict"
+      ],
+      "spare_s": {
+        "production-proofs": 2248.0,
+        "native-conformance": 106.0,
+        "rust-contracts": 1532.0,
+        "formal-verification": 2525.0,
+        "rust-boundaries": 1718.0,
+        "rust-contracts-post": 0.0
+      },
+      "build_s": {
+        "rust-contracts": 1262.0,
+        "rust-boundaries": 1078.0,
+        "rust-contracts-post": 2795.0
+      },
+      "slowest_shard_s": {
+        "rust-contracts": 539.0,
+        "rust-boundaries": 315.0,
+        "browser": 1372.0
+      },
+      "upload_s": 31.0,
+      "download_s": 135.0,
+      "pack_s": 77.0,
+      "restore_s": 131.0,
+      "cache_s": 117.0,
+      "failures": [
+        "Deterministic contracts (shard 2/3)",
+        "Deterministic contracts coverage",
+        "Experimental verdict"
+      ]
+    },
+    {
+      "run": 52327475749,
+      "attempt": 1,
+      "url": "https://github.com/Caismis/rustX/actions/runs/52327475749/attempts/1",
+      "arm": "B",
+      "pair": 1,
+      "cache": "warm",
+      "outcome": "failure",
+      "revision": "5fa26c8c3c6b5ffb076c42ece799e0a75fd1863a",
+      "source": "0802e2324eb0f6ac6b5df706073d13fb392e617c",
+      "wall_s": 2897.0,
+      "runner_min": 319.417,
+      "queue_s": 211.0,
+      "path": [
+        "Verification plan",
+        "Deterministic contracts (doctests + members)",
+        "Experimental verdict"
+      ],
+      "spare_s": {
+        "formal-verification": 2691.0,
+        "native-conformance": 1073.0,
+        "rust-contracts": 1866.0,
+        "production-proofs": 2462.0,
+        "rust-contracts-post": 0.0,
+        "rust-boundaries": 1833.0
+      },
+      "build_s": {
+        "rust-contracts": 969.0,
+        "rust-contracts-post": 2842.0,
+        "rust-boundaries": 1011.0
+      },
+      "slowest_shard_s": {
+        "rust-contracts": 851.0,
+        "rust-boundaries": 327.0,
+        "browser": 1325.0
+      },
+      "upload_s": 44.0,
+      "download_s": 115.0,
+      "pack_s": 64.0,
+      "restore_s": 88.0,
+      "cache_s": 161.0,
+      "failures": [
+        "Browser acceptance (shard 2/6)",
+        "Browser acceptance coverage",
+        "Experimental verdict"
+      ]
+    },
+    {
+      "run": 52336190760,
+      "attempt": 1,
+      "url": "https://github.com/Caismis/rustX/actions/runs/52336190760/attempts/1",
+      "arm": "A",
+      "pair": 0,
+      "cache": "cold",
+      "outcome": "failure",
+      "revision": "5934489f809c94ff3d0c50adede8e5078dc3ba18",
+      "source": "0802e2324eb0f6ac6b5df706073d13fb392e617c",
+      "wall_s": 3043.0,
+      "runner_min": 350.75,
+      "queue_s": 209.0,
+      "path": [
+        "Verification plan",
+        "Deterministic contracts (Linux)",
+        "Deterministic contracts (shard 1/3)",
+        "Deterministic contracts coverage",
+        "Experimental verdict"
+      ],
+      "spare_s": {
+        "formal-verification": 2764.0,
+        "rust-contracts-post": 260.0,
+        "rust-contracts": 757.0,
+        "rust-boundaries": 350.0
+      },
+      "build_s": {
+        "rust-contracts-post": 2725.0,
+        "rust-contracts": 2219.0,
+        "rust-boundaries": 2637.0
+      },
+      "slowest_shard_s": {
+        "rust-contracts": 729.0,
+        "rust-boundaries": 258.0,
+        "browser": 1310.0
+      },
+      "upload_s": 29.0,
+      "download_s": 233.0,
+      "pack_s": 69.0,
+      "restore_s": 106.0,
+      "cache_s": 117.0,
+      "failures": [
+        "Deterministic contracts (shard 2/3)",
+        "Deterministic contracts coverage",
+        "Experimental verdict"
+      ]
+    },
+    {
+      "run": 52345516658,
+      "attempt": 1,
+      "url": "https://github.com/Caismis/rustX/actions/runs/52345516658/attempts/1",
+      "arm": "A",
+      "pair": 1,
+      "cache": "cold",
+      "outcome": "failure",
+      "revision": "0bd3f3e2fc5f7508531d98b76aedbfb85918b775",
+      "source": "0802e2324eb0f6ac6b5df706073d13fb392e617c",
+      "wall_s": 3359.0,
+      "runner_min": 320.233,
+      "queue_s": 223.0,
+      "path": [
+        "Verification plan",
+        "Deterministic contracts (Linux)",
+        "Deterministic contracts (shard 0/3)",
+        "Deterministic contracts coverage",
+        "Experimental verdict"
+      ],
+      "spare_s": {
+        "formal-verification": 3107.0,
+        "rust-contracts-post": 1915.0,
+        "rust-boundaries": 616.0,
+        "rust-contracts": 783.0
+      },
+      "build_s": {
+        "rust-contracts-post": 1357.0,
+        "rust-boundaries": 2656.0,
+        "rust-contracts": 2489.0
+      },
+      "slowest_shard_s": {
+        "rust-contracts": 757.0,
+        "rust-boundaries": 241.0,
+        "browser": 1270.0
+      },
+      "upload_s": 25.0,
+      "download_s": 133.0,
+      "pack_s": 75.0,
+      "restore_s": 153.0,
+      "cache_s": 158.0,
+      "failures": [
+        "Deterministic contracts (doctests + members)",
+        "Experimental verdict"
+      ]
+    },
+    {
+      "run": 52355482881,
+      "attempt": 1,
+      "url": "https://github.com/Caismis/rustX/actions/runs/52355482881/attempts/1",
+      "arm": "A",
+      "pair": 1,
+      "cache": "warm",
+      "outcome": "failure",
+      "revision": "0bd3f3e2fc5f7508531d98b76aedbfb85918b775",
+      "source": "0802e2324eb0f6ac6b5df706073d13fb392e617c",
+      "wall_s": 2746.0,
+      "runner_min": 277.683,
+      "queue_s": 221.0,
+      "path": [
+        "Verification plan",
+        "Deterministic contracts (doctests + members)",
+        "Experimental verdict"
+      ],
+      "spare_s": {
+        "formal-verification": 2519.0,
+        "rust-contracts": 1747.0,
+        "rust-boundaries": 1296.0,
+        "rust-contracts-post": 0.0
+      },
+      "build_s": {
+        "rust-contracts": 939.0,
+        "rust-boundaries": 1397.0,
+        "rust-contracts-post": 2693.0
+      },
+      "slowest_shard_s": {
+        "rust-contracts": 729.0,
+        "rust-boundaries": 300.0,
+        "browser": 1317.0
+      },
+      "upload_s": 20.0,
+      "download_s": 148.0,
+      "pack_s": 54.0,
+      "restore_s": 130.0,
+      "cache_s": 119.0,
+      "failures": [
+        "Web client, Host and launcher tests",
+        "Experimental verdict"
+      ]
+    },
+    {
+      "run": 52363642495,
+      "attempt": 1,
+      "url": "https://github.com/Caismis/rustX/actions/runs/52363642495/attempts/1",
+      "arm": "C",
+      "pair": 1,
+      "cache": "cold",
+      "outcome": "success",
+      "revision": "4a7c0c9ae6ca903f77ca1ab3abe57d07c0532464",
+      "source": "bb1a5443f5310aa65e7fd502b2b1124199cdccf5",
+      "wall_s": 2615.0,
+      "runner_min": 300.517,
+      "queue_s": 225.0,
+      "path": [
+        "Verification plan",
+        "Deterministic contracts (doctests + members)",
+        "Deterministic contracts (shard 2/3)",
+        "Deterministic contracts coverage",
+        "Experimental verdict"
+      ],
+      "spare_s": {
+        "rust-contracts": 1443.0,
+        "native-schedules": 1597.0,
+        "production-proofs": 2115.0,
+        "rust-contracts-post": 733.0,
+        "formal-verification": 2327.0,
+        "native-conformance": 675.0
+      },
+      "build_s": {
+        "rust-contracts": 1109.0,
+        "rust-contracts-post": 1818.0
+      },
+      "slowest_shard_s": {
+        "rust-contracts": 709.0,
+        "rust-boundaries": 352.0,
+        "browser": 1334.0
+      },
+      "upload_s": 28.0,
+      "download_s": 132.0,
+      "pack_s": 49.0,
+      "restore_s": 139.0,
+      "cache_s": 142.0,
+      "failures": [],
+      "checks": {
+        "members": [
+          2077,
+          "981c417d62ba8f6379674079862eb4b01266e462c59de6aa3a98ea9305fb4b7e"
+        ],
+        "loom": [
+          3,
+          "a61b1eb213931a1a7674f12c2b5e1fc793cabb1107831f593df5073c3c77a9ff"
+        ],
+        "models": [
+          27,
+          "9b6a9ac67eb3b8a76eb6b1eada5c85d0d7185944d403cab271bcdc8781ff048c"
+        ],
+        "fleet": [
+          14,
+          "4873a43da8f4e484173837c6d6d167d3ac3a7985e3aa97248377ec8953e137e5"
+        ],
+        "provider_passed": [
+          1,
+          "3f054a8e6d320a8089542944d510f9925dc0ec1163739180203aecff087130c3"
+        ],
+        "traces": [
+          8,
+          "5e5a10ac81718066b13f0f5e17d7d97234fc53d8ec0d5dd7202fafd77b5d1232"
+        ],
+        "verus_verified": [
+          3,
+          "96fe2fe6a0926b1038f6eaffa79cae9a153dfbbd976c519222a0aacb3ca652c6"
+        ],
+        "common_jobs": [
+          27,
+          "485d8b2b69880064c6d99c1c72bd11233d5e4996331f36879a79c2a02e08cac9"
+        ],
+        "contracts": [
+          5820,
+          "0f15278832900a5ae67ba573ea0ea4c0e5c92151d9e2bd78b5e07af7fa02bf91"
+        ],
+        "boundaries": [
+          827,
+          "33d0bd0c2a427a296bcea7e5470817ad86dbd2335b34250b8a5a2be338b7f2ec"
+        ],
+        "browser": [
+          911,
+          "8f4589cc145d4396b62feadf487efee9e79b0e4364162a7802e0044c9b9e2bf6"
+        ],
+        "browser_skipped": [
+          3,
+          "eaade7da40cd4fcab647512bd177f3b82c7cd39b7557a372451a3cb80fdbd567"
+        ],
+        "witnesses": [
+          144,
+          "97f2af97ab954a5fd53a80300e4c78dd56e38f84af7143d86c5e5583f1af78f8"
+        ]
+      }
+    },
+    {
+      "run": 52371302124,
+      "attempt": 1,
+      "url": "https://github.com/Caismis/rustX/actions/runs/52371302124/attempts/1",
+      "arm": "C",
+      "pair": 1,
+      "cache": "warm",
+      "outcome": "failure",
+      "revision": "4a7c0c9ae6ca903f77ca1ab3abe57d07c0532464",
+      "source": "bb1a5443f5310aa65e7fd502b2b1124199cdccf5",
+      "wall_s": 1771.0,
+      "runner_min": 193.917,
+      "queue_s": 163.0,
+      "path": [
+        "Verification plan",
+        "Browser inputs (build once)",
+        "Browser acceptance (shard 1/6)",
+        "Browser acceptance coverage",
+        "Experimental verdict"
+      ],
+      "spare_s": {
+        "production-proofs": 1535.0,
+        "formal-verification": 1511.0,
+        "rust-contracts": 511.0,
+        "rust-contracts-post": 1037.0,
+        "native-schedules": 1309.0
+      },
+      "build_s": {
+        "rust-contracts": 1200.0,
+        "rust-contracts-post": 676.0
+      },
+      "slowest_shard_s": {
+        "rust-contracts": null,
+        "rust-boundaries": null,
+        "browser": 1334.0
+      },
+      "upload_s": 18.0,
+      "download_s": 13.0,
+      "pack_s": 21.0,
+      "restore_s": 0,
+      "cache_s": 183.0,
+      "failures": [
+        "Deterministic contracts (doctests + members)",
+        "Boundary suites coverage",
+        "Deterministic contracts coverage",
+        "Experimental verdict"
+      ]
+    },
+    {
+      "run": 52376682680,
+      "attempt": 1,
+      "url": "https://github.com/Caismis/rustX/actions/runs/52376682680/attempts/1",
+      "arm": "A",
+      "pair": 2,
+      "cache": "cold",
+      "outcome": "failure",
+      "revision": "1332bf695b4d164231943e945b49d96cd0d9f479",
+      "source": "0802e2324eb0f6ac6b5df706073d13fb392e617c",
+      "wall_s": 2965.0,
+      "runner_min": 328.733,
+      "queue_s": 215.0,
+      "path": [
+        "Verification plan",
+        "Deterministic contracts (Linux)",
+        "Deterministic contracts (shard 0/3)",
+        "Deterministic contracts coverage",
+        "Experimental verdict"
+      ],
+      "spare_s": {
+        "rust-boundaries": 810.0,
+        "rust-contracts-post": 702.0,
+        "rust-contracts": 553.0,
+        "formal-verification": 2721.0
+      },
+      "build_s": {
+        "rust-boundaries": 2085.0,
+        "rust-contracts-post": 2187.0,
+        "rust-contracts": 2341.0
+      },
+      "slowest_shard_s": {
+        "rust-contracts": 530.0,
+        "rust-boundaries": 302.0,
+        "browser": 1380.0
+      },
+      "upload_s": 26.0,
+      "download_s": 135.0,
+      "pack_s": 71.0,
+      "restore_s": 147.0,
+      "cache_s": 103.0,
+      "failures": [
+        "Browser acceptance (shard 4/6)",
+        "Browser acceptance coverage",
+        "Experimental verdict"
+      ]
+    },
+    {
+      "run": 52385202863,
+      "attempt": 1,
+      "url": "https://github.com/Caismis/rustX/actions/runs/52385202863/attempts/1",
+      "arm": "A",
+      "pair": 2,
+      "cache": "warm",
+      "outcome": "failure",
+      "revision": "1332bf695b4d164231943e945b49d96cd0d9f479",
+      "source": "0802e2324eb0f6ac6b5df706073d13fb392e617c",
+      "wall_s": 2848.0,
+      "runner_min": 279.6,
+      "queue_s": 239.0,
+      "path": [
+        "Verification plan",
+        "Deterministic contracts (doctests + members)",
+        "Experimental verdict"
+      ],
+      "spare_s": {
+        "formal-verification": 2655.0,
+        "rust-contracts-post": 0.0,
+        "rust-boundaries": 1660.0,
+        "rust-contracts": 1640.0
+      },
+      "build_s": {
+        "rust-contracts-post": 2794.0,
+        "rust-boundaries": 1135.0,
+        "rust-contracts": 1154.0
+      },
+      "slowest_shard_s": {
+        "rust-contracts": 708.0,
+        "rust-boundaries": 278.0,
+        "browser": 1300.0
+      },
+      "upload_s": 22.0,
+      "download_s": 202.0,
+      "pack_s": 76.0,
+      "restore_s": 157.0,
+      "cache_s": 123.0,
+      "failures": [
+        "Browser acceptance (shard 1/6)",
+        "Browser acceptance coverage",
+        "Experimental verdict"
+      ]
+    },
+    {
+      "run": 52393208955,
+      "attempt": 1,
+      "url": "https://github.com/Caismis/rustX/actions/runs/52393208955/attempts/1",
+      "arm": "B",
+      "pair": 2,
+      "cache": "cold",
+      "outcome": "failure",
+      "revision": "81c261c8a6cb35b4f556d90772b359a7c9760385",
+      "source": "0802e2324eb0f6ac6b5df706073d13fb392e617c",
+      "wall_s": 3485.0,
+      "runner_min": 407.967,
+      "queue_s": 225.0,
+      "path": [
+        "Verification plan",
+        "Production schedules and traces",
+        "Experimental verdict"
+      ],
+      "spare_s": {
+        "rust-contracts": 1288.0,
+        "rust-contracts-post": 581.0,
+        "formal-verification": 3186.0,
+        "native-conformance": 0.0,
+        "production-proofs": 2875.0,
+        "rust-boundaries": 1247.0
+      },
+      "build_s": {
+        "rust-contracts": 2143.0,
+        "rust-contracts-post": 2848.0,
+        "rust-boundaries": 2184.0
+      },
+      "slowest_shard_s": {
+        "rust-contracts": 505.0,
+        "rust-boundaries": 313.0,
+        "browser": 1350.0
+      },
+      "upload_s": 26.0,
+      "download_s": 192.0,
+      "pack_s": 67.0,
+      "restore_s": 137.0,
+      "cache_s": 113.0,
+      "failures": [
+        "Production schedules and traces",
+        "Experimental verdict"
+      ]
+    },
+    {
+      "run": 52402723305,
+      "attempt": 1,
+      "url": "https://github.com/Caismis/rustX/actions/runs/52402723305/attempts/1",
+      "arm": "B",
+      "pair": 2,
+      "cache": "warm",
+      "outcome": "success",
+      "revision": "81c261c8a6cb35b4f556d90772b359a7c9760385",
+      "source": "0802e2324eb0f6ac6b5df706073d13fb392e617c",
+      "wall_s": 2833.0,
+      "runner_min": 331.367,
+      "queue_s": 240.0,
+      "path": [
+        "Verification plan",
+        "Deterministic contracts (doctests + members)",
+        "Experimental verdict"
+      ],
+      "spare_s": {
+        "production-proofs": 2208.0,
+        "rust-contracts-post": 0.0,
+        "formal-verification": 2567.0,
+        "rust-contracts": 1763.0,
+        "native-conformance": 749.0,
+        "rust-boundaries": 1404.0
+      },
+      "build_s": {
+        "rust-contracts-post": 2771.0,
+        "rust-contracts": 1010.0,
+        "rust-boundaries": 1367.0
+      },
+      "slowest_shard_s": {
+        "rust-contracts": 711.0,
+        "rust-boundaries": 243.0,
+        "browser": 1367.0
+      },
+      "upload_s": 24.0,
+      "download_s": 138.0,
+      "pack_s": 66.0,
+      "restore_s": 140.0,
+      "cache_s": 113.0,
+      "failures": [],
+      "checks": {
+        "members": [
+          2077,
+          "981c417d62ba8f6379674079862eb4b01266e462c59de6aa3a98ea9305fb4b7e"
+        ],
+        "loom": [
+          3,
+          "a61b1eb213931a1a7674f12c2b5e1fc793cabb1107831f593df5073c3c77a9ff"
+        ],
+        "models": [
+          27,
+          "9b6a9ac67eb3b8a76eb6b1eada5c85d0d7185944d403cab271bcdc8781ff048c"
+        ],
+        "fleet": [
+          14,
+          "4873a43da8f4e484173837c6d6d167d3ac3a7985e3aa97248377ec8953e137e5"
+        ],
+        "provider_passed": [
+          1,
+          "3f054a8e6d320a8089542944d510f9925dc0ec1163739180203aecff087130c3"
+        ],
+        "traces": [
+          8,
+          "5e5a10ac81718066b13f0f5e17d7d97234fc53d8ec0d5dd7202fafd77b5d1232"
+        ],
+        "verus_verified": [
+          3,
+          "96fe2fe6a0926b1038f6eaffa79cae9a153dfbbd976c519222a0aacb3ca652c6"
+        ],
+        "common_jobs": [
+          27,
+          "485d8b2b69880064c6d99c1c72bd11233d5e4996331f36879a79c2a02e08cac9"
+        ],
+        "contracts": [
+          5820,
+          "0f15278832900a5ae67ba573ea0ea4c0e5c92151d9e2bd78b5e07af7fa02bf91"
+        ],
+        "boundaries": [
+          827,
+          "33d0bd0c2a427a296bcea7e5470817ad86dbd2335b34250b8a5a2be338b7f2ec"
+        ],
+        "browser": [
+          911,
+          "8f4589cc145d4396b62feadf487efee9e79b0e4364162a7802e0044c9b9e2bf6"
+        ],
+        "browser_skipped": [
+          3,
+          "eaade7da40cd4fcab647512bd177f3b82c7cd39b7557a372451a3cb80fdbd567"
+        ],
+        "witnesses": [
+          144,
+          "97f2af97ab954a5fd53a80300e4c78dd56e38f84af7143d86c5e5583f1af78f8"
+        ]
+      }
+    },
+    {
+      "run": 52409999736,
+      "attempt": 1,
+      "url": "https://github.com/Caismis/rustX/actions/runs/52409999736/attempts/1",
+      "arm": "C",
+      "pair": 2,
+      "cache": "cold",
+      "outcome": "success",
+      "revision": "6f967b0ff92c3331fd8205281c2a029d439de8ee",
+      "source": "bb1a5443f5310aa65e7fd502b2b1124199cdccf5",
+      "wall_s": 2737.0,
+      "runner_min": 300.15,
+      "queue_s": 228.0,
+      "path": [
+        "Verification plan",
+        "Deterministic contracts (doctests + members)",
+        "Deterministic contracts (shard 1/3)",
+        "Deterministic contracts coverage",
+        "Experimental verdict"
+      ],
+      "spare_s": {
+        "rust-contracts": 1326.0,
+        "production-proofs": 2304.0,
+        "formal-verification": 2443.0,
+        "native-schedules": 1693.0,
+        "rust-contracts-post": 471.0,
+        "native-conformance": 390.0
+      },
+      "build_s": {
+        "rust-contracts": 1362.0,
+        "rust-contracts-post": 2217.0
+      },
+      "slowest_shard_s": {
+        "rust-contracts": 447.0,
+        "rust-boundaries": 314.0,
+        "browser": 1322.0
+      },
+      "upload_s": 23.0,
+      "download_s": 130.0,
+      "pack_s": 61.0,
+      "restore_s": 117.0,
+      "cache_s": 141.0,
+      "failures": [],
+      "checks": {
+        "members": [
+          2077,
+          "981c417d62ba8f6379674079862eb4b01266e462c59de6aa3a98ea9305fb4b7e"
+        ],
+        "loom": [
+          3,
+          "a61b1eb213931a1a7674f12c2b5e1fc793cabb1107831f593df5073c3c77a9ff"
+        ],
+        "models": [
+          27,
+          "9b6a9ac67eb3b8a76eb6b1eada5c85d0d7185944d403cab271bcdc8781ff048c"
+        ],
+        "fleet": [
+          14,
+          "4873a43da8f4e484173837c6d6d167d3ac3a7985e3aa97248377ec8953e137e5"
+        ],
+        "provider_passed": [
+          1,
+          "3f054a8e6d320a8089542944d510f9925dc0ec1163739180203aecff087130c3"
+        ],
+        "traces": [
+          8,
+          "5e5a10ac81718066b13f0f5e17d7d97234fc53d8ec0d5dd7202fafd77b5d1232"
+        ],
+        "verus_verified": [
+          3,
+          "96fe2fe6a0926b1038f6eaffa79cae9a153dfbbd976c519222a0aacb3ca652c6"
+        ],
+        "common_jobs": [
+          27,
+          "485d8b2b69880064c6d99c1c72bd11233d5e4996331f36879a79c2a02e08cac9"
+        ],
+        "contracts": [
+          5820,
+          "0f15278832900a5ae67ba573ea0ea4c0e5c92151d9e2bd78b5e07af7fa02bf91"
+        ],
+        "boundaries": [
+          827,
+          "33d0bd0c2a427a296bcea7e5470817ad86dbd2335b34250b8a5a2be338b7f2ec"
+        ],
+        "browser": [
+          911,
+          "8f4589cc145d4396b62feadf487efee9e79b0e4364162a7802e0044c9b9e2bf6"
+        ],
+        "browser_skipped": [
+          3,
+          "eaade7da40cd4fcab647512bd177f3b82c7cd39b7557a372451a3cb80fdbd567"
+        ],
+        "witnesses": [
+          144,
+          "97f2af97ab954a5fd53a80300e4c78dd56e38f84af7143d86c5e5583f1af78f8"
+        ]
+      }
+    },
+    {
+      "run": 52416601695,
+      "attempt": 1,
+      "url": "https://github.com/Caismis/rustX/actions/runs/52416601695/attempts/1",
+      "arm": "C",
+      "pair": 2,
+      "cache": "warm",
+      "outcome": "failure",
+      "revision": "6f967b0ff92c3331fd8205281c2a029d439de8ee",
+      "source": "bb1a5443f5310aa65e7fd502b2b1124199cdccf5",
+      "wall_s": 1881.0,
+      "runner_min": 210.05,
+      "queue_s": 202.0,
+      "path": [
+        "Verification plan",
+        "Browser inputs (build once)",
+        "Browser acceptance (shard 4/6)",
+        "Browser acceptance coverage",
+        "Experimental verdict"
+      ],
+      "spare_s": {
+        "rust-contracts": 695.0,
+        "native-schedules": 1400.0,
+        "formal-verification": 1628.0,
+        "rust-contracts-post": 1139.0,
+        "production-proofs": 1618.0
+      },
+      "build_s": {
+        "rust-contracts": 1126.0,
+        "rust-contracts-post": 683.0
+      },
+      "slowest_shard_s": {
+        "rust-contracts": null,
+        "rust-boundaries": null,
+        "browser": 1368.0
+      },
+      "upload_s": 22.0,
+      "download_s": 10.0,
+      "pack_s": 23.0,
+      "restore_s": 0,
+      "cache_s": 173.0,
+      "failures": [
+        "Deterministic contracts (doctests + members)",
+        "Browser acceptance (shard 4/6)",
+        "Deterministic contracts coverage",
+        "Boundary suites coverage",
+        "Browser acceptance coverage",
+        "Experimental verdict"
+      ]
+    },
+    {
+      "run": 52421031573,
+      "attempt": 1,
+      "url": "https://github.com/Caismis/rustX/actions/runs/52421031573/attempts/1",
+      "arm": "B",
+      "pair": 3,
+      "cache": "cold",
+      "outcome": "failure",
+      "revision": "e1f6125e62639b23e2cca38ab5fc6766b1692ea5",
+      "source": "0802e2324eb0f6ac6b5df706073d13fb392e617c",
+      "wall_s": 2944.0,
+      "runner_min": 363.517,
+      "queue_s": 271.0,
+      "path": [
+        "Verification plan",
+        "Deterministic contracts (Linux)",
+        "Deterministic contracts (shard 1/3)",
+        "Deterministic contracts coverage",
+        "Experimental verdict"
+      ],
+      "spare_s": {
+        "rust-contracts": 648.0,
+        "formal-verification": 2738.0,
+        "rust-contracts-post": 115.0,
+        "native-conformance": 2143.0,
+        "rust-boundaries": 303.0,
+        "production-proofs": 2337.0
+      },
+      "build_s": {
+        "rust-contracts": 2227.0,
+        "rust-contracts-post": 2773.0,
+        "rust-boundaries": 2586.0
+      },
+      "slowest_shard_s": {
+        "rust-contracts": 613.0,
+        "rust-boundaries": 260.0,
+        "browser": 1279.0
+      },
+      "upload_s": 28.0,
+      "download_s": 236.0,
+      "pack_s": 70.0,
+      "restore_s": 121.0,
+      "cache_s": 116.0,
+      "failures": [
+        "Production schedules and traces",
+        "Experimental verdict"
+      ]
+    },
+    {
+      "run": 52427860688,
+      "attempt": 1,
+      "url": "https://github.com/Caismis/rustX/actions/runs/52427860688/attempts/1",
+      "arm": "B",
+      "pair": 3,
+      "cache": "warm",
+      "outcome": "failure",
+      "revision": "e1f6125e62639b23e2cca38ab5fc6766b1692ea5",
+      "source": "0802e2324eb0f6ac6b5df706073d13fb392e617c",
+      "wall_s": 3500.0,
+      "runner_min": 338.833,
+      "queue_s": 252.0,
+      "path": [
+        "Verification plan",
+        "Production schedules and traces",
+        "Experimental verdict"
+      ],
+      "spare_s": {
+        "formal-verification": 3191.0,
+        "rust-contracts-post": 658.0,
+        "rust-contracts": 2246.0,
+        "native-conformance": 0.0,
+        "rust-boundaries": 1939.0,
+        "production-proofs": 2989.0
+      },
+      "build_s": {
+        "rust-contracts-post": 2767.0,
+        "rust-contracts": 1180.0,
+        "rust-boundaries": 1486.0
+      },
+      "slowest_shard_s": {
+        "rust-contracts": 958.0,
+        "rust-boundaries": 302.0,
+        "browser": 1267.0
+      },
+      "upload_s": 27.0,
+      "download_s": 137.0,
+      "pack_s": 122.0,
+      "restore_s": 111.0,
+      "cache_s": 147.0,
+      "failures": [
+        "Production schedules and traces",
+        "Experimental verdict"
+      ]
+    }
+  ],
+  "matched": {
+    "cold": {
+      "C-A": {
+        "pairs": []
+      },
+      "C-B": {
+        "pairs": [
+          1
+        ],
+        "wall_s": {
+          "median": {
+            "B": 3624.0,
+            "C": 2615.0
+          },
+          "paired_changes": {
+            "1": -1009.0
+          },
+          "median_change": -1009.0
+        },
+        "runner_min": {
+          "median": {
+            "B": 406.117,
+            "C": 300.517
+          },
+          "paired_changes": {
+            "1": -105.6
+          },
+          "median_change": -105.6
+        }
+      }
+    },
+    "warm": {
+      "C-A": {
+        "pairs": []
+      },
+      "C-B": {
+        "pairs": []
+      }
+    }
+  }
+}

@@ -536,6 +536,15 @@ class ValidationAndStagingTests(unittest.TestCase):
         )
 
 
+    def test_receipt_binds_execution_to_the_compiled_selection(self):
+        receipt = self.root / 'client.json'
+        command = ['cargo', 'test', '--lib', '--all-features', '--no-run', '--locked']
+        with mock.patch.dict('os.environ', RUSTX_PREPARED_JSON_OUT=str(receipt)):
+            prep.write_receipt([{'reason': 'build-finished', 'success': True}], command, cwd=self.root)
+        self.assertEqual(json.loads(receipt.read_text())['rustx_command'],
+                         ['cargo', 'test', '--lib', '--all-features', '--locked'])
+
+
 class RealCargoIntegrationTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()

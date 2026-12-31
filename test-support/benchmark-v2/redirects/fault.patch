@@ -1,0 +1,26 @@
+diff --git a/src/runtime/permission/bash/io.rs b/src/runtime/permission/bash/io.rs
+index 226bf2e..9441398 100644
+--- a/src/runtime/permission/bash/io.rs
++++ b/src/runtime/permission/bash/io.rs
+@@ -74,7 +74,7 @@ pub fn are_env_assignments_allowed(command: &BashCommandInvocation) -> bool {
+ #[must_use]
+ pub fn are_redirects_allowed(command: &BashCommandInvocation) -> bool {
+     for redirect in &command.redirects {
+-        if redirect.dynamic || is_dev_tcp_udp(&redirect.target) {
++        if redirect.dynamic {
+             return false;
+         }
+         if redirect.operator == ">&" && redirect.target.chars().all(|c| c.is_ascii_digit()) {
+diff --git a/src/runtime/permission/bash/policy.rs b/src/runtime/permission/bash/policy.rs
+index b912ab8..477b986 100644
+--- a/src/runtime/permission/bash/policy.rs
++++ b/src/runtime/permission/bash/policy.rs
+@@ -21,7 +21,7 @@ pub fn evaluate_bash_readonly_policy(command: &BashCommandInvocation) -> Option<
+     if argv.is_empty() {
+         return Some(false);
+     }
+-    if argv.iter().any(|a| is_unsafe_windows_unc_path(a)) || argv_contains_dev_tcp_udp(&argv) {
++    if argv.iter().any(|a| is_unsafe_windows_unc_path(a)) {
+         return Some(false);
+     }
+     if argv[0].contains('/') {

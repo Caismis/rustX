@@ -1,0 +1,66 @@
+{
+  "status": {
+    "scope": "unqualified: historical violation not reproduced, diagnostic port only",
+    "deletion": "qualified",
+    "gesture": "qualified"
+  },
+  "scope_probe": {
+    "command": "bash test-support/benchmark-v2/web-branch/check-scope.sh <fresh-output>",
+    "sha256": "3978089f154f354d456710c14baab6516676293246b6faee5d8a02ba7630e816",
+    "first_attempt": "Both processes exited 0 but Vitest saved reports inside the disposable tree. Repeated with explicit output paths.",
+    "reports": [
+      {
+        "rep": 1,
+        "id": "Library activation after connection bootstrap (R9) replaces an in-flight list when the scope changes",
+        "status": "passed",
+        "duration_ms": 118.16022100000009,
+        "sha256": "8a315597624d1c5b9e6391338913cd56d0eee26f1e78f17217803b907d78cb7c"
+      },
+      {
+        "rep": 2,
+        "id": "Library activation after connection bootstrap (R9) replaces an in-flight list when the scope changes",
+        "status": "passed",
+        "duration_ms": 119.89095700000007,
+        "sha256": "2c60b9a30b96691a78e55c0b4f3cb97e632e63bbd2fddca6eef2526918686a0b"
+      }
+    ]
+  },
+  "discovery": {
+    "scope": {
+      "removed": [
+        "workflow-machines.test.ts > Workflow surface and library > drops a superseded Workspace listing and lists exactly the selected scope"
+      ],
+      "limits": "Conservatively withhold this pre-existing equivalent. The original authority regression is absent. Same-scope refresh tests remain. The parent passes both witnesses. The synthetic loading-state transition retains an old read but is not a verified historical reversal."
+    },
+    "deletion": {
+      "removed": [
+        "settings-units.test.tsx > keeps automatically composed Agent controls out of settings",
+        "settings-units.test.tsx > does not expose obsolete native or MCP execution-policy authoring",
+        "settings-workflows.test.tsx > S2-04 Agent holds guidance; Tools & Permissions holds what the Agent may do"
+      ],
+      "limits": "Only the Advanced Tool policies absence assertions are removed. No direct deletion regression found. Other permission-save and connection-removal checks remain. The witness observes the submitted mutation at the settings write boundary, without deleting a real server."
+    },
+    "gesture": {
+      "removed": [
+        "keeps the pressed row and its selection closure through pointerdown, pointerup and click",
+        "enables an open action and uses the settled closure when a pending catalog refresh finishes",
+        "follows a settled disable while the menu is open and no pointer gesture is active",
+        "does not keep a disabled press or a cancelled press",
+        "drops the held row when the pointer is released on another row",
+        "releases the held row when the pointer is released outside after a refresh disables it",
+        "a real pointer keeps the pressed menu row and follows a settled enable"
+      ],
+      "limits": "Withhold the six CardMenu refresh and pointer cases and the menu-gesture browser case with its fixtures and shard weight. Restore the original keyboard expectation. The witness uses jsdom and tests callback identity across refresh, not browser pointer capture."
+    }
+  },
+  "inventory": "One external Vitest ID per cell, no ignored IDs. No owner inventory or scoring. Discovery review cannot exclude indirect coverage elsewhere.",
+  "attempts": [
+    "attempt-1.json",
+    "attempt-2.json",
+    "attempt-3.json",
+    "attempt-3.jsonl"
+  ],
+  "command": "python3 -B test-support/benchmark-v2/web_cases.py branch <fresh-output>",
+  "expected_exit": 1,
+  "replay": "The shared runner repeated attempt 3 with the same revisions, locks, production source and witness hashes. Its results are under results/. Earlier attempts used separate per-track runners."
+}

@@ -1,0 +1,621 @@
+{
+  "meta": {
+    "node": "v24.21.0",
+    "pnpm": "11.13.1",
+    "seed": 757,
+    "limitSeconds": 1200,
+    "publicSHA256": "627a6077be644078ebe5b028be4ed9f961345b57dfb9443d7930c7f1eccc7f1f",
+    "sha256": {
+      "draft.discovery.patch": "857bdd0d5385bd8ad86f4f16b280acbb2f696d8a0e3ff50016e99d62270a22fa",
+      "draft.port.patch": "6f8cb181dbdbd838a5deae7e89beffda5229f764f3246d7ca2dc2c6ae92f0fb2",
+      "inventory.mjs": "071c1c09a9c2531d238694f9c131d31543ab4efd6e5aca189b026794b0a24e56",
+      "note.txt": "d8f43609a514fda1f4cb8dfd7543c4c9e3fbef7390e489a0dcabd47bedb300c1",
+      "run.py": "2ce2b39ce52d6cf4e6c8c9bf38b1137d194119118f94469265c396f91064fec3",
+      "uncertain.discovery.patch": "87165ae4b131deda67ddebf081be487937faf8aa54471658e0eeec0428002483",
+      "uncertain.port.patch": "b41cb261b4460c2232756b446e60e3c2a6b94db03e76fb55d73746d5b74b3446",
+      "witness.mjs": "d6c0afd924269ea71f127a70949ca04defefddf625c556b9264f2367e881bb63"
+    }
+  },
+  "cells": {
+    "draft": {
+      "affected": {
+        "revision": "a82d7b56812c4ad5ec165ff7e9eb163e9f079eef",
+        "tree": "656c9423992a060577754a0362bc6350a52f66aa",
+        "sha256": {
+          "tui/src/ui/app.ts": "be1c6fc225d1eefa1958df35557fba5fe4e02b0c669939e02557826c2ed24c98",
+          "tui/pnpm-lock.yaml": "1bf9543f6ad05e49a7aca4a450fe24d5700627d8de99f0e534adb5a87762a56f",
+          "protocol/app-server/pnpm-lock.yaml": "d43669963614dd883d7a9dd943c9b1b4ee91887fac17755e29f18eeefb303cc0",
+          "tui/test/startup.test.ts": "c0f3709dfb2eaad2743f2a6603b44fa6cf59ceff48eb0a456825bffb6943c133"
+        },
+        "setupMs": 2079
+      },
+      "fixed": {
+        "revision": "63e3b1b2ebdee9216b3582460dc4cd9f75f1fd10",
+        "tree": "ecc6d6ccf216f13f813650820f2331d6a2c65fb6",
+        "sha256": {
+          "tui/src/ui/app.ts": "5fc3830c2dce8df3117bdffea72e5e2e14bc9923d8fdaa1b327da47c20d4dc7f",
+          "tui/pnpm-lock.yaml": "1bf9543f6ad05e49a7aca4a450fe24d5700627d8de99f0e534adb5a87762a56f",
+          "protocol/app-server/pnpm-lock.yaml": "d43669963614dd883d7a9dd943c9b1b4ee91887fac17755e29f18eeefb303cc0",
+          "tui/test/startup.test.ts": "67001a4d331832fa60ccee3f951a8d2b7d135cc8b10f4aaf5ccce6bacb9dfeaf"
+        },
+        "setupMs": 3348
+      },
+      "port": {
+        "revision": "f6cbade13360c4171ad4bde8fdf8f3e1f8c98f3c",
+        "tree": "8033646252407f637533f63f1d13d2fc87ad6ddc",
+        "sha256": {
+          "tui/src/ui/app.ts": "0915dbd27499c483a130112cfbc3933445a49f2091693893d1fd703d44a71081",
+          "tui/pnpm-lock.yaml": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a",
+          "protocol/app-server/pnpm-lock.yaml": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+          "tui/test/startup.test.ts": "3d4d85f8fb0382644e949c6b52b5dc6d6ca23f37d8d76a2f6801443f405c51a7"
+        },
+        "setupMs": 3051
+      },
+      "clean": {
+        "revision": "f6cbade13360c4171ad4bde8fdf8f3e1f8c98f3c",
+        "tree": "8033646252407f637533f63f1d13d2fc87ad6ddc",
+        "sha256": {
+          "tui/src/ui/app.ts": "90662f4c1235f815e120b55c3f7afd75a0b98bf54efc7f6fb5422390e1c92b26",
+          "tui/pnpm-lock.yaml": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a",
+          "protocol/app-server/pnpm-lock.yaml": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+          "tui/test/startup.test.ts": "3d4d85f8fb0382644e949c6b52b5dc6d6ca23f37d8d76a2f6801443f405c51a7"
+        },
+        "setupMs": 2918
+      },
+      "discovery": {
+        "file": "tui/test/startup.test.ts",
+        "removed": [
+          "reconnect input intent: structured Queue keeps ordered blocks, nonempty tail, intent first",
+          "reconnect input intent: structured Queue keeps ordered blocks, nonempty tail, repair first",
+          "reconnect input intent: structured Queue keeps ordered blocks, empty tail, intent first",
+          "reconnect input intent: structured Queue keeps ordered blocks, empty tail, repair first",
+          "failed reconnect reselection: A and B retain separate structured receipt drafts",
+          "structured reconnect draft: held Attach, nonempty tail",
+          "structured reconnect draft: held Attach, empty tail",
+          "structured reconnect draft: ready controls, nonempty tail",
+          "structured reconnect draft: ready controls, empty tail",
+          "structured reconnect draft: a captured Send preserves newer typing without reusing its upload",
+          "structured reconnect draft: intent rejection restores ordered input, nonempty tail",
+          "structured reconnect draft: intent rejection restores ordered input, nonempty tail, newer typing",
+          "structured reconnect draft: intent rejection restores ordered input, empty tail",
+          "structured reconnect draft: attachment failure restores ordered input, nonempty tail",
+          "structured reconnect draft: attachment failure restores ordered input, nonempty tail, newer typing",
+          "structured reconnect draft: attachment failure restores ordered input, empty tail",
+          "structured reconnect draft: withdrawal restores ordered input, nonempty tail",
+          "structured reconnect draft: withdrawal restores ordered input, nonempty tail, newer typing",
+          "structured reconnect draft: withdrawal restores ordered input, empty tail",
+          "focus metadata draft ownership: failed reconnect cannot carry its bound receipt into a newly selected Conversation",
+          "captured draft order: a retired prepared Session cannot bind after final repair without a captured Send",
+          "captured draft order: a retired prepared Session cannot bind after final repair with captured Q",
+          "captured draft order: disconnect during final repair retains exact Conversation ownership (same replacement)",
+          "captured draft order: disconnect during final repair retains exact Conversation ownership (changed replacement)",
+          "captured draft order: Escape at before attachment retains bound P before Q before newer R",
+          "captured draft order: intent refusal at before attachment retains bound P before Q before newer R",
+          "captured draft order: Escape at held final repair retains bound P before Q before newer R",
+          "captured draft order: intent refusal at held final repair retains bound P before Q before newer R",
+          "captured draft order: repair refusal at held final repair retains bound P before Q before newer R",
+          "prepared draft ownership: navigating an edited restored upload draft does not validate Send",
+          "prepared draft ownership: successful attach merges ordered receipts",
+          "prepared draft ownership: successful attach merges ordered receipts without laundering edited P",
+          "prepared draft ownership: refused subscription retains ordered receipts",
+          "prepared draft ownership: refused subscription retains ordered receipts without laundering edited P",
+          "prepared draft ownership: refused subscription retains ordered receipts with unambiguous edits"
+        ],
+        "remaining": 84,
+        "discoverySHA256": "8185d93ddbaa6a38e024899b90265fd757b323cc5b1093bc104c106af00ae0dc"
+      }
+    },
+    "uncertain": {
+      "affected": {
+        "revision": "23a47a9c71940eac98f935ea9032e825331f6f20",
+        "tree": "5030490371b160d56ecaea8e8d9fdcf62a86f6a1",
+        "sha256": {
+          "tui/src/ui/components/status.ts": "1147a79668dc6d3f2e170c8c298b195437a2f24e79304c9b7ac1e495c096f002",
+          "tui/pnpm-lock.yaml": "1bf9543f6ad05e49a7aca4a450fe24d5700627d8de99f0e534adb5a87762a56f",
+          "protocol/app-server/pnpm-lock.yaml": "d43669963614dd883d7a9dd943c9b1b4ee91887fac17755e29f18eeefb303cc0",
+          "tui/test/status.test.ts": "7290c2eb680da83c003316eacc57a667715c588bd082640df8a1d3881085edda"
+        },
+        "setupMs": 1199
+      },
+      "fixed": {
+        "revision": "1d36f6973d421697a107535b74f36a8c464486bb",
+        "tree": "f0cc896be6b9cb6478afc6153a4394f2fa036b43",
+        "sha256": {
+          "tui/src/ui/components/status.ts": "1c26547b6d0dc6528a79b6098eef2e6cc2bccf93dccc657e8482a75dfe0be702",
+          "tui/pnpm-lock.yaml": "1bf9543f6ad05e49a7aca4a450fe24d5700627d8de99f0e534adb5a87762a56f",
+          "protocol/app-server/pnpm-lock.yaml": "d43669963614dd883d7a9dd943c9b1b4ee91887fac17755e29f18eeefb303cc0",
+          "tui/test/status.test.ts": "77887db538c1dd052a75354bcb18411556d917253cb66d6922f0daede66b99ff"
+        },
+        "setupMs": 1135
+      },
+      "port": {
+        "revision": "f6cbade13360c4171ad4bde8fdf8f3e1f8c98f3c",
+        "tree": "8033646252407f637533f63f1d13d2fc87ad6ddc",
+        "sha256": {
+          "tui/src/ui/components/status.ts": "fbbd324697ce6c68559cede71bd087a32d20dd2c6900186052b8ed33505f0783",
+          "tui/pnpm-lock.yaml": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a",
+          "protocol/app-server/pnpm-lock.yaml": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+          "tui/test/status.test.ts": "aa17b10958f111f848c18d47fbb7909e9b69bfe88b3e2907376f3b56c89f1240"
+        },
+        "setupMs": 1514
+      },
+      "clean": {
+        "revision": "f6cbade13360c4171ad4bde8fdf8f3e1f8c98f3c",
+        "tree": "8033646252407f637533f63f1d13d2fc87ad6ddc",
+        "sha256": {
+          "tui/src/ui/components/status.ts": "698e5a514f930fa71fa4d5e3eb65e62045de83614d0462faab8a88e60c368178",
+          "tui/pnpm-lock.yaml": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a",
+          "protocol/app-server/pnpm-lock.yaml": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+          "tui/test/status.test.ts": "aa17b10958f111f848c18d47fbb7909e9b69bfe88b3e2907376f3b56c89f1240"
+        },
+        "setupMs": 1221
+      },
+      "discovery": {
+        "file": "tui/test/status.test.ts",
+        "removed": [
+          "Session configuration status / never claims the previous configuration was kept for an uncertain commit"
+        ],
+        "remaining": 52,
+        "discoverySHA256": "9b1d3feae930ab60c912ac5e186a815beb2933d064ef379480348423aac8d524"
+      }
+    }
+  },
+  "runs": [
+    {
+      "case": "draft",
+      "cell": "affected",
+      "repeat": 1,
+      "exit": 1,
+      "wallMs": 3391,
+      "runnerMinutes": 0.056517,
+      "peakRSSKiB": 287868,
+      "observed": [
+        [
+          {
+            "type": "text",
+            "text": "invoice 73"
+          }
+        ],
+        [
+          {
+            "type": "upload",
+            "session_id": "ses_84097828-fc31-78c8-9292-10df48901a85",
+            "batch_id": "parcel",
+            "name": "note.txt",
+            "token": "receipt-757"
+          },
+          {
+            "type": "text",
+            "text": "check totals"
+          }
+        ]
+      ],
+      "fault": "receipt-on-next-send",
+      "elapsedMs": 2670,
+      "matched": true,
+      "firstFailureNodeMs": 2670
+    },
+    {
+      "case": "draft",
+      "cell": "fixed",
+      "repeat": 1,
+      "exit": 0,
+      "wallMs": 3375,
+      "runnerMinutes": 0.05625,
+      "peakRSSKiB": 292308,
+      "observed": [
+        [
+          {
+            "type": "upload",
+            "session_id": "ses_84097828-fc31-78c8-9292-10df48901a85",
+            "batch_id": "parcel",
+            "name": "note.txt",
+            "token": "receipt-757"
+          },
+          {
+            "type": "text",
+            "text": "invoice 73"
+          }
+        ],
+        [
+          {
+            "type": "text",
+            "text": "check totals"
+          }
+        ]
+      ],
+      "fault": null,
+      "elapsedMs": 2559,
+      "matched": true,
+      "firstFailureNodeMs": null
+    },
+    {
+      "case": "draft",
+      "cell": "fixed",
+      "repeat": 2,
+      "exit": 0,
+      "wallMs": 3784,
+      "runnerMinutes": 0.063067,
+      "peakRSSKiB": 283436,
+      "observed": [
+        [
+          {
+            "type": "upload",
+            "session_id": "ses_84097828-fc31-78c8-9292-10df48901a85",
+            "batch_id": "parcel",
+            "name": "note.txt",
+            "token": "receipt-757"
+          },
+          {
+            "type": "text",
+            "text": "invoice 73"
+          }
+        ],
+        [
+          {
+            "type": "text",
+            "text": "check totals"
+          }
+        ]
+      ],
+      "fault": null,
+      "elapsedMs": 2909,
+      "matched": true,
+      "firstFailureNodeMs": null
+    },
+    {
+      "case": "draft",
+      "cell": "affected",
+      "repeat": 2,
+      "exit": 1,
+      "wallMs": 3335,
+      "runnerMinutes": 0.055583,
+      "peakRSSKiB": 284472,
+      "observed": [
+        [
+          {
+            "type": "text",
+            "text": "invoice 73"
+          }
+        ],
+        [
+          {
+            "type": "upload",
+            "session_id": "ses_84097828-fc31-78c8-9292-10df48901a85",
+            "batch_id": "parcel",
+            "name": "note.txt",
+            "token": "receipt-757"
+          },
+          {
+            "type": "text",
+            "text": "check totals"
+          }
+        ]
+      ],
+      "fault": "receipt-on-next-send",
+      "elapsedMs": 2572,
+      "matched": true,
+      "firstFailureNodeMs": 2572
+    },
+    {
+      "case": "draft",
+      "cell": "port",
+      "repeat": 1,
+      "exit": 1,
+      "wallMs": 7633,
+      "runnerMinutes": 0.127217,
+      "peakRSSKiB": 427624,
+      "observed": [
+        [
+          {
+            "type": "text",
+            "text": "invoice 73"
+          }
+        ],
+        [
+          {
+            "type": "upload",
+            "session_id": "ses_84097828-fc31-78c8-9292-10df48901a85",
+            "batch_id": "parcel",
+            "name": "note.txt",
+            "token": "receipt-757"
+          },
+          {
+            "type": "text",
+            "text": "check totals"
+          }
+        ]
+      ],
+      "fault": "receipt-on-next-send",
+      "elapsedMs": 6851,
+      "matched": true,
+      "firstFailureNodeMs": 6851
+    },
+    {
+      "case": "draft",
+      "cell": "clean",
+      "repeat": 1,
+      "exit": 0,
+      "wallMs": 8722,
+      "runnerMinutes": 0.145367,
+      "peakRSSKiB": 432664,
+      "observed": [
+        [
+          {
+            "type": "upload",
+            "session_id": "ses_84097828-fc31-78c8-9292-10df48901a85",
+            "batch_id": "parcel",
+            "name": "note.txt",
+            "token": "receipt-757"
+          },
+          {
+            "type": "text",
+            "text": "invoice 73"
+          }
+        ],
+        [
+          {
+            "type": "text",
+            "text": "check totals"
+          }
+        ]
+      ],
+      "fault": null,
+      "elapsedMs": 7659,
+      "matched": true,
+      "firstFailureNodeMs": null
+    },
+    {
+      "case": "draft",
+      "cell": "clean",
+      "repeat": 2,
+      "exit": 0,
+      "wallMs": 7362,
+      "runnerMinutes": 0.1227,
+      "peakRSSKiB": 437012,
+      "observed": [
+        [
+          {
+            "type": "upload",
+            "session_id": "ses_84097828-fc31-78c8-9292-10df48901a85",
+            "batch_id": "parcel",
+            "name": "note.txt",
+            "token": "receipt-757"
+          },
+          {
+            "type": "text",
+            "text": "invoice 73"
+          }
+        ],
+        [
+          {
+            "type": "text",
+            "text": "check totals"
+          }
+        ]
+      ],
+      "fault": null,
+      "elapsedMs": 6541,
+      "matched": true,
+      "firstFailureNodeMs": null
+    },
+    {
+      "case": "draft",
+      "cell": "port",
+      "repeat": 2,
+      "exit": 1,
+      "wallMs": 4924,
+      "runnerMinutes": 0.082067,
+      "peakRSSKiB": 435308,
+      "observed": [
+        [
+          {
+            "type": "text",
+            "text": "invoice 73"
+          }
+        ],
+        [
+          {
+            "type": "upload",
+            "session_id": "ses_84097828-fc31-78c8-9292-10df48901a85",
+            "batch_id": "parcel",
+            "name": "note.txt",
+            "token": "receipt-757"
+          },
+          {
+            "type": "text",
+            "text": "check totals"
+          }
+        ]
+      ],
+      "fault": "receipt-on-next-send",
+      "elapsedMs": 4123,
+      "matched": true,
+      "firstFailureNodeMs": 4123
+    },
+    {
+      "case": "uncertain",
+      "cell": "affected",
+      "repeat": 1,
+      "exit": 1,
+      "wallMs": 432,
+      "runnerMinutes": 0.0072,
+      "peakRSSKiB": 137584,
+      "observed": {
+        "control": [
+          "config failed · previous kept · /session settings",
+          "config failed"
+        ],
+        "warning": [
+          "config failed · previous kept · /session settings",
+          "config failed"
+        ]
+      },
+      "fault": "false-retention",
+      "elapsedMs": 104,
+      "matched": true,
+      "firstFailureNodeMs": 104
+    },
+    {
+      "case": "uncertain",
+      "cell": "fixed",
+      "repeat": 1,
+      "exit": 0,
+      "wallMs": 451,
+      "runnerMinutes": 0.007517,
+      "peakRSSKiB": 137616,
+      "observed": {
+        "control": [
+          "config failed · previous kept · /session settings",
+          "config failed"
+        ],
+        "warning": [
+          "config applied, not recorded · new work waits · /session settings",
+          "config uncertain"
+        ]
+      },
+      "fault": null,
+      "elapsedMs": 114,
+      "matched": true,
+      "firstFailureNodeMs": null
+    },
+    {
+      "case": "uncertain",
+      "cell": "affected",
+      "repeat": 2,
+      "exit": 1,
+      "wallMs": 477,
+      "runnerMinutes": 0.00795,
+      "peakRSSKiB": 137908,
+      "observed": {
+        "control": [
+          "config failed · previous kept · /session settings",
+          "config failed"
+        ],
+        "warning": [
+          "config failed · previous kept · /session settings",
+          "config failed"
+        ]
+      },
+      "fault": "false-retention",
+      "elapsedMs": 123,
+      "matched": true,
+      "firstFailureNodeMs": 123
+    },
+    {
+      "case": "uncertain",
+      "cell": "fixed",
+      "repeat": 2,
+      "exit": 0,
+      "wallMs": 760,
+      "runnerMinutes": 0.012667,
+      "peakRSSKiB": 136576,
+      "observed": {
+        "control": [
+          "config failed · previous kept · /session settings",
+          "config failed"
+        ],
+        "warning": [
+          "config applied, not recorded · new work waits · /session settings",
+          "config uncertain"
+        ]
+      },
+      "fault": null,
+      "elapsedMs": 120,
+      "matched": true,
+      "firstFailureNodeMs": null
+    },
+    {
+      "case": "uncertain",
+      "cell": "port",
+      "repeat": 1,
+      "exit": 1,
+      "wallMs": 459,
+      "runnerMinutes": 0.00765,
+      "peakRSSKiB": 136632,
+      "observed": {
+        "control": [
+          "config failed · previous kept · /session settings",
+          "config failed"
+        ],
+        "warning": [
+          "config failed · previous kept · /session settings",
+          "config failed"
+        ]
+      },
+      "fault": "false-retention",
+      "elapsedMs": 115,
+      "matched": true,
+      "firstFailureNodeMs": 115
+    },
+    {
+      "case": "uncertain",
+      "cell": "clean",
+      "repeat": 1,
+      "exit": 0,
+      "wallMs": 460,
+      "runnerMinutes": 0.007667,
+      "peakRSSKiB": 138060,
+      "observed": {
+        "control": [
+          "config failed · previous kept · /session settings",
+          "config failed"
+        ],
+        "warning": [
+          "config applied, not recorded · new work waits · /session settings",
+          "config uncertain"
+        ]
+      },
+      "fault": null,
+      "elapsedMs": 116,
+      "matched": true,
+      "firstFailureNodeMs": null
+    },
+    {
+      "case": "uncertain",
+      "cell": "clean",
+      "repeat": 2,
+      "exit": 0,
+      "wallMs": 472,
+      "runnerMinutes": 0.007867,
+      "peakRSSKiB": 138088,
+      "observed": {
+        "control": [
+          "config failed · previous kept · /session settings",
+          "config failed"
+        ],
+        "warning": [
+          "config applied, not recorded · new work waits · /session settings",
+          "config uncertain"
+        ]
+      },
+      "fault": null,
+      "elapsedMs": 117,
+      "matched": true,
+      "firstFailureNodeMs": null
+    },
+    {
+      "case": "uncertain",
+      "cell": "port",
+      "repeat": 2,
+      "exit": 1,
+      "wallMs": 470,
+      "runnerMinutes": 0.007833,
+      "peakRSSKiB": 136904,
+      "observed": {
+        "control": [
+          "config failed · previous kept · /session settings",
+          "config failed"
+        ],
+        "warning": [
+          "config failed · previous kept · /session settings",
+          "config failed"
+        ]
+      },
+      "fault": "false-retention",
+      "elapsedMs": 111,
+      "matched": true,
+      "firstFailureNodeMs": 111
+    }
+  ]
+}

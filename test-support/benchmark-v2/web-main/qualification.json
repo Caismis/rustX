@@ -1,0 +1,72 @@
+{
+  "scope": "Public Track 1 Web external qualification only. No scoring or full owner runs.",
+  "command": "python3 -B test-support/benchmark-v2/web_cases.py main <fresh-output>",
+  "requires": "Run from the full repository with a fresh output directory. Linux, Python 3.12, Git, tar, GNU time and timeout, Node 24, cached Corepack pnpm 11.13.1, cached dependencies or registry access, Node headers and native build tools.",
+  "results": "results/inputs.json records revisions, frozen lockfiles, source and witness hashes, patch hashes, environment and setup seconds. results/runs.jsonl records individual Vitest outcomes. One discovered and executed ID per command, none ignored. Logs remain in the output directory.",
+  "order": "Manifest order. Affected then fixed, then Random(757) shuffles [fault, clean] per case. Two uncached Vitest processes per cell. The runner exits 1 if any cell misses its expected outcome.",
+  "timing": "Local measurements. Setup includes extraction, frozen installs, native build and patch preparation once per cell. Wall seconds and runner minutes cover each focused command. First failure is the first visible Vitest failure line. GNU time reports peak RSS in KiB.",
+  "port": "4a11843daacd3a978b2859892a25a632e4cb110a. Apply only the case fault patch to production with git apply --unidiff-zero. Keep all regressions for retention. For discovery apply the case discovery patch on both sides with the same flag. The runner checks discovery applicability on both ports. Never include the external witness in either scored arm.",
+  "reset": {
+    "source": 692,
+    "status": "unqualified",
+    "blocker": "Both affected runs restored the editor, switched off Follow global settings and sent only one write. Both fixed runs did the same. The synthetic fault fails but cannot establish a historical escape.",
+    "history": "The f0331d3f9 example uses automatic approval on Tools & Permissions and an uncertain configuration/sourceWrite. Use Keep customization on 010491e12 and Review workspace settings on the landed c5a8c2ef8. At 010491e12 WorkspaceFollowGlobal.tsx:185 registers a restoration callback. forms/bridge.tsx:227-228,288 retains it for refused resets and :512-515 calls it on abandonment. The 18b340c42 change moves reset intent to the page. No bootstrap changes were ported.",
+    "fault": "reset-fault.patch restores the local switch to following on confirmation and omits restoration on uncertain review. This models lost customization, without importing the old transaction API. The port uses the evolved Advanced Context time override from the current regression.",
+    "discovery_patch": "reset-discovery.patch",
+    "remove": {
+      "web-console/test/settings.test.tsx": [
+        "shows the reread value and offers review after uncertain workspace resets",
+        "keeps workspace overrides editable without resubmitting after an uncertain reset is abandoned",
+        "never retries an uncertain time reset alongside a rejected reset",
+        "never retries an uncertain model_timeout reset alongside a rejected reset",
+        "reconnects after a lost reset reply without sending the removal again"
+      ]
+    },
+    "leakage": "Remove the entire generated review property including its inputs. Retain ordinary successful resets, rejection ordering and non-reset writes. Searched Web tests for review labels, reset errors and abandonment. Indirect UI coverage remains unresolved."
+  },
+  "projection": {
+    "source": 631,
+    "status": "qualified",
+    "witness": "Start an attached live session with no records and no next cursor. Serve trace:1 and trace:2 on session/trace. After loadInitialTrace, affected and fault expose [] without an error. Fixed and clean publish both IDs in order.",
+    "fault": "projection-fault.patch restores the no-cursor early return and removes the associated empty-head recovery state and its repair exception. Cold reads and lineage paging remain intact.",
+    "discovery_patch": "projection-discovery.patch",
+    "remove": {
+      "web-console/test/trace-head-recovery.test.ts": [
+        "recovers an empty live trace head from the authoritative session/trace read",
+        "confirms a genuinely empty head once per attachment scope without looping",
+        "surfaces a failed head recovery on the trace cache"
+      ],
+      "web-console/test/trace-cache.test.ts": [
+        "resumed Session replay repairs its independent Trace head without a new checkpoint",
+        "native TraceChanged coalesces burst reads independently of Session enrichment"
+      ],
+      "web-console/test/incremental-client.test.ts": [
+        "same Session attachment replacement rejects a held Trace response",
+        "snapshot supersession keeps a burst bounded to one active tail read and one follow-up",
+        "failed Trace iteration preserves the owed read for snapshot (1 invalidations)",
+        "failed Trace iteration preserves the owed read for existing authority (100 invalidations)",
+        "failed Trace iteration without a newer obligation propagates the error and never retries",
+        "a failed owed follow-up stops without further invalidation and reports only its own error",
+        "failed dirty Trace owner cannot continue after attachment replacement",
+        "failed dirty Trace owner cannot continue after disconnect"
+      ]
+    },
+    "leakage": "The two trace-cache cases wait for an initial empty-head read. The incremental cases use openTrace to establish demand on an empty head before invalidation. Remove that fixture and its callers. Other direct loadInitialTrace tests exercise cold previews. No dedicated snapshots or seeds identified. Indirect component and browser coverage remains unresolved."
+  },
+  "earlier_attempts": [
+    {
+      "command": "python3 -B test-support/benchmark-v2/web-main/qualify.py . /tmp/757v2/web-main-out/run1",
+      "path": "results/attempt1",
+      "exit": 1,
+      "issue": "The Agent time override passed twice on affected. The fixed witness looked for Keep customization instead of Review workspace settings. Both fixed failures were setup errors in the witness. The first port omitted restoration for all review outcomes. Projection affected setup stopped before Vitest with ERR_PNPM_NO_OFFLINE_TARBALL for @jridgewell/gen-mapping@0.3.13 in web-console. Switched to --prefer-offline with frozen lockfiles."
+    },
+    {
+      "command": "python3 -B test-support/benchmark-v2/web-main/qualify.py . /tmp/757v2/web-main-out/run2",
+      "path": "results/attempt2",
+      "exit": 1,
+      "issue": "Affected reset passed twice with the historical approval example. The reset fault still omitted all review restoration. Before projection started, the witness was updated to supply an explicit null cursor and accept an absent idle loading flag. Its per-cell test_sha256 supersedes the initial projection.ts digest. Repeated the entire matrix with frozen input checks and a reset fault limited to uncertain review."
+    }
+  ],
+  "expected_exit": 1,
+  "replay": "The shared runner repeated attempt 3 with the same revisions, locks, production source and witness hashes. Its results are under results/. Earlier attempts used separate per-track runners."
+}

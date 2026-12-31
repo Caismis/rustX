@@ -1,14 +1,15 @@
-"""Keep Cargo's build receipts while running the selected tests normally."""
-
 from pathlib import Path
 import sys
 
-from prepare_native_tests import run_cargo_json, write_receipt
+from prepare_native_tests import prepare, run_cargo_json, write_receipt
 
 
-if __name__ == "__main__":
-    if sys.argv[1:4] != ["--", "cargo", "test"]:
-        sys.exit("expected -- cargo test ...")
-    records = run_cargo_json(["cargo", "test", "--message-format=json", *sys.argv[4:]],
-                             Path.cwd(), running_tests=True)
-    write_receipt(records)
+if __name__ == '__main__':
+    command = sys.argv[2:]
+    if sys.argv[1:4] != ['--', 'cargo', 'test'] or '--no-run' not in command:
+        sys.exit('expected -- cargo test ... --no-run')
+    if '--workspace' in command:
+        records = run_cargo_json([*command, '--message-format=json'], Path.cwd())
+        write_receipt(records, command)
+    else:
+        prepare(sys.argv, include_companions=False)

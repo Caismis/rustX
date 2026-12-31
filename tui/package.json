@@ -26,6 +26,7 @@
   },
   "devDependencies": {
     "@types/node": "22.19.2",
+    "fast-check": "5.0.1",
     "typescript": "5.9.3"
   }
 }

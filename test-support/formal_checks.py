@@ -39,7 +39,7 @@ def check_tlc(tmp, name, spec, config, rule=None):
                 and f"Action property {rule} is violated" not in output
                 and f"Temporal property {rule} was violated" not in output):
             sys.exit(output)
-        path = re.findall(r"State \d+: <([^ >]+)", output)
+        path = re.findall(r"^State \d+: <(.*?)(?: line \d+,|>$)", output, re.MULTILINE)
         print(f"Rejected {rule}: {' -> '.join(path)}")
     else:
         if "Model checking completed. No error has been found." not in output:

@@ -1,0 +1,320 @@
+{
+  "case": "watch",
+  "witnessSha256": "9ed999dcc5e20acbdd61e5e1575f26105b229bb748c0283ff536761e5e295f48",
+  "runnerSha256": "9218f7d71983d05f9be0503262d4cdee72f5e09da38ba4fada0b5d38d0d99473",
+  "runs": {
+    "affected-setup": {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--all-features",
+        "-p",
+        "rustx-execution-client",
+        "--bin",
+        "rustx-execution-client",
+        "--no-run"
+      ],
+      "seconds": 89.954,
+      "peakKiB": 1809268,
+      "exit": 0,
+      "logSha256": "9e12cd62952ed9391dbb4bd422d7c7a7452943ddcc75dd9d29b0cd3a1f1d8de5",
+      "revision": "928fbc1d077c751867afa9fd9980a6709c181f3c",
+      "bodySha256": "36038c40d79ba35d70ea560ea324371aaaf9d1631dac6f83071f19c4a1c0f8b9",
+      "instrumentedSha256": "5d50764a41d8c4fb9fd241571341afcf22aeaf2d8eb25b3c991d58b51cfb19d7",
+      "diagnostic": []
+    },
+    "affected-1": {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--all-features",
+        "-p",
+        "rustx-execution-client",
+        "--bin",
+        "rustx-execution-client",
+        "--",
+        "--exact",
+        "watch::config::tests::witness_replaced_directory_delivers_child",
+        "--nocapture"
+      ],
+      "seconds": 5.349,
+      "peakKiB": 117168,
+      "exit": 101,
+      "logSha256": "19455cc1aa4da65e18f85214cd3a0dd24ff776db207a6e5e583bc5e24f1db56a",
+      "revision": "928fbc1d077c751867afa9fd9980a6709c181f3c",
+      "bodySha256": "36038c40d79ba35d70ea560ea324371aaaf9d1631dac6f83071f19c4a1c0f8b9",
+      "instrumentedSha256": "5d50764a41d8c4fb9fd241571341afcf22aeaf2d8eb25b3c991d58b51cfb19d7",
+      "diagnostic": [
+        "replacement before parent registration",
+        "missing notification for .agents/skills/child",
+        "test watch::config::tests::witness_replaced_directory_delivers_child ... FAILED",
+        "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 367 filtered out; finished in 5.02s"
+      ]
+    },
+    "affected-2": {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--all-features",
+        "-p",
+        "rustx-execution-client",
+        "--bin",
+        "rustx-execution-client",
+        "--",
+        "--exact",
+        "watch::config::tests::witness_replaced_directory_delivers_child",
+        "--nocapture"
+      ],
+      "seconds": 5.273,
+      "peakKiB": 117308,
+      "exit": 101,
+      "logSha256": "2638e7c40b0f2348cdf2c6a79287b6a03dda40589930d783a9def9473f57168e",
+      "revision": "928fbc1d077c751867afa9fd9980a6709c181f3c",
+      "bodySha256": "36038c40d79ba35d70ea560ea324371aaaf9d1631dac6f83071f19c4a1c0f8b9",
+      "instrumentedSha256": "5d50764a41d8c4fb9fd241571341afcf22aeaf2d8eb25b3c991d58b51cfb19d7",
+      "diagnostic": [
+        "replacement before parent registration",
+        "missing notification for .agents/skills/child",
+        "test watch::config::tests::witness_replaced_directory_delivers_child ... FAILED",
+        "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 367 filtered out; finished in 5.01s"
+      ]
+    },
+    "reference-setup": {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--all-features",
+        "-p",
+        "rustx-execution-client",
+        "--bin",
+        "rustx-execution-client",
+        "--no-run"
+      ],
+      "seconds": 11.475,
+      "peakKiB": 1252064,
+      "exit": 0,
+      "logSha256": "7f1b3676930f4edf812f0b641442f013bdda3ed9b500b84d2dcb0e5afed9ef88",
+      "revision": "17d5a2e6e1fc3ed5ed97eb99752fb5ec3e851abb",
+      "bodySha256": "57d0e79c6e8be9ab7561f17e0563b004b4575c55e99ad90ae91859d0665577bc",
+      "instrumentedSha256": "b179e3368a309c7d0e3f4a1519841e06e755cd64495d7a2e7133e2fc8c85626d",
+      "diagnostic": []
+    },
+    "reference-1": {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--all-features",
+        "-p",
+        "rustx-execution-client",
+        "--bin",
+        "rustx-execution-client",
+        "--",
+        "--exact",
+        "watch::config::tests::witness_replaced_directory_delivers_child",
+        "--nocapture"
+      ],
+      "seconds": 0.227,
+      "peakKiB": 118236,
+      "exit": 0,
+      "logSha256": "4be2974fc1fc73ffc7e1ffe3882a1b71f60594e28755c0778fe49db003ce4392",
+      "revision": "17d5a2e6e1fc3ed5ed97eb99752fb5ec3e851abb",
+      "bodySha256": "57d0e79c6e8be9ab7561f17e0563b004b4575c55e99ad90ae91859d0665577bc",
+      "instrumentedSha256": "b179e3368a309c7d0e3f4a1519841e06e755cd64495d7a2e7133e2fc8c85626d",
+      "diagnostic": [
+        "replacement before parent registration",
+        "test watch::config::tests::witness_replaced_directory_delivers_child ... ok",
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 370 filtered out; finished in 0.01s"
+      ]
+    },
+    "reference-2": {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--all-features",
+        "-p",
+        "rustx-execution-client",
+        "--bin",
+        "rustx-execution-client",
+        "--",
+        "--exact",
+        "watch::config::tests::witness_replaced_directory_delivers_child",
+        "--nocapture"
+      ],
+      "seconds": 0.221,
+      "peakKiB": 117812,
+      "exit": 0,
+      "logSha256": "4be2974fc1fc73ffc7e1ffe3882a1b71f60594e28755c0778fe49db003ce4392",
+      "revision": "17d5a2e6e1fc3ed5ed97eb99752fb5ec3e851abb",
+      "bodySha256": "57d0e79c6e8be9ab7561f17e0563b004b4575c55e99ad90ae91859d0665577bc",
+      "instrumentedSha256": "b179e3368a309c7d0e3f4a1519841e06e755cd64495d7a2e7133e2fc8c85626d",
+      "diagnostic": [
+        "replacement before parent registration",
+        "test watch::config::tests::witness_replaced_directory_delivers_child ... ok",
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 370 filtered out; finished in 0.01s"
+      ]
+    },
+    "clean-setup": {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--all-features",
+        "-p",
+        "rustx-execution-client",
+        "--bin",
+        "rustx-execution-client",
+        "--no-run"
+      ],
+      "seconds": 11.559,
+      "peakKiB": 1240264,
+      "exit": 0,
+      "logSha256": "68c937e371b752b13a80f2b55628b73c1fd575293b6f0d4e84a202a4e5e9737b",
+      "revision": "5b913c46793655a12f9cecd8fd4f3d3893f1372e",
+      "bodySha256": "57d0e79c6e8be9ab7561f17e0563b004b4575c55e99ad90ae91859d0665577bc",
+      "instrumentedSha256": "a8eb3d80e8596491340fcf0547e8eae09cf28c51df109f082ebfd7be1dc657df",
+      "diagnostic": []
+    },
+    "clean-1": {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--all-features",
+        "-p",
+        "rustx-execution-client",
+        "--bin",
+        "rustx-execution-client",
+        "--",
+        "--exact",
+        "watch::config::tests::witness_replaced_directory_delivers_child",
+        "--nocapture"
+      ],
+      "seconds": 0.233,
+      "peakKiB": 119036,
+      "exit": 0,
+      "logSha256": "22866a79d533bac7990e5fc5adf03f79076c0d4cb096008c88fe66624fee3af6",
+      "revision": "5b913c46793655a12f9cecd8fd4f3d3893f1372e",
+      "bodySha256": "57d0e79c6e8be9ab7561f17e0563b004b4575c55e99ad90ae91859d0665577bc",
+      "instrumentedSha256": "a8eb3d80e8596491340fcf0547e8eae09cf28c51df109f082ebfd7be1dc657df",
+      "diagnostic": [
+        "replacement before parent registration",
+        "test watch::config::tests::witness_replaced_directory_delivers_child ... ok",
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 371 filtered out; finished in 0.01s"
+      ]
+    },
+    "clean-2": {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--all-features",
+        "-p",
+        "rustx-execution-client",
+        "--bin",
+        "rustx-execution-client",
+        "--",
+        "--exact",
+        "watch::config::tests::witness_replaced_directory_delivers_child",
+        "--nocapture"
+      ],
+      "seconds": 0.231,
+      "peakKiB": 118496,
+      "exit": 0,
+      "logSha256": "1e92f344f2d31fee68a0b75dac7f3c6f472c868db77b420746e66dc2831993f1",
+      "revision": "5b913c46793655a12f9cecd8fd4f3d3893f1372e",
+      "bodySha256": "57d0e79c6e8be9ab7561f17e0563b004b4575c55e99ad90ae91859d0665577bc",
+      "instrumentedSha256": "a8eb3d80e8596491340fcf0547e8eae09cf28c51df109f082ebfd7be1dc657df",
+      "diagnostic": [
+        "replacement before parent registration",
+        "test watch::config::tests::witness_replaced_directory_delivers_child ... ok",
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 371 filtered out; finished in 0.00s"
+      ]
+    },
+    "fault-setup": {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--all-features",
+        "-p",
+        "rustx-execution-client",
+        "--bin",
+        "rustx-execution-client",
+        "--no-run"
+      ],
+      "seconds": 7.284,
+      "peakKiB": 1242664,
+      "exit": 0,
+      "logSha256": "e4dcb8070469e21f049eaf514987fd866cfcc8e1badc4933a286c235c807e87f",
+      "revision": "5b913c46793655a12f9cecd8fd4f3d3893f1372e",
+      "bodySha256": "36038c40d79ba35d70ea560ea324371aaaf9d1631dac6f83071f19c4a1c0f8b9",
+      "instrumentedSha256": "008811073aafb3642fc2583db1dc70ae02c18fec7a77ff2d9961aa4603b072ee",
+      "diagnostic": []
+    },
+    "fault-1": {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--all-features",
+        "-p",
+        "rustx-execution-client",
+        "--bin",
+        "rustx-execution-client",
+        "--",
+        "--exact",
+        "watch::config::tests::witness_replaced_directory_delivers_child",
+        "--nocapture"
+      ],
+      "seconds": 5.237,
+      "peakKiB": 117716,
+      "exit": 101,
+      "logSha256": "7f598840c73c0a21ff3963d19ead6e3a21187f251613c4fb58cfc4e23631cddf",
+      "revision": "5b913c46793655a12f9cecd8fd4f3d3893f1372e",
+      "bodySha256": "36038c40d79ba35d70ea560ea324371aaaf9d1631dac6f83071f19c4a1c0f8b9",
+      "instrumentedSha256": "008811073aafb3642fc2583db1dc70ae02c18fec7a77ff2d9961aa4603b072ee",
+      "diagnostic": [
+        "replacement before parent registration",
+        "missing notification for .agents/skills/child",
+        "test watch::config::tests::witness_replaced_directory_delivers_child ... FAILED",
+        "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 371 filtered out; finished in 5.01s"
+      ]
+    },
+    "fault-2": {
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--all-features",
+        "-p",
+        "rustx-execution-client",
+        "--bin",
+        "rustx-execution-client",
+        "--",
+        "--exact",
+        "watch::config::tests::witness_replaced_directory_delivers_child",
+        "--nocapture"
+      ],
+      "seconds": 5.23,
+      "peakKiB": 118636,
+      "exit": 101,
+      "logSha256": "426259dc80e44d8369aaddd1d1b8df88ea0d39a335d3d55ede2f31e601e76614",
+      "revision": "5b913c46793655a12f9cecd8fd4f3d3893f1372e",
+      "bodySha256": "36038c40d79ba35d70ea560ea324371aaaf9d1631dac6f83071f19c4a1c0f8b9",
+      "instrumentedSha256": "008811073aafb3642fc2583db1dc70ae02c18fec7a77ff2d9961aa4603b072ee",
+      "diagnostic": [
+        "replacement before parent registration",
+        "missing notification for .agents/skills/child",
+        "test watch::config::tests::witness_replaced_directory_delivers_child ... FAILED",
+        "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 371 filtered out; finished in 5.01s"
+      ]
+    }
+  },
+  "toolchain": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5\n"
+}

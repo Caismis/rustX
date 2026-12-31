@@ -223,6 +223,16 @@ fn ceil_char_boundary(text: &[u8], mut index: usize) -> usize {
 mod tests {
     use super::IncrementalUtf8Decoder;
 
+    #[test]
+    fn fuzz_replay_split_scalar_and_incomplete_tail() {
+        let bytes = include_bytes!("../../../fuzz/corpus/incremental_utf8/split");
+        let mut decoder = IncrementalUtf8Decoder::default();
+        assert_eq!(decoder.push(&bytes[..4]), "A");
+        assert_eq!(decoder.push(&bytes[4..]), "🌍é");
+        assert_eq!(decoder.finish(), "�");
+        assert!(decoder.finish().is_empty());
+    }
+
     fn decode_in_chunks(bytes: &[u8], chunks: &[usize]) -> String {
         let mut decoder = IncrementalUtf8Decoder::default();
         let mut out = String::new();

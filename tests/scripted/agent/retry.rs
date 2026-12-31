@@ -1262,7 +1262,7 @@ async fn cancellation_at_retry_start_frontier_uses_normal_arbitration() {
         pre_start.await_park(1).await;
         pre_start.release();
         pre_start.await_park(2).await;
-        controller_cancellation.cancel();
+        assert!(controller_cancellation.request_cancel(CancellationReason::UserRequested));
         pre_start.release();
     });
     let audit = finish_execution(execution, &tool_runtime, &publication).await;

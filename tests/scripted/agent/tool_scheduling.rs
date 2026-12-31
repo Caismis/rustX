@@ -259,6 +259,97 @@ async fn client_bash_reversed_settlement_keeps_canonical_order() {
     ));
 }
 
+proptest::proptest! {
+    #![proptest_config(crate::property_runs::Tier::Runtime.config())]
+    #[test]
+    fn physical_completion_permutations_preserve_call_identity(
+        ranks in proptest::array::uniform3(proptest::num::u16::ANY),
+        size in 1_usize..=3,
+    ) {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(15), run_order(ranks, size))
+                .await.expect("every admitted call must settle");
+        });
+    }
+}
+
+async fn run_order(ranks: [u16; 3], size: usize) {
+    let mut tools = ToolRegistry::new();
+    let mut gates = Vec::new();
+    let mut calls = Vec::new();
+    for (id, tool_id, name) in [
+        ("call-a", "tool-alpha", "alpha"),
+        ("call-b", "tool-beta", "beta"),
+        ("call-c", "tool-gamma", "gamma"),
+    ]
+    .into_iter()
+    .take(size)
+    {
+        calls.push(ScriptedCall {
+            id,
+            tool_id,
+            name,
+            arguments: serde_json::json!({}),
+        });
+        let (tool, release) = FakeTool::parking(
+            common::tool_policies(name, tool_id, ToolExecutionPolicy::ForegroundOnly),
+            success_result(name),
+        );
+        gates.push((tool.started(), release, tool.completed()));
+        tool.register(&mut tools);
+    }
+    let model = fake_model(tool_turn_then_stop(&calls.iter().collect::<Vec<_>>()));
+    let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
+    let mut order: Vec<_> = (0..size).collect();
+    order.sort_by_key(|&i| ranks[i]);
+    let control = async {
+        for (start, _, _) in &mut gates {
+            await_started(start, "parallel batch admitted").await;
+        }
+        for &i in &order {
+            let (_, release, completed) = &mut gates[i];
+            release.send_replace(true);
+            completed.wait_for(|names| !names.is_empty()).await.unwrap();
+            assert_eq!(completed.borrow().as_slice(), &[calls[i].name]);
+        }
+    };
+    let ((result, _lease), ()) = tokio::join!(run(&model, tools, &cancellation), control);
+    let requests = model.requests();
+    assert_eq!(requests.len(), 2);
+    let ids: Vec<_> = calls.iter().map(|call| call.id).collect();
+    let messages = tool_messages(&result);
+    assert_eq!(
+        messages
+            .iter()
+            .map(|m| m.tool_call_id.as_str())
+            .collect::<Vec<_>>(),
+        ids
+    );
+    let observed: Vec<_> = requests[1]
+        .messages
+        .iter()
+        .filter_map(|m| match m.as_canonical() {
+            Some(MessageBlock::Tool(tool)) => Some(tool),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(observed.len(), calls.len());
+    for (call, tool) in calls.iter().zip(observed) {
+        assert_eq!(tool.tool_call_id.as_str(), call.id);
+        assert_eq!(tool.tool_id.as_str(), call.tool_id);
+        assert_eq!(tool.result.content, success_result(call.name).content);
+    }
+    let committed: Vec<_> = result
+        .event_history
+        .iter()
+        .filter_map(|event| match event {
+            RuntimeEvent::ToolMessageCommitted { tool_call_id, .. } => Some(tool_call_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(committed, ids);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn parallel_reversed_completion_keeps_canonical_order() {
     let call_a = scripted("call-a", "tool-alpha", "alpha", serde_json::json!({"n": 1}));

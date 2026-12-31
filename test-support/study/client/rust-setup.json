@@ -1,0 +1,204 @@
+{
+ "765c11f76-clean": {
+  "rev": "765c11f760f31dd5a6a3f45bed0e34fcc44b06b1",
+  "lock": "7b29be0bf7e9b7e750306659e31fa8f9f036df928fa6112ceb0e1fdc7d4ce6a2",
+  "source": "0cdac0c3462d2d2b786d74e0333784d2b0a4834bb49c9303d86f82a83cf7a2cc",
+  "adapted": "51c552e17102b7b39c005f9b7b820536707b5995966699c74f72890172511c8a",
+  "binary": "ab5098dae4048e0ea5f616de8447a9ecc439f51ab1bdbe5cc3cf66029d163094",
+  "build": {
+   "command": [
+    "cargo",
+    "test",
+    "--locked",
+    "--offline",
+    "-j2",
+    "-p",
+    "rustx",
+    "--lib",
+    "--no-run"
+   ],
+   "seconds": 1179.1845,
+   "peakKiB": 16064404,
+   "exit": 0
+  },
+  "qualification": [
+   {
+    "command": [
+     "./unit",
+     "--test-threads=1",
+     "execution::tests::witness_718"
+    ],
+    "seconds": 0.4654,
+    "peakKiB": 80496,
+    "exit": 101,
+    "log": "\nrunning 1 test\ntest local_runtime::session_runtime_manager::execution::tests::witness_718 ... FAILED\n\nfailures:\n\n---- local_runtime::session_runtime_manager::execution::tests::witness_718 stdout ----\n\nthread 'local_runtime::session_runtime_manager::execution::tests::witness_718' (440645) panicked at src/local_runtime/session_runtime_manager/execution.rs:7185:14:\nfresh read after expired page: Custom { kind: NotConnected, error: \"Session execution unavailable: execution context is closed\" }\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\nthread '<unnamed>' (440669) panicked at src/local_runtime/session_runtime_manager/execution.rs:7173:65:\ncalled `Result::unwrap()` on an `Err` value: Error { kind: UnexpectedEof, message: \"failed to fill whole buffer\" }\n\n\nfailures:\n    local_runtime::session_runtime_manager::execution::tests::witness_718\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 5453 filtered out; finished in 0.42s\n\n",
+    "tests": {
+     "local_runtime::session_runtime_manager::execution::tests::witness_718": "FAILED"
+    }
+   },
+   {
+    "command": [
+     "./unit",
+     "--test-threads=1",
+     "execution::tests::witness_718"
+    ],
+    "seconds": 1.6759,
+    "peakKiB": 80732,
+    "exit": 101,
+    "log": "\nrunning 1 test\ntest local_runtime::session_runtime_manager::execution::tests::witness_718 ... FAILED\n\nfailures:\n\n---- local_runtime::session_runtime_manager::execution::tests::witness_718 stdout ----\n\nthread 'local_runtime::session_runtime_manager::execution::tests::witness_718' (440756) panicked at src/local_runtime/session_runtime_manager/execution.rs:7185:14:\nfresh read after expired page: Custom { kind: NotConnected, error: \"Session execution unavailable: execution context is closed\" }\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\nthread '<unnamed>' (440825) panicked at src/local_runtime/session_runtime_manager/execution.rs:7173:65:\ncalled `Result::unwrap()` on an `Err` value: Error { kind: UnexpectedEof, message: \"failed to fill whole buffer\" }\n\n\nfailures:\n    local_runtime::session_runtime_manager::execution::tests::witness_718\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 5453 filtered out; finished in 1.62s\n\n",
+    "tests": {
+     "local_runtime::session_runtime_manager::execution::tests::witness_718": "FAILED"
+    }
+   }
+  ]
+ },
+ "5f22d6118-clean": {
+  "rev": "5f22d6118d9bdd6909b6fa1fbcc8e6ee26618416",
+  "lock": "7b29be0bf7e9b7e750306659e31fa8f9f036df928fa6112ceb0e1fdc7d4ce6a2",
+  "source": "7b9ebf256ef652b2744722c1f50258bd66d209568a835b98ee360dc0826b73f7",
+  "adapted": "a757bebfbe2e6e92bdb1f08f505c9a5df75af244aeb7f4d8e95978368503b825",
+  "binary": "ba7860f84c92865294ec6f15c4c055dd2164ac2cfbdad9c1940d960addbcb4f0",
+  "build": {
+   "seconds": null,
+   "peakKiB": null,
+   "note": "Reused completed binary. Original setup timing and peak memory unavailable."
+  },
+  "qualification": [
+   {
+    "command": [
+     "./unit",
+     "--test-threads=1",
+     "execution::tests::witness_718"
+    ],
+    "seconds": 0.0632,
+    "peakKiB": 76852,
+    "exit": 0,
+    "log": "\nrunning 1 test\ntest local_runtime::session_runtime_manager::execution::tests::witness_718 ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5460 filtered out; finished in 0.02s\n\n",
+    "tests": {
+     "local_runtime::session_runtime_manager::execution::tests::witness_718": "ok"
+    }
+   },
+   {
+    "command": [
+     "./unit",
+     "--test-threads=1",
+     "execution::tests::witness_718"
+    ],
+    "seconds": 0.0992,
+    "peakKiB": 76768,
+    "exit": 0,
+    "log": "\nrunning 1 test\ntest local_runtime::session_runtime_manager::execution::tests::witness_718 ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5460 filtered out; finished in 0.05s\n\n",
+    "tests": {
+     "local_runtime::session_runtime_manager::execution::tests::witness_718": "ok"
+    }
+   }
+  ]
+ },
+ "c23cfb615-clean": {
+  "rev": "c23cfb6153eb39eb8e20c12f56977f9170661dad",
+  "lock": "187d5f1f6adff7d39632ab94e9519f9fe93d608baa01f9bd6a9398fa03873ed5",
+  "source": "fad9d859f9b5cd8d0da4907e16db0eb0fb9c01a3025bd56abf705808ff27c0ed",
+  "adapted": "e376b17a48f52d6abff8c6fa8677c565f6703ad0ade2c542267c496214ac9406",
+  "focus": "9d6f31612d85a2a6e7fcfd8d5ba83f879e36af54995b7e279cf66ff6fe0317b8",
+  "binary": "c8afef4e1f97ee99868012ddba4c937b670ca0c3c14ebb14396b1bfe34411cbb",
+  "build": {
+   "command": [
+    "cargo",
+    "test",
+    "--locked",
+    "-j2",
+    "-p",
+    "rustx",
+    "--lib",
+    "--no-run"
+   ],
+   "seconds": 833.5931,
+   "peakKiB": 10498344,
+   "exit": 0
+  },
+  "qualification": [
+   {
+    "command": [
+     "./unit",
+     "--test-threads=1",
+     "execution::tests::witness_718"
+    ],
+    "seconds": 1.758,
+    "peakKiB": 56352,
+    "exit": 0,
+    "log": "\nrunning 1 test\ntest local_runtime::session_runtime_manager::execution::tests::witness_718 ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 355 filtered out; finished in 1.74s\n\n",
+    "tests": {
+     "local_runtime::session_runtime_manager::execution::tests::witness_718": "ok"
+    }
+   },
+   {
+    "command": [
+     "./unit",
+     "--test-threads=1",
+     "execution::tests::witness_718"
+    ],
+    "seconds": 0.2433,
+    "peakKiB": 56624,
+    "exit": 0,
+    "log": "\nrunning 1 test\ntest local_runtime::session_runtime_manager::execution::tests::witness_718 ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 355 filtered out; finished in 0.17s\n\n",
+    "tests": {
+     "local_runtime::session_runtime_manager::execution::tests::witness_718": "ok"
+    }
+   }
+  ]
+ },
+ "c23cfb615-fault": {
+  "rev": "c23cfb6153eb39eb8e20c12f56977f9170661dad",
+  "lock": "187d5f1f6adff7d39632ab94e9519f9fe93d608baa01f9bd6a9398fa03873ed5",
+  "patch": "3a3b5aa675c43961e42e19e5e26c9116b0c29bbf508314301b1e5befedd4602d",
+  "source": "5539d4fdd65596f98a69c103daefe29ff01b038287ff701d9a67ce43e07338e5",
+  "adapted": "e273594926f5dde8d61e7fae431a1ac13a0937b4d71f161dce8e575b74eec0ab",
+  "focus": "9d6f31612d85a2a6e7fcfd8d5ba83f879e36af54995b7e279cf66ff6fe0317b8",
+  "binary": "cfec29969caf521206750509e841f9eea361ef2f0ac22f8927b1d9ea88e311d1",
+  "build": {
+   "command": [
+    "cargo",
+    "test",
+    "--locked",
+    "-j2",
+    "-p",
+    "rustx",
+    "--lib",
+    "--no-run"
+   ],
+   "seconds": 763.279,
+   "peakKiB": 10493520,
+   "exit": 0
+  },
+  "qualification": [
+   {
+    "command": [
+     "./unit",
+     "--test-threads=1",
+     "execution::tests::witness_718"
+    ],
+    "seconds": 1.3097,
+    "peakKiB": 59676,
+    "exit": 101,
+    "log": "\nrunning 1 test\ntest local_runtime::session_runtime_manager::execution::tests::witness_718 ... FAILED\n\nfailures:\n\n---- local_runtime::session_runtime_manager::execution::tests::witness_718 stdout ----\n\nthread 'local_runtime::session_runtime_manager::execution::tests::witness_718' (1341392) panicked at src/local_runtime/session_runtime_manager/execution.rs:7546:14:\nfresh read after expired page: Custom { kind: NotConnected, error: \"Session execution unavailable: execution context is closed\" }\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\nthread '<unnamed>' (1341508) panicked at src/local_runtime/session_runtime_manager/execution.rs:7534:65:\ncalled `Result::unwrap()` on an `Err` value: Error { kind: UnexpectedEof, message: \"failed to fill whole buffer\" }\n\n\nfailures:\n    local_runtime::session_runtime_manager::execution::tests::witness_718\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 355 filtered out; finished in 1.25s\n\n",
+    "tests": {
+     "local_runtime::session_runtime_manager::execution::tests::witness_718": "FAILED"
+    }
+   },
+   {
+    "command": [
+     "./unit",
+     "--test-threads=1",
+     "execution::tests::witness_718"
+    ],
+    "seconds": 0.5689,
+    "peakKiB": 60076,
+    "exit": 101,
+    "log": "\nrunning 1 test\ntest local_runtime::session_runtime_manager::execution::tests::witness_718 ... FAILED\n\nfailures:\n\n---- local_runtime::session_runtime_manager::execution::tests::witness_718 stdout ----\n\nthread 'local_runtime::session_runtime_manager::execution::tests::witness_718' (1341540) panicked at src/local_runtime/session_runtime_manager/execution.rs:7546:14:\nfresh read after expired page: Custom { kind: NotConnected, error: \"Session execution unavailable: execution context is closed\" }\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\nthread '<unnamed>' (1341560) panicked at src/local_runtime/session_runtime_manager/execution.rs:7534:65:\ncalled `Result::unwrap()` on an `Err` value: Error { kind: UnexpectedEof, message: \"failed to fill whole buffer\" }\n\n\nfailures:\n    local_runtime::session_runtime_manager::execution::tests::witness_718\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 355 filtered out; finished in 0.49s\n\n",
+    "tests": {
+     "local_runtime::session_runtime_manager::execution::tests::witness_718": "FAILED"
+    }
+   }
+  ]
+ }
+}

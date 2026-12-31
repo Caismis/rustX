@@ -1,0 +1,12 @@
+--- a/src/local_runtime/session_runtime_manager/schedule.rs
++++ b/src/local_runtime/session_runtime_manager/schedule.rs
+@@ -75,8 +75,8 @@
+             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+                 .unwrap_or_else(|_| Err(error("Scheduler scan read worker panicked")));
++            let _ = reply.send(outcome);
+             if let Some(active) = lane_active {
+                 active.store(false, std::sync::atomic::Ordering::SeqCst);
+             }
+-            let _ = reply.send(outcome);
+         });
+         let mut overflow = job;

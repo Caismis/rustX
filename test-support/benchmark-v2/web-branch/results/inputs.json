@@ -1,0 +1,191 @@
+{
+  "kind": "external qualification only",
+  "node": "v24.21.0",
+  "pnpm": "11.13.1",
+  "seed": 757,
+  "scale": 1,
+  "timeout_s": 1200,
+  "sha256": {
+    "web_cases.py": "56c1f3417c53e645c4d7b029f9a4047d14bdb6ffabc9b2ed84a4ced137d2b6ad",
+    "public.tsv": "627a6077be644078ebe5b028be4ed9f961345b57dfb9443d7930c7f1eccc7f1f",
+    "deletion.tsx": "40b64de8ab85f56fdc7396796aabb296306ce0201638dbb02fea189def9ce8ed",
+    "gesture.tsx": "75242c801a1ec2bf4ec113a7fda393d6bb2aa15a3d866af9b1c3c611b922cef8",
+    "scope.ts": "9274a767e5ce31893b5c1cfbd96253e9da17ad50c0de60c68a2501721b523d0a",
+    "deletion-discovery.patch": "971aced490e175d02151ba4fa552a7ea15900b04458383befc76adc13b47857b",
+    "deletion-fault.patch": "170a551c8a12e678d389e7c0d0cf11edbf1f461df1f77a2c56727ec20c3a69d6",
+    "gesture-discovery.patch": "8da0c6217a9b74c1d7c1e08363665485966378720a7e3b6f48d101a91e0feb7c",
+    "gesture-fault.patch": "6c536da927bd9653e39a0905eb852fd86609264d592f3e513f116a636868a961",
+    "scope-discovery.patch": "00d4a24706dfab244fdc26c7090033a5cd135f35d99ee04f80cfc9fabd7e5830",
+    "scope-fault.patch": "83331c1b8e15b48c1083afed78d6fd7827c747b851d3fd9d4a05b96f434b44ee"
+  },
+  "cells": {
+    "scope-affected": {
+      "revision": "224df059f99464d638dd25ac8a5c6f6058c0803c",
+      "env": {},
+      "locks": {
+        "web-console": "170849722dec990da8c7c3f1b582d012ee5d0899b4c9a32033f12a0d01c07d71",
+        "protocol/app-server": "d43669963614dd883d7a9dd943c9b1b4ee91887fac17755e29f18eeefb303cc0",
+        "tui": "1bf9543f6ad05e49a7aca4a450fe24d5700627d8de99f0e534adb5a87762a56f"
+      },
+      "source": "src/app/workflows/machines/library.ts",
+      "source_sha256": "74f054b59a9e55e4c9d2794974d708e2eacd6d77b7c20f4e470b1588b99118c3",
+      "test": "test/witness.test.ts",
+      "test_sha256": "9274a767e5ce31893b5c1cfbd96253e9da17ad50c0de60c68a2501721b523d0a",
+      "setup_s": 4.3904
+    },
+    "scope-fixed": {
+      "revision": "98678e819469b1587cad347e63b1ca9f46c6b85f",
+      "env": {},
+      "locks": {
+        "web-console": "170849722dec990da8c7c3f1b582d012ee5d0899b4c9a32033f12a0d01c07d71",
+        "protocol/app-server": "d43669963614dd883d7a9dd943c9b1b4ee91887fac17755e29f18eeefb303cc0",
+        "tui": "1bf9543f6ad05e49a7aca4a450fe24d5700627d8de99f0e534adb5a87762a56f"
+      },
+      "source": "src/app/workflows/machines/library.ts",
+      "source_sha256": "665ad247187e470391359c629c2eda9686336bdb0d5a9537394bd835f8a9f0a2",
+      "test": "test/witness.test.ts",
+      "test_sha256": "9274a767e5ce31893b5c1cfbd96253e9da17ad50c0de60c68a2501721b523d0a",
+      "setup_s": 7.8833
+    },
+    "scope-fault": {
+      "revision": "4a11843daacd3a978b2859892a25a632e4cb110a",
+      "env": {},
+      "locks": {
+        "web-console": "5ac35609d07aebdaad82ab83fd001e75c5bcb657d4ba23b413331240fcfe37bd",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a"
+      },
+      "source": "src/app/workflows/machines/library.ts",
+      "source_sha256": "708b0ee9f4bcd0030d80df0f193a8ff153f50a904bde1d8f05231d208634aee3",
+      "test": "test/witness.test.ts",
+      "test_sha256": "9274a767e5ce31893b5c1cfbd96253e9da17ad50c0de60c68a2501721b523d0a",
+      "setup_s": 7.5245
+    },
+    "scope-clean": {
+      "revision": "4a11843daacd3a978b2859892a25a632e4cb110a",
+      "env": {},
+      "locks": {
+        "web-console": "5ac35609d07aebdaad82ab83fd001e75c5bcb657d4ba23b413331240fcfe37bd",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a"
+      },
+      "source": "src/app/workflows/machines/library.ts",
+      "source_sha256": "3bef66b899923fa622d22ea6857226ce23047da6d67f491ffb6ea511a769509a",
+      "test": "test/witness.test.ts",
+      "test_sha256": "9274a767e5ce31893b5c1cfbd96253e9da17ad50c0de60c68a2501721b523d0a",
+      "setup_s": 4.8892
+    },
+    "deletion-affected": {
+      "revision": "c3473c6bbda7e65f9a67b9a1eabf7326a257e5f3",
+      "env": {},
+      "locks": {
+        "web-console": "bdb5005b8f70be195be806a72e6d1e59c13b2e8410a19e9bba5e58997a3314e0",
+        "protocol/app-server": "d43669963614dd883d7a9dd943c9b1b4ee91887fac17755e29f18eeefb303cc0",
+        "tui": "1bf9543f6ad05e49a7aca4a450fe24d5700627d8de99f0e534adb5a87762a56f"
+      },
+      "source": "src/app/resources/shared/McpPermissionDetail.tsx",
+      "source_sha256": "8b306eede00b6edadfa5cce43b1ed58376e610587e37fff57be447a8f667ebe5",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "40b64de8ab85f56fdc7396796aabb296306ce0201638dbb02fea189def9ce8ed",
+      "setup_s": 4.1122
+    },
+    "deletion-fixed": {
+      "revision": "5e2f31d66bf6a4db9b7708b3efb99ed23b2fc530",
+      "env": {},
+      "locks": {
+        "web-console": "bdb5005b8f70be195be806a72e6d1e59c13b2e8410a19e9bba5e58997a3314e0",
+        "protocol/app-server": "d43669963614dd883d7a9dd943c9b1b4ee91887fac17755e29f18eeefb303cc0",
+        "tui": "1bf9543f6ad05e49a7aca4a450fe24d5700627d8de99f0e534adb5a87762a56f"
+      },
+      "source": "src/app/resources/shared/McpPermissionDetail.tsx",
+      "source_sha256": "5c400b353c84c796b05cc941dca2bdad3f414a1601f388822bf986b998b5c60e",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "40b64de8ab85f56fdc7396796aabb296306ce0201638dbb02fea189def9ce8ed",
+      "setup_s": 4.1191
+    },
+    "deletion-clean": {
+      "revision": "4a11843daacd3a978b2859892a25a632e4cb110a",
+      "env": {},
+      "locks": {
+        "web-console": "5ac35609d07aebdaad82ab83fd001e75c5bcb657d4ba23b413331240fcfe37bd",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a"
+      },
+      "source": "src/app/resources/shared/McpPermissionDetail.tsx",
+      "source_sha256": "76bf32785a8f480d83a6280b39f1eeaca649607ae59fd8e4c97bd99b34d985c9",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "40b64de8ab85f56fdc7396796aabb296306ce0201638dbb02fea189def9ce8ed",
+      "setup_s": 5.7495
+    },
+    "deletion-fault": {
+      "revision": "4a11843daacd3a978b2859892a25a632e4cb110a",
+      "env": {},
+      "locks": {
+        "web-console": "5ac35609d07aebdaad82ab83fd001e75c5bcb657d4ba23b413331240fcfe37bd",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a"
+      },
+      "source": "src/app/resources/shared/McpPermissionDetail.tsx",
+      "source_sha256": "7b0766077e293bc2bb9da526bea38f2a258489a580a2fee9c81ea4625567dc44",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "40b64de8ab85f56fdc7396796aabb296306ce0201638dbb02fea189def9ce8ed",
+      "setup_s": 6.0758
+    },
+    "gesture-affected": {
+      "revision": "388769f9ece98016a40439d88ee08a32ab260520",
+      "env": {},
+      "locks": {
+        "web-console": "170849722dec990da8c7c3f1b582d012ee5d0899b4c9a32033f12a0d01c07d71",
+        "protocol/app-server": "d43669963614dd883d7a9dd943c9b1b4ee91887fac17755e29f18eeefb303cc0",
+        "tui": "1bf9543f6ad05e49a7aca4a450fe24d5700627d8de99f0e534adb5a87762a56f"
+      },
+      "source": "src/presentation/catalog/CardMenu.tsx",
+      "source_sha256": "5e83f3567770cf478c53edc3ad9fa8d227d86d7fe1c9db8eee58eda80b7b06bf",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "75242c801a1ec2bf4ec113a7fda393d6bb2aa15a3d866af9b1c3c611b922cef8",
+      "setup_s": 12.0501
+    },
+    "gesture-fixed": {
+      "revision": "224df059f99464d638dd25ac8a5c6f6058c0803c",
+      "env": {},
+      "locks": {
+        "web-console": "170849722dec990da8c7c3f1b582d012ee5d0899b4c9a32033f12a0d01c07d71",
+        "protocol/app-server": "d43669963614dd883d7a9dd943c9b1b4ee91887fac17755e29f18eeefb303cc0",
+        "tui": "1bf9543f6ad05e49a7aca4a450fe24d5700627d8de99f0e534adb5a87762a56f"
+      },
+      "source": "src/presentation/catalog/CardMenu.tsx",
+      "source_sha256": "083f2e1adcbc00cee123dfa00b3760ba545478e08daae769aab0d008eb42ae8e",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "75242c801a1ec2bf4ec113a7fda393d6bb2aa15a3d866af9b1c3c611b922cef8",
+      "setup_s": 7.1035
+    },
+    "gesture-fault": {
+      "revision": "4a11843daacd3a978b2859892a25a632e4cb110a",
+      "env": {},
+      "locks": {
+        "web-console": "5ac35609d07aebdaad82ab83fd001e75c5bcb657d4ba23b413331240fcfe37bd",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a"
+      },
+      "source": "src/presentation/catalog/CardMenu.tsx",
+      "source_sha256": "8351572a56ba24d5b2b45fbd442df5daf5bedb52a92ca2732a7f8e9c6916c64f",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "75242c801a1ec2bf4ec113a7fda393d6bb2aa15a3d866af9b1c3c611b922cef8",
+      "setup_s": 4.6599
+    },
+    "gesture-clean": {
+      "revision": "4a11843daacd3a978b2859892a25a632e4cb110a",
+      "env": {},
+      "locks": {
+        "web-console": "5ac35609d07aebdaad82ab83fd001e75c5bcb657d4ba23b413331240fcfe37bd",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a"
+      },
+      "source": "src/presentation/catalog/CardMenu.tsx",
+      "source_sha256": "f19908960aae9d1e3eee2b54c3e7c1650b90571bf2560343ed7ac7c62bbfd65f",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "75242c801a1ec2bf4ec113a7fda393d6bb2aa15a3d866af9b1c3c611b922cef8",
+      "setup_s": 4.3653
+    }
+  }
+}

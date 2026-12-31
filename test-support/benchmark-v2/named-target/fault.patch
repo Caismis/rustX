@@ -1,0 +1,11 @@
+--- a/src/tools/native/mod.rs
++++ b/src/tools/native/mod.rs
+@@ -133,6 +133,8 @@
+     }
+     if targets.is_empty() {
+         registration
++    } else if targets.len() == 1 {
++        registration.with_resource_permissions(targets.into_values().next().unwrap())
+     } else {
+         registration.with_resource_permission_targets(targets)
+     }

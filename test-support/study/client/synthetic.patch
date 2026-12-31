@@ -1,0 +1,11 @@
+--- a/web-console/src/workspaces/file-observation.ts
++++ b/web-console/src/workspaces/file-observation.ts
+@@ -21,7 +21,7 @@
+         try {
+           while (true) {
+             const chunk = await reader.read(); if (chunk.done) break;
+-            buffer += decoder.decode(chunk.value, { stream: true });
++            buffer += decoder.decode(chunk.value);
+             if (buffer.length > 65536) throw Error('Invalid observation frame');
+             let end: number;
+             while ((end = buffer.indexOf('\n')) >= 0) {

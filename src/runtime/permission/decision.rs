@@ -202,6 +202,58 @@ mod tests {
     }
 
     #[test]
+    fn normalized_permission_inputs_preserve_resource_precedence() {
+        use BuiltinToolKind::*;
+        use ExecutionPermissionMode::{Automatic, FullAccess, Plan};
+        use PermissionDecisionKind::{Allow, Ask, Deny, Review};
+        use ResourcePermissionValue as Resource;
+
+        let ordinary = [[Allow; 3]; 2];
+        let restricted = [[Deny, Review, Allow], [Ask, Review, Allow]];
+        let script = [[Allow, Review, Allow], [Ask; 3]];
+        for (kind, defaults) in [
+            (NativeRead, ordinary),
+            (PlanFileMutation, ordinary),
+            (BashReadonly, ordinary),
+            (Interaction, ordinary),
+            (Todo, ordinary),
+            (GoalRead, ordinary),
+            (GoalStatusUpdate, ordinary),
+            (FleetCollaboration, ordinary),
+            (ScheduleRead, ordinary),
+            (JobObserve, ordinary),
+            (AgentObserve, ordinary),
+            (OtherFileMutation, restricted),
+            (BashOther, restricted),
+            (GoalMutation, restricted),
+            (ScheduleMutation, restricted),
+            (JobControl, restricted),
+            (ExternalOrDelegated, restricted),
+            (ProgrammaticOrchestration, script),
+        ] {
+            for (reason, row) in [
+                (None, defaults[0]),
+                (Some("  "), defaults[0]),
+                (Some("allow"), defaults[1]),
+            ] {
+                for (mode, default) in [Plan, Automatic, FullAccess].into_iter().zip(row) {
+                    for (resource, expected) in [
+                        (Resource::Default, default),
+                        (Resource::Allow, Allow),
+                        (Resource::Deny, Deny),
+                        (Resource::Ask, Ask),
+                    ] {
+                        let input = facts(mode, kind, resource, reason);
+                        let decision = evaluate_permission(&input);
+                        assert_eq!(decision.kind, expected, "{input:?}");
+                        assert_eq!(decision.reason.is_empty(), expected == Allow, "{input:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn hard_deny_survives_full_access_and_elevation() {
         let decision = evaluate_permission(&facts(
             ExecutionPermissionMode::FullAccess,

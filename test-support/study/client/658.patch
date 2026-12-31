@@ -1,0 +1,10 @@
+--- a/web-console/src/client/request-pipeline.ts
++++ b/web-console/src/client/request-pipeline.ts
+@@ -213,7 +213,6 @@
+       if (pending.sent || pending.validation || (lane === 'rpc' && occupied >= RPC_CAPACITY) || (lane === 'observation' && observing >= DOMAIN_CAPACITY.observation) || (lane === 'metadata' && metadata >= DOMAIN_CAPACITY.metadata) || (lane === 'attachment' && attaching >= DOMAIN_CAPACITY.attachment)) continue;
+       if (!this.dispatchAllowed(pending)) { this.refuse(pending); continue; }
+       if (this.observeOccupied(pending)) continue;
+-      if (pending.request.method === 'session/detach' && !this.controlAvailable(pending.request.method)) continue;
+       const proof = typeof pending.dispatchCurrent === 'object' ? pending.dispatchCurrent : undefined;
+       if (proof && validating >= VALIDATION_CAPACITY) continue;
+       if (lane === 'rpc') occupied++;

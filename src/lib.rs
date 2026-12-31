@@ -4,6 +4,10 @@
 //! SDK types must terminate at adapter boundaries and must not leak into the
 //! agent kernel.
 
+#[cfg(test)]
+#[path = "../test-support/property_runs.rs"]
+mod property_runs;
+
 pub mod agent;
 pub mod app_server;
 pub mod capabilities;

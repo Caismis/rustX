@@ -1,0 +1,8 @@
+--- a/web-console/src/app/workflows/machines/library.ts
++++ b/web-console/src/app/workflows/machines/library.ts
+@@ -171,4 +171,5 @@
+       },
+       on: {
++        SCOPE: { guard: 'otherScope', actions: 'selectScope' },
+         REFRESH: { target: 'loading', reenter: true },
+         ACTIVATE: { target: 'loading', reenter: true },

@@ -1,0 +1,51 @@
+{
+ "platform": "Linux-6.14.0-37-generic-x86_64-with-glibc2.39",
+ "python": "3.12.3 (main, Nov  6 2025, 13:44:16) [GCC 13.3.0]",
+ "seed": 757,
+ "timeout": 1200,
+ "tools": {
+  "node": "v24.21.0",
+  "pnpm": "12.14.0",
+  "cargo": "cargo 1.100.0 (3acc79c0c 2026-11-05)",
+  "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "git": "git version 2.43.0"
+ },
+ "commits": {
+  "c23cfb615": "c23cfb6153eb39eb8e20c12f56977f9170661dad",
+  "da5a43e83": "da5a43e83d7c779335bc91ecb47fc1db9eca2a0a",
+  "8e07ae251": "8e07ae251f4c391cd4b4bbfa6f21dbe781f523ed",
+  "8092a9e80": "8092a9e807c9f740da1b4ba65d8a394398bb9f94",
+  "765c11f76": "765c11f760f31dd5a6a3f45bed0e34fcc44b06b1",
+  "5f22d6118": "5f22d6118d9bdd6909b6fa1fbcc8e6ee26618416"
+ },
+ "commonProduction": "2ab8fcf659b3e574c816c18e94bfb44d02ae1a66",
+ "reviewedBlobs": {
+  "src/local_runtime/session_runtime_manager/execution.rs": "66d7beb455e32a2bb7e8e582b136185d39f89db3",
+  "web-console/test/request-lifetime.test.ts": "2919f0639d872e3e11726f2dad453f4455af930c",
+  "web-console/test/file-observation-feed.test.ts": "18b6ad772964eedb9c708d3c9b1634dfc77b7b15",
+  "protocol/app-server/test-support/property-runs.ts": "ff322977cd8426f66c5b306ce02579feceb8d6d4",
+  "web-console/package.json": "4fa5a729b84631ca395939cb289d24b0d3d582b9",
+  "web-console/pnpm-lock.yaml": "efb1a6481fe88701732e00a5107357db23e25fe6"
+ },
+ "fastCheck": "5.0.1",
+ "beforeTrimmingThreeFinalBlankLines": {"run.py": "518f4f243b8069db648c62be486f455b2356e16407b71c51a7cd08c3798a3ce3"},
+ "sources": {
+  "658.patch": "958e263cdb292c60b33766282ab31557f479e61b0e36458437d292fafd41a374",
+  "resume.rs": "64faf53ea66a2b8e9a4c594388901045440ef241a2ac8a6036c147ef31500d10",
+  "synthetic.patch": "11b90df28029789bdc33ff445bda6c6f866f2189c2045114479c6359f50e29b9",
+  "partition.ts": "87c4cb70f41cf66b1a2284a71db112cb8f74302680eb1d8ab0c0fa976fcedea3",
+  "retry.ts": "bcc4316bfcfe984e7a98389ff4c2d0bb79d732cffb969584e0274b5cd9bc21a7",
+  "plan.md": "92ad7db6e85200cec961d3c5a9c15e5852b2981e3b9bf6b0100757d949e9a662",
+  "audit.py": "15c1e613964bb41acd20b4a323cdd1b48075f4873bc3cf641377be7c3a3c3b48",
+  "run.py": "19f1a427c13719a106443ad05ad3128b53d683a0decc0cbce722050a0470199c",
+  "718.patch": "3a3b5aa675c43961e42e19e5e26c9116b0c29bbf508314301b1e5befedd4602d"
+ },
+ "focus": "5c5af8643a3c1fb14b5a6094b286a94af96f5927913aa8e5ac1219296d2bb90b",
+ "environment": {
+  "NO_COLOR": "1",
+  "RUSTX_FC_SEED": "757",
+  "RUSTX_FC_SCALE": "1",
+  "CARGO_PROFILE_TEST_DEBUG": "0",
+  "CARGO_TARGET_DIR": "$WORK/target"
+ }
+}

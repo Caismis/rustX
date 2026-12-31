@@ -437,6 +437,82 @@ async fn commit_gate_receipts_restart_concurrency_and_failed_turn_are_independen
     assert!(workspace.path().is_dir());
     assert!(controller.read_session(&b.id).await.is_ok());
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reopened_forks_retain_exactly_the_uploads_before_each_cut() {
+    let root = tempdir().unwrap();
+    let workspace = tempdir().unwrap();
+    let manager = open_manager(root.path());
+    let controller = manager.session_controller();
+    let source = create_session(&manager, workspace.path()).await;
+    let mut uploads = Vec::new();
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        let batch = controller
+            .upload(&source.id, None, vec![file(name, name.as_bytes())])
+            .await
+            .unwrap();
+        uploads.push(batch[0].clone());
+    }
+    let access = controller.acquire_session(&source.id, None).await.unwrap();
+    let store =
+        SqliteConversationStore::open(source.active_conversation_id.clone(), &access.database_path)
+            .unwrap();
+    for (index, upload) in uploads.iter().enumerate() {
+        store
+            .append_canonical(&user(&format!("cut-{index}"), &[]))
+            .unwrap();
+        store
+            .append_canonical(&user(
+                &format!("file-{index}"),
+                std::slice::from_ref(upload),
+            ))
+            .unwrap();
+    }
+    store.append_canonical(&user("cut-3", &[])).unwrap();
+    let revision = store.load_head().unwrap().revision;
+    drop(store);
+    drop(access);
+    let mut forks = Vec::new();
+    for cut in 0..=uploads.len() {
+        let fork = controller
+            .fork_session(
+                &source.id,
+                None,
+                revision,
+                &MessageId::new(format!("cut-{cut}")),
+            )
+            .await
+            .unwrap();
+        forks.push(fork.session.id);
+    }
+    manager.shutdown_workspace_machine().await.unwrap();
+    drop(controller);
+    drop(manager);
+    let manager = open_manager(root.path());
+    manager
+        .register_workspace(
+            workspace.path().to_path_buf(),
+            None,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let controller = manager.session_controller();
+    delete(&controller, &source.id).await;
+    for (cut, id) in forks.iter().enumerate().rev() {
+        let registry = controller.catalog.lock().await.upload_registry(id).unwrap();
+        assert_eq!(registry.allocations.len(), cut);
+        for (index, upload) in uploads.iter().enumerate() {
+            assert_eq!(
+                registry.allocations.contains_key(&upload.file.batch_id),
+                index < cut
+            );
+            assert_eq!(Path::new(&upload.path).exists(), index < cut);
+        }
+        delete(&controller, id).await;
+    }
+    manager.shutdown_workspace_machine().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fork_shares_only_the_cut_and_last_owner_reclaims_the_batch() {
     let root = tempdir().unwrap();

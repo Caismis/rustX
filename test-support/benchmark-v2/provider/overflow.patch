@@ -1,0 +1,36 @@
+--- a/src/model/adapter/anthropic/messages.rs
++++ b/src/model/adapter/anthropic/messages.rs
+@@ -1147,16 +1147,29 @@
+             "authentication" | "authentication_error" | "permission_denied" | "permission_error",
+         ) => ModelErrorKind::Authentication,
+         Some("rate_limit_exceeded" | "rate_limit_error") => ModelErrorKind::RateLimit,
+-        _ if is_context_window_error(message.unwrap_or_default(), error_type) => {
+-            ModelErrorKind::ContextWindowExceeded
+-        }
++        Some(
++            "context_length_exceeded"
++            | "max_tokens_exceeded"
++            | "token_limit_exceeded"
++            | "string_too_long",
++        ) => ModelErrorKind::ContextWindowExceeded,
+         Some(
+             "invalid_request"
+             | "invalid_prompt"
+             | "invalid_request_error"
+             | "request_too_large"
+             | "not_found_error",
+-        ) => ModelErrorKind::InvalidRequest,
++        ) => {
++            let message = message.unwrap_or_default().to_ascii_lowercase();
++            if message.contains("context window")
++                || message.contains("prompt is too long")
++                || message.contains("context length")
++            {
++                ModelErrorKind::ContextWindowExceeded
++            } else {
++                ModelErrorKind::InvalidRequest
++            }
++        }
+         _ => ModelErrorKind::ProviderError,
+     }
+ }

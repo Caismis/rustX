@@ -1,0 +1,7 @@
+--- a/src/model/adapter/sse.rs
++++ b/src/model/adapter/sse.rs
+@@ -106,3 +106,3 @@
+     if line.starts_with(':') {
+-        return Some(SseFrame::Comment);
++        return None;
+     }

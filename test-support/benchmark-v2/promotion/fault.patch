@@ -1,0 +1,10 @@
+--- a/src/tools/background.rs
++++ b/src/tools/background.rs
+@@ -717,7 +717,6 @@
+             biased;
+             () = cancellation.cancelled() => None,
+             preview = self.promotion_preview() => preview,
+-            () = tokio::time::sleep(PRIVATE_PROMOTION_TAIL_BUDGET) => None,
+         };
+         let outcome = self
+             .registry

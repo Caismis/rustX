@@ -22,7 +22,7 @@ struct Current {
 
 pub(super) struct PackageStore {
     root: PathBuf,
-    _lock: File,
+    _lock: DirectoryLock,
 }
 
 fn generation(name: &str) -> bool {
@@ -234,7 +234,7 @@ impl PackageStore {
         directory: &PackageDirectory,
         acquire: fn(&File) -> Result<(), std::fs::TryLockError>,
         signal: &ProcessSignal,
-    ) -> Result<File, PythonToolError> {
+    ) -> Result<DirectoryLock, PythonToolError> {
         let file = File::from(directory.descriptor().try_clone().map_err(io_error)?);
         loop {
             check_cancelled(signal).map_err(io_error)?;
@@ -247,8 +247,9 @@ impl PackageStore {
                 Err(e) => return Err(io_error(e)),
             }
         }
+        let lock = DirectoryLock(file);
         directory.verify().map_err(io_error)?;
-        Ok(file)
+        Ok(lock)
     }
 
     pub(super) async fn prepare(
@@ -649,5 +650,32 @@ impl PreparedPythonPackage {
             .keep()
             .map_err(io_error)?;
         Ok(marker)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn collection_lock_ends_before_inherited_descriptors_close() {
+        let workspace = tempfile::tempdir().unwrap();
+        let writer = File::open(workspace.path()).unwrap();
+        for acquire in [File::try_lock_shared, File::try_lock] {
+            let tools = PackageDirectory::open(workspace.path()).unwrap();
+            let guard = PackageStore::lock_directory(&tools, acquire, &ProcessSignal::new())
+                .await
+                .unwrap();
+            let inherited = tools.descriptor().try_clone().unwrap();
+            drop(tools);
+            assert!(matches!(
+                writer.try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
+            drop(guard);
+            writer.try_lock().unwrap();
+            writer.unlock().unwrap();
+            drop(inherited);
+        }
     }
 }

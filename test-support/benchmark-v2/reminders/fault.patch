@@ -1,0 +1,12 @@
+--- a/src/context/assembly.rs
++++ b/src/context/assembly.rs
+@@ -885,4 +885,8 @@
+         let mut native_sections = self.system_sections(native)?;
+         if let Some(text) = &native.permission_reminder {
+-            entries.push(permission_reminder_entry(text)?);
++            native_sections.push(native_section(
++                SystemSectionLane::PermissionReminder,
++                NativeContextContributor::PermissionReminder,
++                text.clone(),
++            ));
+         }

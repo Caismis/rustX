@@ -1,0 +1,22 @@
+--- a/web-console/test/workflow-machines.test.ts
++++ b/web-console/test/workflow-machines.test.ts
+@@ -467,19 +467,4 @@
+   }
+
+-  it('drops a superseded Workspace listing and lists exactly the selected scope', async () => {
+-    const { library, script } = surface();
+-    const a: WorkflowScope = { kind: 'workspace', workspaceId: 'a' }, b: WorkflowScope = { kind: 'workspace', workspaceId: 'b' };
+-    library().send({ type: 'SCOPE', scope: a });
+-    library().send({ type: 'SCOPE', scope: b });
+-    script('workspace:b')[0].lists[0].resolve(listing(b, ['beta']));
+-    script('workspace:a')[0].lists[0].resolve(listing(a, ['alpha']));
+-    script('user')[0].lists[0].resolve(listing(USER_SCOPE, ['global']));
+-    await flush();
+-    const context = library().getSnapshot().context;
+-    expect(context.scope).toEqual(b);
+-    expect(context.observation?.listing.files.map(file => file.id)).toEqual(['beta']);
+-    expect(script('workspace:a')[0].lists).toHaveLength(1);
+-  });
+-
+   it('creates the exact file, then opens exactly that file', async () => {
+     const { actor, library, script } = surface();

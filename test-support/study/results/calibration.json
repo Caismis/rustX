@@ -1,0 +1,410 @@
+{
+ "original": "c23cfb6153eb39eb8e20c12f56977f9170661dad",
+ "reviewed": "da5a43e83d7c779335bc91ecb47fc1db9eca2a0a",
+ "observations": {
+  "header": {
+   "baseline": {
+    "clean": {
+     "checks": {
+      "sqlite::tests::observation_response_tests::assistant_message_size_boundary_keeps_body_renderable": "ok"
+     },
+     "detected": false,
+     "log": "running 1 test\ntest sqlite::tests::observation_response_tests::assistant_message_size_boundary_keeps_body_renderable ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 658 filtered out; finished in 5.80s\n\n",
+     "sha256": "f3879452f13b96dd01d2ebc75fa3319545c3b41393248511ce91cb7c363fa028"
+    },
+    "fault": {
+     "checks": {
+      "sqlite::tests::observation_response_tests::assistant_message_size_boundary_keeps_body_renderable": "ok"
+     },
+     "detected": false,
+     "log": "running 1 test\ntest sqlite::tests::observation_response_tests::assistant_message_size_boundary_keeps_body_renderable ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 658 filtered out; finished in 6.44s\n\n",
+     "sha256": "fbfc324d61a71490236e9541c499a862b35b4aaf89228a3e4804375a9752da37"
+    }
+   },
+   "reviewed": {
+    "clean": {
+     "checks": {
+      "sqlite::tests::observation_response_tests::assistant_message_size_boundary_keeps_body_renderable": "ok"
+     },
+     "detected": false,
+     "log": "running 1 test\ntest sqlite::tests::observation_response_tests::assistant_message_size_boundary_keeps_body_renderable ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 658 filtered out; finished in 6.71s\n\n",
+     "sha256": "d7a6439aa76a287c79337bca3c7829b54381968c07deedd58626889261c5198c"
+    },
+    "fault": {
+     "checks": {
+      "sqlite::tests::observation_response_tests::assistant_message_size_boundary_keeps_body_renderable": "ok"
+     },
+     "detected": false,
+     "log": "running 1 test\ntest sqlite::tests::observation_response_tests::assistant_message_size_boundary_keeps_body_renderable ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 658 filtered out; finished in 6.65s\n\n",
+     "sha256": "478017e1409dca75591b9ea8e9184d9a522b42644d86eaebecca0a65cdce94a1"
+    }
+   }
+  },
+  "frontier": {
+   "baseline": {
+    "clean": {
+     "checks": {
+      "sqlite::tests::observation_response_tests::dropped_inline_blocks_advertise_an_unloaded_blocks_frontier": "ok"
+     },
+     "detected": false,
+     "log": "running 1 test\ntest sqlite::tests::observation_response_tests::dropped_inline_blocks_advertise_an_unloaded_blocks_frontier ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 658 filtered out; finished in 0.08s\n\n",
+     "sha256": "0619710425a74243d93dd82de820547fc01d485fded24688b3ebe71ca1948744"
+    },
+    "fault": {
+     "checks": {
+      "sqlite::tests::observation_response_tests::dropped_inline_blocks_advertise_an_unloaded_blocks_frontier": "FAILED"
+     },
+     "detected": true,
+     "log": "running 1 test\ntest sqlite::tests::observation_response_tests::dropped_inline_blocks_advertise_an_unloaded_blocks_frontier ... FAILED\n\nfailures:\n\n---- sqlite::tests::observation_response_tests::dropped_inline_blocks_advertise_an_unloaded_blocks_frontier stdout ----\n\nthread 'sqlite::tests::observation_response_tests::dropped_inline_blocks_advertise_an_unloaded_blocks_frontier' (1390187) panicked at crates/rustx-durable/src/sqlite/observation_checkpoint_tests.rs:258:5:\nassertion `left == right` failed\n  left: 1\n right: 0\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    sqlite::tests::observation_response_tests::dropped_inline_blocks_advertise_an_unloaded_blocks_frontier\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 658 filtered out; finished in 0.10s\n\nerror: test failed, to rerun pass `-p rustx-durable --lib`\n",
+     "sha256": "85aef70d49a93e991d4787d312c69d3ae5bd5f26b0c585734b1aafc2b5cad741"
+    }
+   },
+   "reviewed": {
+    "clean": {
+     "checks": {
+      "sqlite::tests::observation_response_tests::dropped_inline_blocks_advertise_an_unloaded_blocks_frontier": "ok"
+     },
+     "detected": false,
+     "log": "running 1 test\ntest sqlite::tests::observation_response_tests::dropped_inline_blocks_advertise_an_unloaded_blocks_frontier ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 658 filtered out; finished in 0.07s\n\n",
+     "sha256": "6933168c6f0c9bba3f21c621b8376af04869ca9860a308a964986bf2764bcef9"
+    },
+    "fault": {
+     "checks": {
+      "sqlite::tests::observation_response_tests::dropped_inline_blocks_advertise_an_unloaded_blocks_frontier": "FAILED"
+     },
+     "detected": true,
+     "log": "running 1 test\ntest sqlite::tests::observation_response_tests::dropped_inline_blocks_advertise_an_unloaded_blocks_frontier ... FAILED\n\nfailures:\n\n---- sqlite::tests::observation_response_tests::dropped_inline_blocks_advertise_an_unloaded_blocks_frontier stdout ----\n\nthread 'sqlite::tests::observation_response_tests::dropped_inline_blocks_advertise_an_unloaded_blocks_frontier' (1271785) panicked at crates/rustx-durable/src/sqlite/observation_checkpoint_tests.rs:258:5:\nassertion `left == right` failed\n  left: 1\n right: 0\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    sqlite::tests::observation_response_tests::dropped_inline_blocks_advertise_an_unloaded_blocks_frontier\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 658 filtered out; finished in 0.07s\n\nerror: test failed, to rerun pass `-p rustx-durable --lib`\n",
+     "sha256": "db1e2ede6bd8176a983bb09ab7f509583515398f2a7ee95dfafcf2be96cb0935"
+    }
+   }
+  },
+  "timeout": {
+   "baseline": {
+    "clean": {
+     "checks": {
+      "local_runtime::config::tests::minimal_configuration_parses": "ok"
+     },
+     "detected": false,
+     "log": "running 1 test\ntest local_runtime::config::tests::minimal_configuration_parses ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5569 filtered out; finished in 0.00s\n\n",
+     "sha256": "54950d0830864599060a9976f379721691fe844899fe23821c0bb774e6269746"
+    },
+    "fault": {
+     "checks": {
+      "local_runtime::config::tests::minimal_configuration_parses": "FAILED"
+     },
+     "detected": true,
+     "log": "running 1 test\ntest local_runtime::config::tests::minimal_configuration_parses ... FAILED\n\nfailures:\n\n---- local_runtime::config::tests::minimal_configuration_parses stdout ----\n\nthread 'local_runtime::config::tests::minimal_configuration_parses' (3728066) panicked at src/local_runtime/config/tests.rs:42:5:\nassertion `left == right` failed\n  left: 30s\n right: 300s\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    local_runtime::config::tests::minimal_configuration_parses\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 5569 filtered out; finished in 0.00s\n\nerror: test failed, to rerun pass `-p rustx --lib`\n",
+     "sha256": "c71b3c7b5cab5c7735e15c078506825914df594f1193834359ad84af127c88c4"
+    }
+   },
+   "reviewed": {
+    "clean": {
+     "checks": {
+      "local_runtime::config::tests::minimal_configuration_parses": "ok"
+     },
+     "detected": false,
+     "log": "running 1 test\ntest local_runtime::config::tests::minimal_configuration_parses ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 336 filtered out; finished in 0.00s\n\n",
+     "sha256": "5b1ae358ffce70c1760c55b32853c13e4c21d655bac4da7c30c97f638cbb7c45"
+    },
+    "fault": {
+     "checks": {
+      "local_runtime::config::tests::minimal_configuration_parses": "FAILED"
+     },
+     "detected": true,
+     "log": "running 1 test\ntest local_runtime::config::tests::minimal_configuration_parses ... FAILED\n\nfailures:\n\n---- local_runtime::config::tests::minimal_configuration_parses stdout ----\n\nthread 'local_runtime::config::tests::minimal_configuration_parses' (1679658) panicked at src/local_runtime/config/tests.rs:42:5:\nassertion `left == right` failed\n  left: 30s\n right: 300s\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    local_runtime::config::tests::minimal_configuration_parses\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 336 filtered out; finished in 0.00s\n\nerror: test failed, to rerun pass `-p rustx --lib`\n",
+     "sha256": "55d427d9f4eb77589d92a906b05c94f2c2291e62d0f2d1bb1630adfa0ed22d02"
+    }
+   }
+  },
+  "heartbeat": {
+   "baseline": {
+    "clean": {
+     "checks": {
+      "model::adapter::sse::tests::comments_do_not_dispatch_or_change_pending_event_data": "ok"
+     },
+     "detected": false,
+     "log": "running 1 test\ntest model::adapter::sse::tests::comments_do_not_dispatch_or_change_pending_event_data ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5569 filtered out; finished in 0.00s\n\n",
+     "sha256": "3121b56e33f25926d1c289b4e99cf64f97e880f8922449454e232d36f7bdf465"
+    },
+    "fault": {
+     "checks": {
+      "model::adapter::sse::tests::comments_do_not_dispatch_or_change_pending_event_data": "FAILED"
+     },
+     "detected": true,
+     "log": "running 1 test\ntest model::adapter::sse::tests::comments_do_not_dispatch_or_change_pending_event_data ... FAILED\n\nfailures:\n\n---- model::adapter::sse::tests::comments_do_not_dispatch_or_change_pending_event_data stdout ----\n\nthread 'model::adapter::sse::tests::comments_do_not_dispatch_or_change_pending_event_data' (3914661) panicked at src/model/adapter/sse.rs:161:9:\nassertion `left == right` failed\n  left: Event { name: \"custom\", data: Some(\"first\\n second\") }\n right: Comment\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    model::adapter::sse::tests::comments_do_not_dispatch_or_change_pending_event_data\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 5569 filtered out; finished in 0.00s\n\nerror: test failed, to rerun pass `-p rustx --lib`\n",
+     "sha256": "5374271b983e438a29143276db8c4a7331b26702cf25f9eb8d348a6e0f093a8d"
+    }
+   },
+   "reviewed": {
+    "clean": {
+     "checks": {
+      "model::adapter::sse::tests::comments_do_not_dispatch_or_change_pending_event_data": "ok"
+     },
+     "detected": false,
+     "log": "running 1 test\ntest model::adapter::sse::tests::comments_do_not_dispatch_or_change_pending_event_data ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 336 filtered out; finished in 0.00s\n\n",
+     "sha256": "8c116bdba79b53be050403d923e6ffb5e8222d90c1872684201f83bca6ef8a7b"
+    },
+    "fault": {
+     "checks": {
+      "model::adapter::sse::tests::comments_do_not_dispatch_or_change_pending_event_data": "FAILED"
+     },
+     "detected": true,
+     "log": "running 1 test\ntest model::adapter::sse::tests::comments_do_not_dispatch_or_change_pending_event_data ... FAILED\n\nfailures:\n\n---- model::adapter::sse::tests::comments_do_not_dispatch_or_change_pending_event_data stdout ----\n\nthread 'model::adapter::sse::tests::comments_do_not_dispatch_or_change_pending_event_data' (1706137) panicked at src/model/adapter/sse.rs:161:9:\nassertion `left == right` failed\n  left: Event { name: \"custom\", data: Some(\"first\\n second\") }\n right: Comment\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    model::adapter::sse::tests::comments_do_not_dispatch_or_change_pending_event_data\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 336 filtered out; finished in 0.00s\n\nerror: test failed, to rerun pass `-p rustx --lib`\n",
+     "sha256": "dbc8318a5bd5ad72dea4b753c28ca3b3970977f75471277f297f912bd7286cf9"
+    }
+   }
+  },
+  "eof": {
+   "baseline": {
+    "clean": {
+     "checks": {
+      "output_text::tests::invalid_sequences_become_replacement_characters": "ok",
+      "output_text::tests::an_incomplete_sequence_at_eof_flushes_to_replacement": "ok",
+      "output_text::tests::split_multibyte_sequences_decode_once_at_every_split_point": "ok",
+      "output_text::tests::interleaved_streams_never_fabricate_invalid_utf8": "ok"
+     },
+     "detected": false,
+     "log": "running 4 tests\ntest output_text::tests::invalid_sequences_become_replacement_characters ... ok\ntest output_text::tests::an_incomplete_sequence_at_eof_flushes_to_replacement ... ok\ntest output_text::tests::split_multibyte_sequences_decode_once_at_every_split_point ... ok\ntest output_text::tests::interleaved_streams_never_fabricate_invalid_utf8 ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 79 filtered out; finished in 0.00s\n\n",
+     "sha256": "c43158498cc70f922b57a6802944df0379a1f836c965bfbf714afbdc05ed671e"
+    },
+    "fault": {
+     "checks": {
+      "output_text::tests::an_incomplete_sequence_at_eof_flushes_to_replacement": "FAILED",
+      "output_text::tests::invalid_sequences_become_replacement_characters": "ok",
+      "output_text::tests::interleaved_streams_never_fabricate_invalid_utf8": "ok",
+      "output_text::tests::split_multibyte_sequences_decode_once_at_every_split_point": "ok"
+     },
+     "detected": true,
+     "log": "running 4 tests\ntest output_text::tests::an_incomplete_sequence_at_eof_flushes_to_replacement ... FAILED\ntest output_text::tests::invalid_sequences_become_replacement_characters ... ok\ntest output_text::tests::interleaved_streams_never_fabricate_invalid_utf8 ... ok\ntest output_text::tests::split_multibyte_sequences_decode_once_at_every_split_point ... ok\n\nfailures:\n\n---- output_text::tests::an_incomplete_sequence_at_eof_flushes_to_replacement stdout ----\n\nthread 'output_text::tests::an_incomplete_sequence_at_eof_flushes_to_replacement' (1392055) panicked at crates/process-supervisor/src/output_text.rs:276:9:\nassertion `left == right` failed\n  left: \"x\"\n right: \"x�\"\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    output_text::tests::an_incomplete_sequence_at_eof_flushes_to_replacement\n\ntest result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 79 filtered out; finished in 0.01s\n\nerror: test failed, to rerun pass `-p rustx-process-supervisor --lib`\n",
+     "sha256": "b49ed7700e4462cb779387e0ef1767d8b4e8a24c460c0117ceb6a11c71caaeea"
+    }
+   },
+   "reviewed": {
+    "clean": {
+     "checks": {
+      "output_text::tests::fuzz_replay_split_scalar_and_incomplete_tail": "ok",
+      "output_text::tests::invalid_sequences_become_replacement_characters": "ok",
+      "output_text::tests::an_incomplete_sequence_at_eof_flushes_to_replacement": "ok",
+      "output_text::tests::split_multibyte_sequences_decode_once_at_every_split_point": "ok",
+      "output_text::tests::interleaved_streams_never_fabricate_invalid_utf8": "ok"
+     },
+     "detected": false,
+     "log": "running 5 tests\ntest output_text::tests::fuzz_replay_split_scalar_and_incomplete_tail ... ok\ntest output_text::tests::invalid_sequences_become_replacement_characters ... ok\ntest output_text::tests::an_incomplete_sequence_at_eof_flushes_to_replacement ... ok\ntest output_text::tests::split_multibyte_sequences_decode_once_at_every_split_point ... ok\ntest output_text::tests::interleaved_streams_never_fabricate_invalid_utf8 ... ok\n\ntest result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 79 filtered out; finished in 0.00s\n\n",
+     "sha256": "0f9086b4033aa4c3e05ee9315896f1f3c928658bd70d8b6a847a819290bbaa4e"
+    },
+    "fault": {
+     "checks": {
+      "output_text::tests::invalid_sequences_become_replacement_characters": "ok",
+      "output_text::tests::an_incomplete_sequence_at_eof_flushes_to_replacement": "FAILED",
+      "output_text::tests::fuzz_replay_split_scalar_and_incomplete_tail": "FAILED",
+      "output_text::tests::split_multibyte_sequences_decode_once_at_every_split_point": "ok",
+      "output_text::tests::interleaved_streams_never_fabricate_invalid_utf8": "ok"
+     },
+     "detected": true,
+     "log": "running 5 tests\ntest output_text::tests::invalid_sequences_become_replacement_characters ... ok\ntest output_text::tests::an_incomplete_sequence_at_eof_flushes_to_replacement ... FAILED\ntest output_text::tests::fuzz_replay_split_scalar_and_incomplete_tail ... FAILED\ntest output_text::tests::split_multibyte_sequences_decode_once_at_every_split_point ... ok\ntest output_text::tests::interleaved_streams_never_fabricate_invalid_utf8 ... ok\n\nfailures:\n\n---- output_text::tests::an_incomplete_sequence_at_eof_flushes_to_replacement stdout ----\n\nthread 'output_text::tests::an_incomplete_sequence_at_eof_flushes_to_replacement' (1282224) panicked at crates/process-supervisor/src/output_text.rs:286:9:\nassertion `left == right` failed\n  left: \"x\"\n right: \"x�\"\n\n---- output_text::tests::fuzz_replay_split_scalar_and_incomplete_tail stdout ----\n\nthread 'output_text::tests::fuzz_replay_split_scalar_and_incomplete_tail' (1282225) panicked at crates/process-supervisor/src/output_text.rs:232:9:\nassertion `left == right` failed\n  left: \"\"\n right: \"�\"\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    output_text::tests::an_incomplete_sequence_at_eof_flushes_to_replacement\n    output_text::tests::fuzz_replay_split_scalar_and_incomplete_tail\n\ntest result: FAILED. 3 passed; 2 failed; 0 ignored; 0 measured; 79 filtered out; finished in 0.00s\n\nerror: test failed, to rerun pass `-p rustx-process-supervisor --lib`\n",
+     "sha256": "e1a7fdbc25586342263e7b33c6e4cf418a2850f6477bef62213c831afe64e0dc"
+    }
+   }
+  },
+  "equality": {
+   "baseline": {
+    "clean": {
+     "checks": {
+      "model::adapter::response_budget::tests::transport_failure_with_identical_message_is_not_a_budget_failure": "ok",
+      "model::adapter::response_budget::tests::exact_boundary_and_unterminated_frame_are_bounded_before_parsing": "ok",
+      "model::adapter::response_budget::tests::many_small_chunks_share_one_budget_and_release_on_overflow": "ok",
+      "model::adapter::response_budget::tests::frozen_generation_covers_escaped_payload_and_stream_overhead": "ok"
+     },
+     "detected": false,
+     "log": "running 4 tests\ntest model::adapter::response_budget::tests::transport_failure_with_identical_message_is_not_a_budget_failure ... ok\ntest model::adapter::response_budget::tests::exact_boundary_and_unterminated_frame_are_bounded_before_parsing ... ok\ntest model::adapter::response_budget::tests::many_small_chunks_share_one_budget_and_release_on_overflow ... ok\ntest model::adapter::response_budget::tests::frozen_generation_covers_escaped_payload_and_stream_overhead ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 406 filtered out; finished in 0.02s\n\n",
+     "sha256": "60f91489651c58be4952c2e518e2fef70cc9e6b97a532145bf53545baacd1fa0"
+    },
+    "fault": {
+     "checks": {
+      "model::adapter::response_budget::tests::many_small_chunks_share_one_budget_and_release_on_overflow": "ok",
+      "model::adapter::response_budget::tests::transport_failure_with_identical_message_is_not_a_budget_failure": "ok",
+      "model::adapter::response_budget::tests::exact_boundary_and_unterminated_frame_are_bounded_before_parsing": "FAILED",
+      "model::adapter::response_budget::tests::frozen_generation_covers_escaped_payload_and_stream_overhead": "ok"
+     },
+     "detected": true,
+     "log": "running 4 tests\ntest model::adapter::response_budget::tests::many_small_chunks_share_one_budget_and_release_on_overflow ... ok\ntest model::adapter::response_budget::tests::transport_failure_with_identical_message_is_not_a_budget_failure ... ok\ntest model::adapter::response_budget::tests::exact_boundary_and_unterminated_frame_are_bounded_before_parsing ... FAILED\ntest model::adapter::response_budget::tests::frozen_generation_covers_escaped_payload_and_stream_overhead ... ok\n\nfailures:\n\n---- model::adapter::response_budget::tests::exact_boundary_and_unterminated_frame_are_bounded_before_parsing stdout ----\n\nthread 'model::adapter::response_budget::tests::exact_boundary_and_unterminated_frame_are_bounded_before_parsing' (1411960) panicked at crates/rustx-types/src/model/adapter/response_budget.rs:118:13:\nassertion `left == right` failed\n  left: false\n right: true\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    model::adapter::response_budget::tests::exact_boundary_and_unterminated_frame_are_bounded_before_parsing\n\ntest result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 406 filtered out; finished in 0.02s\n\nerror: test failed, to rerun pass `-p rustx-types --lib`\n",
+     "sha256": "99be8004b9f00894954142b7d1b659aed8ff2100f8fda07b49bfce375674a620"
+    }
+   },
+   "reviewed": {
+    "clean": {
+     "checks": {
+      "model::adapter::response_budget::tests::transport_failure_with_identical_message_is_not_a_budget_failure": "ok",
+      "model::adapter::response_budget::tests::many_small_chunks_share_one_budget_and_release_on_overflow": "ok",
+      "model::adapter::response_budget::tests::exact_boundary_and_unterminated_frame_are_bounded_before_parsing": "ok",
+      "model::adapter::response_budget::tests::frozen_generation_covers_escaped_payload_and_stream_overhead": "ok"
+     },
+     "detected": false,
+     "log": "running 4 tests\ntest model::adapter::response_budget::tests::transport_failure_with_identical_message_is_not_a_budget_failure ... ok\ntest model::adapter::response_budget::tests::many_small_chunks_share_one_budget_and_release_on_overflow ... ok\ntest model::adapter::response_budget::tests::exact_boundary_and_unterminated_frame_are_bounded_before_parsing ... ok\ntest model::adapter::response_budget::tests::frozen_generation_covers_escaped_payload_and_stream_overhead ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 408 filtered out; finished in 0.02s\n\n",
+     "sha256": "5bf7c0c99bc647c7908cc1a3f2e4faddf24df0c246a07842cc58957a3d2dae23"
+    },
+    "fault": {
+     "checks": {
+      "model::adapter::response_budget::tests::many_small_chunks_share_one_budget_and_release_on_overflow": "ok",
+      "model::adapter::response_budget::tests::exact_boundary_and_unterminated_frame_are_bounded_before_parsing": "FAILED",
+      "model::adapter::response_budget::tests::transport_failure_with_identical_message_is_not_a_budget_failure": "ok",
+      "model::adapter::response_budget::tests::frozen_generation_covers_escaped_payload_and_stream_overhead": "ok"
+     },
+     "detected": true,
+     "log": "running 4 tests\ntest model::adapter::response_budget::tests::many_small_chunks_share_one_budget_and_release_on_overflow ... ok\ntest model::adapter::response_budget::tests::exact_boundary_and_unterminated_frame_are_bounded_before_parsing ... FAILED\ntest model::adapter::response_budget::tests::transport_failure_with_identical_message_is_not_a_budget_failure ... ok\ntest model::adapter::response_budget::tests::frozen_generation_covers_escaped_payload_and_stream_overhead ... ok\n\nfailures:\n\n---- model::adapter::response_budget::tests::exact_boundary_and_unterminated_frame_are_bounded_before_parsing stdout ----\n\nthread 'model::adapter::response_budget::tests::exact_boundary_and_unterminated_frame_are_bounded_before_parsing' (1335105) panicked at crates/rustx-types/src/model/adapter/response_budget.rs:118:13:\nassertion `left == right` failed\n  left: false\n right: true\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    model::adapter::response_budget::tests::exact_boundary_and_unterminated_frame_are_bounded_before_parsing\n\ntest result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 408 filtered out; finished in 0.02s\n\nerror: test failed, to rerun pass `-p rustx-types --lib`\n",
+     "sha256": "b1c098264c85b21806238417becc0a8e13eb09cf1a1c9ec0f6da87282e5833aa"
+    }
+   }
+  },
+  "cumulative": {
+   "baseline": {
+    "clean": {
+     "checks": {
+      "model::adapter::response_budget::tests::transport_failure_with_identical_message_is_not_a_budget_failure": "ok",
+      "model::adapter::response_budget::tests::many_small_chunks_share_one_budget_and_release_on_overflow": "ok",
+      "model::adapter::response_budget::tests::exact_boundary_and_unterminated_frame_are_bounded_before_parsing": "ok",
+      "model::adapter::response_budget::tests::frozen_generation_covers_escaped_payload_and_stream_overhead": "ok"
+     },
+     "detected": false,
+     "log": "running 4 tests\ntest model::adapter::response_budget::tests::transport_failure_with_identical_message_is_not_a_budget_failure ... ok\ntest model::adapter::response_budget::tests::many_small_chunks_share_one_budget_and_release_on_overflow ... ok\ntest model::adapter::response_budget::tests::exact_boundary_and_unterminated_frame_are_bounded_before_parsing ... ok\ntest model::adapter::response_budget::tests::frozen_generation_covers_escaped_payload_and_stream_overhead ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 406 filtered out; finished in 0.03s\n\n",
+     "sha256": "cf0692923cb66e8c3a66f33f2d0e8ca85f4c738aac9448c3c46801173caa395a"
+    },
+    "fault": {
+     "checks": {
+      "model::adapter::response_budget::tests::transport_failure_with_identical_message_is_not_a_budget_failure": "ok",
+      "model::adapter::response_budget::tests::many_small_chunks_share_one_budget_and_release_on_overflow": "FAILED",
+      "model::adapter::response_budget::tests::exact_boundary_and_unterminated_frame_are_bounded_before_parsing": "ok",
+      "model::adapter::response_budget::tests::frozen_generation_covers_escaped_payload_and_stream_overhead": "ok"
+     },
+     "detected": true,
+     "log": "running 4 tests\ntest model::adapter::response_budget::tests::transport_failure_with_identical_message_is_not_a_budget_failure ... ok\ntest model::adapter::response_budget::tests::many_small_chunks_share_one_budget_and_release_on_overflow ... FAILED\ntest model::adapter::response_budget::tests::exact_boundary_and_unterminated_frame_are_bounded_before_parsing ... ok\ntest model::adapter::response_budget::tests::frozen_generation_covers_escaped_payload_and_stream_overhead ... ok\n\nfailures:\n\n---- model::adapter::response_budget::tests::many_small_chunks_share_one_budget_and_release_on_overflow stdout ----\n\nthread 'model::adapter::response_budget::tests::many_small_chunks_share_one_budget_and_release_on_overflow' (1418641) panicked at crates/rustx-types/src/model/adapter/response_budget.rs:130:59:\ncalled `Result::unwrap_err()` on an `Ok` value: b\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    model::adapter::response_budget::tests::many_small_chunks_share_one_budget_and_release_on_overflow\n\ntest result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 406 filtered out; finished in 0.01s\n\nerror: test failed, to rerun pass `-p rustx-types --lib`\n",
+     "sha256": "f142a53fa12351999d9de46f3c299e42bdde3d58b3a4c0860f66e1173ecf424c"
+    }
+   },
+   "reviewed": {
+    "clean": {
+     "checks": {
+      "model::adapter::response_budget::tests::many_small_chunks_share_one_budget_and_release_on_overflow": "ok",
+      "model::adapter::response_budget::tests::transport_failure_with_identical_message_is_not_a_budget_failure": "ok",
+      "model::adapter::response_budget::tests::exact_boundary_and_unterminated_frame_are_bounded_before_parsing": "ok",
+      "model::adapter::response_budget::tests::frozen_generation_covers_escaped_payload_and_stream_overhead": "ok"
+     },
+     "detected": false,
+     "log": "running 4 tests\ntest model::adapter::response_budget::tests::many_small_chunks_share_one_budget_and_release_on_overflow ... ok\ntest model::adapter::response_budget::tests::transport_failure_with_identical_message_is_not_a_budget_failure ... ok\ntest model::adapter::response_budget::tests::exact_boundary_and_unterminated_frame_are_bounded_before_parsing ... ok\ntest model::adapter::response_budget::tests::frozen_generation_covers_escaped_payload_and_stream_overhead ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 408 filtered out; finished in 0.02s\n\n",
+     "sha256": "00491add06624137d45110dd6eef4fe4faa1fc05903c8c522995f8421f521a47"
+    },
+    "fault": {
+     "checks": {
+      "model::adapter::response_budget::tests::many_small_chunks_share_one_budget_and_release_on_overflow": "FAILED",
+      "model::adapter::response_budget::tests::transport_failure_with_identical_message_is_not_a_budget_failure": "ok",
+      "model::adapter::response_budget::tests::exact_boundary_and_unterminated_frame_are_bounded_before_parsing": "ok",
+      "model::adapter::response_budget::tests::frozen_generation_covers_escaped_payload_and_stream_overhead": "ok"
+     },
+     "detected": true,
+     "log": "running 4 tests\ntest model::adapter::response_budget::tests::many_small_chunks_share_one_budget_and_release_on_overflow ... FAILED\ntest model::adapter::response_budget::tests::transport_failure_with_identical_message_is_not_a_budget_failure ... ok\ntest model::adapter::response_budget::tests::exact_boundary_and_unterminated_frame_are_bounded_before_parsing ... ok\ntest model::adapter::response_budget::tests::frozen_generation_covers_escaped_payload_and_stream_overhead ... ok\n\nfailures:\n\n---- model::adapter::response_budget::tests::many_small_chunks_share_one_budget_and_release_on_overflow stdout ----\n\nthread 'model::adapter::response_budget::tests::many_small_chunks_share_one_budget_and_release_on_overflow' (1337474) panicked at crates/rustx-types/src/model/adapter/response_budget.rs:130:59:\ncalled `Result::unwrap_err()` on an `Ok` value: b\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    model::adapter::response_budget::tests::many_small_chunks_share_one_budget_and_release_on_overflow\n\ntest result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 408 filtered out; finished in 0.02s\n\nerror: test failed, to rerun pass `-p rustx-types --lib`\n",
+     "sha256": "dbfb73dffddb0af3557a678ace0773ce8b74670a13bec492f9dc5d5659b6edfb"
+    }
+   }
+  },
+  "budget": {
+   "baseline": {
+    "clean": {
+     "checks": {
+      "goal_lifecycle::tests::budget_edits_preserve_consumption_across_pause_and_resume": "ok",
+      "goal_lifecycle::tests::human_budget_defaults_to_ten_and_accepts_every_positive_u32": "ok",
+      "goal_lifecycle::tests::objective_and_block_reason_still_enforce_the_utf8_byte_limit": "ok"
+     },
+     "detected": false,
+     "log": "running 3 tests\ntest goal_lifecycle::tests::budget_edits_preserve_consumption_across_pause_and_resume ... ok\ntest goal_lifecycle::tests::human_budget_defaults_to_ten_and_accepts_every_positive_u32 ... ok\ntest goal_lifecycle::tests::objective_and_block_reason_still_enforce_the_utf8_byte_limit ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 407 filtered out; finished in 0.00s\n\n",
+     "sha256": "267c1171e5cce84c2202ad6ce620ebabc924db016e12a413b8a8b2a212e62fdf"
+    },
+    "fault": {
+     "checks": {
+      "goal_lifecycle::tests::objective_and_block_reason_still_enforce_the_utf8_byte_limit": "ok",
+      "goal_lifecycle::tests::human_budget_defaults_to_ten_and_accepts_every_positive_u32": "ok",
+      "goal_lifecycle::tests::budget_edits_preserve_consumption_across_pause_and_resume": "FAILED"
+     },
+     "detected": true,
+     "log": "running 3 tests\ntest goal_lifecycle::tests::objective_and_block_reason_still_enforce_the_utf8_byte_limit ... ok\ntest goal_lifecycle::tests::human_budget_defaults_to_ten_and_accepts_every_positive_u32 ... ok\ntest goal_lifecycle::tests::budget_edits_preserve_consumption_across_pause_and_resume ... FAILED\n\nfailures:\n\n---- goal_lifecycle::tests::budget_edits_preserve_consumption_across_pause_and_resume stdout ----\n\nthread 'goal_lifecycle::tests::budget_edits_preserve_consumption_across_pause_and_resume' (1426576) panicked at crates/rustx-types/src/goal_lifecycle.rs:354:67:\ncalled `Result::unwrap()` on an `Err` value: GoalRejection { reason: \"Invalid Goal transition or value\", current: Some(GoalSnapshot { reference: GoalRef { id: \"goal-1\", revision: 1 }, objective: \"Deliver\", phase: Active, activation: Armed, blocked_reason: None, autonomous_round_budget: 200, autonomous_rounds_consumed: 101, origin: RuntimeControl, last_round_message_id: None }) }\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    goal_lifecycle::tests::budget_edits_preserve_consumption_across_pause_and_resume\n\ntest result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 407 filtered out; finished in 0.00s\n\nerror: test failed, to rerun pass `-p rustx-types --lib`\n",
+     "sha256": "19a40ac1d31203f4e8ca4b8f62ba04b5539fc47830c541703941898c14b83deb"
+    }
+   },
+   "reviewed": {
+    "clean": {
+     "checks": {
+      "goal_lifecycle::tests::budget_edits_preserve_consumption_across_pause_and_resume": "ok",
+      "goal_lifecycle::tests::budget_and_resume_guards_at_consumption_and_revision_limits": "ok",
+      "goal_lifecycle::tests::every_mutation_checks_both_parts_of_the_observed_reference": "ok",
+      "goal_lifecycle::tests::human_budget_defaults_to_ten_and_accepts_every_positive_u32": "ok",
+      "goal_lifecycle::tests::objective_and_block_reason_still_enforce_the_utf8_byte_limit": "ok"
+     },
+     "detected": false,
+     "log": "running 5 tests\ntest goal_lifecycle::tests::budget_edits_preserve_consumption_across_pause_and_resume ... ok\ntest goal_lifecycle::tests::budget_and_resume_guards_at_consumption_and_revision_limits ... ok\ntest goal_lifecycle::tests::every_mutation_checks_both_parts_of_the_observed_reference ... ok\ntest goal_lifecycle::tests::human_budget_defaults_to_ten_and_accepts_every_positive_u32 ... ok\ntest goal_lifecycle::tests::objective_and_block_reason_still_enforce_the_utf8_byte_limit ... ok\n\ntest result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 407 filtered out; finished in 0.01s\n\n",
+     "sha256": "278137118e4a1e6c0ff8384278532aae413936c8220b356b7270b5df8b22fcaa"
+    },
+    "fault": {
+     "checks": {
+      "goal_lifecycle::tests::budget_edits_preserve_consumption_across_pause_and_resume": "FAILED",
+      "goal_lifecycle::tests::every_mutation_checks_both_parts_of_the_observed_reference": "ok",
+      "goal_lifecycle::tests::objective_and_block_reason_still_enforce_the_utf8_byte_limit": "ok",
+      "goal_lifecycle::tests::budget_and_resume_guards_at_consumption_and_revision_limits": "FAILED",
+      "goal_lifecycle::tests::human_budget_defaults_to_ten_and_accepts_every_positive_u32": "ok"
+     },
+     "detected": true,
+     "log": "running 5 tests\ntest goal_lifecycle::tests::budget_edits_preserve_consumption_across_pause_and_resume ... FAILED\ntest goal_lifecycle::tests::every_mutation_checks_both_parts_of_the_observed_reference ... ok\ntest goal_lifecycle::tests::objective_and_block_reason_still_enforce_the_utf8_byte_limit ... ok\ntest goal_lifecycle::tests::budget_and_resume_guards_at_consumption_and_revision_limits ... FAILED\ntest goal_lifecycle::tests::human_budget_defaults_to_ten_and_accepts_every_positive_u32 ... ok\n\nfailures:\n\n---- goal_lifecycle::tests::budget_edits_preserve_consumption_across_pause_and_resume stdout ----\n\nthread 'goal_lifecycle::tests::budget_edits_preserve_consumption_across_pause_and_resume' (1340894) panicked at crates/rustx-types/src/goal_lifecycle.rs:458:67:\ncalled `Result::unwrap()` on an `Err` value: GoalRejection { reason: \"Invalid Goal transition or value\", current: Some(GoalSnapshot { reference: GoalRef { id: \"goal-1\", revision: 1 }, objective: \"Deliver\", phase: Active, activation: Armed, blocked_reason: None, autonomous_round_budget: 200, autonomous_rounds_consumed: 101, origin: RuntimeControl, last_round_message_id: None }) }\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n---- goal_lifecycle::tests::budget_and_resume_guards_at_consumption_and_revision_limits stdout ----\n\nthread 'goal_lifecycle::tests::budget_and_resume_guards_at_consumption_and_revision_limits' (1340893) panicked at crates/rustx-types/src/goal_lifecycle.rs:410:37:\ncalled `Result::unwrap()` on an `Err` value: GoalRejection { reason: \"Invalid Goal transition or value\", current: Some(GoalSnapshot { reference: GoalRef { id: \"goal-1\", revision: 1 }, objective: \"Deliver\", phase: Active, activation: Armed, blocked_reason: None, autonomous_round_budget: 4294967295, autonomous_rounds_consumed: 1, origin: RuntimeControl, last_round_message_id: None }) }\n\n\nfailures:\n    goal_lifecycle::tests::budget_and_resume_guards_at_consumption_and_revision_limits\n    goal_lifecycle::tests::budget_edits_preserve_consumption_across_pause_and_resume\n\ntest result: FAILED. 3 passed; 2 failed; 0 ignored; 0 measured; 407 filtered out; finished in 0.00s\n\nerror: test failed, to rerun pass `-p rustx-types --lib`\n",
+     "sha256": "063da6f6e83c4ddb878caef0cec33c663f9dff3dcbca47fd4fa87b04777107ac"
+    }
+   }
+  },
+  "stale": {
+   "baseline": {
+    "clean": {
+     "checks": {
+      "goal_lifecycle::tests::objective_and_block_reason_still_enforce_the_utf8_byte_limit": "ok",
+      "goal_lifecycle::tests::budget_edits_preserve_consumption_across_pause_and_resume": "ok",
+      "goal_lifecycle::tests::human_budget_defaults_to_ten_and_accepts_every_positive_u32": "ok"
+     },
+     "detected": false,
+     "log": "running 3 tests\ntest goal_lifecycle::tests::objective_and_block_reason_still_enforce_the_utf8_byte_limit ... ok\ntest goal_lifecycle::tests::budget_edits_preserve_consumption_across_pause_and_resume ... ok\ntest goal_lifecycle::tests::human_budget_defaults_to_ten_and_accepts_every_positive_u32 ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 407 filtered out; finished in 0.00s\n\n",
+     "sha256": "96b187c2f8be73d73d420e9e9d10ba4d7bbf49e20db4a2835848b1ff0651c0dd"
+    },
+    "fault": {
+     "checks": {
+      "goal_lifecycle::tests::budget_edits_preserve_consumption_across_pause_and_resume": "ok",
+      "goal_lifecycle::tests::human_budget_defaults_to_ten_and_accepts_every_positive_u32": "ok",
+      "goal_lifecycle::tests::objective_and_block_reason_still_enforce_the_utf8_byte_limit": "ok"
+     },
+     "detected": false,
+     "log": "running 3 tests\ntest goal_lifecycle::tests::budget_edits_preserve_consumption_across_pause_and_resume ... ok\ntest goal_lifecycle::tests::human_budget_defaults_to_ten_and_accepts_every_positive_u32 ... ok\ntest goal_lifecycle::tests::objective_and_block_reason_still_enforce_the_utf8_byte_limit ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 407 filtered out; finished in 0.00s\n\n",
+     "sha256": "e4718d867558598370761cd6e824a0fb35a7603b778bdc1563e75399af247359"
+    }
+   },
+   "reviewed": {
+    "clean": {
+     "checks": {
+      "goal_lifecycle::tests::budget_and_resume_guards_at_consumption_and_revision_limits": "ok",
+      "goal_lifecycle::tests::budget_edits_preserve_consumption_across_pause_and_resume": "ok",
+      "goal_lifecycle::tests::human_budget_defaults_to_ten_and_accepts_every_positive_u32": "ok",
+      "goal_lifecycle::tests::every_mutation_checks_both_parts_of_the_observed_reference": "ok",
+      "goal_lifecycle::tests::objective_and_block_reason_still_enforce_the_utf8_byte_limit": "ok"
+     },
+     "detected": false,
+     "log": "running 5 tests\ntest goal_lifecycle::tests::budget_and_resume_guards_at_consumption_and_revision_limits ... ok\ntest goal_lifecycle::tests::budget_edits_preserve_consumption_across_pause_and_resume ... ok\ntest goal_lifecycle::tests::human_budget_defaults_to_ten_and_accepts_every_positive_u32 ... ok\ntest goal_lifecycle::tests::every_mutation_checks_both_parts_of_the_observed_reference ... ok\ntest goal_lifecycle::tests::objective_and_block_reason_still_enforce_the_utf8_byte_limit ... ok\n\ntest result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 407 filtered out; finished in 0.01s\n\n",
+     "sha256": "042e4db84a89b0de010abebf3f8f64507704b4256c17a5d2800b4f9b328d65e5"
+    },
+    "fault": {
+     "checks": {
+      "goal_lifecycle::tests::every_mutation_checks_both_parts_of_the_observed_reference": "FAILED",
+      "goal_lifecycle::tests::budget_and_resume_guards_at_consumption_and_revision_limits": "ok",
+      "goal_lifecycle::tests::budget_edits_preserve_consumption_across_pause_and_resume": "ok",
+      "goal_lifecycle::tests::human_budget_defaults_to_ten_and_accepts_every_positive_u32": "ok",
+      "goal_lifecycle::tests::objective_and_block_reason_still_enforce_the_utf8_byte_limit": "ok"
+     },
+     "detected": true,
+     "log": "running 5 tests\ntest goal_lifecycle::tests::every_mutation_checks_both_parts_of_the_observed_reference ... FAILED\ntest goal_lifecycle::tests::budget_and_resume_guards_at_consumption_and_revision_limits ... ok\ntest goal_lifecycle::tests::budget_edits_preserve_consumption_across_pause_and_resume ... ok\ntest goal_lifecycle::tests::human_budget_defaults_to_ten_and_accepts_every_positive_u32 ... ok\ntest goal_lifecycle::tests::objective_and_block_reason_still_enforce_the_utf8_byte_limit ... ok\n\nfailures:\n\n---- goal_lifecycle::tests::every_mutation_checks_both_parts_of_the_observed_reference stdout ----\n\nthread 'goal_lifecycle::tests::every_mutation_checks_both_parts_of_the_observed_reference' (1344228) panicked at crates/rustx-types/src/goal_lifecycle.rs:373:54:\nstale revision or foreign goal: GoalSnapshot { reference: GoalRef { id: \"goal-1\", revision: 2 }, objective: \"Deliver\", phase: Paused, activation: Disarmed, blocked_reason: None, autonomous_round_budget: 1, autonomous_rounds_consumed: 0, origin: RuntimeControl, last_round_message_id: None }\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    goal_lifecycle::tests::every_mutation_checks_both_parts_of_the_observed_reference\n\ntest result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 407 filtered out; finished in 0.01s\n\nerror: test failed, to rerun pass `-p rustx-types --lib`\n",
+     "sha256": "2bcfb6d77e37c6beec5e39a85f7e128fee8ec23b0ea705a38e56955c7398dd69"
+    }
+   }
+  }
+ }
+}

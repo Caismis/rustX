@@ -1,0 +1,10 @@
+{
+  "bad": [
+    "OWNERSHIP reconcile visible=Claimed",
+    "OWNERSHIP reconcile live=OutcomeUnknown"
+  ],
+  "good": [
+    "OWNERSHIP reconcile visible=Claimed",
+    "OWNERSHIP reconcile live=Claimed"
+  ]
+}

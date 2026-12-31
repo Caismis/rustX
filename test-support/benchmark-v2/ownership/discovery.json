@@ -1,0 +1,26 @@
+{
+  "lock": {
+    "removed": [
+      "runtime::conversation_runtime::issue606_tests::lock_panic_during_a_live_attempt_preserves_cancellation_and_settlement_ownership"
+    ],
+    "restored_prior_assertions": [
+      "runtime::conversation_runtime::issue606_tests::in_lock_panic_recovers_to_failed_admission_and_still_drains"
+    ],
+    "sha256": "f0a23ee1fd145437c0d897a7a18a28b40d22b4677ac794b0f030c6a1a1a4fac5"
+  },
+  "reconcile": {
+    "removed": [
+      "runtime::conversation_runtime::issue606_tests::the_runner_owns_settlement_after_the_graph_finishes",
+      "local_runtime::session_runtime_manager::tests::schedule::workflow::scheduler85_review_reconcile_preserves_live_completed_return_and_digest"
+    ],
+    "restored_prior_assertions": [],
+    "sha256": "a626db83dc33e57b536cfa0ac90d64013570eac0a3d744135c7ec5c3eba3930b"
+  },
+  "compaction": {
+    "removed": [
+      "runtime::conversation_runtime::issue606_tests::joining_manual_tail_fences_every_admission_until_the_join_publishes"
+    ],
+    "restored_prior_assertions": [],
+    "sha256": "ff3679c8e4576d20b24507ac6171f7a2ebdcc4413e6e8e7891553e0103b4ebea"
+  }
+}

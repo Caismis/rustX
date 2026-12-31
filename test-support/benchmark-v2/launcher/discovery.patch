@@ -1,0 +1,32 @@
+--- a/dev/test/launcher.test.ts
++++ b/dev/test/launcher.test.ts
+@@ -46,4 +46,2 @@
+   assert.equal(result.binary, nativeBinary);
+-  assert.deepEqual(parseArguments(['web', '--model', '--execution-session', '--workspace', '/w'], root).forwarded, ['--model', '--execution-session']);
+-  assert.deepEqual(parseArguments(['web', '--execution-session=session', '--workspace', '/w'], root).forwarded, ['--execution-session=session']);
+   assert.deepEqual(result.forwarded, ['--config', '/a b', '--model', '--binary', '--runtime-root', '/r']);
+@@ -295,3 +293,4 @@
+   const config = JSON.parse(readFileSync(configFile, 'utf8'));
+-  assert.deepEqual(config, { nativeFilesystem: 'shared' as const, terminalSupervisor: join(nativeDirectory, 'interactive-supervisor'), endpoint: 'ws://127.0.0.1:4242/', transportToken: readFileSync(tokenFile, 'utf8'), productHostToken: readFileSync(productHostTokenFile, 'utf8'), metadataFile: workspacePreferencesFile(f.args.workspaces, f.args.forwarded, join(f.directory, 'state')), initialWorkspaces: [f.a, f.b] });
++  const { initialWorkspaces: _withheld, ...other } = config;
++  assert.deepEqual(other, { nativeFilesystem: 'shared' as const, terminalSupervisor: join(nativeDirectory, 'interactive-supervisor'), endpoint: 'ws://127.0.0.1:4242/', transportToken: readFileSync(tokenFile, 'utf8'), productHostToken: readFileSync(productHostTokenFile, 'utf8'), metadataFile: workspacePreferencesFile(f.args.workspaces, f.args.forwarded, join(f.directory, 'state')) });
+   assert.deepEqual(readdirSync(scratch).sort(), ['host-config.json', 'product-host-token', 'transport-token', 'web-bootstrap.json']);
+@@ -324,13 +323,2 @@
+   assert.equal(await launcher.settle(1), 130);
+-});
+-
+-test('an explicit Web execution binding controls its own Workspace scope', async t => {
+-  const f = fixture(); t.after(f.remove);
+-  const h = harness(), launcher = new Launcher(root, h.spawn, join(f.directory, 'state'));
+-  const forwarded = [...f.args.forwarded, '--local-execution-workspace', f.a];
+-  const starting = launcher.start(parseArguments(['web', '--binary', nativeBinary, '--workspace', f.a, ...forwarded], root));
+-  const app = h.calls[0];
+-  assert.ok(app.spec.args.includes('--local-execution-workspace'));
+-  assert.ok(!app.spec.args.includes('--local-session-root'));
+-  const stopping = launcher.settle(0); app.reap.resolve(); await starting; await stopping;
+ });
+@@ -567,3 +555,3 @@
+
+-for (const missing of ['bash-supervisor', 'interactive-supervisor', 'workflow-renderer', 'rustx-execution-client']) {
++for (const missing of ['bash-supervisor', 'interactive-supervisor', 'workflow-renderer']) {
+   test(`missing ${missing} prevents launch before any child starts`, async t => {

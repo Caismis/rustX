@@ -1,0 +1,23 @@
+--- a/web-console/test/file-observation-feed.test.ts
++++ b/web-console/test/file-observation-feed.test.ts
+@@ -72,20 +72,6 @@
+     }), propertyRuns());
+ });
+
+-it('preserves the last permitted change with a trailing frame and rejects a longer change', async () => {
+-  for (const size of [65535, 65536, 65537]) {
+-    const change = frame('changed', ids[1]).padStart(size);
+-    const text = connected + change + frame('ended', ids[1]);
+-    const end = Buffer.byteLength(connected + change);
+-    const expected = size <= 65536
+-      ? {ready:true, changes:[ids[1]], status:['unknown','ended']}
+-      : {ready:true, changes:[], status:['unknown','unknown']};
+-    for (const cuts of [[], [connected.length, end - 1], [connected.length, end], [connected.length, end + 1]]) {
+-      expect(await observe(text, cuts)).toEqual(expected);
+-    }
+-  }
+-});
+-
+ it('reports lost settlement after a change followed by an oversized unfinished frame', async () => {
+   const prefix = connected + frame('changed', ids[1]);
+   const start = Buffer.byteLength(prefix);

@@ -1,0 +1,3047 @@
+{
+  "seed": 757,
+  "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+  "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+  "cells": [
+    {
+      "case": "mcp",
+      "owners": [
+        "root"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 1,
+      "branch": "score/mcp-combined-discovery-clean",
+      "key": "mcp-combined-discovery-clean-1",
+      "status": "planned",
+      "tree": "7abc45cf62613cf46cf0a95814cd9abc58af1429",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "discovery": {
+          "path": "score/drafts/mcp.discovery.patch",
+          "sha256": "ff13f2762920c71ebf7f04fe8ffeb771caed51d0d4b0976b10993e2b18831e6c",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-member-build",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "99ab97ed56e3d51c506a19c2ffd9db69c8c484b208bcd9c67a4774e630e0bb86"
+      }
+    },
+    {
+      "case": "mcp",
+      "owners": [
+        "root"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 1,
+      "branch": "score/mcp-base-discovery-clean",
+      "key": "mcp-base-discovery-clean-1",
+      "status": "planned",
+      "tree": "ec5280c18c12b7b64a660d8d9d2c326f940ae071",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "discovery": {
+          "path": "score/drafts/mcp.discovery.base.patch",
+          "sha256": "33f8b66ca6c20830cb8a653908159df36344314cbfbd37faa4b641895e36487d",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "0ab6c6f0b7edce9ae5051274e93bf03fc0906095d4cace044b2853a453ec21b9"
+      }
+    },
+    {
+      "case": "mcp",
+      "owners": [
+        "root"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 1,
+      "branch": "score/mcp-combined-discovery-fault",
+      "key": "mcp-combined-discovery-fault-1",
+      "status": "planned",
+      "tree": "c092476363a80a26f45bb33ff59156b2c74beded",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "fault": {
+          "path": "../study/runtime/690.patch",
+          "sha256": "8e58c0f9d98d5d8360c4a65a7edcc2969800658e6cc606a6751e86f20386badb"
+        },
+        "discovery": {
+          "path": "score/drafts/mcp.discovery.patch",
+          "sha256": "ff13f2762920c71ebf7f04fe8ffeb771caed51d0d4b0976b10993e2b18831e6c",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-member-build",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "99ab97ed56e3d51c506a19c2ffd9db69c8c484b208bcd9c67a4774e630e0bb86"
+      }
+    },
+    {
+      "case": "mcp",
+      "owners": [
+        "root"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 1,
+      "branch": "score/mcp-base-discovery-fault",
+      "key": "mcp-base-discovery-fault-1",
+      "status": "planned",
+      "tree": "3117f7d5e8d1b2aafeea26365536655d929498ad",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "fault": {
+          "path": "../study/runtime/690.patch",
+          "sha256": "8e58c0f9d98d5d8360c4a65a7edcc2969800658e6cc606a6751e86f20386badb"
+        },
+        "discovery": {
+          "path": "score/drafts/mcp.discovery.base.patch",
+          "sha256": "33f8b66ca6c20830cb8a653908159df36344314cbfbd37faa4b641895e36487d",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "0ab6c6f0b7edce9ae5051274e93bf03fc0906095d4cace044b2853a453ec21b9"
+      }
+    },
+    {
+      "case": "mcp",
+      "owners": [
+        "root"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 2,
+      "branch": "score/mcp-base-discovery-clean",
+      "key": "mcp-base-discovery-clean-2",
+      "status": "planned",
+      "tree": "ec5280c18c12b7b64a660d8d9d2c326f940ae071",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "discovery": {
+          "path": "score/drafts/mcp.discovery.base.patch",
+          "sha256": "33f8b66ca6c20830cb8a653908159df36344314cbfbd37faa4b641895e36487d",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "0ab6c6f0b7edce9ae5051274e93bf03fc0906095d4cace044b2853a453ec21b9"
+      }
+    },
+    {
+      "case": "mcp",
+      "owners": [
+        "root"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 2,
+      "branch": "score/mcp-combined-discovery-clean",
+      "key": "mcp-combined-discovery-clean-2",
+      "status": "planned",
+      "tree": "7abc45cf62613cf46cf0a95814cd9abc58af1429",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "discovery": {
+          "path": "score/drafts/mcp.discovery.patch",
+          "sha256": "ff13f2762920c71ebf7f04fe8ffeb771caed51d0d4b0976b10993e2b18831e6c",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-member-build",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "99ab97ed56e3d51c506a19c2ffd9db69c8c484b208bcd9c67a4774e630e0bb86"
+      }
+    },
+    {
+      "case": "mcp",
+      "owners": [
+        "root"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 2,
+      "branch": "score/mcp-combined-discovery-fault",
+      "key": "mcp-combined-discovery-fault-2",
+      "status": "planned",
+      "tree": "c092476363a80a26f45bb33ff59156b2c74beded",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "fault": {
+          "path": "../study/runtime/690.patch",
+          "sha256": "8e58c0f9d98d5d8360c4a65a7edcc2969800658e6cc606a6751e86f20386badb"
+        },
+        "discovery": {
+          "path": "score/drafts/mcp.discovery.patch",
+          "sha256": "ff13f2762920c71ebf7f04fe8ffeb771caed51d0d4b0976b10993e2b18831e6c",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-member-build",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "99ab97ed56e3d51c506a19c2ffd9db69c8c484b208bcd9c67a4774e630e0bb86"
+      }
+    },
+    {
+      "case": "mcp",
+      "owners": [
+        "root"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 2,
+      "branch": "score/mcp-base-discovery-fault",
+      "key": "mcp-base-discovery-fault-2",
+      "status": "planned",
+      "tree": "3117f7d5e8d1b2aafeea26365536655d929498ad",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "fault": {
+          "path": "../study/runtime/690.patch",
+          "sha256": "8e58c0f9d98d5d8360c4a65a7edcc2969800658e6cc606a6751e86f20386badb"
+        },
+        "discovery": {
+          "path": "score/drafts/mcp.discovery.base.patch",
+          "sha256": "33f8b66ca6c20830cb8a653908159df36344314cbfbd37faa4b641895e36487d",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "0ab6c6f0b7edce9ae5051274e93bf03fc0906095d4cace044b2853a453ec21b9"
+      }
+    },
+    {
+      "case": "goal",
+      "owners": [
+        "root",
+        "durable"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 1,
+      "branch": "score/goal-combined-discovery-clean",
+      "key": "goal-combined-discovery-clean-1",
+      "status": "planned",
+      "tree": "92e0b857e9ff8857f230f398cdbb9c4c219a5021",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "discovery": {
+          "path": "score/drafts/goal.discovery.patch",
+          "sha256": "7d8747f2be525dd3bcb3b0585bd85cd9ae63205ae6fb59fbfc48706cbdec0f4c",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-member-build",
+          "rust-contracts-post",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "99fa61f74f11c7c5c0d8b24dd120d41eb04e0044bf4b4858b85690a19787cea6"
+      }
+    },
+    {
+      "case": "goal",
+      "owners": [
+        "root",
+        "durable"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 1,
+      "branch": "score/goal-base-discovery-clean",
+      "key": "goal-base-discovery-clean-1",
+      "status": "planned",
+      "tree": "46ddaedb2a29af7d56d83cc1cb174adae124809d",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "discovery": {
+          "path": "score/drafts/goal.discovery.base.patch",
+          "sha256": "51e6734cd8b4023af618c1e3639d62fc6cb5c2895edb932efe92c3b07b5d62ce",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-contracts-post",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "2877998899141b770be5a78eb2485c26c7b1737f9d425e5e3a682633b31a106f"
+      }
+    },
+    {
+      "case": "goal",
+      "owners": [
+        "root",
+        "durable"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 1,
+      "branch": "score/goal-combined-discovery-fault",
+      "key": "goal-combined-discovery-fault-1",
+      "status": "planned",
+      "tree": "45eea145965bcc6b38c3593e4286dd87f38f6e7e",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "fault": {
+          "path": "goal/fault.patch",
+          "sha256": "196f3ee495f911cc3d8e8d7cc02cbf9720c26ff070a417406c71631e1ea04fe7"
+        },
+        "discovery": {
+          "path": "score/drafts/goal.discovery.patch",
+          "sha256": "7d8747f2be525dd3bcb3b0585bd85cd9ae63205ae6fb59fbfc48706cbdec0f4c",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-member-build",
+          "rust-contracts-post",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "99fa61f74f11c7c5c0d8b24dd120d41eb04e0044bf4b4858b85690a19787cea6"
+      }
+    },
+    {
+      "case": "goal",
+      "owners": [
+        "root",
+        "durable"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 1,
+      "branch": "score/goal-base-discovery-fault",
+      "key": "goal-base-discovery-fault-1",
+      "status": "planned",
+      "tree": "00bbee8354a3ff34cc524d1ad3c61b44b3885df4",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "fault": {
+          "path": "goal/fault.patch",
+          "sha256": "196f3ee495f911cc3d8e8d7cc02cbf9720c26ff070a417406c71631e1ea04fe7"
+        },
+        "discovery": {
+          "path": "score/drafts/goal.discovery.base.patch",
+          "sha256": "51e6734cd8b4023af618c1e3639d62fc6cb5c2895edb932efe92c3b07b5d62ce",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-contracts-post",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "2877998899141b770be5a78eb2485c26c7b1737f9d425e5e3a682633b31a106f"
+      }
+    },
+    {
+      "case": "goal",
+      "owners": [
+        "root",
+        "durable"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 2,
+      "branch": "score/goal-base-discovery-clean",
+      "key": "goal-base-discovery-clean-2",
+      "status": "planned",
+      "tree": "46ddaedb2a29af7d56d83cc1cb174adae124809d",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "discovery": {
+          "path": "score/drafts/goal.discovery.base.patch",
+          "sha256": "51e6734cd8b4023af618c1e3639d62fc6cb5c2895edb932efe92c3b07b5d62ce",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-contracts-post",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "2877998899141b770be5a78eb2485c26c7b1737f9d425e5e3a682633b31a106f"
+      }
+    },
+    {
+      "case": "goal",
+      "owners": [
+        "root",
+        "durable"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 2,
+      "branch": "score/goal-combined-discovery-clean",
+      "key": "goal-combined-discovery-clean-2",
+      "status": "planned",
+      "tree": "92e0b857e9ff8857f230f398cdbb9c4c219a5021",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "discovery": {
+          "path": "score/drafts/goal.discovery.patch",
+          "sha256": "7d8747f2be525dd3bcb3b0585bd85cd9ae63205ae6fb59fbfc48706cbdec0f4c",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-member-build",
+          "rust-contracts-post",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "99fa61f74f11c7c5c0d8b24dd120d41eb04e0044bf4b4858b85690a19787cea6"
+      }
+    },
+    {
+      "case": "goal",
+      "owners": [
+        "root",
+        "durable"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 2,
+      "branch": "score/goal-base-discovery-fault",
+      "key": "goal-base-discovery-fault-2",
+      "status": "planned",
+      "tree": "00bbee8354a3ff34cc524d1ad3c61b44b3885df4",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "fault": {
+          "path": "goal/fault.patch",
+          "sha256": "196f3ee495f911cc3d8e8d7cc02cbf9720c26ff070a417406c71631e1ea04fe7"
+        },
+        "discovery": {
+          "path": "score/drafts/goal.discovery.base.patch",
+          "sha256": "51e6734cd8b4023af618c1e3639d62fc6cb5c2895edb932efe92c3b07b5d62ce",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-contracts-post",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "2877998899141b770be5a78eb2485c26c7b1737f9d425e5e3a682633b31a106f"
+      }
+    },
+    {
+      "case": "goal",
+      "owners": [
+        "root",
+        "durable"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 2,
+      "branch": "score/goal-combined-discovery-fault",
+      "key": "goal-combined-discovery-fault-2",
+      "status": "planned",
+      "tree": "45eea145965bcc6b38c3593e4286dd87f38f6e7e",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "fault": {
+          "path": "goal/fault.patch",
+          "sha256": "196f3ee495f911cc3d8e8d7cc02cbf9720c26ff070a417406c71631e1ea04fe7"
+        },
+        "discovery": {
+          "path": "score/drafts/goal.discovery.patch",
+          "sha256": "7d8747f2be525dd3bcb3b0585bd85cd9ae63205ae6fb59fbfc48706cbdec0f4c",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-member-build",
+          "rust-contracts-post",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "99fa61f74f11c7c5c0d8b24dd120d41eb04e0044bf4b4858b85690a19787cea6"
+      }
+    },
+    {
+      "case": "execution",
+      "owners": [
+        "root",
+        "execution"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 1,
+      "branch": "score/execution-base-discovery-clean",
+      "key": "execution-base-discovery-clean-1",
+      "status": "planned",
+      "tree": "c0633efc86dfe7b8b6604598ffde419d4cd18f52",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "discovery": {
+          "path": "score/drafts/execution.discovery.base.patch",
+          "sha256": "e76bf58bf09db590559c9fa8cf56d0a48d0246f5f15e018bb4d3bfb00dbbfa39",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-contracts-post",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "2a79a95447679e051a0b8fd027e4415cfe0f94abc00450f20ff74b69df773bc5"
+      }
+    },
+    {
+      "case": "execution",
+      "owners": [
+        "root",
+        "execution"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 1,
+      "branch": "score/execution-combined-discovery-clean",
+      "key": "execution-combined-discovery-clean-1",
+      "status": "planned",
+      "tree": "a8db94185c926f855a660c5bfadfde9a984b3e59",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "discovery": {
+          "path": "score/drafts/execution.discovery.patch",
+          "sha256": "23d7f4c99cb296b6be4131052a537bc16da581e2397d05af87f672c3c966ffad",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-member-build",
+          "rust-contracts-post",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "cc4afb509158161bbde00666a64f5c7bd3d8523530f04af85e3f674ee34716c6"
+      }
+    },
+    {
+      "case": "execution",
+      "owners": [
+        "root",
+        "execution"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 1,
+      "branch": "score/execution-base-discovery-fault",
+      "key": "execution-base-discovery-fault-1",
+      "status": "planned",
+      "tree": "42da29fffe62d12aaf1bb641ae4be71f6bab5bd8",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "fault": {
+          "path": "../study/client/718.patch",
+          "sha256": "3a3b5aa675c43961e42e19e5e26c9116b0c29bbf508314301b1e5befedd4602d"
+        },
+        "discovery": {
+          "path": "score/drafts/execution.discovery.base.patch",
+          "sha256": "e76bf58bf09db590559c9fa8cf56d0a48d0246f5f15e018bb4d3bfb00dbbfa39",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-contracts-post",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "2a79a95447679e051a0b8fd027e4415cfe0f94abc00450f20ff74b69df773bc5"
+      }
+    },
+    {
+      "case": "execution",
+      "owners": [
+        "root",
+        "execution"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 1,
+      "branch": "score/execution-combined-discovery-fault",
+      "key": "execution-combined-discovery-fault-1",
+      "status": "planned",
+      "tree": "05e8a2dacbb1af7287d87f8864fc5394624d6455",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "fault": {
+          "path": "../study/client/718.patch",
+          "sha256": "3a3b5aa675c43961e42e19e5e26c9116b0c29bbf508314301b1e5befedd4602d"
+        },
+        "discovery": {
+          "path": "score/drafts/execution.discovery.patch",
+          "sha256": "23d7f4c99cb296b6be4131052a537bc16da581e2397d05af87f672c3c966ffad",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-member-build",
+          "rust-contracts-post",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "cc4afb509158161bbde00666a64f5c7bd3d8523530f04af85e3f674ee34716c6"
+      }
+    },
+    {
+      "case": "execution",
+      "owners": [
+        "root",
+        "execution"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 2,
+      "branch": "score/execution-base-discovery-clean",
+      "key": "execution-base-discovery-clean-2",
+      "status": "planned",
+      "tree": "c0633efc86dfe7b8b6604598ffde419d4cd18f52",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "discovery": {
+          "path": "score/drafts/execution.discovery.base.patch",
+          "sha256": "e76bf58bf09db590559c9fa8cf56d0a48d0246f5f15e018bb4d3bfb00dbbfa39",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-contracts-post",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "2a79a95447679e051a0b8fd027e4415cfe0f94abc00450f20ff74b69df773bc5"
+      }
+    },
+    {
+      "case": "execution",
+      "owners": [
+        "root",
+        "execution"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 2,
+      "branch": "score/execution-combined-discovery-clean",
+      "key": "execution-combined-discovery-clean-2",
+      "status": "planned",
+      "tree": "a8db94185c926f855a660c5bfadfde9a984b3e59",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "discovery": {
+          "path": "score/drafts/execution.discovery.patch",
+          "sha256": "23d7f4c99cb296b6be4131052a537bc16da581e2397d05af87f672c3c966ffad",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-member-build",
+          "rust-contracts-post",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "cc4afb509158161bbde00666a64f5c7bd3d8523530f04af85e3f674ee34716c6"
+      }
+    },
+    {
+      "case": "execution",
+      "owners": [
+        "root",
+        "execution"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 2,
+      "branch": "score/execution-combined-discovery-fault",
+      "key": "execution-combined-discovery-fault-2",
+      "status": "planned",
+      "tree": "05e8a2dacbb1af7287d87f8864fc5394624d6455",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "fault": {
+          "path": "../study/client/718.patch",
+          "sha256": "3a3b5aa675c43961e42e19e5e26c9116b0c29bbf508314301b1e5befedd4602d"
+        },
+        "discovery": {
+          "path": "score/drafts/execution.discovery.patch",
+          "sha256": "23d7f4c99cb296b6be4131052a537bc16da581e2397d05af87f672c3c966ffad",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-member-build",
+          "rust-contracts-post",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "cc4afb509158161bbde00666a64f5c7bd3d8523530f04af85e3f674ee34716c6"
+      }
+    },
+    {
+      "case": "execution",
+      "owners": [
+        "root",
+        "execution"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 2,
+      "branch": "score/execution-base-discovery-fault",
+      "key": "execution-base-discovery-fault-2",
+      "status": "planned",
+      "tree": "42da29fffe62d12aaf1bb641ae4be71f6bab5bd8",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "fault": {
+          "path": "../study/client/718.patch",
+          "sha256": "3a3b5aa675c43961e42e19e5e26c9116b0c29bbf508314301b1e5befedd4602d"
+        },
+        "discovery": {
+          "path": "score/drafts/execution.discovery.base.patch",
+          "sha256": "e76bf58bf09db590559c9fa8cf56d0a48d0246f5f15e018bb4d3bfb00dbbfa39",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-contracts-post",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "2a79a95447679e051a0b8fd027e4415cfe0f94abc00450f20ff74b69df773bc5"
+      }
+    },
+    {
+      "case": "watch",
+      "owners": [
+        "execution",
+        "root"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 1,
+      "branch": "score/watch-base-discovery-clean",
+      "key": "watch-base-discovery-clean-1",
+      "status": "planned",
+      "tree": "87e10e98a32e7c29a6577945717ed57843918549",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "discovery": {
+          "path": "score/drafts/watch.discovery.patch",
+          "sha256": "117dbb8b369fc771ab9c48542683dc2ab1c976b64be95f9053ec57d033000812",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-contracts-post",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "432f15ebdac3265dfaebcae98db6661418711182b6fcd70ef5520f9482a33df0"
+      }
+    },
+    {
+      "case": "watch",
+      "owners": [
+        "execution",
+        "root"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 1,
+      "branch": "score/watch-combined-discovery-clean",
+      "key": "watch-combined-discovery-clean-1",
+      "status": "planned",
+      "tree": "3c2315ad97edfbc4865d59f915683857ff979638",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "discovery": {
+          "path": "score/drafts/watch.discovery.patch",
+          "sha256": "117dbb8b369fc771ab9c48542683dc2ab1c976b64be95f9053ec57d033000812",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-member-build",
+          "rust-contracts-post",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "1c612f1ca1c18a8cec2602c6b37325477064474a5a032bfb47af85db9110cf3a"
+      }
+    },
+    {
+      "case": "watch",
+      "owners": [
+        "execution",
+        "root"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 1,
+      "branch": "score/watch-base-discovery-fault",
+      "key": "watch-base-discovery-fault-1",
+      "status": "planned",
+      "tree": "626206cf4a5e57fc7947e51068298421f15d4025",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "fault": {
+          "path": "score/drafts/watch.fault.patch",
+          "sha256": "e26684ab4304333b1852fa377e0f5dcaf3b4ede1e94c9eb1fb9e9763352348e9"
+        },
+        "discovery": {
+          "path": "score/drafts/watch.discovery.patch",
+          "sha256": "117dbb8b369fc771ab9c48542683dc2ab1c976b64be95f9053ec57d033000812",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-contracts-post",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "432f15ebdac3265dfaebcae98db6661418711182b6fcd70ef5520f9482a33df0"
+      }
+    },
+    {
+      "case": "watch",
+      "owners": [
+        "execution",
+        "root"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 1,
+      "branch": "score/watch-combined-discovery-fault",
+      "key": "watch-combined-discovery-fault-1",
+      "status": "planned",
+      "tree": "476db20eb81eacec75b0f2b18402fd7d31e639be",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "fault": {
+          "path": "score/drafts/watch.fault.patch",
+          "sha256": "e26684ab4304333b1852fa377e0f5dcaf3b4ede1e94c9eb1fb9e9763352348e9"
+        },
+        "discovery": {
+          "path": "score/drafts/watch.discovery.patch",
+          "sha256": "117dbb8b369fc771ab9c48542683dc2ab1c976b64be95f9053ec57d033000812",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-member-build",
+          "rust-contracts-post",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "1c612f1ca1c18a8cec2602c6b37325477064474a5a032bfb47af85db9110cf3a"
+      }
+    },
+    {
+      "case": "watch",
+      "owners": [
+        "execution",
+        "root"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 2,
+      "branch": "score/watch-combined-discovery-clean",
+      "key": "watch-combined-discovery-clean-2",
+      "status": "planned",
+      "tree": "3c2315ad97edfbc4865d59f915683857ff979638",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "discovery": {
+          "path": "score/drafts/watch.discovery.patch",
+          "sha256": "117dbb8b369fc771ab9c48542683dc2ab1c976b64be95f9053ec57d033000812",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-member-build",
+          "rust-contracts-post",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "1c612f1ca1c18a8cec2602c6b37325477064474a5a032bfb47af85db9110cf3a"
+      }
+    },
+    {
+      "case": "watch",
+      "owners": [
+        "execution",
+        "root"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 2,
+      "branch": "score/watch-base-discovery-clean",
+      "key": "watch-base-discovery-clean-2",
+      "status": "planned",
+      "tree": "87e10e98a32e7c29a6577945717ed57843918549",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "discovery": {
+          "path": "score/drafts/watch.discovery.patch",
+          "sha256": "117dbb8b369fc771ab9c48542683dc2ab1c976b64be95f9053ec57d033000812",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-contracts-post",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "432f15ebdac3265dfaebcae98db6661418711182b6fcd70ef5520f9482a33df0"
+      }
+    },
+    {
+      "case": "watch",
+      "owners": [
+        "execution",
+        "root"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 2,
+      "branch": "score/watch-base-discovery-fault",
+      "key": "watch-base-discovery-fault-2",
+      "status": "planned",
+      "tree": "626206cf4a5e57fc7947e51068298421f15d4025",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "fault": {
+          "path": "score/drafts/watch.fault.patch",
+          "sha256": "e26684ab4304333b1852fa377e0f5dcaf3b4ede1e94c9eb1fb9e9763352348e9"
+        },
+        "discovery": {
+          "path": "score/drafts/watch.discovery.patch",
+          "sha256": "117dbb8b369fc771ab9c48542683dc2ab1c976b64be95f9053ec57d033000812",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-contracts-post",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "432f15ebdac3265dfaebcae98db6661418711182b6fcd70ef5520f9482a33df0"
+      }
+    },
+    {
+      "case": "watch",
+      "owners": [
+        "execution",
+        "root"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 2,
+      "branch": "score/watch-combined-discovery-fault",
+      "key": "watch-combined-discovery-fault-2",
+      "status": "planned",
+      "tree": "476db20eb81eacec75b0f2b18402fd7d31e639be",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "fault": {
+          "path": "score/drafts/watch.fault.patch",
+          "sha256": "e26684ab4304333b1852fa377e0f5dcaf3b4ede1e94c9eb1fb9e9763352348e9"
+        },
+        "discovery": {
+          "path": "score/drafts/watch.discovery.patch",
+          "sha256": "117dbb8b369fc771ab9c48542683dc2ab1c976b64be95f9053ec57d033000812",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-member-build",
+          "rust-contracts-post",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "1c612f1ca1c18a8cec2602c6b37325477064474a5a032bfb47af85db9110cf3a"
+      }
+    },
+    {
+      "case": "feed",
+      "owners": [
+        "web"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 1,
+      "branch": "score/feed-base-discovery-clean",
+      "key": "feed-base-discovery-clean-1",
+      "status": "planned",
+      "tree": "d0dfd0cf30fbde5e9b0eeaa4321f5fbb818c2057",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "discovery": {
+          "path": "score/drafts/feed.discovery.patch",
+          "sha256": "456468836ddf5358dd899635c4f918c842f69c4da10ef880a31bc95b726573ce",
+          "absent": [
+            "web-console/test/file-observation-feed.test.ts"
+          ]
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "47ee1805829b24ee7ee68e7523f0a0a5cf5ad430b9c361cbfa54fc6b5c3d2caf"
+      }
+    },
+    {
+      "case": "feed",
+      "owners": [
+        "web"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 1,
+      "branch": "score/feed-combined-discovery-clean",
+      "key": "feed-combined-discovery-clean-1",
+      "status": "planned",
+      "tree": "d76813982f5b92760bfd7597f49227bdaae15a4b",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "discovery": {
+          "path": "score/drafts/feed.discovery.patch",
+          "sha256": "456468836ddf5358dd899635c4f918c842f69c4da10ef880a31bc95b726573ce",
+          "absent": []
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "6f1c1c4c53409358c51dcaa590d2a83b15abe888194631b25ada260c06177b53"
+      }
+    },
+    {
+      "case": "feed",
+      "owners": [
+        "web"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 1,
+      "branch": "score/feed-combined-discovery-fault",
+      "key": "feed-combined-discovery-fault-1",
+      "status": "planned",
+      "tree": "025829f2e7c7e8a26ed0e4e7bc65beed80485995",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "fault": {
+          "path": "feed-reference.patch",
+          "sha256": "5a240fa1890dd2abb5bd135161826942f98153a6684be5c2450d35e6056d7f17"
+        },
+        "discovery": {
+          "path": "score/drafts/feed.discovery.patch",
+          "sha256": "456468836ddf5358dd899635c4f918c842f69c4da10ef880a31bc95b726573ce",
+          "absent": []
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "6f1c1c4c53409358c51dcaa590d2a83b15abe888194631b25ada260c06177b53"
+      }
+    },
+    {
+      "case": "feed",
+      "owners": [
+        "web"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 1,
+      "branch": "score/feed-base-discovery-fault",
+      "key": "feed-base-discovery-fault-1",
+      "status": "planned",
+      "tree": "a71504aee0f55ab5e26696bce260494e668fa99e",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "fault": {
+          "path": "feed-reference.patch",
+          "sha256": "5a240fa1890dd2abb5bd135161826942f98153a6684be5c2450d35e6056d7f17"
+        },
+        "discovery": {
+          "path": "score/drafts/feed.discovery.patch",
+          "sha256": "456468836ddf5358dd899635c4f918c842f69c4da10ef880a31bc95b726573ce",
+          "absent": [
+            "web-console/test/file-observation-feed.test.ts"
+          ]
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "47ee1805829b24ee7ee68e7523f0a0a5cf5ad430b9c361cbfa54fc6b5c3d2caf"
+      }
+    },
+    {
+      "case": "feed",
+      "owners": [
+        "web"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 2,
+      "branch": "score/feed-combined-discovery-clean",
+      "key": "feed-combined-discovery-clean-2",
+      "status": "planned",
+      "tree": "d76813982f5b92760bfd7597f49227bdaae15a4b",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "discovery": {
+          "path": "score/drafts/feed.discovery.patch",
+          "sha256": "456468836ddf5358dd899635c4f918c842f69c4da10ef880a31bc95b726573ce",
+          "absent": []
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "6f1c1c4c53409358c51dcaa590d2a83b15abe888194631b25ada260c06177b53"
+      }
+    },
+    {
+      "case": "feed",
+      "owners": [
+        "web"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 2,
+      "branch": "score/feed-base-discovery-clean",
+      "key": "feed-base-discovery-clean-2",
+      "status": "planned",
+      "tree": "d0dfd0cf30fbde5e9b0eeaa4321f5fbb818c2057",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "discovery": {
+          "path": "score/drafts/feed.discovery.patch",
+          "sha256": "456468836ddf5358dd899635c4f918c842f69c4da10ef880a31bc95b726573ce",
+          "absent": [
+            "web-console/test/file-observation-feed.test.ts"
+          ]
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "47ee1805829b24ee7ee68e7523f0a0a5cf5ad430b9c361cbfa54fc6b5c3d2caf"
+      }
+    },
+    {
+      "case": "feed",
+      "owners": [
+        "web"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 2,
+      "branch": "score/feed-combined-discovery-fault",
+      "key": "feed-combined-discovery-fault-2",
+      "status": "planned",
+      "tree": "025829f2e7c7e8a26ed0e4e7bc65beed80485995",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "fault": {
+          "path": "feed-reference.patch",
+          "sha256": "5a240fa1890dd2abb5bd135161826942f98153a6684be5c2450d35e6056d7f17"
+        },
+        "discovery": {
+          "path": "score/drafts/feed.discovery.patch",
+          "sha256": "456468836ddf5358dd899635c4f918c842f69c4da10ef880a31bc95b726573ce",
+          "absent": []
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "6f1c1c4c53409358c51dcaa590d2a83b15abe888194631b25ada260c06177b53"
+      }
+    },
+    {
+      "case": "feed",
+      "owners": [
+        "web"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 2,
+      "branch": "score/feed-base-discovery-fault",
+      "key": "feed-base-discovery-fault-2",
+      "status": "planned",
+      "tree": "a71504aee0f55ab5e26696bce260494e668fa99e",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "fault": {
+          "path": "feed-reference.patch",
+          "sha256": "5a240fa1890dd2abb5bd135161826942f98153a6684be5c2450d35e6056d7f17"
+        },
+        "discovery": {
+          "path": "score/drafts/feed.discovery.patch",
+          "sha256": "456468836ddf5358dd899635c4f918c842f69c4da10ef880a31bc95b726573ce",
+          "absent": [
+            "web-console/test/file-observation-feed.test.ts"
+          ]
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "47ee1805829b24ee7ee68e7523f0a0a5cf5ad430b9c361cbfa54fc6b5c3d2caf"
+      }
+    },
+    {
+      "case": "projection",
+      "owners": [
+        "web"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 1,
+      "branch": "score/projection-combined-discovery-clean",
+      "key": "projection-combined-discovery-clean-1",
+      "status": "planned",
+      "tree": "4326c234938e36f313970dba9756fb32da6d4999",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "discovery": {
+          "path": "web-main/projection-discovery.patch",
+          "sha256": "129b74a6941b93d6f52b1b1d42df4fa38fda31ee28d2290e4b1a9e095aaeb40d",
+          "absent": []
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "6f1c1c4c53409358c51dcaa590d2a83b15abe888194631b25ada260c06177b53"
+      }
+    },
+    {
+      "case": "projection",
+      "owners": [
+        "web"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 1,
+      "branch": "score/projection-base-discovery-clean",
+      "key": "projection-base-discovery-clean-1",
+      "status": "planned",
+      "tree": "d04db1cb833961f2dc6fe94c951a31fc1111fa2a",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "discovery": {
+          "path": "web-main/projection-discovery.patch",
+          "sha256": "129b74a6941b93d6f52b1b1d42df4fa38fda31ee28d2290e4b1a9e095aaeb40d",
+          "absent": []
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "47ee1805829b24ee7ee68e7523f0a0a5cf5ad430b9c361cbfa54fc6b5c3d2caf"
+      }
+    },
+    {
+      "case": "projection",
+      "owners": [
+        "web"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 1,
+      "branch": "score/projection-combined-discovery-fault",
+      "key": "projection-combined-discovery-fault-1",
+      "status": "planned",
+      "tree": "7864b9d2ad200906239104421af5021946464abd",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "fault": {
+          "path": "web-main/projection-fault.patch",
+          "sha256": "c7c41f88bf8dbb55d890e30ee6f4a22ca36be01d1136d1cd1c1c0bb0b3223515"
+        },
+        "discovery": {
+          "path": "web-main/projection-discovery.patch",
+          "sha256": "129b74a6941b93d6f52b1b1d42df4fa38fda31ee28d2290e4b1a9e095aaeb40d",
+          "absent": []
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "6f1c1c4c53409358c51dcaa590d2a83b15abe888194631b25ada260c06177b53"
+      }
+    },
+    {
+      "case": "projection",
+      "owners": [
+        "web"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 1,
+      "branch": "score/projection-base-discovery-fault",
+      "key": "projection-base-discovery-fault-1",
+      "status": "planned",
+      "tree": "d9c985c9fb4bb33f9009709b18c37bcdcd4b0643",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "fault": {
+          "path": "web-main/projection-fault.patch",
+          "sha256": "c7c41f88bf8dbb55d890e30ee6f4a22ca36be01d1136d1cd1c1c0bb0b3223515"
+        },
+        "discovery": {
+          "path": "web-main/projection-discovery.patch",
+          "sha256": "129b74a6941b93d6f52b1b1d42df4fa38fda31ee28d2290e4b1a9e095aaeb40d",
+          "absent": []
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "47ee1805829b24ee7ee68e7523f0a0a5cf5ad430b9c361cbfa54fc6b5c3d2caf"
+      }
+    },
+    {
+      "case": "projection",
+      "owners": [
+        "web"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 2,
+      "branch": "score/projection-base-discovery-clean",
+      "key": "projection-base-discovery-clean-2",
+      "status": "planned",
+      "tree": "d04db1cb833961f2dc6fe94c951a31fc1111fa2a",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "discovery": {
+          "path": "web-main/projection-discovery.patch",
+          "sha256": "129b74a6941b93d6f52b1b1d42df4fa38fda31ee28d2290e4b1a9e095aaeb40d",
+          "absent": []
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "47ee1805829b24ee7ee68e7523f0a0a5cf5ad430b9c361cbfa54fc6b5c3d2caf"
+      }
+    },
+    {
+      "case": "projection",
+      "owners": [
+        "web"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 2,
+      "branch": "score/projection-combined-discovery-clean",
+      "key": "projection-combined-discovery-clean-2",
+      "status": "planned",
+      "tree": "4326c234938e36f313970dba9756fb32da6d4999",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "discovery": {
+          "path": "web-main/projection-discovery.patch",
+          "sha256": "129b74a6941b93d6f52b1b1d42df4fa38fda31ee28d2290e4b1a9e095aaeb40d",
+          "absent": []
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "6f1c1c4c53409358c51dcaa590d2a83b15abe888194631b25ada260c06177b53"
+      }
+    },
+    {
+      "case": "projection",
+      "owners": [
+        "web"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 2,
+      "branch": "score/projection-base-discovery-fault",
+      "key": "projection-base-discovery-fault-2",
+      "status": "planned",
+      "tree": "d9c985c9fb4bb33f9009709b18c37bcdcd4b0643",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "fault": {
+          "path": "web-main/projection-fault.patch",
+          "sha256": "c7c41f88bf8dbb55d890e30ee6f4a22ca36be01d1136d1cd1c1c0bb0b3223515"
+        },
+        "discovery": {
+          "path": "web-main/projection-discovery.patch",
+          "sha256": "129b74a6941b93d6f52b1b1d42df4fa38fda31ee28d2290e4b1a9e095aaeb40d",
+          "absent": []
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "47ee1805829b24ee7ee68e7523f0a0a5cf5ad430b9c361cbfa54fc6b5c3d2caf"
+      }
+    },
+    {
+      "case": "projection",
+      "owners": [
+        "web"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 2,
+      "branch": "score/projection-combined-discovery-fault",
+      "key": "projection-combined-discovery-fault-2",
+      "status": "planned",
+      "tree": "7864b9d2ad200906239104421af5021946464abd",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "fault": {
+          "path": "web-main/projection-fault.patch",
+          "sha256": "c7c41f88bf8dbb55d890e30ee6f4a22ca36be01d1136d1cd1c1c0bb0b3223515"
+        },
+        "discovery": {
+          "path": "web-main/projection-discovery.patch",
+          "sha256": "129b74a6941b93d6f52b1b1d42df4fa38fda31ee28d2290e4b1a9e095aaeb40d",
+          "absent": []
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "6f1c1c4c53409358c51dcaa590d2a83b15abe888194631b25ada260c06177b53"
+      }
+    },
+    {
+      "case": "lock",
+      "owners": [
+        "root"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 1,
+      "branch": "score/lock-base-discovery-clean",
+      "key": "lock-base-discovery-clean-1",
+      "status": "planned",
+      "tree": "b86bde702e1e1a953d9c543e0004a4c58466c0e5",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "discovery": {
+          "path": "ownership/lock.discovery.patch",
+          "sha256": "f0a23ee1fd145437c0d897a7a18a28b40d22b4677ac794b0f030c6a1a1a4fac5",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "0ab6c6f0b7edce9ae5051274e93bf03fc0906095d4cace044b2853a453ec21b9"
+      }
+    },
+    {
+      "case": "lock",
+      "owners": [
+        "root"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 1,
+      "branch": "score/lock-combined-discovery-clean",
+      "key": "lock-combined-discovery-clean-1",
+      "status": "planned",
+      "tree": "d41e2eff5dc33ae2c341db8a557663cd5be51fec",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "discovery": {
+          "path": "ownership/lock.discovery.patch",
+          "sha256": "f0a23ee1fd145437c0d897a7a18a28b40d22b4677ac794b0f030c6a1a1a4fac5",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-member-build",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "99ab97ed56e3d51c506a19c2ffd9db69c8c484b208bcd9c67a4774e630e0bb86"
+      }
+    },
+    {
+      "case": "lock",
+      "owners": [
+        "root"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 1,
+      "branch": "score/lock-base-discovery-fault",
+      "key": "lock-base-discovery-fault-1",
+      "status": "planned",
+      "tree": "22f16467da26b85ed7210dd7fa11c8e11c0e6156",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "fault": {
+          "path": "ownership/lock.patch",
+          "sha256": "7dec0259985ccc930d19995ca29700d18de1f71a8f0cca9b18004222a19a967c"
+        },
+        "discovery": {
+          "path": "ownership/lock.discovery.patch",
+          "sha256": "f0a23ee1fd145437c0d897a7a18a28b40d22b4677ac794b0f030c6a1a1a4fac5",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "0ab6c6f0b7edce9ae5051274e93bf03fc0906095d4cace044b2853a453ec21b9"
+      }
+    },
+    {
+      "case": "lock",
+      "owners": [
+        "root"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 1,
+      "branch": "score/lock-combined-discovery-fault",
+      "key": "lock-combined-discovery-fault-1",
+      "status": "planned",
+      "tree": "c1d180e80f368c4834dd4e21d12a9d9cfb3ec19f",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "fault": {
+          "path": "ownership/lock.patch",
+          "sha256": "7dec0259985ccc930d19995ca29700d18de1f71a8f0cca9b18004222a19a967c"
+        },
+        "discovery": {
+          "path": "ownership/lock.discovery.patch",
+          "sha256": "f0a23ee1fd145437c0d897a7a18a28b40d22b4677ac794b0f030c6a1a1a4fac5",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-member-build",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "99ab97ed56e3d51c506a19c2ffd9db69c8c484b208bcd9c67a4774e630e0bb86"
+      }
+    },
+    {
+      "case": "lock",
+      "owners": [
+        "root"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 2,
+      "branch": "score/lock-base-discovery-clean",
+      "key": "lock-base-discovery-clean-2",
+      "status": "planned",
+      "tree": "b86bde702e1e1a953d9c543e0004a4c58466c0e5",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "discovery": {
+          "path": "ownership/lock.discovery.patch",
+          "sha256": "f0a23ee1fd145437c0d897a7a18a28b40d22b4677ac794b0f030c6a1a1a4fac5",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "0ab6c6f0b7edce9ae5051274e93bf03fc0906095d4cace044b2853a453ec21b9"
+      }
+    },
+    {
+      "case": "lock",
+      "owners": [
+        "root"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 2,
+      "branch": "score/lock-combined-discovery-clean",
+      "key": "lock-combined-discovery-clean-2",
+      "status": "planned",
+      "tree": "d41e2eff5dc33ae2c341db8a557663cd5be51fec",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "discovery": {
+          "path": "ownership/lock.discovery.patch",
+          "sha256": "f0a23ee1fd145437c0d897a7a18a28b40d22b4677ac794b0f030c6a1a1a4fac5",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-member-build",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "99ab97ed56e3d51c506a19c2ffd9db69c8c484b208bcd9c67a4774e630e0bb86"
+      }
+    },
+    {
+      "case": "lock",
+      "owners": [
+        "root"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 2,
+      "branch": "score/lock-combined-discovery-fault",
+      "key": "lock-combined-discovery-fault-2",
+      "status": "planned",
+      "tree": "c1d180e80f368c4834dd4e21d12a9d9cfb3ec19f",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "fault": {
+          "path": "ownership/lock.patch",
+          "sha256": "7dec0259985ccc930d19995ca29700d18de1f71a8f0cca9b18004222a19a967c"
+        },
+        "discovery": {
+          "path": "ownership/lock.discovery.patch",
+          "sha256": "f0a23ee1fd145437c0d897a7a18a28b40d22b4677ac794b0f030c6a1a1a4fac5",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-member-build",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "99ab97ed56e3d51c506a19c2ffd9db69c8c484b208bcd9c67a4774e630e0bb86"
+      }
+    },
+    {
+      "case": "lock",
+      "owners": [
+        "root"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 2,
+      "branch": "score/lock-base-discovery-fault",
+      "key": "lock-base-discovery-fault-2",
+      "status": "planned",
+      "tree": "22f16467da26b85ed7210dd7fa11c8e11c0e6156",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "fault": {
+          "path": "ownership/lock.patch",
+          "sha256": "7dec0259985ccc930d19995ca29700d18de1f71a8f0cca9b18004222a19a967c"
+        },
+        "discovery": {
+          "path": "ownership/lock.discovery.patch",
+          "sha256": "f0a23ee1fd145437c0d897a7a18a28b40d22b4677ac794b0f030c6a1a1a4fac5",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "0ab6c6f0b7edce9ae5051274e93bf03fc0906095d4cace044b2853a453ec21b9"
+      }
+    },
+    {
+      "case": "reconcile",
+      "owners": [
+        "root"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 1,
+      "branch": "score/reconcile-base-discovery-clean",
+      "key": "reconcile-base-discovery-clean-1",
+      "status": "planned",
+      "tree": "cba9d8c5b51c4619985d561c8ac59c9ac482654e",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "discovery": {
+          "path": "ownership/reconcile.discovery.patch",
+          "sha256": "a626db83dc33e57b536cfa0ac90d64013570eac0a3d744135c7ec5c3eba3930b",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "0ab6c6f0b7edce9ae5051274e93bf03fc0906095d4cace044b2853a453ec21b9"
+      }
+    },
+    {
+      "case": "reconcile",
+      "owners": [
+        "root"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 1,
+      "branch": "score/reconcile-combined-discovery-clean",
+      "key": "reconcile-combined-discovery-clean-1",
+      "status": "planned",
+      "tree": "34aa5a989ae33aa5249512b0d249888800ec545a",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "discovery": {
+          "path": "ownership/reconcile.discovery.patch",
+          "sha256": "a626db83dc33e57b536cfa0ac90d64013570eac0a3d744135c7ec5c3eba3930b",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-member-build",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "99ab97ed56e3d51c506a19c2ffd9db69c8c484b208bcd9c67a4774e630e0bb86"
+      }
+    },
+    {
+      "case": "reconcile",
+      "owners": [
+        "root"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 1,
+      "branch": "score/reconcile-base-discovery-fault",
+      "key": "reconcile-base-discovery-fault-1",
+      "status": "planned",
+      "tree": "3fe86f72dcc4375b8f9f462c76e348de48a97de0",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "fault": {
+          "path": "ownership/reconcile.patch",
+          "sha256": "8d35e0de6c8e9ef70570f053fc95a6e41a9dc55faea858451058e4357bf6b35b"
+        },
+        "discovery": {
+          "path": "ownership/reconcile.discovery.patch",
+          "sha256": "a626db83dc33e57b536cfa0ac90d64013570eac0a3d744135c7ec5c3eba3930b",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "0ab6c6f0b7edce9ae5051274e93bf03fc0906095d4cace044b2853a453ec21b9"
+      }
+    },
+    {
+      "case": "reconcile",
+      "owners": [
+        "root"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 1,
+      "branch": "score/reconcile-combined-discovery-fault",
+      "key": "reconcile-combined-discovery-fault-1",
+      "status": "planned",
+      "tree": "9839cab320369017020ecf1e681b82bef7a643cc",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "fault": {
+          "path": "ownership/reconcile.patch",
+          "sha256": "8d35e0de6c8e9ef70570f053fc95a6e41a9dc55faea858451058e4357bf6b35b"
+        },
+        "discovery": {
+          "path": "ownership/reconcile.discovery.patch",
+          "sha256": "a626db83dc33e57b536cfa0ac90d64013570eac0a3d744135c7ec5c3eba3930b",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-member-build",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "99ab97ed56e3d51c506a19c2ffd9db69c8c484b208bcd9c67a4774e630e0bb86"
+      }
+    },
+    {
+      "case": "reconcile",
+      "owners": [
+        "root"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 2,
+      "branch": "score/reconcile-combined-discovery-clean",
+      "key": "reconcile-combined-discovery-clean-2",
+      "status": "planned",
+      "tree": "34aa5a989ae33aa5249512b0d249888800ec545a",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "discovery": {
+          "path": "ownership/reconcile.discovery.patch",
+          "sha256": "a626db83dc33e57b536cfa0ac90d64013570eac0a3d744135c7ec5c3eba3930b",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-member-build",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "99ab97ed56e3d51c506a19c2ffd9db69c8c484b208bcd9c67a4774e630e0bb86"
+      }
+    },
+    {
+      "case": "reconcile",
+      "owners": [
+        "root"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 2,
+      "branch": "score/reconcile-base-discovery-clean",
+      "key": "reconcile-base-discovery-clean-2",
+      "status": "planned",
+      "tree": "cba9d8c5b51c4619985d561c8ac59c9ac482654e",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "discovery": {
+          "path": "ownership/reconcile.discovery.patch",
+          "sha256": "a626db83dc33e57b536cfa0ac90d64013570eac0a3d744135c7ec5c3eba3930b",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "0ab6c6f0b7edce9ae5051274e93bf03fc0906095d4cace044b2853a453ec21b9"
+      }
+    },
+    {
+      "case": "reconcile",
+      "owners": [
+        "root"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 2,
+      "branch": "score/reconcile-combined-discovery-fault",
+      "key": "reconcile-combined-discovery-fault-2",
+      "status": "planned",
+      "tree": "9839cab320369017020ecf1e681b82bef7a643cc",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "fault": {
+          "path": "ownership/reconcile.patch",
+          "sha256": "8d35e0de6c8e9ef70570f053fc95a6e41a9dc55faea858451058e4357bf6b35b"
+        },
+        "discovery": {
+          "path": "ownership/reconcile.discovery.patch",
+          "sha256": "a626db83dc33e57b536cfa0ac90d64013570eac0a3d744135c7ec5c3eba3930b",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-member-build",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "99ab97ed56e3d51c506a19c2ffd9db69c8c484b208bcd9c67a4774e630e0bb86"
+      }
+    },
+    {
+      "case": "reconcile",
+      "owners": [
+        "root"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 2,
+      "branch": "score/reconcile-base-discovery-fault",
+      "key": "reconcile-base-discovery-fault-2",
+      "status": "planned",
+      "tree": "3fe86f72dcc4375b8f9f462c76e348de48a97de0",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "fault": {
+          "path": "ownership/reconcile.patch",
+          "sha256": "8d35e0de6c8e9ef70570f053fc95a6e41a9dc55faea858451058e4357bf6b35b"
+        },
+        "discovery": {
+          "path": "ownership/reconcile.discovery.patch",
+          "sha256": "a626db83dc33e57b536cfa0ac90d64013570eac0a3d744135c7ec5c3eba3930b",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "0ab6c6f0b7edce9ae5051274e93bf03fc0906095d4cace044b2853a453ec21b9"
+      }
+    },
+    {
+      "case": "compaction",
+      "owners": [
+        "root"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 1,
+      "branch": "score/compaction-base-discovery-clean",
+      "key": "compaction-base-discovery-clean-1",
+      "status": "planned",
+      "tree": "7ef2536e051a24c1b0b360f26166b2e3dfffff29",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "discovery": {
+          "path": "ownership/compaction.discovery.patch",
+          "sha256": "ff3679c8e4576d20b24507ac6171f7a2ebdcc4413e6e8e7891553e0103b4ebea",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "0ab6c6f0b7edce9ae5051274e93bf03fc0906095d4cace044b2853a453ec21b9"
+      }
+    },
+    {
+      "case": "compaction",
+      "owners": [
+        "root"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 1,
+      "branch": "score/compaction-combined-discovery-clean",
+      "key": "compaction-combined-discovery-clean-1",
+      "status": "planned",
+      "tree": "0d122e885b53423fdeb5b6867540bbeb34fcea60",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "discovery": {
+          "path": "ownership/compaction.discovery.patch",
+          "sha256": "ff3679c8e4576d20b24507ac6171f7a2ebdcc4413e6e8e7891553e0103b4ebea",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-member-build",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "99ab97ed56e3d51c506a19c2ffd9db69c8c484b208bcd9c67a4774e630e0bb86"
+      }
+    },
+    {
+      "case": "compaction",
+      "owners": [
+        "root"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 1,
+      "branch": "score/compaction-base-discovery-fault",
+      "key": "compaction-base-discovery-fault-1",
+      "status": "planned",
+      "tree": "5d582a7ad727b02df93219d34c3611c1e9f6be8b",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "fault": {
+          "path": "ownership/compaction.patch",
+          "sha256": "ea9a8916c16c82d7bfaf5c2357fd1098a05f7d78da3e11bd8364c603a08225c7"
+        },
+        "discovery": {
+          "path": "ownership/compaction.discovery.patch",
+          "sha256": "ff3679c8e4576d20b24507ac6171f7a2ebdcc4413e6e8e7891553e0103b4ebea",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "0ab6c6f0b7edce9ae5051274e93bf03fc0906095d4cace044b2853a453ec21b9"
+      }
+    },
+    {
+      "case": "compaction",
+      "owners": [
+        "root"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 1,
+      "branch": "score/compaction-combined-discovery-fault",
+      "key": "compaction-combined-discovery-fault-1",
+      "status": "planned",
+      "tree": "28601aec3c4c5c7ad315ef08a691033fa1a45d37",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "fault": {
+          "path": "ownership/compaction.patch",
+          "sha256": "ea9a8916c16c82d7bfaf5c2357fd1098a05f7d78da3e11bd8364c603a08225c7"
+        },
+        "discovery": {
+          "path": "ownership/compaction.discovery.patch",
+          "sha256": "ff3679c8e4576d20b24507ac6171f7a2ebdcc4413e6e8e7891553e0103b4ebea",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-member-build",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "99ab97ed56e3d51c506a19c2ffd9db69c8c484b208bcd9c67a4774e630e0bb86"
+      }
+    },
+    {
+      "case": "compaction",
+      "owners": [
+        "root"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 2,
+      "branch": "score/compaction-base-discovery-clean",
+      "key": "compaction-base-discovery-clean-2",
+      "status": "planned",
+      "tree": "7ef2536e051a24c1b0b360f26166b2e3dfffff29",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "discovery": {
+          "path": "ownership/compaction.discovery.patch",
+          "sha256": "ff3679c8e4576d20b24507ac6171f7a2ebdcc4413e6e8e7891553e0103b4ebea",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "0ab6c6f0b7edce9ae5051274e93bf03fc0906095d4cace044b2853a453ec21b9"
+      }
+    },
+    {
+      "case": "compaction",
+      "owners": [
+        "root"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 2,
+      "branch": "score/compaction-combined-discovery-clean",
+      "key": "compaction-combined-discovery-clean-2",
+      "status": "planned",
+      "tree": "0d122e885b53423fdeb5b6867540bbeb34fcea60",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "discovery": {
+          "path": "ownership/compaction.discovery.patch",
+          "sha256": "ff3679c8e4576d20b24507ac6171f7a2ebdcc4413e6e8e7891553e0103b4ebea",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-member-build",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "99ab97ed56e3d51c506a19c2ffd9db69c8c484b208bcd9c67a4774e630e0bb86"
+      }
+    },
+    {
+      "case": "compaction",
+      "owners": [
+        "root"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 2,
+      "branch": "score/compaction-base-discovery-fault",
+      "key": "compaction-base-discovery-fault-2",
+      "status": "planned",
+      "tree": "5d582a7ad727b02df93219d34c3611c1e9f6be8b",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "fault": {
+          "path": "ownership/compaction.patch",
+          "sha256": "ea9a8916c16c82d7bfaf5c2357fd1098a05f7d78da3e11bd8364c603a08225c7"
+        },
+        "discovery": {
+          "path": "ownership/compaction.discovery.patch",
+          "sha256": "ff3679c8e4576d20b24507ac6171f7a2ebdcc4413e6e8e7891553e0103b4ebea",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "0ab6c6f0b7edce9ae5051274e93bf03fc0906095d4cace044b2853a453ec21b9"
+      }
+    },
+    {
+      "case": "compaction",
+      "owners": [
+        "root"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 2,
+      "branch": "score/compaction-combined-discovery-fault",
+      "key": "compaction-combined-discovery-fault-2",
+      "status": "planned",
+      "tree": "28601aec3c4c5c7ad315ef08a691033fa1a45d37",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "fault": {
+          "path": "ownership/compaction.patch",
+          "sha256": "ea9a8916c16c82d7bfaf5c2357fd1098a05f7d78da3e11bd8364c603a08225c7"
+        },
+        "discovery": {
+          "path": "ownership/compaction.discovery.patch",
+          "sha256": "ff3679c8e4576d20b24507ac6171f7a2ebdcc4413e6e8e7891553e0103b4ebea",
+          "absent": []
+        },
+        "jobs": [
+          "rust-contracts",
+          "rust-member-build",
+          "rust-contracts-shard",
+          "rust-contracts-report",
+          "rust-boundaries-shard",
+          "rust-boundaries-report"
+        ],
+        "workflow_sha256": "99ab97ed56e3d51c506a19c2ffd9db69c8c484b208bcd9c67a4774e630e0bb86"
+      }
+    },
+    {
+      "case": "deletion",
+      "owners": [
+        "web"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 1,
+      "branch": "score/deletion-combined-discovery-clean",
+      "key": "deletion-combined-discovery-clean-1",
+      "status": "planned",
+      "tree": "be23618552b31135f6289093a9561d349a60e8d3",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "discovery": {
+          "path": "web-branch/deletion-discovery.patch",
+          "sha256": "971aced490e175d02151ba4fa552a7ea15900b04458383befc76adc13b47857b",
+          "absent": []
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "6f1c1c4c53409358c51dcaa590d2a83b15abe888194631b25ada260c06177b53"
+      }
+    },
+    {
+      "case": "deletion",
+      "owners": [
+        "web"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 1,
+      "branch": "score/deletion-base-discovery-clean",
+      "key": "deletion-base-discovery-clean-1",
+      "status": "planned",
+      "tree": "a876bedd1de264db79de945696bc10c6145494e9",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "discovery": {
+          "path": "web-branch/deletion-discovery.patch",
+          "sha256": "971aced490e175d02151ba4fa552a7ea15900b04458383befc76adc13b47857b",
+          "absent": []
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "47ee1805829b24ee7ee68e7523f0a0a5cf5ad430b9c361cbfa54fc6b5c3d2caf"
+      }
+    },
+    {
+      "case": "deletion",
+      "owners": [
+        "web"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 1,
+      "branch": "score/deletion-combined-discovery-fault",
+      "key": "deletion-combined-discovery-fault-1",
+      "status": "planned",
+      "tree": "14d2c2d84f1944a4094db061fc7bd7004d9bdd84",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "fault": {
+          "path": "web-branch/deletion-fault.patch",
+          "sha256": "170a551c8a12e678d389e7c0d0cf11edbf1f461df1f77a2c56727ec20c3a69d6"
+        },
+        "discovery": {
+          "path": "web-branch/deletion-discovery.patch",
+          "sha256": "971aced490e175d02151ba4fa552a7ea15900b04458383befc76adc13b47857b",
+          "absent": []
+        },
+        "source_inventory": {
+          "web-console/src/app/resources/shared/McpPermissionDetail.tsx": "7b0766077e293bc2bb9da526bea38f2a258489a580a2fee9c81ea4625567dc44"
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "6f1c1c4c53409358c51dcaa590d2a83b15abe888194631b25ada260c06177b53"
+      }
+    },
+    {
+      "case": "deletion",
+      "owners": [
+        "web"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 1,
+      "branch": "score/deletion-base-discovery-fault",
+      "key": "deletion-base-discovery-fault-1",
+      "status": "planned",
+      "tree": "8ec8bd755cc50efe6194a67b5d0578e8a7d88d27",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "fault": {
+          "path": "web-branch/deletion-fault.patch",
+          "sha256": "170a551c8a12e678d389e7c0d0cf11edbf1f461df1f77a2c56727ec20c3a69d6"
+        },
+        "discovery": {
+          "path": "web-branch/deletion-discovery.patch",
+          "sha256": "971aced490e175d02151ba4fa552a7ea15900b04458383befc76adc13b47857b",
+          "absent": []
+        },
+        "source_inventory": {
+          "web-console/src/app/resources/shared/McpPermissionDetail.tsx": "7b0766077e293bc2bb9da526bea38f2a258489a580a2fee9c81ea4625567dc44"
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "47ee1805829b24ee7ee68e7523f0a0a5cf5ad430b9c361cbfa54fc6b5c3d2caf"
+      }
+    },
+    {
+      "case": "deletion",
+      "owners": [
+        "web"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 2,
+      "branch": "score/deletion-base-discovery-clean",
+      "key": "deletion-base-discovery-clean-2",
+      "status": "planned",
+      "tree": "a876bedd1de264db79de945696bc10c6145494e9",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "discovery": {
+          "path": "web-branch/deletion-discovery.patch",
+          "sha256": "971aced490e175d02151ba4fa552a7ea15900b04458383befc76adc13b47857b",
+          "absent": []
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "47ee1805829b24ee7ee68e7523f0a0a5cf5ad430b9c361cbfa54fc6b5c3d2caf"
+      }
+    },
+    {
+      "case": "deletion",
+      "owners": [
+        "web"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 2,
+      "branch": "score/deletion-combined-discovery-clean",
+      "key": "deletion-combined-discovery-clean-2",
+      "status": "planned",
+      "tree": "be23618552b31135f6289093a9561d349a60e8d3",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "discovery": {
+          "path": "web-branch/deletion-discovery.patch",
+          "sha256": "971aced490e175d02151ba4fa552a7ea15900b04458383befc76adc13b47857b",
+          "absent": []
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "6f1c1c4c53409358c51dcaa590d2a83b15abe888194631b25ada260c06177b53"
+      }
+    },
+    {
+      "case": "deletion",
+      "owners": [
+        "web"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 2,
+      "branch": "score/deletion-base-discovery-fault",
+      "key": "deletion-base-discovery-fault-2",
+      "status": "planned",
+      "tree": "8ec8bd755cc50efe6194a67b5d0578e8a7d88d27",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "fault": {
+          "path": "web-branch/deletion-fault.patch",
+          "sha256": "170a551c8a12e678d389e7c0d0cf11edbf1f461df1f77a2c56727ec20c3a69d6"
+        },
+        "discovery": {
+          "path": "web-branch/deletion-discovery.patch",
+          "sha256": "971aced490e175d02151ba4fa552a7ea15900b04458383befc76adc13b47857b",
+          "absent": []
+        },
+        "source_inventory": {
+          "web-console/src/app/resources/shared/McpPermissionDetail.tsx": "7b0766077e293bc2bb9da526bea38f2a258489a580a2fee9c81ea4625567dc44"
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "47ee1805829b24ee7ee68e7523f0a0a5cf5ad430b9c361cbfa54fc6b5c3d2caf"
+      }
+    },
+    {
+      "case": "deletion",
+      "owners": [
+        "web"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 2,
+      "branch": "score/deletion-combined-discovery-fault",
+      "key": "deletion-combined-discovery-fault-2",
+      "status": "planned",
+      "tree": "14d2c2d84f1944a4094db061fc7bd7004d9bdd84",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "fault": {
+          "path": "web-branch/deletion-fault.patch",
+          "sha256": "170a551c8a12e678d389e7c0d0cf11edbf1f461df1f77a2c56727ec20c3a69d6"
+        },
+        "discovery": {
+          "path": "web-branch/deletion-discovery.patch",
+          "sha256": "971aced490e175d02151ba4fa552a7ea15900b04458383befc76adc13b47857b",
+          "absent": []
+        },
+        "source_inventory": {
+          "web-console/src/app/resources/shared/McpPermissionDetail.tsx": "7b0766077e293bc2bb9da526bea38f2a258489a580a2fee9c81ea4625567dc44"
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "6f1c1c4c53409358c51dcaa590d2a83b15abe888194631b25ada260c06177b53"
+      }
+    },
+    {
+      "case": "gesture",
+      "owners": [
+        "web"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 1,
+      "branch": "score/gesture-combined-discovery-clean",
+      "key": "gesture-combined-discovery-clean-1",
+      "status": "planned",
+      "tree": "71f02af1e5e1e4285b4503f03fccc6397f1c398c",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "discovery": {
+          "path": "web-branch/gesture-discovery.patch",
+          "sha256": "8da0c6217a9b74c1d7c1e08363665485966378720a7e3b6f48d101a91e0feb7c",
+          "absent": []
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "6f1c1c4c53409358c51dcaa590d2a83b15abe888194631b25ada260c06177b53"
+      }
+    },
+    {
+      "case": "gesture",
+      "owners": [
+        "web"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 1,
+      "branch": "score/gesture-base-discovery-clean",
+      "key": "gesture-base-discovery-clean-1",
+      "status": "planned",
+      "tree": "1d31801c17bdcfe090494ba00fb4e8ca69bb3b9a",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "discovery": {
+          "path": "web-branch/gesture-discovery.patch",
+          "sha256": "8da0c6217a9b74c1d7c1e08363665485966378720a7e3b6f48d101a91e0feb7c",
+          "absent": []
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "47ee1805829b24ee7ee68e7523f0a0a5cf5ad430b9c361cbfa54fc6b5c3d2caf"
+      }
+    },
+    {
+      "case": "gesture",
+      "owners": [
+        "web"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 1,
+      "branch": "score/gesture-combined-discovery-fault",
+      "key": "gesture-combined-discovery-fault-1",
+      "status": "planned",
+      "tree": "ecb0957f6a89e2819371e47cd5cedfa997e7d7e2",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "fault": {
+          "path": "web-branch/gesture-fault.patch",
+          "sha256": "6c536da927bd9653e39a0905eb852fd86609264d592f3e513f116a636868a961"
+        },
+        "discovery": {
+          "path": "web-branch/gesture-discovery.patch",
+          "sha256": "8da0c6217a9b74c1d7c1e08363665485966378720a7e3b6f48d101a91e0feb7c",
+          "absent": []
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "6f1c1c4c53409358c51dcaa590d2a83b15abe888194631b25ada260c06177b53"
+      }
+    },
+    {
+      "case": "gesture",
+      "owners": [
+        "web"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 1,
+      "branch": "score/gesture-base-discovery-fault",
+      "key": "gesture-base-discovery-fault-1",
+      "status": "planned",
+      "tree": "f9bbf992c067f173c52384827926e7c66a8eb2b0",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "fault": {
+          "path": "web-branch/gesture-fault.patch",
+          "sha256": "6c536da927bd9653e39a0905eb852fd86609264d592f3e513f116a636868a961"
+        },
+        "discovery": {
+          "path": "web-branch/gesture-discovery.patch",
+          "sha256": "8da0c6217a9b74c1d7c1e08363665485966378720a7e3b6f48d101a91e0feb7c",
+          "absent": []
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "47ee1805829b24ee7ee68e7523f0a0a5cf5ad430b9c361cbfa54fc6b5c3d2caf"
+      }
+    },
+    {
+      "case": "gesture",
+      "owners": [
+        "web"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 2,
+      "branch": "score/gesture-combined-discovery-clean",
+      "key": "gesture-combined-discovery-clean-2",
+      "status": "planned",
+      "tree": "71f02af1e5e1e4285b4503f03fccc6397f1c398c",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "discovery": {
+          "path": "web-branch/gesture-discovery.patch",
+          "sha256": "8da0c6217a9b74c1d7c1e08363665485966378720a7e3b6f48d101a91e0feb7c",
+          "absent": []
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "6f1c1c4c53409358c51dcaa590d2a83b15abe888194631b25ada260c06177b53"
+      }
+    },
+    {
+      "case": "gesture",
+      "owners": [
+        "web"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "clean",
+      "rep": 2,
+      "branch": "score/gesture-base-discovery-clean",
+      "key": "gesture-base-discovery-clean-2",
+      "status": "planned",
+      "tree": "1d31801c17bdcfe090494ba00fb4e8ca69bb3b9a",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "discovery": {
+          "path": "web-branch/gesture-discovery.patch",
+          "sha256": "8da0c6217a9b74c1d7c1e08363665485966378720a7e3b6f48d101a91e0feb7c",
+          "absent": []
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "47ee1805829b24ee7ee68e7523f0a0a5cf5ad430b9c361cbfa54fc6b5c3d2caf"
+      }
+    },
+    {
+      "case": "gesture",
+      "owners": [
+        "web"
+      ],
+      "arm": "combined",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 2,
+      "branch": "score/gesture-combined-discovery-fault",
+      "key": "gesture-combined-discovery-fault-2",
+      "status": "planned",
+      "tree": "ecb0957f6a89e2819371e47cd5cedfa997e7d7e2",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "fault": {
+          "path": "web-branch/gesture-fault.patch",
+          "sha256": "6c536da927bd9653e39a0905eb852fd86609264d592f3e513f116a636868a961"
+        },
+        "discovery": {
+          "path": "web-branch/gesture-discovery.patch",
+          "sha256": "8da0c6217a9b74c1d7c1e08363665485966378720a7e3b6f48d101a91e0feb7c",
+          "absent": []
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "6f1c1c4c53409358c51dcaa590d2a83b15abe888194631b25ada260c06177b53"
+      }
+    },
+    {
+      "case": "gesture",
+      "owners": [
+        "web"
+      ],
+      "arm": "base",
+      "mode": "discovery",
+      "side": "fault",
+      "rep": 2,
+      "branch": "score/gesture-base-discovery-fault",
+      "key": "gesture-base-discovery-fault-2",
+      "status": "planned",
+      "tree": "f9bbf992c067f173c52384827926e7c66a8eb2b0",
+      "inputs": {
+        "port": "4866c45d9e26d769e00d88c6209aa8dd865e6d86",
+        "fixtures_sha256": "29e755a86b95a4669ccb16d1cd66b31ee863cd4eede22b0df747527f77d3361c",
+        "base": "6f193671deea43714baa1dfd18e7db1ef6e2543a",
+        "fault": {
+          "path": "web-branch/gesture-fault.patch",
+          "sha256": "6c536da927bd9653e39a0905eb852fd86609264d592f3e513f116a636868a961"
+        },
+        "discovery": {
+          "path": "web-branch/gesture-discovery.patch",
+          "sha256": "8da0c6217a9b74c1d7c1e08363665485966378720a7e3b6f48d101a91e0feb7c",
+          "absent": []
+        },
+        "jobs": [
+          "browser-prepare",
+          "web-client",
+          "browser-shard",
+          "browser-report"
+        ],
+        "workflow_sha256": "47ee1805829b24ee7ee68e7523f0a0a5cf5ad430b9c361cbfa54fc6b5c3d2caf"
+      }
+    }
+  ]
+}

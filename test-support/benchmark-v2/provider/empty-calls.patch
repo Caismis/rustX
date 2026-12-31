@@ -1,0 +1,10 @@
+--- a/src/model/assembly.rs
++++ b/src/model/assembly.rs
+@@ -354,7 +354,2 @@
+         let has_tool_calls = !tool_calls.is_empty();
+-        if finish_reason == ModelFinishReason::ToolCalls && !has_tool_calls {
+-            return Err(violation(
+-                "model stream terminated with ToolCalls but produced no complete canonical tool call",
+-            ));
+-        }
+         if !matches!(

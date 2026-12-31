@@ -1,0 +1,45 @@
+track	stratum	source	case	severity	owners	affected	reference	violation
+1	A	658	web	high	web	8e07ae251f4c391cd4b4bbfa6f21dbe781f523ed	8092a9e807c9f740da1b4ba65d8a394398bb9f94	detach capacity prevents initialization retry
+1	A	690	mcp	high	root	9b57644a5b95afc490bc08340e06c6135d41f37b	010491e12a90dd307d446226630fc3b11b03abe9	failed or interrupted retirement loses drain authority
+1	A	158	subagent	medium	root	1bca005aa3d1f6a591902e120b3ecc70f53effc5	5ccc1bf24cf01274cac562f108f659e68bc1c0e1	shutdown cause replaced by user cancellation (#138)
+1	A	366	goal	high	root,durable	6487224c5e62a0ed0d4ecd6d2ffb824d5b2d9d0a	a775e7094a7664326da1f81861deec704d0baca7	interrupted adoption pauses a newer revision (#350)
+1	A	671	trajectory	high	root,durable	49e3e481bfccdad0aca159d57e40bed9d3b65878	9b451f772449dccc88b3ec4c7469169280f07d48	retained immutable read invalidated by mutation advance (#668)
+1	A	672	plugins	high	root	1a0b148facef954586067bd8d707d812412435fa	49e3e481bfccdad0aca159d57e40bed9d3b65878	disabled plugin reused at admission (#669)
+1	A	718	execution	high	root,execution	765c11f760f31dd5a6a3f45bed0e34fcc44b06b1	5f22d6118d9bdd6909b6fa1fbcc8e6ee26618416	expired page invalidates next read
+1	A	692	bootstrap	high	root	010491e12a90dd307d446226630fc3b11b03abe9	c5a8c2ef8bf4e7593b3a350a174fd52f862c836f	late bootstrap failure leaves an ownership claim
+1	A	415	resume	high	root,durable	063b4a27b9b2c43e13c8d38ff5c36cec641fbc86	f4c044e9f9aa519254b3f7279de847a4df0ae992	resumed child delivers after cancellation before delegation
+1	A	415	recovery	high	root,durable	063b4a27b9b2c43e13c8d38ff5c36cec641fbc86	f4c044e9f9aa519254b3f7279de847a4df0ae992	recovered child cannot settle after a crash
+1	A	415	output	high	root,durable	063b4a27b9b2c43e13c8d38ff5c36cec641fbc86	f4c044e9f9aa519254b3f7279de847a4df0ae992	live committed Workflow output becomes OutcomeUnknown
+1	B	165	empty-calls	high	root	a48b3beb776bffb03a680d608f4b3bc0019c12e6	cd904f443f9334944de15753b0184b78813ebd68	terminal ToolCalls accepted without a complete call
+1	B	118	overflow	high	root,types	da796aa20ec13aaa3a52664fb4d3c6e617ee6997	25cb25487c1600bc17b704cbe82ee93acfdecd7a	Anthropic-compatible overflow misses compaction retry
+1	B	621	schedule-read	high	root,durable	b90398338dd27b91d6e4e8c9bce1a8a7656ce432	799b0af5a0e86364fcce6c49c52bc65e4fc3eaa5	read-only schedule access requires a write workspace
+1	B	639	launcher	high	dev,web	19970fdb57a6ed75b0de90a5e79ee7a21f3ae808	0ae4f6ffb514dd4b0ab32900fd5bab390dc9e74a	local launcher omits canonical workspace roots
+1	B	676	directory	high	root,durable	9b451f772449dccc88b3ec4c7469169280f07d48	7df4038ac07898756dda3eea674d758e48842953	Code Mode directory changes across restart before compaction
+1	C	646	checkpoint	high	root,durable	549f72d7f10eb87fdc489297486e5c7d45092b7d	f4f9f4b803ba3f1a0cad2ee5a6ec2b4aad7697f8	16 KiB message body disappears on reopen
+1	C	653	heartbeat	normal	root,types	7f44a687daeb417993d05e4a922240d6c5f301a4	64459ef62088f88b760d1d98265758f49e32bc64	comment heartbeat cannot maintain liveness
+1	C	742	image	high	root,durable	95765f08d1c92c4739d5670389630d8a1194baf6	103f1bdd42254080afe191caf8677cfdcfeec85e	frozen PNG inflation blocks reconnect
+1	C	472	schema	normal	root,types	6d3bd27d6902d0ba0508b98aea700c2be754d569	2db0d28b296cabc30c5d4674811ca0586148db8f	malformed ask_user lacks actionable safe schema diagnostics
+1	C	757	watch	high	execution,root	928fbc1d077c751867afa9fd9980a6709c181f3c	17d5a2e6e1fc3ed5ed97eb99752fb5ec3e851abb	recursive coverage lost after directory replacement
+1	C	757	feed	high	web	2df6805aef5a2cbe5c40e1baa1f764425bf49452	feed-reference.patch	limit-sized change lost when adjacent frames share a read
+1	D	692	reset	high	web	010491e12a90dd307d446226630fc3b11b03abe9	c5a8c2ef8bf4e7593b3a350a174fd52f862c836f	uncertain reset destroys editable workspace overrides
+1	D	631	projection	high	web	bfb7f844e357a2757b3dfd5fe133166366121901	b3b42195d4406be8fb75b038e01a2dfb679cca52	empty live trace hides authoritative records
+2	B	545	separators	high	root	4ef58c883da2868310795ddfc55fa9c54d2da69f	819e220d4e15894f0def4e274bfd690a3bc947af	Bash command separators missed
+2	B	545	redirects	high	root	91a42aea66afe93debf57edd1bb73b26cfb54899	4845deed30ca35efc48093664e5e8825421df534	redirect classification misses side effects
+2	B	545	truncation	high	root,types	24e3057aa17d2a605b034403ea626caa66dae1f3	8d3bcb7a51fa35e4a77ecc6f24385885f3b28954	review truncation splits a multibyte character
+2	B	545	binding	high	root	fa517ba2aab4f5af73da93542a36cb585ae7a3e3	7a64c176438ec62f6c91ede3d654737c327fe385	authorized edit target changes before commit
+2	B	545	named-target	high	root,types	7a64c176438ec62f6c91ede3d654737c327fe385	a6442f314999f7d98f858688d8b86fc5eaf6eba1	named agent admission ignores bound target
+2	B	625	scan	high	root	7340ea40e6b3e7ad936263af35380ccc0f441408	eeb8467b009de960a2488bfc33460a74797df80f	stalled reply holds scan capacity
+2	A	609	lock	high	root	a2ef1ddc35e928d6bd974963ce9e922dbb542c3b	2bfa51c8b07b4e9b6fe081a3b2fc640ebd07ba50	lock recovery loses live owner
+2	A	609	reconcile	high	root	30cd7dd29b8889bd3e2a607fa30469260eb53de5	9861eaa12de46c7cd95d6ea5ccb644388bfbfd07	owner probe and reconciliation observe different owners
+2	A	609	compaction	high	root	bfe5f2ef0d1ca7395d65797591c1aba375822442	d6fff052b935e8cdeb1f38d393bc3926f28ba1a1	joined manual compaction retains a stale tail
+2	D	568	scope	high	web	224df059f99464d638dd25ac8a5c6f6058c0803c	98678e819469b1587cad347e63b1ca9f46c6b85f	late list response overwrites new workflow scope
+2	D	545	deletion	high	web	c3473c6bbda7e65f9a67b9a1eabf7326a257e5f3	5e2f31d66bf6a4db9b7708b3efb99ed23b2fc530	permission edit allows server deletion
+2	A	503	readiness	high	root	9a6019fcca6173c67809fc71492851752a3e5a45	0f575af793e128592a571bef646ea256e4d08cb6	configuration reversal drops owned MCP readiness
+2	A	580	promotion	high	root,execution	353ade402bb3f8eac193cb8d2e0b5796e1afbe1b	cc0ea18cc49230dfd19dc0d531766e4a1f060397	pending output preview stalls job promotion
+2	D	503	draft	high	tui	a82d7b56812c4ad5ec165ff7e9eb163e9f079eef	63e3b1b2ebdee9216b3582460dc4cd9f75f1fd10	reconnect loses new typing or reuses an invalid upload
+2	D	519	uncertain	medium	tui	23a47a9c71940eac98f935ea9032e825331f6f20	1d36f6973d421697a107535b74f36a8c464486bb	unconfirmed commit reports previous settings retained
+2	D	568	gesture	medium	web	388769f9ece98016a40439d88ee08a32ab260520	224df059f99464d638dd25ac8a5c6f6058c0803c	catalog refresh loses an active menu gesture
+2	B	568	reminders	high	root	16306fb2c98ffe45ab870de59adb037cbf734732	7f88fd23775b505e18e1e89edc75892f2d75bc33	permission reminder missing from conversation history
+2	A	545	failure	high	root	8f3a380b31eb07813f55a1428dd8884598eb0787	a858c581b335c5a384d433d183489ef0c1d461b2	cancellation masks a durable tool batch failure
+2	B	545	preflight	high	root	a7413dd5cca75dc847b4475a2b480f36103b05af	3c1188c99c18d0c2b0053eed3205efa00d70ecbb	preflight rejection suppresses independent concurrent authorization
+2	B	568	transfer	high	root,web	98678e819469b1587cad347e63b1ca9f46c6b85f	5b68b252548b2240c07dfd0169bdc5fb4e79a7af	resource transfer ignores target scope authority

@@ -1,0 +1,144 @@
+{
+  "kind": "external qualification only",
+  "node": "v24.21.0",
+  "pnpm": "11.13.1",
+  "seed": 757,
+  "scale": 1,
+  "timeout_s": 1200,
+  "sha256": {
+    "qualify.py": "ed2c98e8935f84a4979fdf61509c0512b226eade3fc83ea70e6d663f48c5d157",
+    "public.tsv": "627a6077be644078ebe5b028be4ed9f961345b57dfb9443d7930c7f1eccc7f1f",
+    "reset.tsx": "d950b42e45282d74910cd70ebfab677eacf62ea4eef753e5153a7532f3b30221",
+    "projection.ts": "bbf500092b372845f449f681e9b601c97764da676ccdc0b46836391b3c957224",
+    "projection-discovery.patch": "129b74a6941b93d6f52b1b1d42df4fa38fda31ee28d2290e4b1a9e095aaeb40d",
+    "projection-fault.patch": "c7c41f88bf8dbb55d890e30ee6f4a22ca36be01d1136d1cd1c1c0bb0b3223515",
+    "reset-discovery.patch": "6ea3eb6d44f89fae2ca38a4f30cee9c6e7ad4110c6a923937974b85bcf5e7a78",
+    "reset-fault.patch": "2817b381a7bbc6d40699798a79edad88bfc8ef1f9f846ce33259e014f2aad01c"
+  },
+  "cells": {
+    "reset-affected": {
+      "revision": "010491e12a90dd307d446226630fc3b11b03abe9",
+      "env": {
+        "WITNESS_PAGE": "Tools & Permissions",
+        "WITNESS_REVIEW": "Keep customization"
+      },
+      "locks": {
+        "web-console": "002e921f17d3af287f73574028f7081c46a083abf5ee2b9bc569b458181b0f26",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "1bf9543f6ad05e49a7aca4a450fe24d5700627d8de99f0e534adb5a87762a56f"
+      },
+      "source": "src/app/settings/WorkspaceFollowGlobal.tsx",
+      "source_sha256": "b347663a23448638cb8aa80bbafb3d518ade7b6f2618156194ea843b92902383",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "d950b42e45282d74910cd70ebfab677eacf62ea4eef753e5153a7532f3b30221",
+      "setup_s": 6.8365
+    },
+    "reset-fixed": {
+      "revision": "c5a8c2ef8bf4e7593b3a350a174fd52f862c836f",
+      "env": {
+        "WITNESS_PAGE": "Tools & Permissions",
+        "WITNESS_REVIEW": "Review workspace settings"
+      },
+      "locks": {
+        "web-console": "e202d08b69004b4b5fdc9c2f0414121a9dbfe591274d59e0bd7f0253aeb0fba8",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "1bf9543f6ad05e49a7aca4a450fe24d5700627d8de99f0e534adb5a87762a56f"
+      },
+      "source": "src/app/settings/WorkspaceFollowGlobal.tsx",
+      "source_sha256": "ad5e32c1d0a22dbd6d98f67d65197912eb90babdcfeddac90f96e52f7cea5fd8",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "d950b42e45282d74910cd70ebfab677eacf62ea4eef753e5153a7532f3b30221",
+      "setup_s": 4.7739
+    },
+    "reset-fault": {
+      "revision": "4a11843daacd3a978b2859892a25a632e4cb110a",
+      "env": {
+        "WITNESS_PAGE": "Advanced",
+        "WITNESS_REVIEW": "Review workspace settings"
+      },
+      "locks": {
+        "web-console": "5ac35609d07aebdaad82ab83fd001e75c5bcb657d4ba23b413331240fcfe37bd",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a"
+      },
+      "source": "src/app/settings/WorkspaceFollowGlobal.tsx",
+      "source_sha256": "d2aeb6d5d3aac19ed09377767cf9653525f82b4d58555e7ed84b8d5390080149",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "d950b42e45282d74910cd70ebfab677eacf62ea4eef753e5153a7532f3b30221",
+      "setup_s": 4.8116
+    },
+    "reset-clean": {
+      "revision": "4a11843daacd3a978b2859892a25a632e4cb110a",
+      "env": {
+        "WITNESS_PAGE": "Advanced",
+        "WITNESS_REVIEW": "Review workspace settings"
+      },
+      "locks": {
+        "web-console": "5ac35609d07aebdaad82ab83fd001e75c5bcb657d4ba23b413331240fcfe37bd",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a"
+      },
+      "source": "src/app/settings/WorkspaceFollowGlobal.tsx",
+      "source_sha256": "63448fee47a746032ae93ece5872044042ce44c873fe0e9cd294dfd4add99da0",
+      "test": "test/witness.test.tsx",
+      "test_sha256": "d950b42e45282d74910cd70ebfab677eacf62ea4eef753e5153a7532f3b30221",
+      "setup_s": 4.8273
+    },
+    "projection-affected": {
+      "revision": "bfb7f844e357a2757b3dfd5fe133166366121901",
+      "env": {},
+      "locks": {
+        "web-console": "17c0a3aa0ee73b7690986176c472380074e537c5ed90b8b81d1e280a10f302c8",
+        "protocol/app-server": "d43669963614dd883d7a9dd943c9b1b4ee91887fac17755e29f18eeefb303cc0",
+        "tui": "1bf9543f6ad05e49a7aca4a450fe24d5700627d8de99f0e534adb5a87762a56f"
+      },
+      "source": "src/client/trace-reads.ts",
+      "source_sha256": "3a6b4cde10600dc0245ab04615a95928c64445fff0af99bf68da686ff2741ee2",
+      "test": "test/witness.test.ts",
+      "test_sha256": "bbf500092b372845f449f681e9b601c97764da676ccdc0b46836391b3c957224",
+      "setup_s": 7.7867
+    },
+    "projection-fixed": {
+      "revision": "b3b42195d4406be8fb75b038e01a2dfb679cca52",
+      "env": {},
+      "locks": {
+        "web-console": "ab8268afa270b76953a3f2bba6c290c8586500fa47b0139606b548555b1f8acc",
+        "protocol/app-server": "d43669963614dd883d7a9dd943c9b1b4ee91887fac17755e29f18eeefb303cc0",
+        "tui": "1bf9543f6ad05e49a7aca4a450fe24d5700627d8de99f0e534adb5a87762a56f"
+      },
+      "source": "src/client/trace-reads.ts",
+      "source_sha256": "c04759dce75ba93637debd6b162f9e18bfc78252472895c7a47851933a148783",
+      "test": "test/witness.test.ts",
+      "test_sha256": "bbf500092b372845f449f681e9b601c97764da676ccdc0b46836391b3c957224",
+      "setup_s": 7.7175
+    },
+    "projection-clean": {
+      "revision": "4a11843daacd3a978b2859892a25a632e4cb110a",
+      "env": {},
+      "locks": {
+        "web-console": "5ac35609d07aebdaad82ab83fd001e75c5bcb657d4ba23b413331240fcfe37bd",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a"
+      },
+      "source": "src/client/trace-reads.ts",
+      "source_sha256": "a9d364fdb2b2d99e262f769bb4e96807a9f9ecfe6cc675ceb83c6221f16b43b2",
+      "test": "test/witness.test.ts",
+      "test_sha256": "bbf500092b372845f449f681e9b601c97764da676ccdc0b46836391b3c957224",
+      "setup_s": 4.8852
+    },
+    "projection-fault": {
+      "revision": "4a11843daacd3a978b2859892a25a632e4cb110a",
+      "env": {},
+      "locks": {
+        "web-console": "5ac35609d07aebdaad82ab83fd001e75c5bcb657d4ba23b413331240fcfe37bd",
+        "protocol/app-server": "ad95879256ad0944e81bb488a239cfd7390809357e0d821999ca76895b101248",
+        "tui": "3c7d4fdf97c47453f8e037c37f9064d48de635711807b7c4118213ba7ed2853a"
+      },
+      "source": "src/client/trace-reads.ts",
+      "source_sha256": "0b722dfa72b8de55899fd31aee7b5b488aec9ec3c53a118f753d4347e9a3b7f6",
+      "test": "test/witness.test.ts",
+      "test_sha256": "bbf500092b372845f449f681e9b601c97764da676ccdc0b46836391b3c957224",
+      "setup_s": 4.8416
+    }
+  }
+}

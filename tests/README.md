@@ -285,7 +285,7 @@ re-proven there.
 
 Every one of these is platform-sensitive (process groups, signals, unix
 sockets, shell supervision), so the `boundary_suites::` prefix runs in the
-`rust-boundaries` lane. Scripted boundary suites are compiled on Linux only;
+`rust-boundaries-shard` lane. Scripted boundary suites are compiled on Linux only;
 the macOS lanes cover the platform-sensitive boundary tests natively. When a
 change touches a primitive that differs across operating systems, run the
 suite locally on each affected platform.
@@ -354,10 +354,44 @@ have no effect.
 
 FULL runs `python3 test-support/verify_lifecycles.py --formal-only` with TLC
 1.8.0 and Lean 4.19.0. Set `TLC_JAR` and `LEAN_BIN` to the local tool paths.
+Each TLC or Lean run, including every negative control, is a separate task
+in its own temporary directory. Tasks run on one process per available CPU,
+at most eight, and `--jobs 1` runs them serially. Output is printed in the
+serial order, and the first failure in that order stops the run.
+Every lifecycle model needs a TLC check and a negative control for each property.
+A `lean:<theorem>` entry in `mutations.json` requires the model's Lean file.
+Each public theorem needs a negative control and an axiom audit. A lifecycle
+model with no Lean claims can run on its own with just TLC.
 Omit `--formal-only` to run the Rust lifecycle and Web settings tests too.
-CI checks each named Rust witness against the combined contracts and boundary
-inventories. Both shard reports must account for every runnable test exactly
-once. A model counterexample or an unexpected axiom fails verification.
+CI checks root Rust witnesses against both shard inventories and checks Goal
+and transport witnesses against passing workspace member results. Both shard
+reports must account for every runnable test exactly once. A model
+counterexample or an unexpected axiom fails verification.
+
+### Generated cases
+
+`VERIFICATION_PROFILE` selects the daily property budgets. Local runs default
+to `fast`. Rust uses `test-support/property_runs.rs`. Web and TUI tests share
+`protocol/app-server/test-support/property-runs.ts`.
+
+| Tier | Work per case | FAST | FULL |
+| --- | --- | ---: | ---: |
+| A | Pure policy, codec or in-memory state | 128 | 512 |
+| B | Local storage or a short async operation | 16 | 64 |
+| C | Full runtime or UI | 4 | 16 |
+
+Daily runs use seed `757`. Set `PROPTEST_RNG_SEED` and `PROPTEST_CASES` to
+replay a Rust run. For fast-check, set `RUSTX_FC_SEED` and multiply the
+profile budget with `RUSTX_FC_SCALE`. The browser tests sample inputs within
+one running fixture.
+
+The separate Nightly Goal workflow uses the run ID as its seed. Replay a
+reported failure with `python3 test-support/verify_traces.py --seed <seed>
+--cases <count>` and `TLC_JAR` set. The runner checks SQLite journals,
+pending messages and reopened snapshots against `GoalLifecycle`. It also
+requires TLC to reject a corrupted round at admission.
+
+### Job selection
 
 The `plan` job (`.github/scripts/verification.py`) owns selection. It reads
 the pull request's changed files — each path with GitHub's change status and,
@@ -457,51 +491,57 @@ summarizes them and the lane check below verifies them against Cargo:
 
 | Suite / group | Class | Linux lane | macOS |
 | --- | --- | --- | --- |
-| source-module unit tests (`src/**`) | unit | rust-contracts | full |
-| `scripted_suites::` | deterministic contracts | rust-contracts | not compiled (`cfg(target_os = "linux")`) |
-| `local_runtime::session_runtime_manager::tests::` | deterministic contracts | rust-contracts | skipped |
-| `boundary_suites::` | boundary conformance | rust-boundaries | full (required) |
-| bin and example harnesses | unit (examples: workload checkers, lane checker) | rust-contracts | bins only |
-| `contracts`, `provider` targets | pure contracts / adapter translation | rust-contracts | no |
-| `durable`, `process`, `subagent`, `tools`, `conformance`, `cfg3_catalog`, `cfg3_managed_output` | boundary conformance | rust-boundaries | core and full (required) |
-| `rustx-execution-client:test bootstrap` | execution-boundary integration | rust-boundaries | full (required) |
-| `rustx-execution-client:test websocket` | execution-boundary WebSocket transport | rust-boundaries | full (required) |
+| source-module unit tests (`src/**`) | unit | rust-contracts-shard | full |
+| `scripted_suites::` | deterministic contracts | rust-contracts-shard | not compiled (`cfg(target_os = "linux")`) |
+| `local_runtime::session_runtime_manager::tests::` | deterministic contracts | rust-contracts-shard | skipped |
+| `boundary_suites::` | boundary conformance | rust-boundaries-shard | full (required) |
+| bin and example harnesses | unit (examples include workload checkers and the lane checker) | rust-contracts-shard | bins only |
+| `contracts`, `provider` targets | pure contracts / adapter translation | rust-contracts-shard | no |
+| `durable`, `process`, `subagent`, `tools`, `conformance`, `cfg3_catalog`, `cfg3_managed_output` | boundary conformance | rust-boundaries-shard | core and full (required) |
+| `rustx-execution-client:test bootstrap` | execution-boundary integration | rust-contracts-post | full (required) |
+| `rustx-execution-client:test websocket` | execution-boundary WebSocket transport | rust-contracts-post | full (required) |
 | `rustx-execution-client:bins` | execution-boundary unit | rust-contracts-post | full (required) |
-| `test-support/fake-provider` pytest | emulator's own tests | rust-boundaries | no |
+| `test-support/fake-provider` pytest | emulator's own tests | rust-contracts-post | no |
 
 - **quality** (ubuntu) — `cargo fmt --all -- --check`, both default-feature and
   `--all-features` workspace `--all-targets --locked` Clippy (`-D warnings`),
   strict `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --locked`,
   and the Python benchmark and native-test-preparation controller suites
   (`benchmarks/runtime`, `test-support`).
-- **rust-contracts** and **rust-boundaries** (Ubuntu) each prepare a
-  library harness and their assigned targets, stage executable siblings,
-  and dispatch three shards. Contracts runs the library with
-  `--skip boundary_suites::`, bins, examples, contracts and provider.
-  Boundaries runs the complementary library filter, external integration
-  tests and the emulator suite. The boundary builder also runs the
-  execution-client bootstrap and WebSocket tests.
-- **rust-contracts-post** runs independently of the shard builders. It owns
-  workspace doctests, extracted member tests, and the staged supervisor and
-  client harnesses. See [Rust test shards](../test-support/rust-lanes/README.md)
+- **rust-contracts** prepares the root targets and executable siblings once.
+  Four contracts shards run the library with `--skip boundary_suites::`,
+  bins, examples, contracts and provider. Three boundary shards run the
+  complementary library filter and external integration tests.
+  The build uploads the lane checker and its receipt and does not run the check.
+- **rust-member-build** packages member tests and default-feature helpers before any member tests run.
+- **rust-contracts-post** runs the extracted tests, supervisor and client tests
+  including bootstrap and WebSocket, and the emulator suite. It then restores
+  both lane archives and checks both root lanes against the uploaded receipt,
+  so the shards start without waiting for that check. **rust-docs**
+  runs workspace doctests and checks rustdoc coverage independently.
+- **native-schedules** runs Loom. See [Rust test shards](../test-support/rust-lanes/README.md)
   for evidence and report ownership.
 - **rust-platform-core**, **rust-platform-boundaries** and **desktop-macos**
   are suspended. Their declarations retain platform-specific selection.
   Historical macOS timings describe the former policy.
 - **tui** — independent Node/pnpm lane. `pnpm test` includes the real-child
-  integration suite, which drives the actual `rustx` binary (built by
-  `cargo build --bins` in that lane, including the `interactive-supervisor`
-  sibling required for real stdio MCP) over the real stdio and WebSocket
+  integration suite, which drives the actual `rustx` binary (built once by
+  `browser-prepare`, including the `interactive-supervisor` sibling required
+  for real stdio MCP; `browser-artifact.ts install-executables` verifies the
+  commit, runner, Rust pin, Cargo command and manifest checksums and every
+  staged file before it installs only the executables) over the real stdio and WebSocket
   transports against the provider emulator, with
   `RUSTX_REQUIRE_PROVIDER_EMULATOR=1`. The lane is not an owner of Rust
   semantic validation.
-- **app-server-protocol** — `pnpm check` regenerates the schema and
-  TypeScript through `cargo run --example generate_app_server_protocol` and
-  fails on drift; `pnpm typecheck` checks the fixtures and reference
-  intersections.
+- **app-server-protocol** — `pnpm check:prepared` regenerates the schema and
+  TypeScript with the `generate_app_server_protocol` example that
+  `browser-prepare` built (installed and verified like the TUI binaries, with
+  `browser-artifact.ts install-executables`) and fails on drift; locally,
+  `pnpm check` builds the same example with `cargo run`. `pnpm typecheck`
+  checks the fixtures and reference intersections.
 - **Browser and Web client** — preparation, Web client, selected shard jobs
-  and reporting. `browser-prepare` builds once from the checked-out source: `cargo build --bins --example
-  document_artifact_fixture` and the only production Web build (`pnpm
+  and reporting. `browser-prepare` builds once from the checked-out source: `cargo build --workspace --bins --example
+  document_artifact_fixture --example generate_app_server_protocol` and the only production Web build (`pnpm
   build`: Vite, then `provenance.ts --artifact` over the new `dist/`), both
   run by `web-console/scripts/browser-artifact.ts pack`. It records them
   (debug info stripped, symbols kept) with their identity — commit, runner
@@ -563,11 +603,13 @@ and cancellation through an admitted Client.
 
 ### Refreshing browser shard weights
 
-The #684 refresh used five successful Full runs with six single-worker
-Playwright 1.63.0 reports each. Four inventories had 870 cases and the oldest
-had 869, each with three intentional skips. The table now covers all 171
-current spec files (previously 151). Use the original per-shard reports so
-adjacent test starts include fixture work without interleaving workers.
+The latest refresh used five successful Full runs of #760 with six
+single-worker Playwright 1.63.0 reports each. Every inventory had 927 cases
+with three intentional skips. The table covers all 180 spec files.
+With weights taken from the other four runs, the slowest
+shard of each run would fall from 1,177 s to 1,048 s on average. Use the
+original per-shard reports so adjacent test starts include fixture work
+without interleaving workers.
 
 From `web-console` with Node 24.22.0, pnpm 11.13.1 and the locked dependencies,
 run the following in Bash while the artifacts are available. For a later
@@ -577,7 +619,7 @@ Playwright inventory for new, removed or renamed files.
 ```bash
 set -eu
 dir=$(mktemp -d)
-for run in 49508834178 49535925177 49518054111 49467828446 49457035251; do
+for run in 52859308066 52740665170 52706059018 52671588115 52528720311; do
   dest="$dir/$run"
   gh run download "$run" --name browser-inventory --dir "$dest"
   gh run download "$run" --pattern 'browser-shard-*' --dir "$dest"
@@ -638,9 +680,14 @@ conflate, and Cargo metadata defines the default members for bare selectors.
 The checker parses the executing workflow commands and shard specs.
 With `--receipt` it requires an exact match for each native target and
 asks that native binary directly through `--list --format terse [--ignored]`
-(and runs `cargo test --doc --locked ... -- --list` across all emitted rustdoc
-blocks for doctests) — so filters, `--skip`, features and `cfg` are
-Cargo's, rustdoc's, and libtest's own semantics. When a successful global
+(and runs `cargo test --workspace --doc --locked ... -- --list` across all
+emitted rustdoc blocks for doctests, attributing each doctest to the
+`Doc-tests <crate>` banner Cargo prints before it) — so filters, `--skip`,
+features and `cfg` are Cargo's, rustdoc's, and libtest's own semantics. The
+workspace-wide listing keeps the doctest step's feature unification and
+reuses its build. The doctest listings a run needs first are made
+concurrently, and Cargo's package identity variables from `cargo run` are
+removed so ring's build script does not rerun. When a successful global
 `--ignored` query for an exact `(features, target)` already returned an empty
 set, a subsequent `ignored`-only query with a single non-empty `[A-Za-z0-9_:]+`
 filter atom reuses that empty result directly; all positive queries,
@@ -668,7 +715,9 @@ for:
   `doc` plus all 6 documented owner symbol suites;
 - a test job without a declared profile or the canonical plan gate, and a
   step, Cargo artifact receipt, libtest output, or rustdoc block output it
-  cannot interpret exactly.
+  cannot interpret exactly;
+- a receipt whose `build-finished` record names a commit other than the
+  checked-out `HEAD`.
 
 Discovery is native and the CI lanes run it on Linux. `--job` restricts
 discovery to the targets one job already built. Without `--job` it checks
@@ -906,7 +955,7 @@ cargo test --lib --bins --examples --all-features --locked -- --skip boundary_su
 cargo test --test contracts --test provider --all-features --locked
 cargo test --doc --workspace --all-features --locked
 
-# Boundary lane (CI: rust-boundaries); uv is mandatory:
+# Boundary tests (CI runs rust-boundaries-shard). Install uv first.
 BOUNDARY_TARGETS='--test durable --test process --test subagent --test tools
   --test conformance --test cfg3_catalog --test cfg3_managed_output'
 python3 test-support/prepare_native_tests.py -- \
@@ -923,7 +972,7 @@ RUSTX_REQUIRE_PROVIDER_EMULATOR=1 cargo test --lib --bins --all-features --locke
 
 # Lane coverage for one CI job on its own platform, or every target here
 # (--all-features reuses the library the test targets already compiled):
-cargo run --profile test --all-features --locked --example check_test_lanes -- --job rust-contracts
+cargo run --profile test --all-features --locked --example check_test_lanes -- --job rust-contracts-shard
 cargo run --profile test --all-features --locked --example check_test_lanes
 
 # Everything, the safety net (it does not prove the CI lanes' selection or `--doc`):

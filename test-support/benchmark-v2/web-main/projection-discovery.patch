@@ -1,0 +1,232 @@
+--- a/web-console/test/trace-head-recovery.test.ts
++++ /dev/null
+@@ -1,45 +0,0 @@
+-import { afterEach, expect, it } from 'vitest';
+-import { Server, checkpoint } from './fixture';
+-import { traceRecord } from './trace-fixture';
+-import { RpcFailure } from '../src/client/errors';
+-import type { TracePage } from '../../protocol/app-server/v106';
+-
+-const servers: Server[] = [];
+-const create = async () => { const s = new Server(); servers.push(s); await s.attached('A'); return s; };
+-afterEach(() => { for (const s of servers) s.client.disconnect(); servers.length = 0; });
+-
+-const traceCalls = (s: Server) => s.requests.filter(row => row.request.method === 'session/trace');
+-const head = (s: Server, records: TracePage['records'], next_cursor: string | null = null): TracePage =>
+-  ({ read_cut: checkpoint(s.snapshots.get('A')!).read_cut, records, next_cursor });
+-
+-it('recovers an empty live trace head from the authoritative session/trace read', async () => {
+-  const s = await create();
+-  s.snapshots.set('A', { ...s.snapshots.get('A')!, trace: { records: [], next_cursor: null },
+-    messages: [{ id: 'user-1', role: 'user', source: 'human', kind: 'message', content: [{ type: 'text', text: 'hello' }] }] });
+-  s.handlers.set('session/trace', () => ({ type: 'trace', refreshed: 0, page: head(s, [traceRecord(1), traceRecord(2)]) }));
+-  await s.client.loadInitialTrace('A');
+-  expect(traceCalls(s)).toHaveLength(1);
+-  expect(traceCalls(s)[0].request.params).toMatchObject({ before: null });
+-  expect(s.client.getSnapshot().views.A.trace?.page.records.map(record => record.id)).toEqual(['trace:1', 'trace:2']);
+-  expect(s.client.getSnapshot().views.A.trace?.loading).toBe(false);
+-  expect(s.client.getSnapshot().views.A.trace?.error).toBeUndefined();
+-});
+-
+-it('confirms a genuinely empty head once per attachment scope without looping', async () => {
+-  const s = await create();
+-  s.handlers.set('session/trace', () => ({ type: 'trace', refreshed: 0, page: head(s, []) }));
+-  await s.client.loadInitialTrace('A');
+-  await s.client.loadInitialTrace('A');
+-  await s.client.loadInitialTrace('A');
+-  expect(traceCalls(s)).toHaveLength(1);
+-  expect(s.client.getSnapshot().views.A.trace?.page.records).toEqual([]);
+-  expect(s.client.getSnapshot().views.A.trace?.error).toBeUndefined();
+-});
+-
+-it('surfaces a failed head recovery on the trace cache', async () => {
+-  const s = await create();
+-  s.handlers.set('session/trace', () => { throw new RpcFailure({ code: -32000, message: 'trace read failed', data: { kind: 'invalid_state' } }); });
+-  await s.client.loadInitialTrace('A');
+-  expect(s.client.getSnapshot().views.A.trace?.error).toContain('trace read failed');
+-  expect(s.client.getSnapshot().views.A.trace?.loading).toBe(false);
+-});
+--- a/web-console/test/trace-cache.test.ts
++++ b/web-console/test/trace-cache.test.ts
+@@ -66,29 +65,0 @@
+-it('resumed Session replay repairs its independent Trace head without a new checkpoint', async () => {
+-  server = new Server();
+-  await server.attached('A');
+-  server.held.add('session/trace');
+-  const published = checkpoint(snapshot(), '1');
+-  server.socket.deliver({jsonrpc:'2.0',method:'session/event',params:{target:server.target('A'),cursor:'1',event:{type:'projection_transition',events:[{type:'trace_changed'}],metadata:{read_cut:published.read_cut,content:published.content,collections:published.collections}}}});
+-  const firstWork = server.client.loadInitialTrace('A');
+-  const first=await server.waitFor('session/trace',1);
+-  const page={read_cut:{...rootCut(),revision:'1',through:'1'},records:[entry(10),entry(11,{state:'running'})]};
+-  server.socket.success(first,{refreshed:traceRefreshed(first),type:'trace',page});await firstWork;
+-  expect(server.client.getSnapshot().views.A.snapshot?.trace.records).toEqual([]);
+-  expect(server.client.getSnapshot().views.A.trace?.page.records.at(-1)?.state).toBe('running');
+-  const originalTarget=server.target('A');
+-  await server.connect();
+-  await server.client.attach('A');
+-  expect(server.target('A').runtime_incarnation).toBe(originalTarget.runtime_incarnation);
+-  expect(server.target('A').attachment_id).not.toBe(originalTarget.attachment_id);
+-  expect(server.client.getSnapshot().views.A.observationState).toBe('following');
+-  expect(server.client.getSnapshot().views.A.cursor).toBe('1');
+-  expect(server.requests.filter(row=>row.request.method==='session/checkpoint')).toHaveLength(1);
+-  expect(server.requests.filter(row=>row.request.method==='session/trace')).toHaveLength(2);
+-  const repair=await server.waitFor('session/trace',2);
+-  const work=server.client['traces']['traceReads'].get('A')!.work;
+-  server.socket.success(repair,{refreshed:traceRefreshed(repair),type:'trace',page});await work;
+-  expect(server.requests.filter(row=>row.request.method==='session/checkpoint')).toHaveLength(1);
+-  expect(server.requests.filter(row=>row.request.method==='session/subscribe').at(-1)?.request.params).toMatchObject({after_cursor:'1'});
+-  expect(server.client.getSnapshot().views.A.cursor).toBe('1');
+-  expect(server.client.getSnapshot().views.A.trace?.page.records).toEqual(page.records);
+-});
+@@ -486,23 +456,0 @@
+-});
+-
+-it('native TraceChanged coalesces burst reads independently of Session enrichment', async () => {
+-  server = new Server(); await server.attached('A');
+-  server.held.add('session/trace');
+-  let cursor = 0;
+-  const emit = (event: import('../../protocol/app-server/v106').RuntimeClientEvent) => server.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: server.target('A'), cursor: String(++cursor), event } });
+-  emit({ type: 'read_domains_updated', transcript: { entries: [] }, trace: {records:[],next_cursor:null} });
+-  expect(server.requests.filter(row => row.request.method === 'session/trace')).toHaveLength(0);
+-  const initial = server.client.loadInitialTrace('A');
+-  const first = await server.waitFor('session/trace', 1);
+-  for (let i = 0; i < 100; i++) emit({ type: 'trace_changed' });
+-  expect(server.requests.filter(row => row.request.method === 'session/trace')).toHaveLength(1);
+-  server.socket.success(first, {refreshed:traceRefreshed(first), type: 'trace', page: {read_cut:rootCut(), records: [entry(1)] } });
+-  const second = await server.waitFor('session/trace', 2);
+-  const observed = new Promise<void>(resolve => { const stop = server.client.subscribe(() => {
+-    if (server.client.getSnapshot().views.A.trace?.page.records.some(row => row.id === 'trace:2')) { stop(); resolve(); }
+-  }); });
+-  server.socket.success(second, {refreshed:traceRefreshed(second), type: 'trace', page: {read_cut:rootCut(), records: [entry(1), entry(2)] } });
+-  await initial;
+-  await observed;
+-  expect(server.requests.filter(row => row.request.method === 'session/trace')).toHaveLength(2);
+-  expect(server.requests.filter(row => row.request.method === 'session/checkpoint')).toHaveLength(1);
+--- a/web-console/test/incremental-client.test.ts
++++ b/web-console/test/incremental-client.test.ts
+@@ -281,125 +280,0 @@
+-async function openTrace() {
+-  const s = await create();
+-  s.handlers.set('session/trace', request => ({ type: 'trace', refreshed: 0, page: tracePage(request, [], '0') }));
+-  await s.client.loadInitialTrace('A');
+-  s.requests.splice(s.requests.findIndex(row => row.request.method === 'session/trace'), 1);
+-  return s;
+-}
+-
+-it('same Session attachment replacement rejects a held Trace response', async () => {
+-  const s = await openTrace(); const target = s.target('A');
+-  s.held.add('session/trace'); emit(s, '1', { type: 'trace_changed' });
+-  const old = await s.waitFor('session/trace', 1);
+-  const oldWork = s.client['traces']['traceReads'].get('A')!.work;
+-  s.held.add('session/settings');s.held.add('thread/read');s.held.add('session/summary');
+-  await s.client.release('A'); await s.client.attach('A');
+-  const replacement = s.client.getSnapshot().views.A;
+-  expect(replacement.target).not.toEqual(target);
+-  s.socket.success(old, {refreshed:traceRefreshed(old), type: 'trace', page: tracePage(old, [traceRecord(1)], '1') });
+-  await oldWork;
+-  expect(s.client.getSnapshot().views.A).toBe(replacement);
+-});
+-
+-it('snapshot supersession keeps a burst bounded to one active tail read and one follow-up', async () => {
+-  const s = await openTrace(); s.held.add('session/trace');
+-  emit(s, '1', { type: 'trace_changed' });
+-  const old = await s.waitFor('session/trace', 1);
+-  const work = s.client['traces']['traceReads'].get('A')!.work;
+-  s.cursor = 1n; await s.client.refresh('A');
+-  const trace = s.client.getSnapshot().views.A.trace;
+-  for (let cursor = 2; cursor <= 101; cursor++) emit(s, String(cursor), { type: 'trace_changed' });
+-  expect(s.requests.filter(row => row.request.method === 'session/trace')).toHaveLength(1);
+-  s.socket.success(old, {refreshed:traceRefreshed(old), type: 'trace', page: tracePage(old, [traceRecord(1, { state: 'running' })], '1') });
+-  const fresh = await s.waitFor('session/trace', 2);
+-  expect(s.client.getSnapshot().views.A.trace).toBe(trace);
+-  s.socket.success(fresh, {refreshed:traceRefreshed(fresh), type: 'trace', page: tracePage(fresh, [traceRecord(1)], '101') });
+-  await work;
+-  expect(s.client.getSnapshot().views.A.trace!.page.records).toEqual([traceRecord(1)]);
+-  expect(s.requests.filter(row => row.request.method === 'session/trace')).toHaveLength(2);
+-  expect(s.requests.filter(row => row.request.method === 'session/checkpoint')).toHaveLength(1);
+-});
+-
+-it.each([
+-  { owner: 'snapshot', invalidations: 1 },
+-  { owner: 'existing authority', invalidations: 100 },
+-])('failed Trace iteration preserves the owed read for $owner ($invalidations invalidations)', async ({ owner, invalidations }) => {
+-  const s = await openTrace(); s.held.add('session/trace');
+-  emit(s, '1', { type: 'trace_changed' });
+-  const old = await s.waitFor('session/trace', 1);
+-  const work = s.client['traces']['traceReads'].get('A')!.work;
+-  const authority = s.client['traces']['traceAuthorities'].get('A');
+-  if (owner === 'snapshot') {
+-    s.cursor = 1n;
+-    s.snapshots.set('A', { ...s.snapshots.get('A')!, trace: { records: [traceRecord(1)] } });
+-    await s.client.refresh('A');
+-  }
+-  if (owner !== 'existing authority') expect(s.client['traces']['traceAuthorities'].get('A')).not.toBe(authority);
+-  for (let cursor = 2; cursor <= invalidations + 1; cursor++) emit(s, String(cursor), { type: 'trace_changed' });
+-  const beforeFailure = s.client.getSnapshot().views.A;
+-  expect(s.requests.filter(row => row.request.method === 'session/trace')).toHaveLength(1);
+-  const next = Promise.race([
+-    s.waitFor('session/trace', 2),
+-    work.then(() => { throw new Error('Trace owner exited with a read still owed'); }),
+-  ]);
+-  s.socket.deliver({ jsonrpc: '2.0', id: old.id, error: { code: -32000, message: 'older Trace read failed', data: { kind: 'invalid_state' } } });
+-  const fresh = await next;
+-  expect(s.client.getSnapshot().views.A).toBe(beforeFailure);
+-  expect(s.requests.filter(row => row.request.method === 'session/trace')).toHaveLength(2);
+-  s.socket.success(fresh, {refreshed:traceRefreshed(fresh), type: 'trace', page: tracePage(fresh, [traceRecord(1), traceRecord(2)], String(invalidations + 1)) });
+-  await work;
+-  const view = s.client.getSnapshot().views.A;
+-  expect(view.trace!.page.records).toEqual([traceRecord(1), traceRecord(2)]);
+-  expect(view.trace!.error).toBeUndefined();
+-  expect(view).toMatchObject({ target: beforeFailure.target, cursor: beforeFailure.cursor, attachment: 'attached' });
+-  expect(s.client['traces']['traceReads'].has('A')).toBe(false);
+-  expect(s.requests.filter(row => row.request.method === 'session/trace')).toHaveLength(2);
+-  expect(s.requests.filter(row => row.request.method === 'session/checkpoint')).toHaveLength(owner === 'snapshot' ? 1 : 0);
+-});
+-
+-it('failed Trace iteration without a newer obligation propagates the error and never retries', async () => {
+-  const s = await openTrace(); s.held.add('session/trace');
+-  emit(s, '1', { type: 'trace_changed' });
+-  const request = await s.waitFor('session/trace', 1);
+-  const work = s.client['traces']['traceReads'].get('A')!.work;
+-  const rejected = expect(work).rejects.toThrow('current Trace read failed');
+-  s.socket.deliver({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'current Trace read failed', data: { kind: 'invalid_state' } } });
+-  await rejected;
+-  expect(s.client['traces']['traceReads'].has('A')).toBe(false);
+-  expect(s.requests.filter(row => row.request.method === 'session/trace')).toHaveLength(1);
+-  expect(s.requests.filter(row => row.request.method === 'session/checkpoint')).toHaveLength(0);
+-});
+-
+-it('a failed owed follow-up stops without further invalidation and reports only its own error', async () => {
+-  const s = await openTrace(); s.held.add('session/trace');
+-  emit(s, '1', { type: 'trace_changed' });
+-  const old = await s.waitFor('session/trace', 1);
+-  emit(s, '2', { type: 'trace_changed' });
+-  const work = s.client['traces']['traceReads'].get('A')!.work;
+-  const rejected = expect(work).rejects.toThrow('latest read failed');
+-  s.socket.deliver({ jsonrpc: '2.0', id: old.id, error: { code: -32000, message: 'superseded read failed' } });
+-  const fresh = await s.waitFor('session/trace', 2);
+-  expect(s.client.getSnapshot().views.A.trace!.error).toBeUndefined();
+-  s.socket.deliver({ jsonrpc: '2.0', id: fresh.id, error: { code: -32000, message: 'latest read failed' } });
+-  await rejected;
+-  expect(s.client['traces']['traceReads'].has('A')).toBe(false);
+-  expect(s.requests.filter(row => row.request.method === 'session/trace')).toHaveLength(2);
+-});
+-
+-it.each(['attachment replacement', 'disconnect'] as const)('failed dirty Trace owner cannot continue after %s', async retirement => {
+-  const s = await openTrace(); s.held.add('session/trace');
+-  emit(s, '1', { type: 'trace_changed' });
+-  const old = await s.waitFor('session/trace', 1);
+-  const work = s.client['traces']['traceReads'].get('A')!.work;
+-  const rejected = expect(work).rejects.toThrow();
+-  emit(s, '2', { type: 'trace_changed' });
+-  s.held.add('session/settings');s.held.add('thread/read');s.held.add('session/summary');
+-  if (retirement === 'disconnect') await s.client.disconnect();
+-  else { await s.client.release('A'); await s.client.attach('A'); }
+-  const view = s.client.getSnapshot().views.A;
+-  s.socket.deliver({ jsonrpc: '2.0', id: old.id, error: { code: -32000, message: 'retired read failed' } });
+-  await rejected;
+-  expect(s.client.getSnapshot().views.A).toBe(view);
+-  expect(s.client['traces']['traceReads'].has('A')).toBe(false);
+-  expect(s.requests.filter(row => row.request.method === 'session/trace')).toHaveLength(1);
+-});
+-

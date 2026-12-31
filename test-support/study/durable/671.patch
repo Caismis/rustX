@@ -1,0 +1,14 @@
+--- a/src/app_server/connection/history.rs
++++ b/src/app_server/connection/history.rs
+@@ -536,6 +536,11 @@
+                 node_id.as_ref(),
+                 &cut,
+                 move |store, store_cut| {
++                    let source = store_cut.source_cut.as_ref().ok_or(RuntimeClientError::ReadCutExpired)?;
++                    let current = store.observation_read_cut().map_err(RuntimeClientError::observation_store_error)?;
++                    if source.read.mutation_revision != current.read.mutation_revision {
++                        return Err(RuntimeClientError::ReadCutExpired);
++                    }
+                     crate::runtime_client::trace_observation::with_immutable_history_cut(
+                         store,
+                         store_cut,

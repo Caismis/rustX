@@ -22,9 +22,9 @@ export class FileObservationFeed {
           while (true) {
             const chunk = await reader.read(); if (chunk.done) break;
             buffer += decoder.decode(chunk.value, { stream: true });
-            if (buffer.length > 65536) throw Error('Invalid observation frame');
             let end: number;
             while ((end = buffer.indexOf('\n')) >= 0) {
+              if (end >= 65536) throw Error('Invalid observation frame');
               const event = JSON.parse(buffer.slice(0, end)); buffer = buffer.slice(end + 1);
               if (!connected && event.kind === 'connected') { connected = true; accept(); continue; }
               if (!connected || !['changed', 'ended'].includes(event.kind) || typeof event.operationId !== 'string') throw Error('Invalid observation frame');
@@ -33,6 +33,7 @@ export class FileObservationFeed {
               if (event.kind === 'changed') record.changed();
               else { record.ended = true; record.finish(); this.release(event.operationId); }
             }
+            if (buffer.length > 65536) throw Error('Invalid observation frame');
           }
         } finally { reader.releaseLock(); }
       } catch {  }

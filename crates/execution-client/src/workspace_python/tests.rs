@@ -1661,13 +1661,12 @@ fn failed_guard_directories_reject_python_and_run_other_commands() {
     assert_eq!(String::from_utf8_lossy(&listed.stdout), "ok");
 }
 
-fn stage_relocated_executable(directory: &Path, name: &str) -> PathBuf {
+fn stage_relocated_executable(name: &str) -> (tempfile::TempDir, PathBuf) {
     let source = std::env::current_exe().expect("test executable");
-    let target = directory.join(name);
-    if std::fs::hard_link(&source, &target).is_err() {
-        std::fs::copy(&source, &target).expect("copy relocated executable");
-    }
-    target
+    let directory = tempfile::tempdir_in(source.parent().unwrap()).expect("relocation directory");
+    let target = directory.path().join(name);
+    std::fs::hard_link(source, &target).expect("link relocated executable");
+    (directory, target)
 }
 
 fn record_guard_witness(expected_token: &str) {
@@ -1809,9 +1808,7 @@ fn no_guard_directory_rejects_path_lookup_and_keeps_other_commands() {
         format!("{module_suffix}::no_guard_directory_rejects_path_lookup_and_keeps_other_commands");
     let witness_dir = tempfile::tempdir().expect("witness");
 
-    let unprovisioned_dir = tempfile::tempdir().expect("unprovisioned");
-    let unprovisioned_exe =
-        stage_relocated_executable(unprovisioned_dir.path(), "rustx-unprovisioned");
+    let (_unprovisioned_dir, unprovisioned_exe) = stage_relocated_executable("rustx-unprovisioned");
     assert!(provisioned_guard_for(&unprovisioned_exe).is_none());
     let unprovisioned_witness = witness_dir.path().join("unprovisioned.witness");
     let unprovisioned_out = std::process::Command::new(&unprovisioned_exe)
@@ -1831,8 +1828,7 @@ fn no_guard_directory_rejects_path_lookup_and_keeps_other_commands() {
         "unprovisioned-ok"
     );
 
-    let provisioned_dir = tempfile::tempdir().expect("provisioned");
-    let provisioned_exe = stage_relocated_executable(provisioned_dir.path(), "rustx-provisioned");
+    let (provisioned_dir, provisioned_exe) = stage_relocated_executable("rustx-provisioned");
     let guard = provisioned_dir.path().join("python-guard");
     install_embedded_guard(&guard);
     let _restore = RestoreGuardPermissions(guard.clone());
