@@ -644,8 +644,11 @@ impl ConfigWatcherState {
 
         complete &= new_watched
             .values()
-            .all(|watch_state| self.is_installed_at_desired(&watch_state.actual.path));
-
+            .all(|watch| self.is_installed_at_desired(&watch.actual.path));
+        let transitions = new_watched
+            .iter()
+            .filter_map(|(key, watch)| follow_fallback(&context, &scope, key, watch))
+            .collect();
         self.subscribers.insert(
             context,
             Subscriber {
@@ -655,7 +658,11 @@ impl ConfigWatcherState {
                 pending: preserved_pending,
             },
         );
-        (complete, should_wake)
+        let applied = apply_watch_transitions(self, transitions);
+        (
+            complete && applied.complete,
+            should_wake || applied.should_wake,
+        )
     }
 
     fn remove_subscriber(&mut self, context: &ContextId) -> Option<(Subscriber, bool)> {
@@ -1016,9 +1023,9 @@ fn process_mutating_event(state: &mut ConfigWatcherState, event: &Event) -> bool
 
     let (mut should_wake, transitions) =
         collect_subscriber_changes(&mut state.subscribers, &event.paths, structural);
-    let (transition_wake, replaced_paths) = apply_watch_transitions(state, transitions);
-    should_wake |= transition_wake;
-    should_wake |= rebind_replaced_watches(state, paths_to_rebind, &replaced_paths);
+    let applied = apply_watch_transitions(state, transitions);
+    should_wake |= applied.should_wake;
+    should_wake |= rebind_replaced_watches(state, paths_to_rebind, &applied.replaced_paths);
 
     should_wake
 }
@@ -1084,10 +1091,39 @@ fn collect_subscriber_changes(
     (should_wake, transitions)
 }
 
+fn follow_fallback(
+    context: &ContextId,
+    scope: &AuthorizationScope,
+    key: &SubscriberWatchKey,
+    watch: &SubscriberWatchState,
+) -> Option<WatchTransition> {
+    if !watch.fallback {
+        return None;
+    }
+    let current = actual_watch_path(scope, &key.matched)?;
+    if (current.fallback && current.actual.path == watch.actual.path)
+        || !current.actual.path.starts_with(&watch.actual.path)
+    {
+        return None;
+    }
+    Some(WatchTransition {
+        context: context.clone(),
+        key: key.clone(),
+        next: Some(current),
+    })
+}
+
+struct AppliedTransitions {
+    should_wake: bool,
+    replaced_paths: BTreeSet<PathBuf>,
+    complete: bool,
+}
+
 fn apply_watch_transitions(
     state: &mut ConfigWatcherState,
     mut transitions: Vec<WatchTransition>,
-) -> (bool, BTreeSet<PathBuf>) {
+) -> AppliedTransitions {
+    let mut complete = true;
     let mut should_wake = false;
     let mut replaced_paths = BTreeSet::new();
 
@@ -1117,26 +1153,17 @@ fn apply_watch_transitions(
                     if !was_installed {
                         replaced_paths.insert(next_state.actual.path.clone());
                     }
-                    // A move into place before the fallback was armed emits no event there.
-                    if next_state.fallback
-                        && let Some(current) = actual_watch_path(&scope, &key.matched)
-                        && (!current.fallback || current.actual.path != next_state.actual.path)
-                        && current.actual.path.starts_with(&next_state.actual.path)
-                    {
-                        transitions.push(WatchTransition {
-                            context: context.clone(),
-                            key: key.clone(),
-                            next: Some(current),
-                        });
-                    }
+                    transitions.extend(follow_fallback(&context, &scope, &key, &next_state));
                     if let Some(sub) = state.subscribers.get_mut(&context) {
                         sub.watched.insert(key, next_state);
                     }
                 } else if let Some(sub) = state.subscribers.get_mut(&context) {
+                    complete = false;
                     should_wake |= sub.pending.mark_coverage_lost();
                 }
             }
             None => {
+                complete = false;
                 should_wake |= state.release_watch(&scope, &previous.actual);
                 if let Some(sub) = state.subscribers.get_mut(&context) {
                     sub.watched.remove(&key);
@@ -1146,7 +1173,11 @@ fn apply_watch_transitions(
         }
     }
 
-    (should_wake, replaced_paths)
+    AppliedTransitions {
+        should_wake,
+        replaced_paths,
+        complete,
+    }
 }
 
 fn rebind_replaced_watches(
@@ -1739,6 +1770,53 @@ mod tests {
                 coverage_lost: false,
             })
         );
+    }
+
+    #[test]
+    fn initial_sync_covers_a_target_created_during_fallback_registration() {
+        for fail in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let workspace = temp.path().canonicalize().unwrap();
+            let root = PackageDirectory::open(&workspace).unwrap();
+            let rig = RecordingRig::create();
+            let ctx = context("s1", 1);
+            let parent = workspace.join(".agents");
+            let skills = parent.join("skills");
+            fs::create_dir(&parent).unwrap();
+            *rig.before_watch.lock().unwrap() = Some(Box::new(|path| {
+                if path.ends_with(".agents") {
+                    fs::create_dir(path.join("skills")).unwrap();
+                }
+            }));
+            if fail {
+                rig.fail_watches.lock().unwrap().insert(skills.clone());
+            }
+            let sync = || {
+                rig.watcher.sync(
+                    ctx.clone(),
+                    &root,
+                    &workspace,
+                    &[spec(".agents/skills", true)],
+                )
+            };
+            assert_eq!(sync(), ConfigWatchReply::Synced { complete: !fail });
+            assert_eq!(rig.watcher.take_ready_contexts(), vec![ctx.clone()]);
+            if fail {
+                assert!(matches!(
+                    rig.watcher.drain(&ctx),
+                    ConfigWatchReply::Drained(ConfigWatchBatch {
+                        coverage_lost: true,
+                        ..
+                    })
+                ));
+                rig.fail_watches.lock().unwrap().clear();
+                assert_eq!(sync(), ConfigWatchReply::Synced { complete: true });
+            }
+            assert_eq!(
+                *rig.active_watches.lock().unwrap(),
+                HashMap::from([(skills, RecursiveMode::Recursive)])
+            );
+        }
     }
 
     #[test]
