@@ -230,6 +230,16 @@ The same distinction applies to other actions. Asking a peer to check a result g
 
 This decision rules out inferring authority from communication, descriptive duties or a request. The following proposal considers which actions to grant explicitly.
 
+## ADR 018 · Assign covers self-assignment and assignment to a peer
+
+**Accepted · 2026-12-31 · Work management · Pending implementation**
+
+Use one `Assign` operation with an explicit target membership. Claiming pending work means assigning it to the caller's own membership. Remove the separate `Claim` operation. Both cases record a single assignee and move the Task from `Pending` to `InProgress`.
+
+Keep the caller, target and current owner distinct when checking authority under ADR 017. On a pending Task, compare the target with the authenticated caller's membership. On an owned Task, replacing the owner requires reassignment authority even when the caller names itself. Preserve the revision check so two callers acting on the same pending revision cannot both acquire the Task.
+
+This decision merges the operation only. Who can assign another Member, replace an owner or cancel a Task remains open. The [current implementation](../../src/local_runtime/fleet/task.rs) still exposes separate `Claim` and `Assign` requests.
+
 ## Proposal · Authority over shared work
 
 **Under review · 2026-12-31 · Organization / Authority**
@@ -247,8 +257,9 @@ The Human is the user operating the Fleet. Only Coordinator and Member are Agent
 | --- | --- | --- | --- |
 | Ask for work, create a Task or deliver a result | Yes | Within coordination duties | Yes |
 | Wake the whole team with one shortcut | Yes | Use named recipients | Use named recipients |
-| Assign or reassign someone else directly | Yes | Ask the intended owner to claim | Ask the intended owner to claim |
-| Claim pending work | Assign to an Agent | Coordination work only | Yes |
+| Assign pending work to oneself | No Agent membership | Yes | Yes |
+| Assign pending work to another Agent | Yes | Under discussion | Under discussion |
+| Replace an existing assignee | Yes | Under discussion | Under discussion |
 | Edit or cancel pending work | Yes | Own creations | Own creations |
 | Report progress on active work | Inspect | Own assignments | Own assignments |
 | Release or complete active work | Yes | Own assignments | Own assignments |
@@ -261,9 +272,9 @@ The Human is the user operating the Fleet. Only Coordinator and Member are Agent
 
 Pinning preserves the original message and author. The proposal gives the Coordinator one way to curate public information without editing another Member's words. Routine roster actions must preserve the single Coordinator. Succession remains a separate lifecycle question.
 
-### Example · Ask and claim
+### Example · Request and self-assignment
 
-A creates a pending Task and asks B to take it. B can decline by replying. If B agrees, the existing `claim` operation records ownership. No offer status or acceptance tool is needed. If C claims first, B sees the current assignee through the existing revision conflict. A directed request does not reserve a Task.
+A creates a pending Task and asks B to take it. B can decline by replying. If B agrees, B calls `Assign` with B's own membership as the target. If C takes the Task first, B's stale revision returns a conflict. A directed request does not reserve a Task.
 
 ```mermaid
 sequenceDiagram
@@ -273,14 +284,14 @@ sequenceDiagram
     A->>T: Create pending work
     A->>B: Ask B to take it
     alt B agrees
-        B->>T: Claim current revision
+        B->>T: Assign to B at the expected revision
         T-->>B: Ownership or conflict
     else B declines
         B-->>A: Explain or suggest another peer
     end
 ```
 
-The trade-off is an extra claim by the recipient and no guaranteed reservation. The alternative is to give the Coordinator an explicit right to assign pending work. Either option keeps authority over reassignment separate. The second proposed change limits cancellation of active work to the user. An assignee can still release work so someone else can take it. Both changes narrow current Agent permissions and need a decision before implementation.
+Requesting self-assignment costs the recipient one operation and leaves the Task available to others. Alternatives include allowing an Agent to assign its own pending Tasks directly or granting the Coordinator wider assignment authority. Neither option settles reassignment. The proposal to limit cancellation of active work to the user would remove the current assignee's cancellation right. Retaining that right is also under discussion.
 
 ## Research · Topology and direct contact
 

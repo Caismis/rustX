@@ -82,7 +82,7 @@ These are proposed operations. The [current tool inventory](../fleets.md#delegat
 | --- | --- |
 | Read | Use `fleet_info`, `fleet_peers`, `fleet_task` and `fleet_board_read` for targeted inspection. Return a concise status, source ID and version before details. |
 | Ask and reply | Extend `fleet_post` with a structured reply link and an optional Task reference. Allow a direct question without creating a Task. Keep DM delivery separate. |
-| Organize | Create a pending Task and ask a Member to claim it. A claim records commitment. Let the user directly assign or reassign work. |
+| Organize | Ask a Member to take a pending Task. Under ADR 018 the Member can use `Assign` with its own membership. Authority to assign others or replace an assignee remains open. |
 | Publish | Let the Coordinator highlight a public post or publish a linked correction. Preserve originals and human pins. Members can publish findings. Only the authorized decision maker can change a requirement. |
 | Wait | Add one `fleet_watch` capability to register, inspect and cancel the requester's own waits. Use the same operation for Members awaiting peers. Keep triggers limited to identifiable requests, results and deadlines. |
 | Escalate | Use the existing Human interaction path for decisions. State the issue, options, effect on the objective and recommended next step. Native permissions still apply. |
