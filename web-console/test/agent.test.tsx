@@ -977,14 +977,18 @@ it('a catalog revision that drops a pinned Profile offers recovery while mounted
   expect(count('session/models')).toBe(reads + 2);
 });
 
-it('the menu retry forces a catalog reread with cached choices and a retained rejected cold selection', async () => {
+async function rejectColdChoice(model: string) {
  modelFixture(); await server.connect(); server.held.add('thread/resume');
  const attaching = server.client.attach('A');
  const opening = await server.waitFor('thread/resume', 1);
  server.handlers.set('session/setModel', () => { throw new RpcFailure({ code: -32000, message: 'Model removed' }); });
- const chosen = server.client.prepareAgentModel('A', { model: 'removed' });
+ const chosen = server.client.prepareAgentModel('A', { model });
  const rejected = expect(chosen).rejects.toThrow('Model removed');
  server.reply(opening); await attaching; await rejected;
+}
+
+it('the menu retry forces a catalog reread with cached choices and a retained rejected cold selection', async () => {
+ await rejectColdChoice('removed');
  render(<Control/>); await openModels();
  expect(server.client.getSnapshot().views.A.modelIntent?.phase).toBe('failed');
  const cachedReads = count('session/models');
@@ -995,6 +999,35 @@ it('the menu retry forces a catalog reread with cached choices and a retained re
  expect(count('session/models')).toBe(cachedReads + 1);
  expect(server.client.getSnapshot().views.A.modelIntent?.phase).toBe('failed');
  expect(count('session/setModel')).toBe(1);
+});
+
+it('an acknowledged reselect keeps send blocked until the chosen model is observed', async () => {
+ await rejectColdChoice('other');
+ render(<Control/>); await openModels();
+ server.handlers.set('session/setModel', () => ({type: 'model_set', settings_revision: '2'}));
+ fireEvent.click(screen.getByRole('menuitem', {name: 'Model'}));
+ await act(async () => fireEvent.click(screen.getByRole('menuitemradio', {name: 'other'})));
+ await openModels();
+ expect(count('session/setModel')).toBe(2);
+ await expect(server.client.send('A', 'wrong model')).rejects.toThrow();
+ expect(count('turn/start')).toBe(0);
+});
+
+it('a matching deferred model restores send once its current body has been read', async () => {
+ await rejectColdChoice('other');
+ await server.client.repairAgentModel('A');
+ const current = server.snapshots.get('A')!, model = current.model!;
+ model.configured.model = model.effective!.model = 'other';
+ current.model = undefined;
+ current.model_status = { available: true, body_deferred: true, binding_revision: '2' };
+ server.handlers.set('session/model', () => domainReceipt('model', [model]));
+ await server.client.refresh('A');
+ expect(server.client.getSnapshot().views.A.modelIntent?.phase).toBe('failed');
+ render(<Control/>); await openModels();
+ expect(server.client.getSnapshot().views.A.modelIntent).toBeUndefined();
+ expect(count('session/model')).toBe(1);
+ expect(count('session/setModel')).toBe(1);
+ expect(count('turn/start')).toBe(0);
 });
 
 it('automatically reads a deferred model configuration before selection and keeps its independent Summary policy', async () => {

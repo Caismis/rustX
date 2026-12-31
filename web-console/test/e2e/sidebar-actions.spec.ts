@@ -114,7 +114,8 @@ for (const [width, zh] of [[1440, false], [390, true]] as const) {
       await actions(child); await page.getByRole('menuitem', { name: zh ? '删除会话' : 'Delete Session', exact: true }).click();
       await expect(deletion).toBeVisible(); await deletion.getByRole('button', { name: zh ? '删除' : 'Delete', exact: true }).click(); await expect(deletion).toHaveCount(0);
       await showSidebar(); await expect(page.locator(`button[data-session-id="${child}"]`)).toHaveCount(0);
-      await page.locator(`button[data-session-id="${source}"]`).click(); await dismissSidebar();
+      await page.locator(`button[data-session-id="${source}"]`).click();
+      if (width === 390) await expect(page.locator('[data-harness-frame]')).not.toHaveAttribute('data-sidebar-overlay');
       await expect(page.getByRole('button', { name: zh ? '停止' : 'Stop', exact: true })).toBeEnabled();
       await page.getByRole('button', { name: zh ? '停止' : 'Stop', exact: true }).click();
       await expect.poll(async () => (await wire.read('session/checkpoint', await wire.attachedTarget(source))).checkpoint.snapshot.attempt?.phase)

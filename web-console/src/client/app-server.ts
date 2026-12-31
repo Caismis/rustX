@@ -58,6 +58,7 @@ function requiresAttachment(entry?: ThreadStatusEntry | null) {
 
 type SessionAdmission = (id: string, current: () => boolean) => Promise<false | OperationAdmission>;
 interface SessionAdmissionOwner { readonly admit: SessionAdmission }
+interface SessionRefresh { readonly work: Promise<void>; dirty: boolean }
 /** One native rustX connection. All retained snapshots are replaceable read caches.
  * Runtime events fold below React; snapshots initialize or repair exact attachments. */
 export class AppServerClient {
@@ -125,8 +126,7 @@ export class AppServerClient {
     return this.pipeline.request(operation, expected, acknowledged, dispatchCurrent, observationSignal);
   }
   private observationRetries = new Map<string, RecoveryBackoff>();
-  private refreshes = new Map<string, Promise<void>>();
-  private dirty = new Set<string>();
+  private refreshes = new Map<string, SessionRefresh>();
   private subscriptions = new Map<string, ViewSubscription>();
   private readonly recentHistory = new Map<string, { preview: NonNullable<SessionView['preview']>; bytes: number }>();
 
@@ -656,7 +656,7 @@ export class AppServerClient {
     this.uploads.retireAll();
     for (const chain of this.subscriptions.values()) chain.retire(); this.subscriptions.clear();
     this.toolCatalog.invalidate();
-    this.refreshes.clear(); this.traces.disconnect(); this.reading.disconnect(); this.dirty.clear();
+    this.refreshes.clear(); this.traces.disconnect(); this.reading.disconnect();
     const operations = { ...this.state.interactionOperations };
     for (const [key, operation] of Object.entries(operations)) operations[key] = {...operation,status:'uncertain'};
     for (const item of uncertain) if (item.interactionKey) operations[item.interactionKey] = { sessionId: item.sessionId!, status: 'uncertain' };
@@ -1196,7 +1196,8 @@ export class AppServerClient {
     if (!observation) return;
     this.subscriptions.get(id)?.markUnavailable();
 
-    this.dirty.delete(id);
+    const refresh = this.refreshes.get(id);
+    if (refresh) refresh.dirty = false;
     const retry = this.observationRetries.get(id) ?? new RecoveryBackoff();
     this.observationRetries.set(id, retry);
     retry.schedule(() => {
@@ -1208,24 +1209,26 @@ export class AppServerClient {
     const observation = this.lifecycles.observe(id);
     if (!observation) return Promise.resolve();
     this.observationRetries.get(id)?.cancel();
-    this.dirty.add(id);
     const existing = this.refreshes.get(id);
-    if (existing) return existing;
-    this.subscriptions.get(id)?.retire();
-    this.lifecycles.event(id, { type: 'OBSERVATION', proof: observation.proof, status: 'resynchronizing' });
-    const work = this.performRefresh(id, observation.proof);
-    this.refreshes.set(id, work);
-    void work.finally(() => { if (this.refreshes.get(id) === work) this.refreshes.delete(id); }).catch(() => {});
+    if (existing) {
+      existing.dirty = true;
+      return existing.work;
+    }
+    let begin!: (refresh: Promise<void>) => void;
+    const work = new Promise<void>(resolve => { begin = resolve; });
+    const refresh = { work, dirty: true };
+    this.refreshes.set(id, refresh);
+    begin(this.performRefresh(id, observation.proof, refresh));
     return work;
   }
-  private async performRefresh(id: string, proof: Observation) {
-
+  private async performRefresh(id: string, proof: Observation, refresh: SessionRefresh) {
     const target = proof.target, current = () => this.lifecycles.observes(id, proof);
     try {
-      while (this.dirty.has(id) && current()) {
-        this.dirty.delete(id);
+      while (refresh.dirty && current()) {
+        refresh.dirty = false;
         const applied = this.subscriptions.get(id)?.applied;
         this.subscriptions.get(id)?.retire();
+        this.lifecycles.event(id, { type: 'OBSERVATION', proof, status: 'resynchronizing' });
         this.setSession(id, { observationState: 'checkpointLoading' });
         const { checkpoint } = await this.request({ method: 'session/checkpoint', params: { target, trace_records: traceInterests(this.state.views[id]?.trace) } }, 'checkpoint', undefined, current);
         if (!current()) return;
@@ -1235,9 +1238,14 @@ export class AppServerClient {
           ...(this.state.views[id]?.modelMutation?.generation!==this.state.generation?{modelMutation:undefined}:{}),history: refreshTranscript(this.state.views[id]?.history, checkpoint.snapshot.transcript),
           trace: this.traces.supersede(id, ({...refreshTrace(this.state.views[id]?.trace, checkpoint.snapshot.trace, checkpoint.snapshot.trace_updates,checkpoint.read_cut),fields:this.traces.rootFields(target)})), error: undefined });
         if (!await this.subscribeView(target, checkpoint.cursor, current)) return;
+        if (!current() || refresh.dirty) continue;
+        this.lifecycles.event(id, { type: 'OBSERVATION', proof, status: 'attached' });
+        if (!current() || refresh.dirty) continue;
         this.reconcile(id);
         this.settleSubmissions(id);
-        if (current() && !this.dirty.has(id)) {this.lifecycles.event(id, { type: 'OBSERVATION', proof, status: 'attached' });void this.catalog.refreshDisplaySummary(id);void this.reading.refreshTranscriptDomain(id);
+        if (current() && !refresh.dirty) {
+          void this.catalog.refreshDisplaySummary(id);
+          void this.reading.refreshTranscriptDomain(id);
           if(traceInterestBatches(this.state.views[id]?.trace).length>1)void this.traces.refreshDomain(id).catch(error=>{if(current()&&this.state.views[id]?.trace)this.setSession(id,{trace:{...this.state.views[id].trace!,error:String(error)}});});
         }
       }
@@ -1249,6 +1257,8 @@ export class AppServerClient {
         this.lifecycles.event(id, { type: 'OBSERVATION', proof, status: 'stale', error: String(error) });
       }
       throw error;
+    } finally {
+      if (this.refreshes.get(id) === refresh) this.refreshes.delete(id);
     }
   }
   /** One authoritative snapshot reconciles every local operation it can settle. */
@@ -1446,7 +1456,7 @@ export class AppServerClient {
     this.subscriptions.delete(id);
     this.reading.retire(id);
     this.traces.retire(id);
-    this.refreshes.delete(id); this.dirty.delete(id);
+    this.refreshes.delete(id);
   }
   private retireAttachmentWork(id: string) {
     this.retireObservationWork(id);

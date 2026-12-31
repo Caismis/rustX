@@ -4,6 +4,16 @@ import type { AttachmentTarget, SessionModelConfig, SessionModelView } from '../
 import type { SessionLifecycles } from './session-lifecycle/system';
 import type { ClientView, ConnectionRequest, SessionView } from './contracts';
 
+function matchesChoice(model: SessionModelView, choice: SessionModelConfig) {
+  return model.configured.model === choice.model
+    && (model.configured.profile ?? undefined) === (choice.profile ?? undefined);
+}
+
+function confirmsFailedChoice(view: SessionView, model: SessionModelView | null | undefined) {
+  return view.modelIntent?.phase === 'failed' && view.snapshot?.model_status?.available !== false
+    && !!model?.effective && !model.unavailable && matchesChoice(model, view.modelIntent.config);
+}
+
 /** What Session model selection reads from and writes to its client. */
 export interface ModelSelectionPort {
   request: ConnectionRequest;
@@ -67,16 +77,23 @@ export class ModelSelection {
     const operation = { generation, status: 'in-flight' as const };
     const current = () => this.port.current(generation) && sameTarget(this.port.state().views[id]?.target, target)
       && this.port.state().views[id]?.modelMutation === operation;
-    this.port.setSession(id, { modelMutation: operation });
+    const intent = this.port.state().views[id]?.modelIntent;
+    this.port.setSession(id, {
+      modelMutation: operation,
+      ...(intent?.phase === 'failed' ? { modelIntent: { phase: intent.phase, config } } : {}),
+    });
     try {
       const hasExplicitAuxiliary = config.auxiliary?.mode === 'explicit';
       await this.port.request({ method: 'session/setModel', params: {
         target, config, ...(recoverCarriedAuxiliary && hasExplicitAuxiliary ? { recover_unavailable_auxiliary: true } : {}),
       } }, 'model_set');
       if (!current()) return;
-      this.port.setSession(id, { modelMutation: { generation, status: 'acknowledged', config }, ...(this.port.state().views[id]?.modelIntent?.phase === 'failed' ? { modelIntent: undefined } : {}) });
+      this.port.setSession(id, { modelMutation: { generation, status: 'acknowledged', config } });
     } catch (error) {
-      if (this.port.state().views[id]?.modelMutation === operation) this.port.setSession(id, { modelMutation: { generation, status: isOutcomeUncertain(error) ? 'uncertain' : 'acknowledged' } });
+      if (this.port.state().views[id]?.modelMutation === operation) this.port.setSession(id, {
+        modelMutation: { generation, status: isOutcomeUncertain(error) ? 'uncertain' : 'acknowledged' },
+        ...(intent?.phase === 'failed' ? { modelIntent: { phase: intent.phase, config, error: String(error) } } : {}),
+      });
       throw error;
     }
   }
@@ -119,21 +136,27 @@ export class ModelSelection {
       if (observed.snapshot?.model_status?.binding_revision !== revision) continue;
       if (observed.observationState !== 'following' || !model)
         throw new Error('Reread native model state before sending.');
-      const matches = (config: SessionModelConfig) => model.configured.model === config.model
-        && (model.configured.profile ?? undefined) === (config.profile ?? undefined);
-      if (operation?.config && !matches(operation.config)) {
+      if (operation?.config && !matchesChoice(model, operation.config)) {
         this.port.setSession(id, { modelMutation: { generation, status: 'acknowledged' } });
         throw new Error('Selected model has not been confirmed. Reread model configuration before sending.');
       }
-      const confirmed = intent?.phase === 'failed' && matches(intent.config);
+      const confirmed = confirmsFailedChoice(observed, model);
       if (operation || confirmed) this.port.setSession(id, { modelMutation: undefined, ...(confirmed ? { modelIntent: undefined } : {}) });
       return { model, revision };
     }
   }
-  /** A model mutation of an earlier connection generation is never current. */
   reconcile(id: string) {
-    const mutation = this.port.state().views[id].modelMutation;
-    if (mutation && mutation.generation !== this.port.state().generation) this.port.setSession(id, { modelMutation: undefined });
+    const { views, generation } = this.port.state();
+    const view = views[id], mutation = view.modelMutation;
+    if (mutation && mutation.generation !== generation) {
+      this.port.setSession(id, { modelMutation: undefined });
+      return;
+    }
+    if (mutation && (mutation.status !== 'acknowledged' || mutation.config || this.repairs.has(mutation))) return;
+    if (view.observationState === 'following' && !view.snapshot?.model_status?.body_deferred
+      && confirmsFailedChoice(view, view.snapshot?.model)) {
+      this.port.setSession(id, { modelIntent: undefined, modelMutation: undefined });
+    }
   }
   /** The selection a pending preparation will apply before a send. */
   preparation(id: string) { return this.modelPreparations.get(id)?.work; }

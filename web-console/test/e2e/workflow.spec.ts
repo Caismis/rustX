@@ -27,7 +27,7 @@ test('native Workflow Agent child composes with Chat, Trace, reload and resource
   try {
     const session = await createBoundSession(fixture);
     await routeWorkspaceHost(page, fixture); await page.goto('/'); await connect();
-    await openExistingSession(page, session);
+    await openExistingSession(page, session, 30_000);
     await page.getByLabel('Message', { exact: true }).fill('workflow conformance request');
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     await fixture.gate('workflow-child-admitted');

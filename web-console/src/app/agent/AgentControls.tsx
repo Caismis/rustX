@@ -52,8 +52,9 @@ export function AgentControls({ client, view, navigationCurrent, draft, coldSour
    const selecting = selection.current?.scope === scope;
    const result = await client.reads.modelCatalogRead(target,()=>current(at),previous);
    if (!current(at)) return;
-   const mutation = client.getSnapshot().views[view!.id]?.modelMutation;
-   const repaired = mutation && !selecting ? await client.repairAgentModel(view!.id) : undefined;
+   const latest = client.getSnapshot().views[view!.id];
+   const repair = latest.modelMutation || latest.modelIntent?.phase === 'failed' && latest.snapshot?.model_status?.body_deferred;
+   const repaired = repair && !selecting ? await client.repairAgentModel(view!.id) : undefined;
    if (!current(at)) return;
    const observed = client.getSnapshot().views[view!.id];
    if (observed?.snapshot?.model_status?.body_deferred && !selecting) {
