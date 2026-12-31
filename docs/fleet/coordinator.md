@@ -2,7 +2,7 @@
 
 **Partially accepted · 2026-12-31 · Pending implementation**
 
-[ADRs 007–017](decisions.md#adr-007--each-fleet-has-exactly-one-dedicated-coordinator) define the two organizational roles, creation, default routing, peer autonomy, asynchronous watches, public information, budget reserve, direct delivery and limits on implied authority. Detailed watch policies and the [authority matrix](decisions.md#proposal--authority-over-shared-work) remain proposals. [Current Fleet behavior](../fleets.md) still applies.
+[ADRs 007–019](decisions.md#adr-007--each-fleet-has-exactly-one-dedicated-coordinator) define the two organizational roles, creation, default routing, peer autonomy, asynchronous watches, public information, budget reserve, direct delivery and Task authority. Detailed watch policies and [organization and Board permissions](decisions.md#proposal--authority-over-shared-work) remain proposals. [Current Fleet behavior](../fleets.md) still applies.
 
 ## What the Coordinator owns
 
@@ -13,7 +13,7 @@ Members own their technical work and can return results directly. When asked to 
 | Responsibility | Coordinator action | Observable result |
 | --- | --- | --- |
 | Manage the objective | Clarify constraints and agree with the user on what would demonstrate success. Identify any required independent checks. | A short Board post states the public goal, constraints, required outcomes and open questions. Private instructions stay private. |
-| Organize work | Ask a peer directly for a short answer. Create a Task for work that needs an owner, a deliverable or follow-up. Identify which results are required together. | Each request names its recipient, expected response and applicable input. A Member can accept, decline or explain a blocker. |
+| Organize work | Ask a peer directly for a short answer. Create a Task for work that needs an owner, a deliverable or follow-up. Identify which results are required together. | Each request names its recipient, expected response and applicable input. An Agent can assign its own pending Task to a peer. The assignee can release it, complete it or cancel it. |
 | Maintain public information | Publish a concise summary when a decision changes, a conflict affects others or a milestone is reached. Link the original sources. | A Member joining later can find the current guidance and trace corrections without waking anyone. |
 | Handle exceptions | Ask the affected specialists to resolve technical disagreements. Bring the user a decision when scope, authority, cost or an unresolved trade-off requires it. | Each exception identifies the affected work, options, consequences and who can resolve it. Independent work can continue. |
 | Synthesize when useful | When the user wants a combined answer, relate the available findings to the objective and identify any gaps. | Members can deliver their own results before or independently of a summary. |
@@ -82,7 +82,7 @@ These are proposed operations. The [current tool inventory](../fleets.md#delegat
 | --- | --- |
 | Read | Use `fleet_info`, `fleet_peers`, `fleet_task` and `fleet_board_read` for targeted inspection. Return a concise status, source ID and version before details. |
 | Ask and reply | Extend `fleet_post` with a structured reply link and an optional Task reference. Allow a direct question without creating a Task. Keep DM delivery separate. |
-| Organize | Ask a Member to take a pending Task. Under ADR 018 the Member can use `Assign` with its own membership. Authority to assign others or replace an assignee remains open. |
+| Organize | Under [ADR 019](decisions.md#adr-019--five-task-operations-use-field-and-ownership-checks), either Agent role can take pending work or assign its own pending Task to another Agent. Only the user can directly replace an existing assignee. |
 | Publish | Let the Coordinator highlight a public post or publish a linked correction. Preserve originals and human pins. Members can publish findings. Only the authorized decision maker can change a requirement. |
 | Wait | Add one `fleet_watch` capability to register, inspect and cancel the requester's own waits. Use the same operation for Members awaiting peers. Keep triggers limited to identifiable requests, results and deadlines. |
 | Escalate | Use the existing Human interaction path for decisions. State the issue, options, effect on the objective and recommended next step. Native permissions still apply. |

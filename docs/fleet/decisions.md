@@ -141,7 +141,7 @@ Creating a Fleet automatically creates a fresh, dedicated Coordinator Root Sessi
 
 **Accepted · 2026-12-31 · Work management · Pending implementation**
 
-Members can initiate and conduct peer collaboration independently. Use messages for lightweight questions and discussion. Use a Task for formal work whose ownership or deliverable needs tracking. A Member need not route a peer question through the Coordinator or create a Task just to get an answer. Assignment authority, refusal and reassignment remain open.
+Members can initiate and conduct peer collaboration independently. Use messages for lightweight questions and discussion. Use a Task for formal work whose ownership or deliverable needs tracking. A Member need not route a peer question through the Coordinator or create a Task just to get an answer. ADR 019 defines Task assignment authority. How to communicate a refusal remains open.
 
 ## ADR 011 · Watch for selected events and involve the Coordinator on demand
 
@@ -192,7 +192,7 @@ These constraints follow from the decisions cited in each row. They describe the
 | Organization (004, 007, 009, 015) | Creating a Fleet from an existing Root leaves that Root distinct from the new Coordinator. If the creator participates, it is a Member. Its departure alone cannot sever communication between remaining peers in an active Run. | Whether the creator joins automatically, management authority and succession. |
 | Communication (003, 005, 009, 012) | Preserve the sender's intent even when the recipient list is empty. An unaddressed user work request goes to the Coordinator. A silent Board note stays silent. Addressing a Board post to one person still leaves it public. A DM cannot be pinned in place because a pin targets a Board post. | How clients express intent and when a DM wakes its recipient. |
 | Context Engineering (004, 005, 007, 011, 012) | Visibility alone cannot select model input. A pin does not replay history to a new Member. A watch or summary cannot import another pair's DM into the Coordinator's context. | How much public context to include on a later request and how to handle oversized inputs. |
-| Work management (004, 010, 015) | Addressing two Members for advice establishes no Task ownership. A named recipient can answer without accepting tracked work. Describing a check in a Task changes neither role nor permissions. | Who can assign, decline, reassign or cancel a Task. |
+| Work management (004, 010, 015) | Addressing two Members for advice establishes no Task ownership. A named recipient can answer without accepting tracked work. Describing a check in a Task changes neither role nor permissions. | How to communicate a refusal after assignment under ADR 019. |
 | Result management (010, 012, 014) | A Member can return a result without a Task. A completed Task alone proves neither that the requester received a particular artifact nor that anyone accepted it. A public reference alone cannot establish which version was read. | When a versioned reference, retained copy or receipt is needed. |
 | Synchronization and stages (011, 014, 015) | A watch concerns its requester's condition. The requester can end its model turn while the watch is pending. Waiting for A and B creates no Fleet-wide barrier for C. If the condition is receipt of both reports, a negative finding still counts as a report. | Supported conditions, correlation, timeouts and treatment of cancellations. |
 | Change management (008, 012, 014) | Replacing pinned guidance from R1 with R2 cannot establish that a Member saw R2, used it or repeated a check. An existing finding about R1 remains evidence about R1. | How to find affected work, notify owners and decide what to repeat. |
@@ -238,13 +238,51 @@ Use one `Assign` operation with an explicit target membership. Claiming pending 
 
 Keep the caller, target and current owner distinct when checking authority under ADR 017. On a pending Task, compare the target with the authenticated caller's membership. On an owned Task, replacing the owner requires reassignment authority even when the caller names itself. Preserve the revision check so two callers acting on the same pending revision cannot both acquire the Task.
 
-This decision merges the operation only. Who can assign another Member, replace an owner or cancel a Task remains open. The [current implementation](../../src/local_runtime/fleet/task.rs) still exposes separate `Claim` and `Assign` requests.
+ADR 019 extends `Assign` to release work and defines assignment and cancellation rights. The [current implementation](../../src/local_runtime/fleet/task.rs) still exposes separate `Claim` and `Assign` requests.
+
+## ADR 019 · Five Task operations use field and ownership checks
+
+**Accepted · 2026-12-31 · Work management / Authority · Pending implementation**
+
+Extend ADR 018. Keep `Create`, `Update`, `Assign`, `Complete` and `Cancel` as the five mutations. `Update` replaces `Edit` and `Progress`. An explicit `membership_id = null` in `Assign` replaces `Release`. Omitting the target cannot release a Task. `List` and `Inspect` remain queries.
+
+Coordinator and Member have identical Task permissions. Creator and assignee refer to the caller's current membership on this particular Task. The Coordinator's dedicated duties still apply under ADR 007.
+
+| Operation | Human | Coordinator or Member |
+| --- | --- | --- |
+| Create | Yes | Yes |
+| Update title or description | Any open Task | Own pending creations |
+| Update progress | Read only | Current assignee |
+| Assign pending work to self | No Agent membership | Yes |
+| Assign pending work to another Agent | Yes | Own pending creations |
+| Replace an existing assignee directly | Yes | No |
+| Assign null to release work | Any assigned Task | Current assignee |
+| Complete | Any open Task | Current assignee |
+| Cancel | Any open Task | Own pending creations or current assignments |
+
+Check every supplied field against the same Task revision before writing. Reject a mixed update in full if any field is unauthorized. Closed Tasks stay closed. A stale revision returns a conflict. Changing responsibility alone neither starts nor interrupts a Session.
+
+### Example · Authority follows the Task state
+
+A creates a Task and assigns B. A can no longer change its requirements, cancel it or replace B. B can release it to the pending pool or cancel it outright. After release, A can assign C or another Agent can take the Task first. A release does not reserve the next assignment.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Pending: Create
+    Pending --> InProgress: Assign self or peer
+    InProgress --> InProgress: Human replaces assignee
+    InProgress --> Pending: Assign null
+    InProgress --> Completed: Complete
+    Pending --> Completed: Human completes
+    Pending --> Cancelled: Cancel
+    InProgress --> Cancelled: Cancel
+```
 
 ## Proposal · Authority over shared work
 
 **Under review · 2026-12-31 · Organization / Authority**
 
-The Human is the user operating the Fleet. Only Coordinator and Member are Agent roles. Creator and assignee describe a relationship to one Task. They never change the Agent's role.
+ADR 019 settles Task permissions. The remaining question is how much control either Agent role needs over the organization and shared Board. The Human is the user operating the Fleet.
 
 ### Current behavior
 
@@ -255,43 +293,18 @@ The Human is the user operating the Fleet. Only Coordinator and Member are Agent
 
 | Action | Human | Coordinator | Member |
 | --- | --- | --- | --- |
-| Ask for work, create a Task or deliver a result | Yes | Within coordination duties | Yes |
-| Wake the whole team with one shortcut | Yes | Use named recipients | Use named recipients |
-| Assign pending work to oneself | No Agent membership | Yes | Yes |
-| Assign pending work to another Agent | Yes | Under discussion | Under discussion |
-| Replace an existing assignee | Yes | Under discussion | Under discussion |
-| Edit or cancel pending work | Yes | Own creations | Own creations |
-| Report progress on active work | Inspect | Own assignments | Own assignments |
-| Release or complete active work | Yes | Own assignments | Own assignments |
-| Cancel active work | Yes | Request cancellation or release own work | Request cancellation or release own work |
+| Invite an existing Session or remove a Member | Decide | Propose for approval | Propose for approval |
+| Change the member limit or another Agent's duties | Decide | Propose for approval | Propose for approval |
+| Edit own supplemental description | Can edit any card | Yes | Yes |
 | Pin or unpin a Board post | Any post | Public posts except human pins | Suggest a pin |
-| Change roster, member limit or another Agent's duties | Decide | Propose for approval | Propose for approval |
 | Recruit a new Root | Govern limits and approvals | Apply existing recruitment checks | Apply existing recruitment checks |
 | Start, restart, stop or disband | Decide | May propose Stop | May propose Stop |
+| Wake the whole team with one shortcut | Yes | Use named recipients | Use named recipients |
 | Increase the Fleet budget | Decide | Request | Request |
 
 Pinning preserves the original message and author. The proposal gives the Coordinator one way to curate public information without editing another Member's words. Routine roster actions must preserve the single Coordinator. Succession remains a separate lifecycle question.
 
-### Example · Request and self-assignment
-
-A creates a pending Task and asks B to take it. B can decline by replying. If B agrees, B calls `Assign` with B's own membership as the target. If C takes the Task first, B's stale revision returns a conflict. A directed request does not reserve a Task.
-
-```mermaid
-sequenceDiagram
-    participant A as Requester
-    participant T as Task
-    participant B as Member B
-    A->>T: Create pending work
-    A->>B: Ask B to take it
-    alt B agrees
-        B->>T: Assign to B at the expected revision
-        T-->>B: Ownership or conflict
-    else B declines
-        B-->>A: Explain or suggest another peer
-    end
-```
-
-Requesting self-assignment costs the recipient one operation and leaves the Task available to others. Alternatives include allowing an Agent to assign its own pending Tasks directly or granting the Coordinator wider assignment authority. Neither option settles reassignment. The proposal to limit cancellation of active work to the user would remove the current assignee's cancellation right. Retaining that right is also under discussion.
+Inviting an existing Session binds its current Conversation and preserves its history. Recruiting a fresh Root starts a separate Conversation. The proposal keeps the [existing recruitment checks](../fleets.md#recruit-a-specialist) for both Agent roles. Whether the Coordinator may approve an invitation or remove a Member without the user remains open.
 
 ## Research · Topology and direct contact
 
@@ -414,7 +427,7 @@ ADR 011 adopts selective involvement. Which exceptions trigger automatic reporti
 
 The [Coordinator proposal](coordinator.md) covers goal clarification, work organization, public information, exceptions and optional synthesis. A requester can watch for specific replies or a set of results. Specialists handle any requested technical checks.
 
-ADRs 009–013 record proposal items 3–4, 5–6, 7–8, 9 and 11 respectively. ADR 014 replaces the proposed handoff through a reviewer and Coordinator in item 12. ADR 015 settles the role set and how to express collaboration activities. Authority over assignment, cancellation and public edits remains open.
+ADRs 009–013 record proposal items 3–4, 5–6, 7–8, 9 and 11 respectively. ADR 014 replaces the proposed handoff through a reviewer and Coordinator in item 12. ADR 015 settles the role set and how to express collaboration activities. ADR 019 settles Task authority. Roster changes and public edits remain under review.
 
 ## Deferred · Nested Fleets
 
