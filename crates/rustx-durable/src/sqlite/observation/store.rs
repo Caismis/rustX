@@ -1,5 +1,6 @@
 use crate::sqlite::canonical::ordinary_user_by_id;
 use crate::sqlite::canonical::transcript::TRANSCRIPT_ATTEMPTS_SQL;
+use crate::sqlite::observation_request::RequestPart;
 use crate::sqlite::statements::FixedStatements;
 use crate::sqlite::{
     SqliteConversationStore, content, observation, observation_delivery, observation_event,
@@ -8,24 +9,58 @@ use crate::sqlite::{
     observation_trace, observation_turn, provenance, reading, seq_to_i64, storage,
 };
 use crate::sqlite::{observation_checkpoint, observation_response};
+use crate::store::observation::RequestFieldSource;
 use crate::{ConversationStoreError, ObservationStore, TranscriptCursor};
 use rusqlite::OptionalExtension;
 use rusqlite::{Connection, params};
 use rustx_types::runtime::identity::{AttemptId, MessageId, RequestId};
 
 impl SqliteConversationStore {
-    /// Resolve an immutable history coordinate without admitting mutable submissions.
     #[allow(clippy::missing_errors_doc)]
     pub fn observation_entry_cut(
         &self,
         requested: &crate::reading::EntryReadCut,
+        upper: Option<&crate::observation::ObservationReadCut>,
     ) -> Result<crate::observation::ObservationReadCut, ConversationStoreError> {
-        let mut connection = self.lock()?;
-        let transaction = connection
-            .transaction()
-            .map_err(|error| storage(error.to_string()))?;
-        let actual = observation::cut(&transaction, &self.conversation_id)?;
-        let read = reading::at_entry(&transaction, &actual.read, requested)?;
+        self.read_transaction(|connection| self.resolve_entry(connection, requested, upper))
+    }
+
+    #[allow(clippy::missing_errors_doc)]
+    pub fn content_read_entry(
+        &self,
+        requested: &crate::reading::EntryReadCut,
+        upper: Option<&crate::observation::ObservationReadCut>,
+        reference: &rustx_types::observation::content::ContentRef,
+        offset: u64,
+        max_bytes: u32,
+    ) -> Result<rustx_types::observation::content::ContentChunk, ConversationStoreError> {
+        self.read_transaction(|connection| {
+            let source = self.resolve_entry(connection, requested, upper)?;
+            content::read(
+                connection,
+                &self.conversation_id,
+                reference,
+                offset,
+                max_bytes,
+                Some(&source),
+            )
+        })
+    }
+
+    fn resolve_entry(
+        &self,
+        connection: &Connection,
+        requested: &crate::reading::EntryReadCut,
+        upper: Option<&crate::observation::ObservationReadCut>,
+    ) -> Result<crate::observation::ObservationReadCut, ConversationStoreError> {
+        let actual = observation::cut(connection, &self.conversation_id)?;
+        let read = reading::at_entry(connection, &actual.read, requested)?;
+        if upper.is_some_and(|bound| {
+            !read.committed_within(&bound.read)
+                || actual.inherited_through != bound.inherited_through
+        }) {
+            return Err(ConversationStoreError::ObservationCutExpired);
+        }
         Ok(crate::observation::ObservationReadCut {
             ledger_through: read.ledger_through,
             transcript_total: read.transcript_total,
@@ -35,19 +70,50 @@ impl SqliteConversationStore {
         })
     }
 
+    fn request_cache(
+        &self,
+    ) -> Result<
+        std::sync::MutexGuard<'_, observation_request::RequestReadCache>,
+        ConversationStoreError,
+    > {
+        self.conn
+            .request_read
+            .lock()
+            .map_err(|_| storage("request inspection cache poisoned"))
+    }
+
     fn request_inspection<T>(
         &self,
         connection: &Connection,
-        sequence: u64,
+        source: RequestFieldSource,
         through: u64,
+        path: &[String],
+        part: RequestPart,
         inspect: impl FnOnce(&observation_request::RequestRead) -> Result<T, ConversationStoreError>,
     ) -> Result<T, ConversationStoreError> {
-        let mut cache = self
-            .conn
-            .request_read
-            .lock()
-            .map_err(|_| storage("request inspection cache poisoned"))?;
-        inspect(cache.get(connection, sequence, through)?)
+        let mut cache = self.request_cache()?;
+        let (RequestFieldSource::Frozen(sequence) | RequestFieldSource::Trace(sequence)) = source;
+        let previous = if matches!(source, RequestFieldSource::Trace(_))
+            && path.first().is_some_and(|field| field == "predecessor")
+        {
+            cache
+                .predecessor(connection, sequence, through)?
+                .map(|header| header.presentation(false))
+                .or_else(|| {
+                    self.lineage_request
+                        .as_ref()
+                        .map(|previous| previous.header.presentation(true))
+                })
+        } else {
+            None
+        };
+        let request = cache.get(connection, sequence, through, part)?;
+        if matches!(source, RequestFieldSource::Trace(_))
+            && let Some(resolved) = request.resolved_field(connection, through, path, previous)?
+        {
+            return inspect(&resolved);
+        }
+        inspect(request)
     }
 }
 
@@ -172,8 +238,10 @@ impl ObservationStore for SqliteConversationStore {
         through: u64,
     ) -> Result<Option<crate::observation::TraceRequestPredecessorHeader>, ConversationStoreError>
     {
-        let connection = self.lock()?;
-        observation_trace::predecessor(&connection, source_sequence, through)
+        self.read_transaction(|connection| {
+            self.request_cache()?
+                .predecessor(connection, source_sequence, through)
+        })
     }
     fn observation_request_retry_failure_at(
         &self,
@@ -241,118 +309,76 @@ impl ObservationStore for SqliteConversationStore {
             observation_trace::context(transaction, cut, source_sequence, offset, limit)
         })
     }
-    fn request_summary_header_at(
+    fn request_preview_at(
         &self,
         source_sequence: u64,
         through: u64,
-    ) -> Result<crate::observation::RequestObservationHeader, ConversationStoreError> {
+    ) -> Result<crate::observation::RequestPreview, ConversationStoreError> {
         self.read_transaction(|connection| {
             self.request_inspection(
                 connection,
-                source_sequence,
+                RequestFieldSource::Frozen(source_sequence),
                 through,
-                observation_request::RequestRead::header,
+                &[],
+                RequestPart::Messages(0..crate::observation::HEADER_PAGE_MAX),
+                |read| read.preview(connection, through),
             )
         })
     }
     fn request_field_header_at(
         &self,
-        source_sequence: u64,
+        source: RequestFieldSource,
         through: u64,
         path: &[String],
     ) -> Result<crate::observation::RequestObservationField, ConversationStoreError> {
         self.read_transaction(|connection| {
-            self.request_inspection(connection, source_sequence, through, |read| {
-                read.field(path)
-            })
+            self.request_inspection(
+                connection,
+                source,
+                through,
+                path,
+                RequestPart::field(path),
+                |read| read.field(path),
+            )
         })
     }
     fn request_field_page_at(
         &self,
-        source_sequence: u64,
+        source: RequestFieldSource,
         through: u64,
         path: &[String],
         offset: u64,
         limit: usize,
     ) -> Result<crate::observation::RequestObservationPage, ConversationStoreError> {
         self.read_transaction(|connection| {
-            self.request_inspection(connection, source_sequence, through, |read| {
-                read.page(path, offset, limit)
-            })
+            self.request_inspection(
+                connection,
+                source,
+                through,
+                path,
+                RequestPart::page(path, offset, limit)?,
+                |read| read.page(path, offset, limit),
+            )
         })
     }
     fn request_value_read_at(
         &self,
-        source_sequence: u64,
+        source: RequestFieldSource,
         through: u64,
         path: &[String],
         offset: u64,
         max_bytes: u32,
     ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError> {
         self.read_transaction(|connection| {
-            self.request_inspection(connection, source_sequence, through, |read| {
-                read.read(path, offset, max_bytes)
-            })
+            self.request_inspection(
+                connection,
+                source,
+                through,
+                path,
+                RequestPart::field(path),
+                |read| read.read(path, offset, max_bytes),
+            )
         })
-    }
-    fn request_outcome_header_at(
-        &self,
-        source_sequence: u64,
-        through: u64,
-    ) -> Result<Option<crate::observation::RequestObservationOutcome>, ConversationStoreError> {
-        let connection = self.lock()?;
-        observation_request::outcome_at(&connection, source_sequence, through)
-    }
-    fn request_outcome_read_at(
-        &self,
-        source_sequence: u64,
-        through: u64,
-        path: &[String],
-        offset: u64,
-        max_bytes: u32,
-    ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError> {
-        let connection = self.lock()?;
-        observation_request::outcome_read_at(
-            &connection,
-            source_sequence,
-            through,
-            path,
-            offset,
-            max_bytes,
-        )
-    }
-    fn request_previous_identity(
-        &self,
-        request: &RequestId,
-        through: u64,
-    ) -> Result<Option<RequestId>, ConversationStoreError> {
-        let connection = self.lock()?;
-        let predecessor: Option<String> = connection.query_row_cached(
-            "SELECT predecessor FROM request_documents WHERE kind='request' AND key=?1 AND wire_sequence<=?2
-             AND scope=rustx_conversation_row()",
-            params![request.as_str(), through], |row| row.get(0),
-        ).optional().map_err(|error| storage(error.to_string()))?
-            .ok_or_else(|| ConversationStoreError::InvalidReference("request outside native read cut".into()))?;
-        Ok(predecessor.map(RequestId::new))
-    }
-    fn request_outcome_header(
-        &self,
-        request: &RequestId,
-        through: u64,
-    ) -> Result<Option<crate::observation::RequestObservationOutcome>, ConversationStoreError> {
-        let connection = self.lock()?;
-        observation_request::outcome(&connection, request, through)
-    }
-    fn request_outcome_read(
-        &self,
-        request: &RequestId,
-        through: u64,
-        path: &[String],
-        offset: u64,
-        max_bytes: u32,
-    ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError> {
-        let connection = self.lock()?;
-        observation_request::outcome_read(&connection, request, through, path, offset, max_bytes)
     }
     fn request_field_header(
         &self,
@@ -362,7 +388,14 @@ impl ObservationStore for SqliteConversationStore {
     ) -> Result<crate::observation::RequestObservationField, ConversationStoreError> {
         self.read_transaction(|connection| {
             let sequence = observation_request::started(connection, request, through)?;
-            self.request_inspection(connection, sequence, through, |read| read.field(path))
+            self.request_inspection(
+                connection,
+                RequestFieldSource::Frozen(sequence),
+                through,
+                path,
+                RequestPart::field(path),
+                |read| read.field(path),
+            )
         })
     }
     fn request_identity_at(
@@ -386,8 +419,10 @@ impl ObservationStore for SqliteConversationStore {
             let sequence = observation_request::started(connection, request, through)?;
             self.request_inspection(
                 connection,
-                sequence,
+                RequestFieldSource::Frozen(sequence),
                 through,
+                &[],
+                RequestPart::Complete,
                 observation_request::RequestRead::header,
             )
         })
@@ -402,9 +437,14 @@ impl ObservationStore for SqliteConversationStore {
     ) -> Result<crate::observation::RequestObservationPage, ConversationStoreError> {
         self.read_transaction(|connection| {
             let sequence = observation_request::started(connection, request, through)?;
-            self.request_inspection(connection, sequence, through, |read| {
-                read.page(path, offset, limit)
-            })
+            self.request_inspection(
+                connection,
+                RequestFieldSource::Frozen(sequence),
+                through,
+                path,
+                RequestPart::page(path, offset, limit)?,
+                |read| read.page(path, offset, limit),
+            )
         })
     }
     fn request_value_read(
@@ -417,18 +457,15 @@ impl ObservationStore for SqliteConversationStore {
     ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError> {
         self.read_transaction(|connection| {
             let sequence = observation_request::started(connection, request, through)?;
-            self.request_inspection(connection, sequence, through, |read| {
-                read.read(path, offset, max_bytes)
-            })
+            self.request_inspection(
+                connection,
+                RequestFieldSource::Frozen(sequence),
+                through,
+                path,
+                RequestPart::field(path),
+                |read| read.read(path, offset, max_bytes),
+            )
         })
-    }
-    fn validate_content_source_cut(
-        &self,
-        reference: &rustx_types::observation::content::ContentRef,
-        cut: &crate::observation::ObservationReadCut,
-    ) -> Result<(), ConversationStoreError> {
-        let connection = self.lock()?;
-        content::validate_source_cut(&connection, &self.conversation_id, reference, cut)
     }
     fn observation_inherited_attempt_read(
         &self,
@@ -619,7 +656,15 @@ impl ObservationStore for SqliteConversationStore {
     ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError> {
         let connection = self.lock()?;
         observation::validate(&connection, &self.conversation_id, cut)?;
-        let text = response_identity_text(&connection, cut, source, path)?
+        let field = IDENTITY_PATHS
+            .iter()
+            .position(|key| *key == path)
+            .ok_or_else(|| {
+                ConversationStoreError::InvalidReference(
+                    "unknown response identity source field".into(),
+                )
+            })?;
+        let text = response_identity_text(&connection, cut, source, field)?
             .ok_or_else(|| storage("response identity unavailable"))?;
         content::value_chunk(text.as_bytes(), offset, max_bytes)
     }
@@ -1326,6 +1371,12 @@ impl ObservationStore for SqliteConversationStore {
                 .map_err(|error| storage(error.to_string()))
         })
     }
+    fn validate_history_source(
+        &self,
+        source: &crate::observation::ObservationReadCut,
+    ) -> Result<(), ConversationStoreError> {
+        self.read_transaction(|tx| observation::validate_history(tx, &self.conversation_id, source))
+    }
     fn observation_read_cut(
         &self,
     ) -> Result<crate::observation::ObservationReadCut, ConversationStoreError> {
@@ -1408,11 +1459,12 @@ impl ObservationStore for SqliteConversationStore {
     }
     fn observation_turns(
         &self,
+        upper: Option<&crate::reading::ConversationReadCut>,
         offset: Option<u64>,
         limit: usize,
     ) -> Result<crate::observation::turn::ObservedTurnPage, ConversationStoreError> {
         self.read_transaction(|transaction| {
-            observation_turn::page(transaction, &self.conversation_id, offset, limit)
+            observation_turn::page(transaction, &self.conversation_id, upper, offset, limit)
         })
     }
     fn observation_file_delivery(
@@ -1579,6 +1631,25 @@ impl ObservationStore for SqliteConversationStore {
             content::descriptor(conn, &self.conversation_id, source, representation)
         })
     }
+    fn content_read_at(
+        &self,
+        reference: &rustx_types::observation::content::ContentRef,
+        cut: &crate::observation::ObservationReadCut,
+        offset: u64,
+        max_bytes: u32,
+    ) -> Result<rustx_types::observation::content::ContentChunk, ConversationStoreError> {
+        self.read_transaction(|connection| {
+            observation::validate_history(connection, &self.conversation_id, cut)?;
+            content::read(
+                connection,
+                &self.conversation_id,
+                reference,
+                offset,
+                max_bytes,
+                Some(cut),
+            )
+        })
+    }
     fn content_read(
         &self,
         reference: &rustx_types::observation::content::ContentRef,
@@ -1594,27 +1665,30 @@ impl ObservationStore for SqliteConversationStore {
             });
         }
         self.read_transaction(|conn| {
-            content::read(conn, &self.conversation_id, reference, offset, max_bytes)
+            content::read(
+                conn,
+                &self.conversation_id,
+                reference,
+                offset,
+                max_bytes,
+                None,
+            )
         })
     }
 }
+
+const IDENTITY_PATHS: [&[&str]; 3] = [
+    &["closing_message_id"],
+    &["retry_message_id"],
+    &["origin", "closing_message_id"],
+];
 
 fn response_identity_text(
     connection: &Connection,
     cut: &crate::observation::ObservationReadCut,
     source: &crate::observation::ResponseIdentitySource,
-    path: &[String],
+    field: usize,
 ) -> Result<Option<String>, ConversationStoreError> {
-    let field = match path {
-        [field] if field == "closing_message_id" => 0,
-        [field] if field == "retry_message_id" => 1,
-        [origin, field] if origin == "origin" && field == "closing_message_id" => 2,
-        _ => {
-            return Err(ConversationStoreError::InvalidReference(
-                "unknown response identity source field".into(),
-            ));
-        }
-    };
     match source {
         crate::observation::ResponseIdentitySource::Attempt { sequence } => {
             if *sequence > cut.read.journal {
@@ -1691,18 +1765,25 @@ pub fn response_identity_fields(
     cut: &crate::observation::ObservationReadCut,
     source: &crate::observation::ResponseIdentitySource,
 ) -> Vec<crate::observation::ResponseIdentityField> {
-    let mut fields = Vec::new();
-    for path in [
-        vec!["closing_message_id".into()],
-        vec!["retry_message_id".into()],
-        vec!["origin".into(), "closing_message_id".into()],
-    ] {
-        if let Ok(Some(text)) = response_identity_text(connection, cut, source, &path) {
-            fields.push(crate::observation::ResponseIdentityField {
-                path,
-                readable_end: text.len() as u64,
-            });
-        }
-    }
-    fields
+    identity_fields_from_lengths(|field| {
+        response_identity_text(connection, cut, source, field)
+            .ok()
+            .flatten()
+            .map(|text| text.len() as u64)
+    })
+}
+
+pub(in crate::sqlite) fn identity_fields_from_lengths(
+    length: impl Fn(usize) -> Option<u64>,
+) -> Vec<crate::observation::ResponseIdentityField> {
+    IDENTITY_PATHS
+        .into_iter()
+        .enumerate()
+        .filter_map(|(field, path)| {
+            length(field).map(|readable_end| crate::observation::ResponseIdentityField {
+                path: path.iter().map(|s| (*s).to_owned()).collect(),
+                readable_end,
+            })
+        })
+        .collect()
 }

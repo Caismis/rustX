@@ -32,13 +32,9 @@ impl CapabilityReadSource {
     }
     pub(crate) fn field_len(&self, field: &str) -> Option<usize> {
         Some(match field {
-            "configured_tools" | "tools" => self.snapshot.tool_registry().definition_refs().len(),
+            "tools" => self.snapshot.tool_registry().definition_refs().len(),
             "available_tools" => self.snapshot.available_tools().definition_refs().len(),
-            "skills" => self
-                .snapshot
-                .model_skill_entries()
-                .len()
-                .min(self.snapshot.skills().visible_bindings().len()),
+            "skills" => self.snapshot.model_skill_entries().len(),
             "sources" => self.availability.len(),
             _ => return None,
         })
@@ -46,23 +42,13 @@ impl CapabilityReadSource {
     pub(crate) fn row_at(&self, field: &str, ordinal: u64) -> Option<CapabilityRowReadView<'_>> {
         let ordinal = usize::try_from(ordinal).ok()?;
         Some(match field {
-            "configured_tools" | "tools" => {
+            "tools" => {
                 CapabilityRowReadView::Tool(self.snapshot.tool_registry().definition_at(ordinal)?)
             }
             "available_tools" => {
                 CapabilityRowReadView::Tool(self.snapshot.available_tools().definition_at(ordinal)?)
             }
-            "skills" => {
-                let entry = self.snapshot.model_skill_entries().get(ordinal)?;
-                let binding = self.snapshot.skills().visible_bindings().get(ordinal)?;
-                CapabilityRowReadView::Skill(SkillReadView {
-                    id: &binding.skill_id,
-                    version_id: &binding.version_id,
-                    name: &entry.name,
-                    description: &entry.description,
-                    location: &entry.location,
-                })
-            }
+            "skills" => CapabilityRowReadView::Skill(self.skill_view(ordinal)?),
             "sources" => {
                 let (source, state) = self.availability.at(ordinal)?;
                 CapabilityRowReadView::Source(source_view(source, state))
@@ -148,22 +134,22 @@ impl CapabilityReadSource {
                 });
                 result
             }
-            let mut frontiers = Vec::with_capacity(5);
-            let configured_tools: Vec<RuntimeClientTool> = header(
-                "capabilities.configured_tools",
-                self.snapshot.tool_registry().definition_refs(),
-                self.snapshot.tool_registry().definition_refs().len(),
-                &mut frontiers,
-            );
+            let mut frontiers = Vec::with_capacity(4);
             let tools = header(
                 "capabilities.tools",
-                self.snapshot.tool_registry().definition_refs(),
+                self.snapshot
+                    .tool_registry()
+                    .definition_refs()
+                    .map(ToolPreview::from),
                 self.snapshot.tool_registry().definition_refs().len(),
                 &mut frontiers,
             );
             let available_tools = header(
                 "capabilities.available_tools",
-                self.snapshot.available_tools().definition_refs(),
+                self.snapshot
+                    .available_tools()
+                    .definition_refs()
+                    .map(ToolPreview::from),
                 self.snapshot.available_tools().definition_refs().len(),
                 &mut frontiers,
             );
@@ -182,7 +168,6 @@ impl CapabilityReadSource {
             PreparedCapabilityHead::new(
                 &CapabilityView {
                     revision: self.snapshot.revision(),
-                    configured_tools,
                     tools,
                     available_tools,
                     skills,
@@ -204,18 +189,18 @@ impl CapabilityReadSource {
     pub(crate) fn prepared_head(&self) -> PreparedCapabilityHead {
         self.prepared.get().expect("source prepared").clone()
     }
+    fn skill_view(&self, ordinal: usize) -> Option<SkillReadView<'_>> {
+        let (entry, binding) = self.snapshot.model_skill(ordinal)?;
+        Some(SkillReadView {
+            id: &binding.skill_id,
+            version_id: &binding.version_id,
+            name: &entry.name,
+            description: &entry.description,
+            location: &entry.location,
+        })
+    }
     fn skill_views(&self) -> impl Iterator<Item = SkillReadView<'_>> {
-        self.snapshot
-            .model_skill_entries()
-            .iter()
-            .zip(self.snapshot.skills().visible_bindings())
-            .map(|(entry, binding)| SkillReadView {
-                id: &binding.skill_id,
-                version_id: &binding.version_id,
-                name: &entry.name,
-                description: &entry.description,
-                location: &entry.location,
-            })
+        (0..self.snapshot.model_skill_entries().len()).filter_map(|index| self.skill_view(index))
     }
     fn source_views(&self) -> impl Iterator<Item = SourceReadView<'_>> {
         self.availability
@@ -329,9 +314,8 @@ impl Serialize for CapabilityReadSource {
                 seq.end()
             }
         }
-        let mut view = serializer.serialize_struct("CapabilityView", 6)?;
+        let mut view = serializer.serialize_struct("CapabilityView", 5)?;
         let tools = Tools::Active(self.snapshot.tool_registry());
-        view.serialize_field("configured_tools", &tools)?;
         view.serialize_field("revision", &self.snapshot.revision())?;
         view.serialize_field("tools", &tools)?;
         view.serialize_field(
@@ -365,8 +349,6 @@ impl schemars::JsonSchema for CapabilityReadSource {
 #[serde(deny_unknown_fields)]
 #[derive(schemars::JsonSchema)]
 pub struct CapabilityView {
-    /// Tools selected for this capability generation, in registry order.
-    pub configured_tools: Vec<RuntimeClientTool>,
     /// The active monotonic capability revision.
     pub revision: CapabilityRevision,
     /// The active Tool catalog in registry order.
@@ -428,6 +410,27 @@ pub struct CapabilitySourceView {
     /// The authoritative availability state.
     pub state: CapabilitySourceStateView,
 }
+#[derive(Serialize)]
+struct ToolPreview<'a> {
+    id: &'a ToolId,
+    name: &'a str,
+    description: &'a str,
+    execution_policy: &'a ToolExecutionPolicy,
+    replay_policy: &'a ToolReplayPolicy,
+    origin: &'a ToolOrigin,
+}
+impl<'a> From<&'a crate::tools::types::ToolDefinition> for ToolPreview<'a> {
+    fn from(tool: &'a crate::tools::types::ToolDefinition) -> Self {
+        Self {
+            id: &tool.id,
+            name: &tool.name,
+            description: &tool.description,
+            execution_policy: &tool.execution_policy,
+            replay_policy: &tool.replay_policy,
+            origin: &tool.origin,
+        }
+    }
+}
 /// One external tool catalog entry.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -439,8 +442,8 @@ pub struct RuntimeClientTool {
     pub name: String,
     /// The human-readable description.
     pub description: String,
-    /// The canonical JSON Schema of accepted arguments.
-    pub input_schema: std::sync::Arc<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_schema: Option<Arc<serde_json::Value>>,
     /// Programmatic result contract, omitted when the source declares none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<std::sync::Arc<serde_json::Value>>,

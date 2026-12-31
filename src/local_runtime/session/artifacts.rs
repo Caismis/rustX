@@ -126,28 +126,39 @@ fn projected_references(
 }
 
 impl SessionCatalog {
-    pub(super) fn lineage_artifacts(
+    pub(super) fn lineage_files(
         &self,
         source: &LineageReadCut,
         seed: &LineageSeed,
-    ) -> Result<Option<ArtifactStore>, SessionError> {
+        editor: &[UserContentBlock],
+    ) -> Result<(Option<ArtifactStore>, super::uploads::UploadRegistry), SessionError> {
+        let mut uploads = seed
+            .canonical()
+            .iter()
+            .filter_map(|message| match message {
+                MessageBlock::User(user) => Some(user.content.as_slice()),
+                _ => None,
+            })
+            .flatten()
+            .chain(editor)
+            .filter_map(|block| match block {
+                UserContentBlock::UploadedFile(file) => Some(file),
+                _ => None,
+            })
+            .peekable();
         let found = |_: &mut ArtifactId| -> CopyResult { Err("artifact reference".into()) };
-        if seed.child_reports().is_empty()
-            && !seed
-                .canonical()
-                .iter()
-                .any(|message| bash_capture(message).is_some())
-            && !seed
-                .canonical()
-                .iter()
-                .any(|message| references(&mut [message.clone()], found).is_err())
-            && !seed.projections().iter().any(|checkpoint| {
+        let artifacts = !seed.child_reports().is_empty()
+            || seed.canonical().iter().any(|message| {
+                bash_capture(message).is_some()
+                    || references(&mut [message.clone()], found).is_err()
+            })
+            || seed.projections().iter().any(|checkpoint| {
                 checkpoint.map_or(true, |checkpoint| {
                     projected_references(&mut [checkpoint], found).is_err()
                 })
-            })
-        {
-            return Ok(None);
+            });
+        if !artifacts && uploads.peek().is_none() {
+            return Ok((None, super::uploads::UploadRegistry::default()));
         }
         let session = self
             .document
@@ -160,8 +171,17 @@ impl SessionCatalog {
                     .any(|node| node.conversation_id == source.conversation_id)
             })
             .ok_or_else(|| SessionError::Catalog {
-                detail: "lineage artifact source is not owned by this catalog".into(),
+                detail: "lineage file source is not owned by this catalog".into(),
             })?;
+        let uploads = session
+            .uploads
+            .inherit(uploads)
+            .map_err(|error| SessionError::Catalog {
+                detail: error.to_string(),
+            })?;
+        if !artifacts {
+            return Ok((None, uploads));
+        }
         let allocation = self.allocation_path(&session.id, &source.conversation_id);
         let root = ArtifactStore::session_root(&self.database_path(&session.id));
         let access =
@@ -171,7 +191,7 @@ impl SessionCatalog {
                     detail: e.to_string(),
                 })?;
         ArtifactStore::new(source.conversation_id.clone(), &root)
-            .map(|store| Some(store.with_lifecycle(Some(Arc::new(access)))))
+            .map(|store| (Some(store.with_lifecycle(Some(Arc::new(access)))), uploads))
             .map_err(|e| SessionError::Io {
                 path: root,
                 detail: e.to_string(),

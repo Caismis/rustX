@@ -2011,6 +2011,85 @@ fn n1_file_history(count: u64) -> (tempfile::TempDir, SqliteConversationStore, u
 }
 
 #[test]
+fn native_history_validates_each_cut_once_across_checkpoint_sources() {
+    let mut counts = Vec::new();
+    for auxiliary in [false, true] {
+        let (_root, store, _) = n1_file_history(1);
+        let messages: Vec<_> = (2..=33).map(message).collect();
+        let mut items = Vec::new();
+        for message in &messages {
+            store.append_canonical(message).unwrap();
+            items.push(CheckpointItem {
+                message: CheckpointMessage::Original(CanonicalMessageRef::of(
+                    store.conversation_id(),
+                    message,
+                )),
+                call_sources: Vec::new(),
+                result_call: None,
+            });
+        }
+        store
+            .commit_projection(commit_input(
+                &store,
+                "O2",
+                candidate(&store, "P2", items),
+                &CancellationSignal::new(),
+            ))
+            .unwrap();
+        let expected = store.compaction_resource_cut().unwrap();
+        for warm in [false, true] {
+            take_header_work();
+            take_completion_work();
+            let history = if auxiliary {
+                let (history, cut) = store.auxiliary_history().unwrap();
+                assert_eq!(cut, expected);
+                history
+            } else {
+                store.projected_history().unwrap()
+            };
+            assert_eq!(history.cut.activation, expected.projection_activation);
+            assert_eq!(history.cut.ledger, expected.ledger);
+            assert_eq!(history.cut.checkpoint_id.unwrap().as_str(), "P2");
+            assert_eq!(history.messages.len(), messages.len());
+            for (actual, expected) in history.messages.iter().zip(&messages) {
+                assert_eq!(actual.as_canonical().unwrap(), expected);
+            }
+            let (headers, activations) = take_header_work();
+            let (completions, _) = take_completion_work();
+            counts.push((auxiliary, warm, headers, completions, activations));
+        }
+    }
+    for &(_, warm, headers, completions, activations) in &counts {
+        let (header_limit, completion_limit, activation_limit) =
+            if warm { (1, 1, 0) } else { (3, 2, 1) };
+        assert!(
+            headers <= header_limit
+                && completions <= completion_limit
+                && activations <= activation_limit,
+            "auxiliary, warm, headers, completions, activations: {counts:?}"
+        );
+    }
+}
+
+#[test]
+fn native_history_rejects_a_rewound_journal_or_ledger_even_with_warm_pages() {
+    for field in ["event_seq", "surface_revision"] {
+        let (_root, store, _) = n1_file_history(2);
+        store.projected_history().unwrap();
+        store
+            .lock()
+            .unwrap()
+            .execute(
+                &format!("UPDATE conversations SET record=json_set(record,'$.{field}',0)"),
+                [],
+            )
+            .unwrap();
+        assert!(store.projected_history().is_err(), "{field}");
+        assert!(store.auxiliary_history().is_err(), "{field}");
+    }
+}
+
+#[test]
 fn n1_header_work_is_bounded_by_the_historical_page_not_future_timeline() {
     let (_root, store, cut) = n1_file_history(4);
     let measured = || {
@@ -3677,22 +3756,26 @@ fn append_retains_checkpoint_original_dependency_validation() {
         ))
         .unwrap();
     store.append_canonical(&message(4)).unwrap();
-    {
-        let connection = store.lock().unwrap();
-        let full = crate::durable::sqlite::canonical::ledger::load_head(&connection).unwrap();
-        assert_eq!(
-            full.active_message_ids,
-            vec![MessageId::new("M1"), MessageId::new("M4")]
-        );
-        assert_eq!(
-            crate::durable::sqlite::canonical::ledger::append_head(&connection).unwrap(),
-            (full.revision, full.compaction_generation)
-        );
-        connection.execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM entries WHERE message_id='M1'; PRAGMA foreign_keys=ON").unwrap();
-        assert!(
-            matches!(crate::durable::sqlite::canonical::ledger::append_head(&connection), Err(ConversationStoreError::InvalidReference(detail)) if detail.contains("Original dependency"))
-        );
-    }
+    let full = store.load_head().unwrap();
+    assert_eq!(
+        full.active_message_ids,
+        vec![MessageId::new("M1"), MessageId::new("M4")]
+    );
+    assert_eq!(store.validate_head().unwrap(), full.revision);
+    assert_eq!(
+        store
+            .projection_head()
+            .unwrap()
+            .unwrap()
+            .activation
+            .activation
+            .0,
+        full.compaction_generation
+    );
+    store.lock().unwrap().execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM entries WHERE message_id='M1'; PRAGMA foreign_keys=ON").unwrap();
+    assert!(
+        matches!(store.validate_head(), Err(ConversationStoreError::InvalidReference(detail)) if detail.contains("Original dependency"))
+    );
     assert!(store.append_canonical(&message(5)).is_err());
     assert!(
         !crate::durable::sqlite::canonical::ledger::ledger_message_exists(
@@ -3855,7 +3938,10 @@ fn native_history_actual_leases_canonical_ledger_allocations_before_and_after_re
 
 #[test]
 fn selected_history_crosses_8192_on_warm_and_cold_reads() {
-    let store = store();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("history.sqlite");
+    let id = ConversationId::generate();
+    let store = SqliteConversationStore::open(id.clone(), &path).unwrap();
     store.initialize(&[]).unwrap();
     let messages: Vec<_> = (1..=8192).map(message).collect();
     store.append_canonical_batch(&messages).unwrap();
@@ -3863,7 +3949,8 @@ fn selected_history_crosses_8192_on_warm_and_cold_reads() {
     store.append_canonical(&message(8193)).unwrap();
     let warm = store.projected_history().unwrap();
     assert_eq!(warm.messages.len(), 8193);
-    *store.conn.history_cache.history.lock().unwrap() = None;
+    drop(store);
+    let store = SqliteConversationStore::open_existing(id, &path).unwrap();
     assert_eq!(
         store.projected_history().unwrap().messages.to_vec(),
         warm.messages.to_vec()

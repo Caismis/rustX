@@ -532,8 +532,8 @@ pub(crate) async fn catalog_credentials() {
                         let tool = &page.tools[0];
                         assert_eq!(tool.name, name);
                         assert_eq!(tool.description, description);
-                        assert_eq!(tool.input_schema, input);
-                        assert_eq!(tool.output_schema.as_ref(), Some(&output));
+                        assert_eq!(*tool.input_schema, input);
+                        assert_eq!(tool.output_schema.as_deref(), Some(&output));
 
                         let response = call(
                             &connection,

@@ -101,7 +101,7 @@ function sharedRustCore(core) {
  const [system,first,clock,permission,...history]=core.messages;
  assert.equal(system.role,'system');
  assert.deepEqual(permission,{role:'user',tool_calls:null,content:[{type:'text',
-  text:'<system-reminder>\nExecution permission mode: full_access. All selected tools remain visible. Defaults are allowed without Auxiliary or ordinary human review. Effective explicit deny and ask resource settings still apply.\n</system-reminder>'}]},'unexpected Rust permission reminder');
+  text:'<system-reminder>\nExecution permission mode: full_access. Default operations are allowed. Explicit resource restrictions and required approvals still apply.\n</system-reminder>'}]},'unexpected Rust permission reminder');
  const messages=[first,clock,...history.map(message=>{
   if(typeof message.content!=='string') return message;
   const content=message.content===''?[]:[{type:'text',text:message.content}];

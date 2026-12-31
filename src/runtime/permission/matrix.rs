@@ -1,12 +1,11 @@
 use super::mode::ExecutionPermissionMode;
 
-/// Built-in mode-default action before resource overrides and elevation.
+/// Built-in mode-default action before resource overrides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuiltinPermissionAction {
     /// Deterministic allow without Auxiliary review or human Ask.
     Allow,
-    /// Mode-default refusal that becomes Ask when `elevation_reason` is present.
-    Elevate,
+    Deny,
     /// Automatic-mode Auxiliary permission review.
     Review,
 }
@@ -16,14 +15,15 @@ pub enum BuiltinPermissionAction {
 pub enum BuiltinToolKind {
     /// `read`, `find`, `ls`, `grep`.
     NativeRead,
-    /// Whole-program review. Plan checks literal calls before dispatch.
     ProgrammaticOrchestration,
     /// `write` / `edit` targeting exactly workspace-root `PLAN.md`.
     PlanFileMutation,
+    WorkspaceMutation,
     /// Other `write` / `edit`.
     OtherFileMutation,
     /// Bash proven read-only by the native checker.
     BashReadonly,
+    BashRoutine,
     /// Other Bash.
     BashOther,
     /// `ask_user_question`, `present`.
@@ -50,7 +50,9 @@ pub enum BuiltinToolKind {
     JobControl,
     /// `agent__list`, `agent__answer`.
     AgentObserve,
-    /// `agent__spawn`, `agent__send`, Workflow invocation, MCP / Managed Python /
+    McpMethod,
+    Workflow,
+    /// `agent__spawn`, `agent__send`, Managed Python /
     /// Hosted calls, and MCP resource wrappers — resource policy with these
     /// mode defaults when the resource omits permissions.
     ExternalOrDelegated,
@@ -62,26 +64,39 @@ pub const fn builtin_action_for(
     kind: BuiltinToolKind,
     mode: ExecutionPermissionMode,
 ) -> BuiltinPermissionAction {
-    use BuiltinPermissionAction::{Allow, Elevate, Review};
+    use BuiltinPermissionAction::{Allow, Deny, Review};
     use BuiltinToolKind::{
-        AgentObserve, BashOther, BashReadonly, ExternalOrDelegated, FleetCollaboration,
-        GoalMutation, GoalRead, GoalStatusUpdate, Interaction, JobControl, JobObserve, NativeRead,
-        OtherFileMutation, PlanFileMutation, ProgrammaticOrchestration, ScheduleMutation,
-        ScheduleRead, SessionCommunication, Todo,
+        AgentObserve, BashOther, BashReadonly, BashRoutine, ExternalOrDelegated,
+        FleetCollaboration, GoalMutation, GoalRead, GoalStatusUpdate, Interaction, JobControl,
+        JobObserve, NativeRead, OtherFileMutation, PlanFileMutation, ProgrammaticOrchestration,
+        ScheduleMutation, ScheduleRead, SessionCommunication, Todo, WorkspaceMutation,
     };
     use ExecutionPermissionMode::{Automatic, FullAccess, Plan};
 
     match kind {
-        ProgrammaticOrchestration => match mode {
-            Automatic => Review,
-            Plan | FullAccess => Allow,
+        ProgrammaticOrchestration
+        | NativeRead
+        | PlanFileMutation
+        | BashReadonly
+        | Interaction
+        | Todo
+        | GoalRead
+        | GoalStatusUpdate
+        | FleetCollaboration
+        | SessionCommunication
+        | ScheduleRead
+        | JobObserve
+        | AgentObserve => Allow,
+        WorkspaceMutation
+        | BashRoutine
+        | BuiltinToolKind::McpMethod
+        | BuiltinToolKind::Workflow => match mode {
+            Plan => Deny,
+            Automatic | FullAccess => Allow,
         },
-        NativeRead | PlanFileMutation | BashReadonly | Interaction | Todo | GoalRead
-        | GoalStatusUpdate | FleetCollaboration | SessionCommunication | ScheduleRead
-        | JobObserve | AgentObserve => Allow,
         OtherFileMutation | BashOther | GoalMutation | ScheduleMutation | JobControl
         | ExternalOrDelegated => match mode {
-            Plan => Elevate,
+            Plan => Deny,
             Automatic => Review,
             FullAccess => Allow,
         },
@@ -152,7 +167,7 @@ mod tests {
                 BuiltinToolKind::OtherFileMutation,
                 ExecutionPermissionMode::Plan
             ),
-            BuiltinPermissionAction::Elevate
+            BuiltinPermissionAction::Deny
         );
         assert_eq!(
             builtin_action_for(
@@ -187,14 +202,14 @@ mod tests {
     #[test]
     fn mcp_annotations_change_only_mode_defaults() {
         use crate::runtime::permission::{
-            PermissionDecisionKind::{Allow, Ask, Deny, Review},
+            PermissionDecisionKind::{Allow, Ask, Deny},
             PermissionFacts, ResourcePermissionValue as Rule, evaluate_permission,
         };
         use crate::tools::types::ToolOrigin;
         use ExecutionPermissionMode::{Automatic, FullAccess, Plan};
         use serde_json::json;
 
-        let ordinary = [Deny, Review, Allow];
+        let ordinary = [Deny, Allow, Allow];
         for (annotations, expected) in [
             (json!(null), ordinary),
             (json!({}), ordinary),
@@ -246,10 +261,8 @@ mod tests {
                 ] {
                     let facts = PermissionFacts {
                         mode,
-                        kind: BuiltinToolKind::ExternalOrDelegated,
+                        kind: BuiltinToolKind::McpMethod,
                         resource: annotated_permission(&origin, mode, rule),
-                        elevation_reason: None,
-                        bash: None,
                     };
                     assert_eq!(
                         evaluate_permission(&facts).kind,

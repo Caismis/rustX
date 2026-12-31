@@ -9,9 +9,10 @@ import { WorkspaceAuthority } from '../src/workspaces/authority';
 import { validateRaster, RASTER_MAX_PIXELS } from '../src/client/raster';
 import { WorkspaceHostError, type DeliveryBytes, type DeliveryRead, type ProductHostWorkspaces } from '../shared/workspaces/host';
 import type { DocumentRequest, DocumentResult } from '../shared/documents';
-import type { SessionFileReference, ToolExecutionResult } from '../../protocol/app-server/v107';
+import type { SessionFileReference, ToolExecutionResult } from '../../protocol/app-server/v108';
 import { Server } from './fixture';
 import { PreviewWorkspaceOwner } from '../src/app/preview-workspace';
+import { firstSubmitPort } from '../src/app/new-conversation/port';
 import { PreviewWorkspaceNotice } from '../src/app/components/PreviewWorkspace';
 import { useSyncExternalStore } from 'react';
 const file: SessionFileReference = { scope: { conversation_id: 'original', device: '1', inode: '2' }, path: 'sub/报告 file.md', name: '报告 file.md', description: 'Explicit report', mime_type: 'text/markdown' };
@@ -137,6 +138,69 @@ it('retained Sessions share one transient Download and reclaim completed downloa
     expect(click).toHaveBeenCalledTimes(2); expect(owner.getSnapshot().downloadError).toBeUndefined();
     expect(revoke).toHaveBeenCalledTimes(2); expect(revoke.mock.invocationCallOrder[0]).toBeLessThan(create.mock.invocationCallOrder[1]);
   } finally { if (f.calls[0]) f.reply(0); await first; stop(); }
+});
+it.each(['expanded', 'collapsed', 'collapse before attach', 'send while collapsing', 'replaced', 'other branch'])('restores retained previews on demand after passive browsing (%s)', async mode => {
+  const f = await fixture(), owner = new PreviewWorkspaceOwner(server.client, f.host, f.authority), stop = owner.start();
+  try {
+    owner.selectSession('A');
+    const tab = owner.openPreview({ source, name: file.name, image: false })!;
+    const old = owner.getSnapshot().leases.get(tab)!;
+    owner.updateView(tab, { pdfScrollTop: 7 });
+    if (mode === 'collapsed') owner.collapse();
+    owner.selectSession('B');
+    await server.client.focusSession('B');
+    expect(old.signal.aborted).toBe(true);
+    if (mode === 'replaced') server.loaded.delete('A');
+    if (mode === 'other branch') {
+      server.nodeSnapshots.set('other', { ...server.snapshots.get('A')!, conversation_id: 'other-conversation' });
+      server.summaries.set('A', { active_node: 'other' });
+    }
+    server.idleHistory.add('A');
+    server.requests.length = 0;
+    expect(await server.client.browseHistory('A', () => true)).toBe(true);
+    owner.selectSession('A');
+    expect(owner.getSnapshot().leases.size).toBe(0);
+    if (mode === 'other branch') {
+      expect(server.client.getSnapshot().views.A.nodeConversationId).toBe('other-conversation');
+      expect(owner.getSnapshot().workspace).toBeUndefined();
+      expect(owner.restoreVisible(() => true)).toBeUndefined();
+      expect(server.requests.some(item => item.request.method === 'thread/resume')).toBe(false);
+      return;
+    }
+    if (mode === 'collapsed') {
+      expect(owner.getSnapshot().mode).toBe('collapsed');
+      expect(owner.restoreVisible(() => true)).toBeUndefined();
+      expect(server.requests.some(item => item.request.method === 'thread/resume')).toBe(false);
+      owner.reveal();
+    }
+    if (mode === 'collapse before attach' || mode === 'send while collapsing') {
+      server.requests.length = 0;
+      server.held.add('session/read');
+      const opening = owner.restoreVisible(() => true);
+      const request = await server.waitFor('session/read', 1);
+      owner.collapse();
+      const send = mode === 'send while collapsing'
+        ? firstSubmitPort(server.client, f.host, () => true, () => () => {}, true).readExisting!('A')
+        : undefined;
+      if (send) await server.waitFor('session/submissionIntent', 1);
+      server.held.delete('session/read');
+      server.reply(request);
+      await opening;
+      if (send) expect(await send).toMatchObject({ id: 'A', conversation: 'conversation-A' });
+      else expect(server.requests.some(item => item.request.method === 'thread/resume')).toBe(false);
+      expect(owner.getSnapshot().leases.size).toBe(0);
+      owner.reveal();
+    }
+    await owner.restoreVisible(() => true);
+    expect(server.requests.filter(item => item.request.method === 'thread/resume')).toHaveLength(1);
+    if (mode === 'replaced') {
+      expect(owner.getSnapshot().workspace).toBeUndefined();
+      expect(owner.getSnapshot().leases.size).toBe(0);
+    } else {
+      expect(owner.getSnapshot().workspace?.tabs[0]).toMatchObject({ id: tab, view: { pdfScrollTop: 7 } });
+      expect(owner.getSnapshot().leases.get(tab)?.current()).toBe(true);
+    }
+  } finally { stop(); }
 });
 it('observed tab and Session return restores cached pages and scroll only after an authorized version probe', async () => {
   const f = await fixture(true), owner = new PreviewWorkspaceOwner(server.client, f.host, f.authority), stop = owner.start();

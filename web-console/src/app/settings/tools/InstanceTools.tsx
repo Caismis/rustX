@@ -1,8 +1,8 @@
 import { useState, useSyncExternalStore } from 'react';
 import { useReadSnapshot } from '../../useReadSnapshot';
 import { domainItems, domainValue } from '../../../../../protocol/app-server/domain-observation';
-import { checkpointReadCutKey } from '../../../../../protocol/app-server/content-identity';
-import type { AgentInspection, ExecutionPermissionMode, RuntimeClientAgent } from '../../../../../protocol/app-server/v107';
+import { viewSourcesKey } from '../../../../../protocol/app-server/content-identity';
+import type { AgentInspection, ExecutionPermissionMode, RuntimeClientAgent } from '../../../../../protocol/app-server/v108';
 import type { AppServerClient } from '../../../client/app-server';
 import { useTranslation } from '../../../locale/react';
 import { Button } from '@/components/ui/button';
@@ -49,7 +49,7 @@ function AttachedTools({ client, session }: { client: AppServerClient; session: 
         agents.push(...items);
         if (page.next_offset == null) break;
         const next = await reader.page(page, Number(page.next_offset));
-        if (checkpointReadCutKey(next.read_cut) !== checkpointReadCutKey(page.read_cut) || next.domain !== page.domain
+        if (viewSourcesKey(next.read_cut) !== viewSourcesKey(page.read_cut) || next.domain !== page.domain
           || next.next_offset != null && Number(next.next_offset) <= Number(page.next_offset)) throw new Error('Invalid Agent page');
         page = next;
       }
@@ -76,7 +76,7 @@ function AttachedTools({ client, session }: { client: AppServerClient; session: 
       const { page } = await client.request({ method: 'conversation/checkpointPage', params: {
         target, agent_id: agentId, cut, domain, offset: 0, limit: 1,
       } }, 'checkpoint_page', undefined, current, signal);
-      if (page.domain !== domain || checkpointReadCutKey(page.read_cut) !== checkpointReadCutKey(cut)) throw new Error('Replaced inspection');
+      if (page.domain !== domain || viewSourcesKey(page.read_cut) !== viewSourcesKey(cut)) throw new Error('Replaced inspection');
       const inspection = await domainValue<AgentInspection | null>(page, client.reads.domainReader(target, current, agentId));
       if (current()) publish({ inspection, mode: checkpoint.snapshot.effective_approval_mode, activation });
     })().catch(() => { if (current()) publish(null); });

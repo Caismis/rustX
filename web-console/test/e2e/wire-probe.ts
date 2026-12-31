@@ -1,8 +1,8 @@
 import type { Page } from '@playwright/test';
-import type { AttachmentTarget, CheckpointPage, EffectiveFieldRef, MethodResult, Notification, TraceDetail } from '../../../protocol/app-server/v107';
+import type { AttachmentTarget, CheckpointPage, EffectiveFieldRef, MethodResult, Notification, TraceDetail } from '../../../protocol/app-server/v108';
 import { domainOriginalValue } from '../../../protocol/app-server/domain-observation';
 import { sameTarget } from '../../../protocol/app-server/attachment-identity';
-import { checkpointSnapshot, foldRuntimeEvent } from '../../../protocol/app-server/projection';
+import { checkpointSnapshot } from '../../../protocol/app-server/projection';
 import { METHOD_POLICY, requestLane, type MethodName } from '../../../protocol/app-server/method-policy';
 import { RpcFailure } from '../../src/client/errors';
 
@@ -180,21 +180,20 @@ export async function wireProbe(page: Page, observer?: {
   return { requests, responses, notifications, requestTimes,
     projection(target: AttachmentTarget) {
       const newest = [...responses].reverse();
-      const checkpoint = newest.find(row => row.method === 'session/checkpoint'
-        && sameTarget(requests.find(request => request.id === row.id)?.params.target, target))?.result.checkpoint;
-      if (!checkpoint) return undefined;
       const registration = newest.find(row => row.result?.type === 'subscribed'
-        && sameTarget(row.result.target, target) && row.result.after_cursor === checkpoint.cursor)?.result;
+        && sameTarget(row.result.target, target))?.result;
       if (!registration) return undefined;
-      let snapshot = checkpointSnapshot(checkpoint), cursor = BigInt(checkpoint.cursor);
+      let view: import('../../../protocol/app-server/v108').RuntimeClientCheckpoint | undefined = newest.find(row => {
+        if (row.method !== 'session/checkpoint' || row.result?.checkpoint?.cursor !== registration.after_cursor) return false;
+        const owner = requests.find(request => request.id === row.id)?.params.target;
+        return owner?.conversation_id === target.conversation_id && owner.runtime_incarnation === target.runtime_incarnation;
+      })?.result.checkpoint;
       for (const note of notifications) {
-        if (note.method !== 'session/event' || !sameTarget(note.params.target, target)
-          || note.params.registration_id !== registration.registration_id) continue;
-        if (BigInt(note.params.cursor) !== cursor + 1n) throw Error('Native projection probe cursor is not contiguous.');
-        snapshot = foldRuntimeEvent(snapshot, note.params.event);
-        cursor++;
+        if (note.method === 'session/view' && sameTarget(note.params.target, target)
+          && note.params.registration_id === registration.registration_id
+          && (!view || BigInt(note.params.view.cursor) > BigInt(view.cursor))) view = note.params.view;
       }
-      return snapshot;
+      return view && checkpointSnapshot(view);
     },
     attachedTarget(sessionId: string) {
       if (!currentAttachedTarget) return Promise.reject(new Error('Attached target requires a browser transport.'));

@@ -1,13 +1,13 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
-import type { AssistantContentBlock, ForegroundToolExecution, RuntimeClientMessageDescriptor, RuntimeClientTranscriptEntry, TurnProcessView } from '../../protocol/app-server/v107';
+import type { AssistantContentBlock, ForegroundToolExecution, RuntimeClientMessageDescriptor, RuntimeClientTranscriptEntry, TurnProcessView } from '../../protocol/app-server/v108';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { stepActivity, stepGroups } from '../src/bindings/step-groups';
 import { localeController } from '../src/locale/controller';
 import { conversationPreferences } from '../src/app/conversation-preferences';
 import { Server, snapshot } from './fixture';
 import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
-import { foldRuntimeEvent } from '../../protocol/app-server/projection';
+
 import { projectionHead } from './fixture';
 afterEach(() => { cleanup(); act(() => { localeController.setLocale('en'); conversationPreferences().update({ transcriptMode: 'detailed' }, false); }); });
 
@@ -205,8 +205,10 @@ it.each([false, true].flatMap(compacted => [false, true].map(descriptorOnly => (
   if (second.item.type !== 'message') throw Error('message');
   const descriptor: RuntimeClientMessageDescriptor = { identity: 'second', locator: { type: 'by_message_id', message_id: 'second' }, role: 'assistant', kind: 'message', block_count: String(secondTools.length + 1), tool_call_count: String(secondTools.length), tool_calls: [], turn_process: process, content: [], collections: [] };
   if (descriptorOnly) expect(new TextEncoder().encode(JSON.stringify(second.item.message)).length).toBeGreaterThan(16384);
-  let canonical = descriptorOnly ? foldRuntimeEvent(live, { type: 'message_descriptor_committed', descriptor, head: [descriptor] })
-    : foldRuntimeEvent(live, { type: 'message_committed', attempt_id: 'a', message: second.item.message, transcript_cursor: '101' });
+  let canonical: ReturnType<typeof snapshot> = {
+    ...live, attempt: {...live.attempt, in_flight: undefined},
+    messages: descriptorOnly ? [] : [second.item.message], message_descriptors: [descriptor],
+  };
   expect(canonical.attempt?.in_flight).toBeUndefined();
   expect(canonical.transcript.entries).toBe(live.transcript.entries);
   ui.rerender(<AgentTranscript snapshot={canonical} compactions={compactions}/>); verify();
@@ -219,7 +221,7 @@ it.each([false, true].flatMap(compacted => [false, true].map(descriptorOnly => (
     const reply = { ...assistant('third-reply', process, [{ type: 'text', text: 'Later reply' }]), cursor: '122' };
     if (reply.item.type !== 'message') throw Error('message');
     const thirdDescriptor = { ...descriptor, identity: 'third-reply', locator: { type: 'by_message_id' as const, message_id: 'third-reply' }, block_count: '1', tool_call_count: '0' };
-    const withReply = foldRuntimeEvent({ ...canonical, message_descriptors: [canonical.message_descriptors![0], thirdDescriptor] }, { type: 'message_committed', attempt_id: 'a', message: reply.item.message, transcript_cursor: '122' });
+    const withReply = {...canonical, message_descriptors: [canonical.message_descriptors![0], thirdDescriptor], messages:[...canonical.messages,reply.item.message]};
     ui.rerender(<AgentTranscript snapshot={withReply} compactions={compactions}/>); verify();
     expect(header.compareDocumentPosition(screen.getByText('Later reply')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const refreshed = { ...withReply, transcript: { entries: [first, toolResult, ...laterResults, reply], deferred_entries: [{ offset: '101', identity: 'second', value: descriptor, content: [], deferred: true }] } };
@@ -227,7 +229,7 @@ it.each([false, true].flatMap(compacted => [false, true].map(descriptorOnly => (
     verify();
     expect(header.compareDocumentPosition(screen.getByText('Later reply')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   }
-  const published = foldRuntimeEvent(canonical, { type: 'read_domains_updated', transcript: { entries: [first, toolResult, second] }, trace: canonical.trace });
+  const published = {...canonical, transcript: { entries: [first, toolResult, second] }};
   ui.rerender(<AgentTranscript snapshot={published} compactions={compactions}/>); verify();
 });
 
@@ -244,12 +246,12 @@ it.each([false, true].flatMap(compacted => [false, true].map(visibleReply => ({ 
   const ui = render(<AgentTranscript snapshot={live} compactions={compactions}/>);
   const descriptor: RuntimeClientMessageDescriptor = { identity: 'second', locator: { type: 'by_message_id', message_id: 'second' }, role: 'assistant', kind: 'message', block_count: '20', tool_call_count: '20', tool_calls: [], turn_process: process, content: [], collections: [] };
   expect(new TextEncoder().encode(JSON.stringify(tools)).length).toBeGreaterThan(16384);
-  const canonical = foldRuntimeEvent(live, { type: 'message_descriptor_committed', descriptor, head: [descriptor] });
+  const canonical = {...live, attempt: {...live.attempt, in_flight: undefined}, message_descriptors: [descriptor]};
   ui.rerender(<AgentTranscript snapshot={canonical} compactions={compactions}/>);
   const reply = { ...assistant('reply', process, [{ type: 'text', text: 'Visible boundary' }]), cursor: '122' };
   if (reply.item.type !== 'message') throw Error('message');
   const replyDescriptor = { ...descriptor, identity: 'reply', locator: { type: 'by_message_id' as const, message_id: 'reply' }, block_count: '1', tool_call_count: '0' };
-  const withReply = visibleReply ? foldRuntimeEvent({ ...canonical, message_descriptors: [descriptor, replyDescriptor] }, { type: 'message_committed', attempt_id: 'a', message: reply.item.message, transcript_cursor: '122' }) : canonical;
+  const withReply = visibleReply ? {...canonical, message_descriptors: [descriptor, replyDescriptor], messages: [reply.item.message]} : canonical;
   const results = tools.map((_, index) => toolResult(102 + index, 'second', index));
   const continuing = { ...withReply, messages: [...withReply.messages, ...results.flatMap(entry => entry.item.type === 'message' ? [entry.item.message] : [])], attempt: { ...withReply.attempt!, foreground: [], in_flight: { message_id: 'third', blocks: [{ type: 'reasoning' as const, block_index: 0, text: 'Continuing reasoning' }] } } };
   ui.rerender(<AgentTranscript snapshot={continuing} compactions={compactions}/>);

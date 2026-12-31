@@ -6,7 +6,6 @@ import { connectionAction, createBoundSession, returnHome, expectSettled } from 
 import { routeWorkspaceHost } from './workspace-host';
 import { test, expect, type Page } from '@playwright/test';
 import { startDogfood } from './dogfood-server';
-import { AppServerRequestError } from '../../../tui/src/app-server/client';
 import { AppServerHost } from '../../../tui/src/app-server/host';
 
 const DETACHED_TRACE_TOP = 300;
@@ -57,16 +56,11 @@ test('native history, rich settlement, real image previews, reconnect and native
     for (let i = 0; i < 34; i++) {
       await remote.client.call('inbound/queue', { inputId:crypto.randomUUID(), target: attached.target, content: [{ type: 'text', text: `History ${i}` }] }, 'inbound_accepted');
       await expect.poll(async () => {
-        try {
-          const current = await remote.client.call('session/checkpoint', { target: attached.target }, 'checkpoint');
-          if (current.checkpoint.snapshot.attempt?.phase.type !== 'settled') return false;
-          const history = await remote.client.call('session/transcript', { target: attached.target, at: { type: 'latest' }, limit: 32 }, 'transcript_window');
-          return history.window.page.entries?.some(entry => entry.item.type === 'message' && entry.item.message.role === 'assistant'
-            && entry.item.message.content.some(block => block.type === 'text' && block.text === `Answer ${i}`));
-        } catch (error) {
-          if (error instanceof AppServerRequestError && error.error.data?.kind === 'read_cut_expired') return false;
-          throw error;
-        }
+        const current = await remote.client.call('session/checkpoint', { target: attached.target }, 'checkpoint');
+        if (current.checkpoint.snapshot.attempt?.phase.type !== 'settled') return false;
+        const history = await remote.client.call('session/history', { session_id: attached.target.session_id, node_id: null, at: { type: 'latest' }, limit: 32 }, 'session_history');
+        return history.window.page.entries?.some(entry => entry.item.type === 'message' && entry.item.message.role === 'assistant'
+          && entry.item.message.content.some(block => block.type === 'text' && block.text === `Answer ${i}`));
       }).toBe(true);
     }
     const traceBeforeBrowser = (await remote.client.call('session/trace', { target: attached.target, limit: 32 }, 'trace')).page;

@@ -5,8 +5,8 @@ use crate::model::auxiliary::{
     AuxiliaryAuditFact, AuxiliaryAuditRecord,
 };
 use crate::observation::bounded::{bounded_bytes, structural_value};
-use crate::observation::cut::{CheckpointPageItem, CheckpointReadCut, CollectionFrontier};
-use crate::runtime_client::types::{RuntimeClientCursor, RuntimeClientError};
+use crate::observation::cut::{CheckpointPageItem, CollectionFrontier, ViewSources};
+use crate::runtime_client::types::RuntimeClientError;
 
 pub(crate) const DOMAIN: &str = "auxiliary.audit";
 const PROTOCOL_INTEGER_MAX: u64 = 9_007_199_254_740_991;
@@ -61,7 +61,7 @@ fn complete_item_with_identity(
 #[allow(clippy::too_many_lines)]
 pub(crate) fn page(
     store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     offset: u64,
     limit: usize,
 ) -> Result<CheckpointPage, RuntimeClientError> {
@@ -177,7 +177,7 @@ pub(crate) fn page(
             loaded,
             next_offset: source_page.next_offset,
         }],
-        cursor: RuntimeClientCursor::new(cut.revision),
+
         read_cut: cut.clone(),
         domain: DOMAIN.into(),
         total,
@@ -284,14 +284,13 @@ mod tests {
         }
     }
 
-    fn checkpoint_cut(
-        source: crate::durable::observation::ObservationReadCut,
-    ) -> CheckpointReadCut {
-        CheckpointReadCut {
+    fn checkpoint_cut(source: crate::durable::observation::ObservationReadCut) -> ViewSources {
+        ViewSources {
             canonical_foreground: None,
             conversation_id: source.read.conversation_id.clone(),
             activation_id: None,
-            revision: 1,
+
+            live: None,
             through: source.read.journal,
             source_cut: Some(source),
             domain_revisions: {
@@ -803,7 +802,7 @@ mod tests {
         start_call(&store);
         let cut = checkpoint_cut(store.observation_read_cut().unwrap());
 
-        let journal_only = CheckpointReadCut {
+        let journal_only = ViewSources {
             source_cut: None,
             ..cut.clone()
         };

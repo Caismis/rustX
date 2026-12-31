@@ -176,7 +176,7 @@ async fn run_with_policy(
     let context = context_with_registration(
         plane,
         ToolRegistration::plain(tool, executor),
-        crate::agent::AttemptLifecycle::default(),
+        crate::agent::AttemptLifecycle::full_access(),
     );
     let (_, cancellation) = workflow_cancellation();
     runtime
@@ -340,7 +340,7 @@ async fn cancellation_at_the_second_round_starts_nothing_new() {
     let context = context_with_registration(
         &plane,
         ToolRegistration::plain(definition(), checker.clone()),
-        crate::agent::AttemptLifecycle::default(),
+        crate::agent::AttemptLifecycle::full_access(),
     );
     let (entered, enter) = tokio::sync::oneshot::channel();
     let (release, wait) = tokio::sync::oneshot::channel();

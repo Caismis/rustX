@@ -165,7 +165,7 @@ async fn top_level_search_defaults_and_exact_name_priority() {
 }
 
 #[tokio::test]
-async fn namespace_shorthand_and_plan_resolve_the_same_admitted_registration() {
+async fn namespace_shorthand_resolves_only_admitted_registrations() {
     let mut host = registration("host_fingerprint", "Hosted tool.", json!({}));
     host.definition.origin = ToolOrigin::Host {
         namespace: Some("files".into()),
@@ -193,12 +193,7 @@ async fn namespace_shorthand_and_plan_resolve_the_same_admitted_registration() {
         (vec!["WRITE"], "write"),
     ] {
         let path = path.into_iter().map(str::to_owned).collect::<Vec<_>>();
-        let Some(PlanTarget::Known(plan)) = directory.resolve_plan(&path).unwrap() else {
-            panic!("expected a known target")
-        };
         let (call, _) = directory.resolve(&path, &cancel()).await.unwrap();
-        assert_eq!(plan.definition, call.definition);
-        assert!(Arc::ptr_eq(&plan.executor, &call.executor));
         assert_eq!(call.definition.name, expected);
     }
     assert_eq!(directory.catalog().tools.len(), 4);
@@ -211,12 +206,6 @@ async fn namespace_shorthand_and_plan_resolve_the_same_admitted_registration() {
         "models",
         "host_fingerprint",
     ] {
-        assert!(
-            directory
-                .resolve_plan(&[forbidden.into()])
-                .unwrap()
-                .is_none()
-        );
         assert!(
             directory
                 .resolve(&[forbidden.into()], &cancel())
@@ -309,9 +298,9 @@ async fn deferred_groups_expose_only_admitted_members_under_their_real_names() {
     }
     assert!(
         directory
-            .resolve_plan(&["jobs".into(), "job_kill".into()])
-            .unwrap()
-            .is_none()
+            .resolve(&["jobs".into(), "job_kill".into()], &cancel())
+            .await
+            .is_err()
     );
 }
 
@@ -358,12 +347,12 @@ async fn plugin_resolution_keeps_the_raw_tool_and_qualified_server_identity() {
     assert_eq!(call.definition.source_local_name(), "Render-Image");
     assert!(
         directory
-            .resolve_plan(&["allocated_name".into()])
-            .unwrap()
-            .is_none()
+            .resolve(&["allocated_name".into()], &cancel())
+            .await
+            .is_err()
     );
     assert!(matches!(
-        directory.resolve_plan(&["RenderImage".into()]),
+        directory.resolve(&["RenderImage".into()], &cancel()).await,
         Err(error) if error.code == "ambiguous_name"
     ));
 }
@@ -374,9 +363,6 @@ async fn collisions_never_dispatch_by_registration_order() {
     for tools in [tools.clone(), [tools[1].clone(), tools[0].clone()]] {
         let directory = directory(tools);
         let path = ["GetIssue".to_owned()];
-        assert!(
-            matches!(directory.resolve_plan(&path), Err(error) if error.code == "ambiguous_name")
-        );
         assert!(
             matches!(directory.resolve(&path, &cancel()).await, Err(error) if error.code == "ambiguous_name")
         );
@@ -405,7 +391,7 @@ async fn collisions_never_dispatch_by_registration_order() {
     }
     let nested = directory([remote("one", "part__get"), remote("one__part", "get")]);
     assert!(matches!(
-        nested.resolve_plan(&["mcp__one__part__get".into()]),
+        nested.resolve(&["mcp__one__part__get".into()], &cancel()).await,
         Err(error) if error.code == "ambiguous_name"
     ));
     let namespaces = directory([remote("dev-hub", "a"), remote("dev_hub", "b")]);
@@ -470,8 +456,8 @@ async fn only_discovery_includes_output_metadata() {
         name:"fetch".into(), title:None, icons:vec![], description:"Fetch.".into(),
         annotations: None,
         app_uri: None,
-        input_schema:json!({"type":"object"}),
-        output_schema:Some(json!({"type":"object","properties":{"count":{"$ref":"#/$defs/Amount"}},"required":["count"],"$defs":{"Amount":{"type":"integer"}}})),
+        input_schema:json!({"type":"object"}).into(),
+        output_schema:Some(json!({"type":"object","properties":{"count":{"$ref":"#/$defs/Amount"}},"required":["count"],"$defs":{"Amount":{"type":"integer"}}}).into()),
     }.programmatic_schema().into());
     let id = prepared.definition.id.clone();
     let dir = directory([prepared, remote("docs", "update")]);
@@ -550,8 +536,8 @@ async fn missing_tool_points_to_admitted_tools_and_namespace_discovery() {
     }
 }
 
-#[test]
-fn mcp_annotations_apply_to_direct_calls_and_code_mode_plan_checks() {
+#[tokio::test]
+async fn mcp_annotations_apply_to_direct_and_resolved_script_calls() {
     use crate::runtime::permission::{
         ExecutionPermissionMode::{Automatic, Plan},
         ResourcePermissionSet, ResourcePermissionValue as Rule,
@@ -573,10 +559,6 @@ fn mcp_annotations_apply_to_direct_calls_and_code_mode_plan_checks() {
         };
         call
     };
-    let script = prepare(
-        &super::super::registration(),
-        json!({"code":"return await tools.mcp__notes__lookup({})"}),
-    );
     for (destructive, rule, automatic, admitted) in [
         (false, Rule::Default, Rule::Allow, true),
         (true, Rule::Default, Rule::Ask, false),
@@ -604,13 +586,21 @@ fn mcp_annotations_apply_to_direct_calls_and_code_mode_plan_checks() {
             crate::tools::invocation::resource_permission(&call, None, Automatic),
             automatic
         );
-        let result = super::super::inspect(
-            &script,
-            &directory([entry]),
-            Plan,
-            std::path::Path::new("/"),
+        let directory = directory([entry]);
+        let resolved = directory
+            .resolve(&["mcp__notes__lookup".into()], &cancel())
+            .await
+            .unwrap()
+            .0;
+        let child = prepare(&resolved, json!({}));
+        assert_eq!(
+            crate::tools::invocation::resource_permission(&child, None, Automatic),
+            automatic
         );
-        assert_eq!(result.is_ok(), admitted, "{rule:?} {destructive}");
+        assert_eq!(
+            crate::tools::invocation::resource_permission(&child, None, Plan) == Rule::Allow,
+            admitted
+        );
     }
 }
 
@@ -753,13 +743,13 @@ async fn session_methods_expose_only_typed_peer_calls_and_validate_boundaries() 
         .unwrap();
     for entries in [json!(1), json!(100)] {
         answer
-            .validated_arguments(&json!({"session_id":"known","entries":entries}), None)
+            .validated_arguments(&json!({"session_id":"known","entries":entries}))
             .unwrap();
     }
     for entries in [json!(0), json!(101), json!(1.5), json!("1"), Value::Null] {
         assert!(
             answer
-                .validated_arguments(&json!({"session_id":"known","entries":entries}), None)
+                .validated_arguments(&json!({"session_id":"known","entries":entries}))
                 .is_err()
         );
     }
@@ -770,8 +760,7 @@ async fn session_methods_expose_only_typed_peer_calls_and_validate_boundaries() 
     for field in ["sender", "operation_id", "grant", "wait", "target", "steer"] {
         assert!(
             send.validated_arguments(
-                &json!({"session_id":"known","message":"hi",(field):"forged"}),
-                None
+                &json!({"session_id":"known","message":"hi",(field):"forged"})
             )
             .is_err()
         );

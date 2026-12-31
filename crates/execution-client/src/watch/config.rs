@@ -105,7 +105,6 @@ struct SubscriberWatchKey {
 struct SubscriberWatchState {
     actual: WatchPath,
     last_exists: bool,
-    fallback: bool,
 }
 
 #[derive(Debug)]
@@ -582,7 +581,7 @@ impl ConfigWatcherState {
 
         let mut removed_actuals = Vec::new();
         let mut retained = HashMap::new();
-        let preserved_pending = if let Some((watched, existing_pending)) = old_watched.take() {
+        let mut preserved_pending = if let Some((watched, existing_pending)) = old_watched.take() {
             for (key, watch_state) in watched {
                 if desired_set.contains(&key) {
                     retained.insert(key, watch_state);
@@ -609,35 +608,35 @@ impl ConfigWatcherState {
                 complete = false;
                 continue;
             };
-            if let Some(previous) = retained.remove(key) {
-                if previous.actual == next_state.actual {
-                    if !self.is_installed_at_desired(&next_state.actual.path) {
-                        let (reconciled, wake) =
-                            self.reconcile_physical_watch(&next_state.actual.path, false);
-                        should_wake |= wake;
-                        if !reconciled {
-                            complete = false;
-                        }
-                    }
-                    new_watched.insert(key.clone(), next_state);
-                    continue;
+            let previous = retained.remove(key);
+            if previous
+                .as_ref()
+                .is_some_and(|old| old.actual == next_state.actual)
+            {
+                if !self.is_installed_at_desired(&next_state.actual.path) {
+                    let (reconciled, wake) =
+                        self.reconcile_physical_watch(&next_state.actual.path, false);
+                    should_wake |= wake;
+                    complete &= reconciled;
                 }
-                let (acquired, acquire_wake) = self.acquire_watch(&scope, &next_state.actual);
-                should_wake |= acquire_wake;
-                if acquired {
+                new_watched.insert(key.clone(), next_state);
+                continue;
+            }
+            let existed = next_state.last_exists;
+            let (acquired, wake) = self.acquire_target(&scope, &key.matched, next_state);
+            should_wake |= wake;
+            if let Some(installed) = acquired {
+                if let Some(previous) = previous {
                     should_wake |= self.release_watch(&scope, &previous.actual);
-                    new_watched.insert(key.clone(), next_state);
-                } else {
-                    new_watched.insert(key.clone(), previous);
-                    complete = false;
                 }
+                if installed.last_exists != existed {
+                    should_wake |= preserved_pending.mark_resync();
+                }
+                new_watched.insert(key.clone(), installed);
             } else {
-                let (acquired, acquire_wake) = self.acquire_watch(&scope, &next_state.actual);
-                should_wake |= acquire_wake;
-                if acquired {
-                    new_watched.insert(key.clone(), next_state);
-                } else {
-                    complete = false;
+                complete = false;
+                if let Some(previous) = previous {
+                    new_watched.insert(key.clone(), previous);
                 }
             }
         }
@@ -665,6 +664,39 @@ impl ConfigWatcherState {
             should_wake |= self.release_watch(&subscriber.scope, &watch_state.actual);
         }
         Some((subscriber, should_wake))
+    }
+
+    fn acquire_target(
+        &mut self,
+        scope: &AuthorizationScope,
+        matched: &WatchPath,
+        mut target: SubscriberWatchState,
+    ) -> (Option<SubscriberWatchState>, bool) {
+        let mut should_wake = false;
+        loop {
+            let (acquired, wake) = self.acquire_watch(scope, &target.actual);
+            should_wake |= wake;
+            if !acquired {
+                return (None, should_wake);
+            }
+            if target.last_exists {
+                return (Some(target), should_wake);
+            }
+            let current = actual_watch_path(scope, matched);
+            if current
+                .as_ref()
+                .is_some_and(|now| now.actual == target.actual)
+            {
+                return (current, should_wake);
+            }
+            should_wake |= self.release_watch(scope, &target.actual);
+            let Some(closer) =
+                current.filter(|now| now.actual.path.starts_with(&target.actual.path))
+            else {
+                return (None, should_wake);
+            };
+            target = closer;
+        }
     }
 
     fn acquire_watch(&mut self, scope: &AuthorizationScope, actual: &WatchPath) -> (bool, bool) {
@@ -1052,7 +1084,7 @@ fn collect_subscriber_changes(
                         key_affected = true;
                     }
                 } else if structural
-                    && (watch_state.fallback
+                    && (!watch_state.last_exists
                         || event_path == &watch_state.actual.path
                         || watch_state.actual.path.starts_with(event_path))
                     && (key.matched.path.starts_with(event_path)
@@ -1073,16 +1105,6 @@ fn collect_subscriber_changes(
 
         for key in reevaluate_keys {
             let next = actual_watch_path(&subscriber.scope, &key.matched);
-            let existed_before = subscriber
-                .watched
-                .get(&key)
-                .is_some_and(|existing| existing.last_exists);
-            let exists_now = next.as_ref().is_some_and(|next| next.last_exists);
-            if existed_before != exists_now
-                && let Ok(relative) = key.requested.path.strip_prefix(&subscriber.workspace)
-            {
-                should_wake |= subscriber.pending.record_path(relative.to_path_buf());
-            }
             transitions.push(WatchTransition {
                 context: context.clone(),
                 key,
@@ -1109,38 +1131,37 @@ fn apply_watch_transitions(
         }) else {
             continue;
         };
-        match next {
-            Some(next_state) if next_state.actual == previous.actual => {
-                if let Some(sub) = state.subscribers.get_mut(&context)
-                    && let Some(entry) = sub.watched.get_mut(&key)
-                {
-                    entry.last_exists = next_state.last_exists;
-                    entry.fallback = next_state.fallback;
-                }
+        let Some(mut next) = next else {
+            should_wake |= state.release_watch(&scope, &previous.actual);
+            if let Some(sub) = state.subscribers.get_mut(&context) {
+                sub.watched.remove(&key);
+                should_wake |= sub.pending.mark_coverage_lost();
             }
-            Some(next_state) => {
-                let was_installed = state.installed.contains_key(&next_state.actual.path);
-                let (acquired, acquire_wake) = state.acquire_watch(&scope, &next_state.actual);
-                should_wake |= acquire_wake;
-                if acquired {
-                    should_wake |= state.release_watch(&scope, &previous.actual);
-                    if !was_installed {
-                        replaced_paths.insert(next_state.actual.path.clone());
-                    }
-                    if let Some(sub) = state.subscribers.get_mut(&context) {
-                        sub.watched.insert(key, next_state);
-                    }
-                } else if let Some(sub) = state.subscribers.get_mut(&context) {
-                    should_wake |= sub.pending.mark_coverage_lost();
-                }
-            }
-            None => {
-                should_wake |= state.release_watch(&scope, &previous.actual);
+            continue;
+        };
+        let changed = previous.last_exists != next.last_exists;
+        if next.actual != previous.actual {
+            let new_path = (!state.installed.contains_key(&next.actual.path))
+                .then(|| next.actual.path.clone());
+            let (acquired, wake) = state.acquire_target(&scope, &key.matched, next);
+            should_wake |= wake;
+            let Some(installed) = acquired else {
                 if let Some(sub) = state.subscribers.get_mut(&context) {
-                    sub.watched.remove(&key);
                     should_wake |= sub.pending.mark_coverage_lost();
                 }
+                continue;
+            };
+            should_wake |= state.release_watch(&scope, &previous.actual);
+            replaced_paths.extend(new_path.filter(|path| path == &installed.actual.path));
+            next = installed;
+        }
+        if let Some(sub) = state.subscribers.get_mut(&context) {
+            if (changed || previous.last_exists != next.last_exists)
+                && let Ok(relative) = key.requested.path.strip_prefix(&sub.workspace)
+            {
+                should_wake |= sub.pending.record_path(relative.to_path_buf());
             }
+            sub.watched.insert(key, next);
         }
     }
 
@@ -1242,7 +1263,6 @@ fn watch_parent_directory_for_atomic_saves(
             recursive: false,
         },
         last_exists: true,
-        fallback: false,
     })
 }
 
@@ -1266,7 +1286,6 @@ fn actual_watch_path(
                         recursive: matched.recursive,
                     },
                     last_exists: true,
-                    fallback: false,
                 });
             }
         } else if meta.is_file()
@@ -1293,7 +1312,6 @@ fn actual_watch_path(
                     recursive: false,
                 },
                 last_exists: false,
-                fallback: true,
             });
         }
         if ancestor == scope.canonical_root {
@@ -1349,7 +1367,7 @@ mod tests {
         Unwatch(PathBuf),
     }
 
-    type UnwatchHook = Arc<Mutex<Option<Box<dyn FnMut(&Path) + Send>>>>;
+    type WatchHook = Arc<Mutex<Option<Box<dyn FnMut(&Path) + Send>>>>;
 
     struct RecordingBackend {
         calls: Arc<Mutex<Vec<BackendCall>>>,
@@ -1357,7 +1375,8 @@ mod tests {
         fail_watches: Arc<Mutex<HashSet<PathBuf>>>,
         partial_fail_roots: Arc<Mutex<HashMap<PathBuf, Vec<PathBuf>>>>,
         failed_watch_attempts: Arc<Mutex<Vec<(PathBuf, RecursiveMode)>>>,
-        on_unwatch: UnwatchHook,
+        before_watch: WatchHook,
+        on_unwatch: WatchHook,
     }
 
     struct RecordingRig {
@@ -1367,7 +1386,8 @@ mod tests {
         fail_watches: Arc<Mutex<HashSet<PathBuf>>>,
         partial_fail_roots: Arc<Mutex<HashMap<PathBuf, Vec<PathBuf>>>>,
         failed_watch_attempts: Arc<Mutex<Vec<(PathBuf, RecursiveMode)>>>,
-        on_unwatch: UnwatchHook,
+        before_watch: WatchHook,
+        on_unwatch: WatchHook,
     }
 
     impl RecordingRig {
@@ -1377,6 +1397,7 @@ mod tests {
             let fail_watches = Arc::new(Mutex::new(HashSet::new()));
             let partial_fail_roots = Arc::new(Mutex::new(HashMap::new()));
             let failed_watch_attempts = Arc::new(Mutex::new(Vec::new()));
+            let before_watch = Arc::new(Mutex::new(None));
             let on_unwatch = Arc::new(Mutex::new(None));
             let backend = Box::new(RecordingBackend {
                 calls: Arc::clone(&calls),
@@ -1384,6 +1405,7 @@ mod tests {
                 fail_watches: Arc::clone(&fail_watches),
                 partial_fail_roots: Arc::clone(&partial_fail_roots),
                 failed_watch_attempts: Arc::clone(&failed_watch_attempts),
+                before_watch: Arc::clone(&before_watch),
                 on_unwatch: Arc::clone(&on_unwatch),
             });
             Self {
@@ -1393,6 +1415,7 @@ mod tests {
                 fail_watches,
                 partial_fail_roots,
                 failed_watch_attempts,
+                before_watch,
                 on_unwatch,
             }
         }
@@ -1400,6 +1423,9 @@ mod tests {
 
     impl WatchBackend for RecordingBackend {
         fn watch(&mut self, path: &Path, mode: RecursiveMode) -> notify::Result<()> {
+            if let Some(hook) = self.before_watch.lock().unwrap().as_mut() {
+                hook(path);
+            }
             if let Some(partial_children) =
                 self.partial_fail_roots.lock().unwrap().get(path).cloned()
             {
@@ -1866,6 +1892,125 @@ mod tests {
                 coverage_lost: false,
             })
         );
+    }
+
+    #[test]
+    fn config_parent_reappearing_during_registration_notifies() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().canonicalize().unwrap();
+        let parent = workspace.join(".agents");
+        let replacement = workspace.join("next");
+        fs::create_dir(&parent).unwrap();
+        fs::write(parent.join("config.toml"), "old").unwrap();
+        fs::create_dir(&replacement).unwrap();
+        fs::write(replacement.join("config.toml"), "new").unwrap();
+        let root = PackageDirectory::open(&workspace).unwrap();
+        let rig = RecordingRig::create();
+        let watcher = &rig.watcher;
+        let ctx = context("s1", 1);
+        assert_eq!(
+            watcher.sync(
+                ctx.clone(),
+                &root,
+                &workspace,
+                &[spec(".agents/config.toml", false)]
+            ),
+            ConfigWatchReply::Synced { complete: true }
+        );
+        fs::rename(&parent, workspace.join("old")).unwrap();
+        let target = parent.clone();
+        *rig.before_watch.lock().unwrap() = Some(Box::new(move |path| {
+            if path == workspace {
+                fs::rename(&replacement, &target).unwrap();
+            }
+        }));
+        watcher.handle_event_for_test(Ok(Event::new(EventKind::Modify(ModifyKind::Name(
+            RenameMode::From,
+        )))
+        .add_path(parent.clone())));
+        assert_eq!(
+            fs::read_to_string(parent.join("config.toml")).unwrap(),
+            "new"
+        );
+        assert_eq!(
+            *rig.active_watches.lock().unwrap(),
+            HashMap::from([(parent, RecursiveMode::NonRecursive)])
+        );
+        assert_eq!(
+            watcher.drain(&ctx),
+            ConfigWatchReply::Drained(ConfigWatchBatch {
+                changed_paths: vec![PathBuf::from(".agents/config.toml")],
+                resync_required: false,
+                coverage_lost: false,
+            })
+        );
+    }
+
+    #[test]
+    fn directory_appearing_during_parent_registration_receives_recursive_coverage() {
+        for replace in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let workspace = temp.path().canonicalize().unwrap();
+            let parent = workspace.join(".agents");
+            let skills = parent.join("skills");
+            let replacement = parent.join("skills.new");
+            fs::create_dir_all(&replacement).unwrap();
+            let root = PackageDirectory::open(&workspace).unwrap();
+            let rig = RecordingRig::create();
+            let watcher = &rig.watcher;
+            let ctx = context("s1", 1);
+            let sync = || {
+                assert_eq!(
+                    watcher.sync(
+                        ctx.clone(),
+                        &root,
+                        &workspace,
+                        &[spec(".agents/skills", true)]
+                    ),
+                    ConfigWatchReply::Synced { complete: true }
+                );
+            };
+            if replace {
+                fs::create_dir(&skills).unwrap();
+                sync();
+                fs::rename(&skills, parent.join("skills.old")).unwrap();
+            }
+            rig.calls.lock().unwrap().clear();
+            let target = skills.clone();
+            *rig.before_watch.lock().unwrap() = Some(Box::new(move |path| {
+                if path == parent {
+                    fs::rename(&replacement, &target).unwrap();
+                }
+            }));
+            if replace {
+                watcher.handle_event_for_test(Ok(Event::new(EventKind::Modify(ModifyKind::Name(
+                    RenameMode::From,
+                )))
+                .add_path(skills.clone())));
+            } else {
+                sync();
+            }
+            assert_eq!(
+                *rig.active_watches.lock().unwrap(),
+                HashMap::from([(skills.clone(), RecursiveMode::Recursive)]),
+                "replace={replace}"
+            );
+            assert!(rig.calls.lock().unwrap().contains(&BackendCall::Watch(
+                skills.clone(),
+                RecursiveMode::Recursive
+            )));
+            let ConfigWatchReply::Drained(batch) = watcher.drain(&ctx) else {
+                panic!("expected change during registration");
+            };
+            assert!(
+                batch.resync_required
+                    || batch
+                        .changed_paths
+                        .contains(&PathBuf::from(".agents/skills"))
+            );
+            watcher.unsubscribe(&ctx);
+            assert!(rig.active_watches.lock().unwrap().is_empty());
+        }
     }
 
     #[test]

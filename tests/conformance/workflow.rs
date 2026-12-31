@@ -13,11 +13,9 @@ use rustx::model::catalog::MapCredentialEnvironment;
 use rustx::runtime::workflow::WorkflowId;
 use rustx::runtime::workflow::read_model::{WorkflowNodeKind, WorkflowState};
 use rustx::runtime_client::attachment::RuntimeAttachment;
-use rustx::runtime_client::host::{EventDelivery, EventSubscription};
+use rustx::runtime_client::host::{ViewDelivery, ViewSubscription};
 use rustx::runtime_client::types::RuntimeClientResult;
-use rustx::runtime_client::{
-    RUNTIME_CLIENT_PROTOCOL_VERSION, RuntimeClientEvent, RuntimeClientOutcome,
-};
+use rustx::runtime_client::{RUNTIME_CLIENT_PROTOCOL_VERSION, RuntimeClientOutcome};
 
 const EVENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
@@ -63,19 +61,13 @@ async fn fixed_tool_only_has_one_outer_result_and_zero_additional_provider_reque
             .contains(&"find")
     );
     let handoff = driver.submit();
-    let (events, outcome) = driver.settle(handoff).await;
+    let outcome = driver.settle(handoff).await;
     assert!(
         matches!(outcome, RuntimeClientOutcome::Completed { .. }),
         "{outcome:?}: {}",
         emulator.diagnostics()
     );
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| matches!(event, RuntimeClientEvent::ToolExecutionSettled { .. }))
-            .count(),
-        1
-    );
+
     let requests = emulator.requests().await;
     assert_eq!(
         requests.len(),
@@ -127,19 +119,13 @@ async fn direct_model_text_and_json_have_one_http_call_and_one_canonical_outer_r
             mode == "native",
         )
         .await;
-        let (events, outcome) = driver.settle(driver.submit()).await;
+        let outcome = driver.settle(driver.submit()).await;
         assert!(
             matches!(outcome, RuntimeClientOutcome::Completed { .. }),
             "{mode}: {outcome:?}: {}",
             emulator.diagnostics()
         );
-        assert_eq!(
-            events
-                .iter()
-                .filter(|event| matches!(event, RuntimeClientEvent::ToolExecutionSettled { .. }))
-                .count(),
-            1
-        );
+
         let requests = emulator.requests().await;
         assert_eq!(
             requests.len(),
@@ -235,7 +221,7 @@ async fn bounded_loop_exhaustion_keeps_one_outer_result_and_no_internal_provider
         Driver::start_with_workflow(&emulator, &serde_yaml_ng::to_string(&definition).unwrap())
             .await;
     let handoff = driver.submit();
-    let (_, outcome) = driver.settle(handoff).await;
+    let outcome = driver.settle(handoff).await;
     assert!(
         matches!(outcome, RuntimeClientOutcome::Completed { .. }),
         "{outcome:?}: {}",
@@ -375,8 +361,7 @@ struct Driver {
     runtime: LocalConversationRuntime,
     #[allow(dead_code)]
     attachment: RuntimeAttachment,
-    events: EventSubscription,
-    literals: std::sync::Mutex<rustx::runtime_client::checkpoint::RuntimeClientCheckpoint>,
+    events: ViewSubscription,
 }
 
 impl Driver {
@@ -558,7 +543,7 @@ impl Driver {
             &checkpoint.read_cut.conversation_id,
             self.runtime.runtime().conversation_id()
         );
-        assert_eq!(checkpoint.read_cut.revision, checkpoint.cursor.get());
+
         let mut offset = 0;
         let mut total = None;
         let mut runs = Vec::new();
@@ -579,7 +564,7 @@ impl Driver {
                 panic!("original Workflow page: {reply:?}");
             };
             assert_eq!(page.read_cut, checkpoint.read_cut);
-            assert_eq!(page.cursor, checkpoint.cursor);
+
             assert_eq!(page.domain, "workflows.runs");
             assert_eq!(*total.get_or_insert(page.total), page.total);
             assert!(page.items.len() <= 32);
@@ -690,7 +675,7 @@ impl Driver {
 
     async fn workflow_run_at(
         &self,
-        cut: &rustx::observation::cut::CheckpointReadCut,
+        cut: &rustx::observation::cut::ViewSources,
         item_offset: u64,
     ) -> rustx::runtime::workflow::read_model::WorkflowRunView {
         use base64::Engine as _;
@@ -986,7 +971,7 @@ impl Driver {
         let cursor = checkpoint.cursor;
         let (events, _) = runtime
             .host()
-            .subscribe_events(attachment.attachment_id(), cursor)
+            .subscribe_view(attachment.attachment_id(), cursor)
             .expect("subscribe");
         Self {
             root,
@@ -994,46 +979,7 @@ impl Driver {
             runtime,
             attachment,
             events,
-            literals: std::sync::Mutex::new(checkpoint),
         }
-    }
-
-    async fn next_event(&self) -> EventDelivery {
-        let delivery = self.events.next().await;
-        let EventDelivery::Event(mut record) = delivery else {
-            return delivery;
-        };
-        let mut base = self.literals.lock().unwrap();
-        let complete = rustx::runtime_client::delta::expand_event(&base, &record.event)
-            .expect("contiguous native publication literals");
-        match &complete {
-            RuntimeClientEvent::ProjectionTransition { events, metadata } => {
-                for fact in events {
-                    match fact {
-                        RuntimeClientEvent::CheckpointAdvanced { checkpoint, .. } => {
-                            base.snapshot = checkpoint.snapshot.clone();
-                        }
-                        RuntimeClientEvent::ReadDomainsUpdated { transcript, .. } => {
-                            base.snapshot.transcript = *transcript.clone();
-                        }
-                        RuntimeClientEvent::MessageDescriptorCommitted { head, .. } => {
-                            base.snapshot.message_descriptors = head.iter().cloned().collect();
-                        }
-                        _ => {}
-                    }
-                }
-                base.cursor = record.cursor;
-                base.read_cut.clone_from(&metadata.read_cut);
-                base.content.clone_from(&metadata.content);
-                base.collections.clone_from(&metadata.collections);
-            }
-            RuntimeClientEvent::CheckpointAdvanced { checkpoint, .. } => {
-                base.clone_from(checkpoint);
-            }
-            _ => panic!("one native projection carrier"),
-        }
-        record.event = Arc::new(complete);
-        EventDelivery::Event(record)
     }
 
     fn submit(&self) -> std::pin::Pin<Box<tokio::sync::futures::Notified<'_>>> {
@@ -1052,8 +998,7 @@ impl Driver {
     async fn settle(
         &self,
         handoff: std::pin::Pin<Box<tokio::sync::futures::Notified<'_>>>,
-    ) -> (Vec<RuntimeClientEvent>, RuntimeClientOutcome) {
-        let mut events = Vec::new();
+    ) -> RuntimeClientOutcome {
         let checkpoint = self
             .runtime
             .host()
@@ -1063,7 +1008,7 @@ impl Driver {
             &checkpoint.read_cut.conversation_id,
             self.runtime.runtime().conversation_id()
         );
-        assert_eq!(checkpoint.read_cut.revision, checkpoint.cursor.get());
+
         if let Some(source) = &checkpoint.read_cut.source_cut {
             assert_eq!(
                 source.read.conversation_id,
@@ -1078,22 +1023,22 @@ impl Driver {
                 .clone()
         });
         loop {
-            let delivery = tokio::time::timeout(EVENT_TIMEOUT, self.next_event())
+            let delivery = tokio::time::timeout(EVENT_TIMEOUT, self.events.next())
                 .await
                 .expect("Workflow attempt settles");
             match delivery {
-                EventDelivery::Event(published) => {
+                ViewDelivery::View(published) => {
                     let outcome = workflow_terminal(
                         &published,
                         &mut original,
                         self.runtime.runtime().conversation_id(),
                     );
-                    events.extend(published.event.facts().iter().cloned());
+
                     if let Some(outcome) = outcome {
                         tokio::time::timeout(EVENT_TIMEOUT, handoff)
                             .await
                             .expect("Workflow native handoff completes");
-                        return (events, outcome);
+                        return outcome;
                     }
                 }
                 other => panic!("Runtime Client event stream ended: {other:?}"),
@@ -1102,80 +1047,19 @@ impl Driver {
     }
 }
 
-fn workflow_interactions(
-    published: &rustx::runtime_client::RuntimeClientProtocolEvent,
-) -> Vec<rustx::observation::interaction::RuntimeClientInteractionHeader> {
-    let mut pending = Vec::new();
-    for fact in published.event.facts() {
-        let headers: &[rustx::observation::interaction::RuntimeClientInteractionHeader] = match fact
-        {
-            RuntimeClientEvent::InteractionPending { interaction } => {
-                std::slice::from_ref(interaction)
-            }
-            RuntimeClientEvent::CheckpointAdvanced { checkpoint, .. } => {
-                &checkpoint.snapshot.pending_interactions
-            }
-            _ => &[],
-        };
-        for header in headers {
-            if !pending.iter().any(
-                |old: &rustx::observation::interaction::RuntimeClientInteractionHeader| {
-                    old.interaction == header.interaction
-                },
-            ) {
-                pending.push(header.clone());
-            }
-        }
-    }
-    pending
-}
-
 fn workflow_terminal(
-    published: &rustx::runtime_client::RuntimeClientProtocolEvent,
+    published: &rustx::runtime_client::checkpoint::RuntimeClientCheckpoint,
     original: &mut Option<rustx::runtime::identity::AttemptId>,
     conversation: &rustx::runtime::identity::ConversationId,
 ) -> Option<RuntimeClientOutcome> {
-    let mut outcome = None;
-    for fact in published.event.facts() {
-        match fact {
-            RuntimeClientEvent::AttemptStarted { attempt_id, .. } => {
-                remember_attempt(original, attempt_id);
-            }
-            RuntimeClientEvent::AttemptSettled {
-                attempt_id,
-                outcome: terminal,
-            } => {
-                assert_eq!(original.as_ref(), Some(attempt_id));
-                outcome = Some(terminal.clone());
-            }
-            RuntimeClientEvent::CheckpointAdvanced { checkpoint, .. } => {
-                assert_eq!(checkpoint.cursor, published.cursor);
-                assert_eq!(checkpoint.read_cut.revision, published.cursor.get());
-                assert_eq!(&checkpoint.read_cut.conversation_id, conversation);
-                assert_eq!(checkpoint.snapshot.conversation_id(), conversation);
-                if let Some(source) = &checkpoint.read_cut.source_cut {
-                    assert_eq!(&source.read.conversation_id, conversation);
-                }
-                if let Some(attempt) = &checkpoint.snapshot.attempt {
-                    remember_attempt(
-                        original,
-                        attempt
-                            .attempt_id
-                            .as_ref()
-                            .expect("original finite attempt"),
-                    );
-                    if let rustx::runtime_client::RuntimeClientAttemptPhase::Settled {
-                        outcome: terminal,
-                    } = &attempt.phase
-                    {
-                        outcome = Some(terminal.clone());
-                    }
-                }
-            }
-            _ => {}
-        }
+    assert_eq!(&published.read_cut.conversation_id, conversation);
+    let attempt = published.snapshot.attempt.as_ref()?;
+    remember_attempt(original, attempt.attempt_id.as_ref()?);
+    if let rustx::runtime_client::RuntimeClientAttemptPhase::Settled { outcome } = &attempt.phase {
+        Some(outcome.clone())
+    } else {
+        None
     }
-    outcome
 }
 
 fn remember_attempt(
@@ -1201,7 +1085,7 @@ struct WorkflowChildEvidence {
 fn child_failure_fields(
     store: &SqliteConversationStore,
     agent: &WorkflowChildEvidence,
-    cut: &rustx::observation::cut::CheckpointReadCut,
+    cut: &rustx::observation::cut::ViewSources,
     record: &rustx::observation::trace::TraceRecord,
     budget: &mut usize,
 ) {
@@ -1643,15 +1527,18 @@ async fn fixed_question_and_review_use_root_client_while_parent_model_remains_in
         let mut seen = 0;
         let mut answered = Vec::new();
         while seen < 2 {
-            let delivery = tokio::time::timeout(EVENT_TIMEOUT, driver.next_event())
+            let delivery = tokio::time::timeout(EVENT_TIMEOUT, driver.events.next())
                 .await
                 .expect("human publication liveness guard");
-            let EventDelivery::Event(event) = delivery else {
+            let ViewDelivery::View(event) = delivery else {
                 panic!("live event stream")
             };
-            let Some(interaction) = workflow_interactions(&event)
-                .into_iter()
+            let Some(interaction) = event
+                .snapshot
+                .pending_interactions
+                .iter()
                 .find(|header| !answered.contains(&header.interaction))
+                .cloned()
             else {
                 continue;
             };
@@ -1722,7 +1609,7 @@ async fn fixed_question_and_review_use_root_client_while_parent_model_remains_in
             answered.push(interaction.interaction);
             seen += 1;
         }
-        let (_, outcome) = driver.settle(handoff).await;
+        let outcome = driver.settle(handoff).await;
         assert!(matches!(outcome, RuntimeClientOutcome::Completed { .. }));
         assert_eq!(
             emulator.requests().await.len(),
@@ -1833,7 +1720,7 @@ impl Driver {
         let cursor = checkpoint.cursor;
         let (events, _) = runtime
             .host()
-            .subscribe_events(attachment.attachment_id(), cursor)
+            .subscribe_view(attachment.attachment_id(), cursor)
             .unwrap();
         Self {
             root,
@@ -1841,7 +1728,6 @@ impl Driver {
             runtime,
             attachment,
             events,
-            literals: std::sync::Mutex::new(checkpoint),
         }
     }
 }
@@ -1861,13 +1747,6 @@ async fn shipped_repair_checker_tampering_cannot_redefine_frozen_verification() 
     Box::pin(reference_repair(false, true)).await;
 }
 
-/// Issue #462 C01/C05/C06/C07/C12: the shipped reference runs over a plain
-/// (non-Git) shared Session workspace. Implement -> Check failure -> Repair
-/// -> Check success follows the finite Loop; the frozen Bash checker observes
-/// the Implementer's writes in place; the outer result is exactly the
-/// declared output; and completed writes stay in place on every outcome.
-/// Root HITL is the questionnaire and plan Review; Full Access admits nested
-/// write/bash without ordinary Approval so Plan elevation cannot hang the run.
 #[allow(clippy::too_many_lines)]
 async fn reference_repair(exhausted: bool, tampered: bool) {
     use rustx::runtime::{InteractionKind, InteractionResponse, QuestionnaireResponse};
@@ -1969,28 +1848,14 @@ async fn reference_repair(exhausted: bool, tampered: bool) {
         let mut original = None;
         let mut answered = Vec::new();
         'wait: loop {
-            let EventDelivery::Event(event) =
-                tokio::time::timeout(std::time::Duration::from_mins(1), driver.next_event())
+            let ViewDelivery::View(event) =
+                tokio::time::timeout(std::time::Duration::from_mins(1), driver.events.next())
                     .await
                     .unwrap()
             else {
                 panic!("events")
             };
-            let (kind, revision) = match event.event.as_ref() {
-                RuntimeClientEvent::ProjectionTransition { metadata, .. } => (
-                    "projection_transition",
-                    metadata.read_cut.domain_revisions.get("workflows").copied(),
-                ),
-                RuntimeClientEvent::CheckpointAdvanced { checkpoint, .. } => (
-                    "checkpoint_advanced",
-                    checkpoint
-                        .read_cut
-                        .domain_revisions
-                        .get("workflows")
-                        .copied(),
-                ),
-                _ => ("other", None),
-            };
+            let revision = event.read_cut.domain_revisions.get("workflows").copied();
             if let Some(revision) = revision {
                 published_workflows.send_modify(|old| *old = (*old).max(revision));
             }
@@ -2000,7 +1865,7 @@ async fn reference_repair(exhausted: bool, tampered: bool) {
             let admitted_count = *writer_started.borrow();
             if admitted_count > previous {
                 eprintln!(
-                    "Workflow writer readiness cursor={} type={kind} published_workflows={revision:?} native_workflows={} writers={admitted_count}",
+                    "Workflow writer readiness cursor={} published_workflows={revision:?} native_workflows={} writers={admitted_count}",
                     event.cursor.get(),
                     native.revision.0,
                 );
@@ -2010,17 +1875,8 @@ async fn reference_repair(exhausted: bool, tampered: bool) {
                 &mut original,
                 driver.runtime.runtime().conversation_id(),
             );
-            for fact in event.event.facts() {
-                if let RuntimeClientEvent::CheckpointAdvanced { checkpoint, .. } = fact {
-                    assert_eq!(checkpoint.cursor, event.cursor);
-                    assert_eq!(checkpoint.read_cut.revision, event.cursor.get());
-                    assert_eq!(
-                        &checkpoint.read_cut.conversation_id,
-                        driver.runtime.runtime().conversation_id()
-                    );
-                }
-            }
-            for interaction in workflow_interactions(&event) {
+
+            for interaction in event.snapshot.pending_interactions.iter().cloned() {
                 if answered.contains(&interaction.interaction) {
                     continue;
                 }
@@ -2253,7 +2109,7 @@ async fn shipped_parallel_reverses_completion_without_git_or_parent_orchestratio
     assert_eq!(emulator.requests().await.len(), 3);
     emulator.release_gate("parallel-child-1").await;
     loop {
-        let EventDelivery::Event(_) = tokio::time::timeout(EVENT_TIMEOUT, driver.next_event())
+        let ViewDelivery::View(_) = tokio::time::timeout(EVENT_TIMEOUT, driver.events.next())
             .await
             .unwrap()
         else {
@@ -2275,7 +2131,7 @@ async fn shipped_parallel_reverses_completion_without_git_or_parent_orchestratio
     emulator.release_gate("parallel-child-0").await;
     emulator.await_gate("parallel-child-2").await;
     emulator.release_gate("parallel-child-2").await;
-    let (_, outcome) = driver.settle(handoff).await;
+    let outcome = driver.settle(handoff).await;
     if !matches!(outcome, RuntimeClientOutcome::Completed { .. }) {
         driver
             .failure_diagnostics(&emulator, "parallel terminal")

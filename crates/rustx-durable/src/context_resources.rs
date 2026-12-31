@@ -114,7 +114,7 @@ pub fn inherit(
             .as_ref()
             .is_some_and(|execution| execution.model_requests > 0)
     });
-    if let Some((base, occupancy)) = &projections.last_occupancy {
+    if let Some((base, occupancy)) = projections.occupancy() {
         let last_turn_position = turn.and_then(|turn| {
             turn.process_message_ids
                 .iter()
@@ -126,7 +126,7 @@ pub fn inherit(
                 })
                 .max()
         });
-        if last_turn_position.is_none_or(|position| position <= *base) {
+        if last_turn_position.is_none_or(|position| position <= base) {
             return occupancy.clone();
         }
     }

@@ -4,6 +4,12 @@ use rustx_types::runtime::identity::{AttemptId, MessageId, RequestId};
 
 use crate::{ConversationStoreError, NativeTodoObservation, TranscriptCursor};
 
+#[derive(Clone, Copy, Debug)]
+pub enum RequestFieldSource {
+    Frozen(u64),
+    Trace(u64),
+}
+
 /// The bounded observation domain of the conversation Store: finite native
 /// read cuts, display headers, and byte-range reads that never hydrate
 /// unbounded history.
@@ -117,20 +123,20 @@ pub trait ObservationStore: Send + Sync + 'static {
         offset: u64,
         limit: usize,
     ) -> Result<crate::observation::TraceRequestContextPage, ConversationStoreError>;
-    fn request_summary_header_at(
+    fn request_preview_at(
         &self,
         source_sequence: u64,
         through: u64,
-    ) -> Result<crate::observation::RequestObservationHeader, ConversationStoreError>;
+    ) -> Result<crate::observation::RequestPreview, ConversationStoreError>;
     fn request_field_header_at(
         &self,
-        source_sequence: u64,
+        source: RequestFieldSource,
         through: u64,
         path: &[String],
     ) -> Result<crate::observation::RequestObservationField, ConversationStoreError>;
     fn request_field_page_at(
         &self,
-        source_sequence: u64,
+        source: RequestFieldSource,
         through: u64,
         path: &[String],
         offset: u64,
@@ -138,41 +144,7 @@ pub trait ObservationStore: Send + Sync + 'static {
     ) -> Result<crate::observation::RequestObservationPage, ConversationStoreError>;
     fn request_value_read_at(
         &self,
-        source_sequence: u64,
-        through: u64,
-        path: &[String],
-        offset: u64,
-        max_bytes: u32,
-    ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError>;
-    fn request_outcome_header_at(
-        &self,
-        source_sequence: u64,
-        through: u64,
-    ) -> Result<Option<crate::observation::RequestObservationOutcome>, ConversationStoreError>;
-    fn request_outcome_read_at(
-        &self,
-        source_sequence: u64,
-        through: u64,
-        path: &[String],
-        offset: u64,
-        max_bytes: u32,
-    ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError>;
-    /// Exact immutable predecessor from native request start ordering.
-    fn request_previous_identity(
-        &self,
-        request: &RequestId,
-        through: u64,
-    ) -> Result<Option<RequestId>, ConversationStoreError>;
-    /// Request terminal evidence at native J, separate from immutable input detail.
-    fn request_outcome_header(
-        &self,
-        request: &RequestId,
-        through: u64,
-    ) -> Result<Option<crate::observation::RequestObservationOutcome>, ConversationStoreError>;
-    /// Exact normalized request terminal structural bytes; only fixed allowlisted paths.
-    fn request_outcome_read(
-        &self,
-        request: &RequestId,
+        source: RequestFieldSource,
         through: u64,
         path: &[String],
         offset: u64,
@@ -215,12 +187,13 @@ pub trait ObservationStore: Send + Sync + 'static {
         offset: u64,
         max_bytes: u32,
     ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError>;
-    /// Validates immutable content against the server's observed native cut.
-    fn validate_content_source_cut(
+    fn content_read_at(
         &self,
         reference: &rustx_types::observation::content::ContentRef,
         cut: &crate::observation::ObservationReadCut,
-    ) -> Result<(), ConversationStoreError>;
+        offset: u64,
+        max_bytes: u32,
+    ) -> Result<rustx_types::observation::content::ContentChunk, ConversationStoreError>;
     /// Original immutable owner field, selected by native provenance ordinal.
     fn observation_inherited_attempt_read(
         &self,
@@ -590,6 +563,10 @@ pub trait ObservationStore: Send + Sync + 'static {
         cut: &crate::observation::ObservationReadCut,
         run_id: &rustx_types::runtime::workflow::WorkflowRunId,
     ) -> Result<Option<u64>, ConversationStoreError>;
+    fn validate_history_source(
+        &self,
+        source: &crate::observation::ObservationReadCut,
+    ) -> Result<(), ConversationStoreError>;
     /// Captures only native finite metadata; never reads Surface/body JSON.
     fn observation_read_cut(
         &self,
@@ -615,6 +592,7 @@ pub trait ObservationStore: Send + Sync + 'static {
     /// Finite original turn display headers; omitted offset selects newest page.
     fn observation_turns(
         &self,
+        upper: Option<&crate::reading::ConversationReadCut>,
         offset: Option<u64>,
         limit: usize,
     ) -> Result<crate::observation::turn::ObservedTurnPage, ConversationStoreError>;

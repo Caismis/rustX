@@ -128,8 +128,7 @@ fn program_definition() -> WorkflowDefinition {
 }
 
 fn full_access_lifecycle() -> crate::agent::AttemptLifecycle {
-    crate::agent::AttemptLifecycle::default()
-        .with_approval_mode(crate::runtime::types::ApprovalMode::FullAccess)
+    crate::agent::AttemptLifecycle::full_access()
 }
 
 fn context(
@@ -177,7 +176,7 @@ fn context_with_environment(
                 .unwrap()
                 .validated_registrations(),
         )),
-        Arc::new(SkillSnapshot::new(Vec::new())),
+        Arc::new(SkillSnapshot::default()),
         environment,
         Arc::new(McpRuntimeLeaseAuthority::empty()),
         Arc::new(BTreeMap::new()),
@@ -535,7 +534,7 @@ async fn durable_approval_preparation_failure_never_publishes_or_starts() {
         audit.clone(),
     ));
     coordinator.set_provider_available(true);
-    let lifecycle = crate::agent::AttemptLifecycle::default()
+    let lifecycle = crate::agent::AttemptLifecycle::full_access()
         .with_pre_tool_policy(Arc::new(Ask))
         .with_native_interaction(coordinator.clone());
     let context = context(&plane, probe.clone(), lifecycle);
@@ -691,7 +690,7 @@ async fn workflow_executor_binds_receipts_and_events_to_each_script_child() {
     let plane = workflow_test_plane(1);
     let runtime = workflow_runtime(&plane);
     let probe = Probe::new(ToolExecutionStatus::Success);
-    let context = context(&plane, probe, crate::agent::AttemptLifecycle::default())
+    let context = context(&plane, probe, crate::agent::AttemptLifecycle::full_access())
         .with_test_workflow(&program());
     let mut receipts = Vec::new();
     for sequence in [None, Some(1), Some(2)] {
@@ -937,7 +936,7 @@ impl crate::agent::PreToolPolicy for Ask {
 
 struct Answer {
     allow: bool,
-    requests: AtomicUsize,
+    subjects: std::sync::Mutex<Vec<ToolInvocationId>>,
 }
 impl crate::runtime::interaction::TestInteractionRendezvous for Answer {
     fn request_approval(
@@ -953,7 +952,7 @@ impl crate::runtime::interaction::TestInteractionRendezvous for Answer {
             ToolInvocationId::Workflow { .. }
         ));
         assert_eq!(facts.arguments, json!({"passed":false,"label":"fixed"}));
-        self.requests.fetch_add(1, Ordering::SeqCst);
+        self.subjects.lock().unwrap().push(facts.invocation_id);
         let decision = if self.allow {
             ApprovalDecision::Allow
         } else {
@@ -977,9 +976,9 @@ async fn ordinary_approval_denial_starts_zero_and_allow_executes_exact_prepared_
         let probe = Probe::new(ToolExecutionStatus::Success);
         let answer = Arc::new(Answer {
             allow,
-            requests: AtomicUsize::new(0),
+            subjects: std::sync::Mutex::default(),
         });
-        let lifecycle = crate::agent::AttemptLifecycle::default()
+        let lifecycle = crate::agent::AttemptLifecycle::full_access()
             .with_pre_tool_policy(Arc::new(Ask))
             .with_test_interaction_rendezvous(answer.clone());
         let mut registration = ToolRegistration::plain(definition(), probe.clone());
@@ -999,7 +998,7 @@ async fn ordinary_approval_denial_starts_zero_and_allow_executes_exact_prepared_
                 cancellation,
             )
             .await;
-        assert_eq!(answer.requests.load(Ordering::SeqCst), 1);
+        assert_eq!(answer.subjects.lock().unwrap().len(), 1);
         assert_eq!(probe.starts.load(Ordering::SeqCst), usize::from(allow));
         if allow {
             assert_eq!(result.unwrap(), json!({"passed":false}));
@@ -1169,7 +1168,7 @@ fn failing_program(failure: &Value) -> Arc<WorkflowProgram> {
     let passed = schema(json!({"passed":{"type":"boolean"}}), &["passed"]);
     let fail_branch = failure["on_error"]["type"] == "fail_branch";
     let mut tool = json!({"type":"tool","selector":{"origin":"builtin","name":"check"},
-        "arguments":{"type":"object","fields":{"passed":{"type":"literal","value":true},"label":{"type":"literal","value":"fixed"}}},
+        "arguments":{"type":"object","fields":{"passed":{"type":"literal","value":false},"label":{"type":"literal","value":"fixed"}}},
         "result":{"type":"json","schema":passed}});
     tool.as_object_mut()
         .unwrap()
@@ -1198,6 +1197,21 @@ async fn run_flaky(
     failures: usize,
     failure: &Value,
 ) -> (Result<Value, WorkflowRunError>, Vec<ToolInvocationId>) {
+    run_authorized_flaky(failures, failure, true).await
+}
+
+async fn run_authorized_flaky(
+    failures: usize,
+    failure: &Value,
+    allow: bool,
+) -> (Result<Value, WorkflowRunError>, Vec<ToolInvocationId>) {
+    let answer = Arc::new(Answer {
+        allow,
+        subjects: std::sync::Mutex::default(),
+    });
+    let lifecycle = crate::agent::AttemptLifecycle::full_access()
+        .with_pre_tool_policy(Arc::new(Ask))
+        .with_test_interaction_rendezvous(answer.clone());
     let plane = workflow_test_plane(1);
     let flaky = Arc::new(Flaky {
         failures: AtomicUsize::new(failures),
@@ -1206,7 +1220,7 @@ async fn run_flaky(
     let context = context_with_registration(
         &plane,
         ToolRegistration::plain(definition(), flaky.clone()),
-        full_access_lifecycle(),
+        lifecycle,
     );
     let (_, cancellation) = workflow_cancellation();
     let value = workflow_runtime(&plane)
@@ -1219,7 +1233,29 @@ async fn run_flaky(
         )
         .await;
     let ids = flaky.ids.lock().unwrap().clone();
+    let subjects = answer.subjects.lock().unwrap();
+    if allow {
+        assert_eq!(*subjects, ids);
+    } else {
+        assert_eq!(subjects.len(), 1);
+        assert_eq!(ids, []);
+    }
     (value, ids)
+}
+
+#[tokio::test]
+async fn denial_never_retries_substitutes_or_takes_the_failure_branch() {
+    for handler in [
+        json!({"type":"fail_branch"}),
+        json!({"type":"default_value","value":{"passed":false}}),
+    ] {
+        let options = json!({"retry":{"max_retries":2,"interval_seconds":0.1}, "on_error":handler});
+        let (value, _) = run_authorized_flaky(0, &options, false).await;
+        assert!(matches!(
+            value.unwrap_err().execution_status(),
+            ToolExecutionStatus::Denied { .. }
+        ));
+    }
 }
 
 #[tokio::test]
@@ -1427,7 +1463,7 @@ fn scoped_context(
         Arc::new(crate::capabilities::AvailableToolCatalog::new(
             registrations,
         )),
-        Arc::new(SkillSnapshot::new(Vec::new())),
+        Arc::new(SkillSnapshot::default()),
         ToolEnvironment::new(),
         Arc::new(McpRuntimeLeaseAuthority::empty()),
         Arc::new(BTreeMap::new()),
@@ -1566,8 +1602,11 @@ async fn workflow_write_prepares_authorizes_and_commits_through_the_client() {
     let workspace = plane.dir.path().join("workspace");
     let (context, _execution) = bound_plane(
         &plane,
-        crate::agent::AttemptLifecycle::default()
-            .with_approval_mode(crate::runtime::types::ApprovalMode::Plan),
+        crate::agent::AttemptLifecycle::from_policy(
+            crate::agent::lifecycle::ConfiguredApprovalPolicy::new(
+                crate::runtime::types::ApprovalMode::Plan,
+            ),
+        ),
     );
     let runtime = workflow_runtime(&plane);
     let (_, cancellation) = workflow_cancellation();
@@ -1584,7 +1623,7 @@ async fn workflow_write_prepares_authorizes_and_commits_through_the_client() {
     assert_eq!(
         error.execution_status(),
         ToolExecutionStatus::Denied {
-            reason: "plan mode allows Write/Edit only for workspace-root PLAN.md without elevation; provide elevation_reason to request human approval".into()
+            reason: "plan mode allows Write/Edit only for workspace-root PLAN.md".into()
         }
     );
     assert!(!workspace.join("created.txt").exists());

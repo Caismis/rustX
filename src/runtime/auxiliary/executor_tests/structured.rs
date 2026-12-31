@@ -188,7 +188,7 @@ async fn permission_review_reaches_provider_and_settles_after_completion_or_canc
         .unwrap();
         let oversized = serde_json::json!({"path": "notes.txt", "content": "a".repeat(65_536)});
         let mut view = crate::agent::lifecycle::PreToolView {
-            script_capabilities: None,
+            bash_analysis: None,
             task: Some(&task),
             conversation_id: &conversation_id,
             execution: crate::runtime::interaction::InteractionExecution::Attempt {
@@ -202,7 +202,6 @@ async fn permission_review_reaches_provider_and_settles_after_completion_or_canc
             mode: crate::tools::types::ToolInvocationMode::Foreground,
             arguments: &oversized,
             audit_arguments: &audit_preview,
-            elevation_reason: None,
             workspace_root: Some(std::path::Path::new("/workspace")),
             mutation_target: Some(std::path::Path::new("/workspace/notes.txt")),
             resource_permission: crate::runtime::permission::ResourcePermissionValue::Default,

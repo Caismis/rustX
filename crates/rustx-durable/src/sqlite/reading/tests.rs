@@ -656,6 +656,19 @@ fn pending_edits_and_removals_advance_the_mutation_epoch_without_moving_turns() 
         })
         .unwrap();
     let first = store.conversation_turns(0, 64).unwrap();
+    let anchors = [
+        ConversationWindowAt::Turn {
+            id: first.turns[0].id.clone(),
+            cut: first.cut.clone(),
+        },
+        ConversationWindowAt::Older {
+            before: first.turns[0].cursor.unwrap(),
+            cut: Some(first.cut.clone()),
+        },
+    ];
+    let pages = anchors
+        .each_ref()
+        .map(|at| store.conversation_window(at, 64).unwrap().page);
     let expected = PendingInboundRef {
         sequence: accepted.sequence,
 
@@ -672,28 +685,11 @@ fn pending_edits_and_removals_advance_the_mutation_epoch_without_moving_turns() 
         (first.cut.journal, first.cut.transcript)
     );
     assert_eq!(edited.cut.mutation_revision, 1);
-    assert!(
-        store
-            .conversation_window(
-                &ConversationWindowAt::Turn {
-                    id: first.turns[0].id.clone(),
-                    cut: first.cut.clone(),
-                },
-                64
-            )
-            .is_err()
-    );
-    assert!(
-        store
-            .conversation_window(
-                &ConversationWindowAt::Older {
-                    before: first.turns[0].cursor.unwrap(),
-                    cut: Some(first.cut.clone()),
-                },
-                64
-            )
-            .is_err()
-    );
+    for (at, page) in anchors.iter().zip(pages) {
+        let window = store.conversation_window(at, 64).unwrap();
+        assert_eq!(window.cut, first.cut);
+        assert_eq!(window.page, page);
+    }
     assert_eq!(
         store.edit_pending(&expected, "stale").unwrap(),
         PendingMutationOutcome::Conflict
@@ -817,7 +813,7 @@ fn distant_source_message_is_one_bounded_window_at_its_native_cursor() {
 }
 
 #[test]
-fn message_windows_reject_foreign_future_and_mutated_cuts() {
+fn message_windows_reject_foreign_and_future_cuts_and_survive_inbox_edits() {
     use crate::{InboundDraft, PendingInboundRef, PendingMutationOutcome};
     let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
     store
@@ -891,20 +887,21 @@ fn message_windows_reject_foreign_future_and_mutated_cuts() {
                 .unwrap(),
     PendingMutationOutcome::Applied { read_cut, .. } if read_cut.pending_total <= read_cut.pending_through
     ));
-    assert!(
-        store
-            .conversation_window(
-                &ConversationWindowAt::Message {
-                    id: id.clone(),
-                    cut: Some(before)
-                },
-                64
-            )
-            .is_err()
-    );
+    let historical = store
+        .conversation_window(
+            &ConversationWindowAt::Message {
+                id: id.clone(),
+                cut: Some(before.clone()),
+            },
+            64,
+        )
+        .unwrap();
+    assert_eq!(historical.cut, before);
     let fresh = store
         .conversation_window(&ConversationWindowAt::Message { id, cut: None }, 64)
         .unwrap();
+    assert_eq!(historical.page, fresh.page);
+    assert_eq!(historical.target_cursor, fresh.target_cursor);
     assert_eq!(fresh.cut, store.conversation_read_cut().unwrap());
 }
 
@@ -1190,5 +1187,459 @@ fn inherited_context_and_invalid_opening_owners_never_supply_a_prompt() {
                 .get(),
             3
         );
+    }
+}
+
+#[test]
+fn tree_fork_windows_follow_the_frozen_prefix_across_nested_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.sqlite");
+    let root = SqliteConversationStore::open(ConversationId::generate(), &path).unwrap();
+    let messages: Vec<_> = (0..64).map(|i| human(&format!("m{i}"), "text")).collect();
+    root.initialize(&messages).unwrap();
+    let branch = |parent: &SqliteConversationStore, keep| {
+        let cut = parent
+            .read_lineage_cut(parent.load_head().unwrap().revision)
+            .unwrap();
+        let id = ConversationId::generate();
+        SqliteConversationStore::create_fork(&path, &id, &cut, keep).unwrap();
+        SqliteConversationStore::open(id, &path).unwrap()
+    };
+    let child = branch(&root, 40);
+    child.append_canonical(&human("new", "branch")).unwrap();
+    let leaf = branch(&child, 41);
+    child.append_canonical(&human("later", "excluded")).unwrap();
+    leaf.append_canonical(&human("leaf", "visible")).unwrap();
+    let latest = leaf
+        .read_window_headers(&ConversationWindowAt::Latest, 3)
+        .unwrap();
+    let ids = |page: &crate::observation::TranscriptHeaderPage| {
+        page.headers
+            .iter()
+            .map(|h| h.reference_id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&latest.page), ["m39", "new", "leaf"]);
+    assert_eq!(latest.cut.transcript_total, 42);
+    assert_eq!(latest.cut.inherited_through, latest.page.headers[1].cursor);
+    assert_eq!(latest.newer_cursor, None);
+    let older = leaf
+        .read_window_headers(
+            &ConversationWindowAt::Older {
+                before: latest.page.next_cursor.unwrap(),
+                cut: Some(latest.cut.read.clone()),
+            },
+            2,
+        )
+        .unwrap();
+    assert_eq!(ids(&older.page), ["m37", "m38"]);
+    let newer = leaf
+        .read_window_headers(
+            &ConversationWindowAt::Newer {
+                after: older.newer_cursor.unwrap(),
+                cut: latest.cut.read.clone(),
+            },
+            8,
+        )
+        .unwrap();
+    assert_eq!(newer.page, latest.page);
+    let native = leaf
+        .conversation_window(&ConversationWindowAt::Latest, 3)
+        .unwrap();
+    assert_eq!(native.page.next_cursor, latest.page.next_cursor);
+    assert_eq!(native.newer_cursor, latest.newer_cursor);
+    let filtered = leaf
+        .conversation_window(
+            &ConversationWindowAt::Newer {
+                after: older.newer_cursor.unwrap(),
+                cut: latest.cut.read.clone(),
+            },
+            8,
+        )
+        .unwrap();
+    assert_eq!(filtered.page, native.page);
+    assert_eq!(filtered.newer_cursor, native.newer_cursor);
+    let mut forged = latest.cut.read;
+    forged.transcript_total -= 1;
+    assert!(
+        leaf.read_window_headers(
+            &ConversationWindowAt::Older {
+                before: latest.page.next_cursor.unwrap(),
+                cut: Some(forged),
+            },
+            2
+        )
+        .is_err()
+    );
+    let work = crate::sqlite::query_work::measure(
+        &leaf.lock().unwrap(),
+        "SELECT position,header_json FROM visible_transcript WHERE position<?1 ORDER BY position DESC LIMIT 3",
+        [i64::MAX],
+    );
+    assert_eq!(work.rows, 3);
+    assert_eq!(work.sorts, 0, "{work:?}");
+}
+
+#[test]
+fn tree_fork_inherits_only_terminals_with_a_retained_predecessor() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.sqlite");
+    let root = SqliteConversationStore::open(ConversationId::generate(), &path).unwrap();
+    for attempt in ["retained", "excluded"] {
+        adopt(&root, UserSource::Human, attempt, None);
+        start(&root, attempt);
+        timeout(&root, attempt);
+    }
+    let cut = root
+        .read_lineage_cut(root.load_head().unwrap().revision)
+        .unwrap();
+    let id = ConversationId::generate();
+    SqliteConversationStore::create_fork(&path, &id, &cut, 1).unwrap();
+    let fork = SqliteConversationStore::open(id.clone(), &path).unwrap();
+    let page = fork.load_transcript_page(None, 8).unwrap();
+    assert_eq!(page.entries.len(), 2);
+    assert!(
+        matches!(&page.entries[1].item, crate::TranscriptItem::InheritedTurn { provenance }
+        if provenance.id.attempt_id.as_str() == "retained")
+    );
+    let read = fork.observation_read_cut().unwrap();
+    assert_eq!(read.transcript_total, 2);
+    assert_eq!(read.inherited_through, page.entries[1].cursor);
+    let headers = fork
+        .read_window_headers(&ConversationWindowAt::Latest, 2)
+        .unwrap();
+    assert_eq!(headers.page.headers.len(), 2);
+    assert_eq!(headers.page.headers[1].cursor, read.inherited_through);
+    assert_eq!(headers.page.headers[1].reference_kind, "attempt_terminal");
+
+    root.lock()
+        .unwrap()
+        .execute(
+            "UPDATE entries SET header_journal=0 WHERE message_ordinal=2",
+            [],
+        )
+        .unwrap();
+    let checked = fork
+        .read_window_headers(&ConversationWindowAt::Latest, 2)
+        .unwrap();
+    assert_eq!(checked.cut.transcript_total, read.transcript_total);
+    assert_eq!(checked.page, headers.page);
+
+    drop((fork, root));
+    let cold = dir.path().join("cold.sqlite");
+    std::fs::copy(&path, &cold).unwrap();
+    let reopened = SqliteConversationStore::open_existing(id, &cold).unwrap();
+    let retained = reopened
+        .read_lineage_cut(rustx_conversation::SurfaceRevision::new(1))
+        .unwrap();
+    assert_eq!(retained.turns.len(), 1);
+    assert_eq!(retained.turns[0].id.attempt_id.as_str(), "retained");
+}
+
+#[test]
+fn cold_fork_rejects_malformed_parent_raw_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.sqlite");
+    let root = SqliteConversationStore::open(ConversationId::generate(), &path).unwrap();
+    root.initialize(&[message("answer", "response")]).unwrap();
+    let cut = root
+        .read_lineage_cut(root.load_head().unwrap().revision)
+        .unwrap();
+    let id = ConversationId::generate();
+    SqliteConversationStore::create_fork(&path, &id, &cut, 1).unwrap();
+    assert_eq!(
+        root.lock()
+            .unwrap()
+            .execute(
+                "UPDATE entries SET record=json_set(record,'$.raw_tool_arguments',42)
+                 WHERE message_id='answer'",
+                [],
+            )
+            .unwrap(),
+        1
+    );
+    drop(root);
+    let cold = dir.path().join("cold.sqlite");
+    std::fs::copy(&path, &cold).unwrap();
+    let reopened = SqliteConversationStore::open_existing(id, &cold).unwrap();
+    assert!(reopened.inherited_addresses().is_err());
+}
+
+#[test]
+fn tree_fork_window_seeks_only_visible_descriptors() {
+    use crate::sqlite::query_work;
+    let mut samples = Vec::new();
+    for size in [32, 320] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("store.sqlite");
+        let mut leaf = SqliteConversationStore::open(ConversationId::generate(), &path).unwrap();
+        leaf.initialize(
+            &(0..size)
+                .map(|i| human(&format!("m{i}"), "text"))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        for depth in 0..=5 {
+            if depth == 0 || depth == 5 {
+                let cold =
+                    SqliteConversationStore::open_existing(leaf.conversation_id().clone(), &path)
+                        .unwrap();
+                let mut steps = Vec::new();
+                let mut at = ConversationWindowAt::Latest;
+                for offset in [0, 8] {
+                    query_work::capture(&cold.lock().unwrap());
+                    let read = cold.read_window_headers(&at, 8).unwrap();
+                    let mut page =
+                        crate::observation::transcript::transcript_header_view(read.page.clone());
+                    crate::response_completed::decorate_window(
+                        &cold,
+                        &mut page,
+                        read.cut.read.journal,
+                    )
+                    .unwrap();
+                    let work = query_work::finish(&cold.lock().unwrap());
+                    assert_eq!(read.page.headers.len(), 8);
+                    assert_eq!(
+                        read.page.headers[0].reference_id,
+                        format!("m{}", size - offset - 8)
+                    );
+                    let measured: i64 = work.values().map(|work| work.total_steps).sum();
+                    steps.push(measured);
+                    for (sql, work) in &work {
+                        if work.total_steps > 1000 {
+                            eprintln!("{work:?} {sql}");
+                        }
+                    }
+                    at = ConversationWindowAt::Older {
+                        cut: Some(read.cut.read),
+                        before: read.page.next_cursor.unwrap(),
+                    };
+                }
+                let connection = cold.lock().unwrap();
+                let old = query_work::measure(
+                    &connection,
+                    "SELECT position,header_json FROM visible_transcript WHERE position<?1 ORDER BY position DESC LIMIT 9",
+                    [i64::MAX],
+                );
+                eprintln!("depth={depth} size={size} old={old:?} window={steps:?}");
+                samples.push((old.steps, steps));
+            }
+            if depth < 5 {
+                let cut = leaf
+                    .read_lineage_cut(leaf.load_head().unwrap().revision)
+                    .unwrap();
+                let id = ConversationId::generate();
+                SqliteConversationStore::create_fork(&path, &id, &cut, size).unwrap();
+                leaf = SqliteConversationStore::open(id, &path).unwrap();
+            }
+        }
+    }
+    assert_eq!(samples[0].1, samples[2].1);
+    assert_eq!(samples[1].1, samples[3].1);
+    assert!(samples[3].0 > 2 * samples[1].0);
+}
+
+#[test]
+fn cold_fork_response_window_follows_the_frozen_owner_only() {
+    use crate::sqlite::test_support::append_completed_turns;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.sqlite");
+    let root = SqliteConversationStore::open(ConversationId::generate(), &path).unwrap();
+    root.initialize(&[message("unrelated", "not in the window")])
+        .unwrap();
+    append_completed_turns(&root, 0, 2, true);
+    let cut = root
+        .read_lineage_cut(root.load_head().unwrap().revision)
+        .unwrap();
+    let mut parent = cut.clone();
+    let mut id = ConversationId::generate();
+    for depth in 0..5 {
+        id = ConversationId::generate();
+        SqliteConversationStore::create_fork(&path, &id, &parent, parent.canonical.len() as u64)
+            .unwrap();
+        if depth < 4 {
+            let leaf = SqliteConversationStore::open(id.clone(), &path).unwrap();
+            parent = leaf
+                .read_lineage_cut(leaf.load_head().unwrap().revision)
+                .unwrap();
+        }
+    }
+    append_completed_turns(&root, 2, 1, false);
+    root.lock().unwrap().execute(
+        "UPDATE entries SET record=json_set(record,'$.raw_tool_arguments',42) WHERE message_id='unrelated'",[]
+    ).unwrap();
+    drop(root);
+    let copy = dir.path().join("cold.sqlite");
+    std::fs::copy(&path, &copy).unwrap();
+    let fork = SqliteConversationStore::open_existing(id, &copy).unwrap();
+    let mut at = ConversationWindowAt::Latest;
+    for expected in cut.completed_responses.iter().rev() {
+        let read = fork.read_window_headers(&at, 4).unwrap();
+        let mut page = crate::observation::transcript::transcript_header_view(read.page);
+        crate::response_completed::decorate_window(&fork, &mut page, read.cut.read.journal)
+            .unwrap();
+        let responses: Vec<_> = page
+            .entries
+            .iter()
+            .filter_map(|entry| entry.completed_response.as_ref())
+            .collect();
+        assert_eq!(responses.len(), 1, "{page:?}");
+        let response = responses[0];
+        assert_eq!(
+            response.closing_message_id.as_ref(),
+            Some(&expected.closing_message_id)
+        );
+        assert_eq!(response.retry_message_id, expected.retry_message_id);
+        assert_eq!(response.origin.conversation_id, cut.conversation_id);
+        assert_eq!(response.models, expected.models);
+        assert_eq!(response.usage, expected.usage);
+        assert_eq!(response.timing, expected.timing);
+        assert_eq!(
+            page.entries
+                .iter()
+                .filter_map(|entry| entry.turn_process.as_ref())
+                .filter(|process| process.attempt_id.as_ref() == Some(&expected.origin.attempt_id))
+                .count(),
+            3,
+            "{page:?}"
+        );
+        at = ConversationWindowAt::Older {
+            cut: Some(read.cut.read),
+            before: page.next_cursor.unwrap().into(),
+        };
+    }
+    assert!(fork.inherited_addresses().is_err());
+}
+
+#[test]
+fn tree_fork_window_skips_excluded_and_later_parent_terminals() {
+    use crate::sqlite::query_work;
+    for appended_later in [false, true] {
+        let mut samples = Vec::new();
+        for attempts in [4, 40, 160] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("store.sqlite");
+            let root = SqliteConversationStore::open(ConversationId::generate(), &path).unwrap();
+            let append = |index| {
+                let name = format!("turn{index}");
+                adopt(&root, UserSource::Human, &name, None);
+                start(&root, &name);
+                timeout(&root, &name);
+            };
+            let initial = if appended_later { 1 } else { attempts };
+            for index in 0..initial {
+                append(index);
+            }
+            let cut = root
+                .read_lineage_cut(root.load_head().unwrap().revision)
+                .unwrap();
+            let id = ConversationId::generate();
+            SqliteConversationStore::create_fork(&path, &id, &cut, 1).unwrap();
+            for index in initial..attempts {
+                append(index);
+            }
+            let leaf = SqliteConversationStore::open_existing(id, &path).unwrap();
+            query_work::capture(&leaf.lock().unwrap());
+            let read = leaf
+                .read_window_headers(&ConversationWindowAt::Latest, 2)
+                .unwrap();
+            let work = query_work::finish(&leaf.lock().unwrap());
+            assert_eq!(read.page.headers.len(), 2);
+            assert_eq!(read.page.headers[1].reference_kind, "attempt_terminal");
+            assert_eq!(read.cut.transcript_total, 2);
+            samples.push(work.values().map(|w| w.total_steps).sum::<i64>());
+        }
+        eprintln!("appended_later={appended_later} steps={samples:?}");
+        assert_eq!(samples, [samples[0]; 3]);
+    }
+}
+
+#[test]
+fn tree_fork_window_seeks_each_visible_terminal_by_position() {
+    use crate::sqlite::{canonical::transcript::window, query_work};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.sqlite");
+    let root = SqliteConversationStore::open(ConversationId::generate(), &path).unwrap();
+    let mut samples = Vec::new();
+    for index in 1..=80 {
+        let name = format!("turn{index:03}");
+        adopt(&root, UserSource::Human, &name, None);
+        start(&root, &name);
+        timeout(&root, &name);
+        if ![8, 80].contains(&index) {
+            continue;
+        }
+        let cut = root
+            .read_lineage_cut(root.load_head().unwrap().revision)
+            .unwrap();
+        let id = ConversationId::generate();
+        SqliteConversationStore::create_fork(&path, &id, &cut, index).unwrap();
+        let leaf = SqliteConversationStore::open_existing(id, &path).unwrap();
+        let cut = leaf.observation_read_cut().unwrap();
+        assert_eq!(cut.transcript_total, 2 * index);
+        let connection = leaf.lock().unwrap();
+        query_work::capture(&connection);
+        let positions = window::rows(&connection, "t.position", 1..=i64::MAX, 3, true, |row| {
+            row.get::<_, u64>(0)
+        })
+        .unwrap();
+        let work = query_work::finish(&connection);
+        assert_eq!(positions.len(), 3);
+        assert_eq!(positions[0], cut.inherited_through.get());
+        samples.push(work.values().map(|w| w.total_steps).sum::<i64>());
+    }
+    eprintln!("retained terminal page steps={samples:?}");
+    assert_eq!(samples[0], samples[1]);
+}
+
+#[test]
+fn cold_fork_response_window_rejects_foreign_identity_and_tool_occurrence() {
+    use crate::sqlite::test_support::append_completed_turns;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.sqlite");
+    let root = SqliteConversationStore::open(ConversationId::generate(), &path).unwrap();
+    append_completed_turns(&root, 0, 2, true);
+    let cut = root
+        .read_lineage_cut(root.load_head().unwrap().revision)
+        .unwrap();
+    let id = ConversationId::generate();
+    SqliteConversationStore::create_fork(&path, &id, &cut, 8).unwrap();
+    let parent = root.conversation_id().clone();
+    drop(root);
+
+    for (ordinal, field) in [
+        (8, "id"),
+        (6, "id"),
+        (7, "id"),
+        (7, "occurrence.assistant_message_id"),
+        (7, "occurrence.block_index"),
+        (7, "tool_call_id"),
+        (7, "tool_id"),
+    ] {
+        let copy = dir.path().join(format!("{ordinal}-{field}.sqlite"));
+        std::fs::copy(&path, &copy).unwrap();
+        let writer = SqliteConversationStore::open(parent.clone(), &copy).unwrap();
+        let changed = writer
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE entries SET record=json_set(record,?1,?2) WHERE message_ordinal=?3",
+                params![
+                    format!("$.message.{field}"),
+                    cut.canonical[3].id().as_str(),
+                    ordinal
+                ],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+        drop(writer);
+        let fork = SqliteConversationStore::open_existing(id.clone(), &copy).unwrap();
+        let result = fork
+            .read_window_headers(&ConversationWindowAt::Latest, 4)
+            .and_then(|read| {
+                let mut page = crate::observation::transcript::transcript_header_view(read.page);
+                crate::response_completed::decorate_window(&fork, &mut page, read.cut.read.journal)
+            });
+        assert!(result.is_err(), "accepted corrupted {ordinal}.{field}");
     }
 }

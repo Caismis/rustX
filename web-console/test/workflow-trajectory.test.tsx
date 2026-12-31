@@ -9,7 +9,7 @@ import { refreshTrace } from '../src/client/trace';
 import { useWorkflowNodes } from '../src/app/trajectory/useWorkflowNodes';
 import { translator } from '../src/locale/translation';
 import { workflowTraceFixture } from './workflow-trace-fixture';
-import type { CheckpointPage } from '../../protocol/app-server/v107';
+import type { CheckpointPage } from '../../protocol/app-server/v108';
 import { WorkflowRunCanvasContext } from '../src/app/workflows/run-canvas/context';
 
 afterEach(() => {
@@ -176,12 +176,12 @@ it('distinguishes incomplete historical visits from positively evidenced live wa
 
 it('reads an unchanged workflow at its freshly advertised native cut after the old cut expires', async () => {
   const fixture = workflowTraceFixture(2),
-    fresh = { ...fixture.cut, revision: '501', through: '501' };
+    fresh = { ...fixture.cut, through: '501' };
   const native = fixture.reader.page;
   fixture.reader.page = async (cut, domain, offset, current) => {
-    if (cut.revision !== fresh.revision) throw Error('read_cut_expired');
+    if (cut.through !== fresh.through) throw Error('read_cut_expired');
     const page = await native(fixture.cut, domain, offset, current);
-    return { ...page, cursor: fresh.revision, read_cut: fresh };
+    return { ...page, read_cut: fresh };
   };
   const refreshed = refreshTrace(fixture.cache, {
     records: fixture.cache.page.records,
@@ -202,15 +202,15 @@ it('repages an open workflow when its cut changes but its collection revision do
   const native = fixture.reader.page,
     seen: string[] = [];
   fixture.reader.page = async (cut, domain, offset, current) => {
-    seen.push(cut.revision);
+    seen.push(cut.through);
     const page = await native(fixture.cut, domain, offset, current);
-    return { ...page, cursor: cut.revision, read_cut: cut };
+    return { ...page, cursor: cut.through, read_cut: cut };
   };
   const ui = renderHook(({ cache }) => useWorkflowNodes(cache, fixture.roots, opened), {
     initialProps: { cache: fixture.cache },
   });
   await waitFor(() => expect(ui.result.current.nodes.get(fixture.roots[0].id)?.loading).toBe(false));
-  const fresh = { ...fixture.cut, revision: '501', through: '501' };
+  const fresh = { ...fixture.cut, through: '501' };
   ui.rerender({
     cache: refreshTrace(fixture.cache, { records: fixture.cache.page.records, read_cut: fresh, next_cursor: null }),
   });
@@ -225,7 +225,7 @@ it('replaces an expired node-body read when the native cut advances without chan
   const native = fixture.reader.value;
   let rejectOld!: (error: Error) => void;
   fixture.reader.value = async (cut, field, offset, current) => {
-    if (cut.revision === '500')
+    if (cut.through === '500')
       return new Promise((_, reject) => {
         rejectOld = reject;
       });
@@ -248,7 +248,7 @@ it('replaces an expired node-body read when the native cut advances without chan
     initialProps: { cut: fixture.cut },
   });
   await waitFor(() => expect(rejectOld).toBeTypeOf('function'));
-  ui.rerender({ cut: { ...fixture.cut, revision: '501', through: '501' } });
+  ui.rerender({ cut: { ...fixture.cut, through: '501' } });
   await waitFor(() => expect(ui.result.current?.values?.input).toBeDefined());
   await act(async () => rejectOld(Error('read_cut_expired')));
   expect(ui.result.current?.error).toBeUndefined();
@@ -265,7 +265,7 @@ it('an admitted workflow with no started nodes has a valid empty expansion', asy
 
 it('an unrelated fresh Trace page cannot rebind a retained workflow to its cut', () => {
   const fixture = workflowTraceFixture(2),
-    fresh = { ...fixture.cut, revision: '501', through: '501' };
+    fresh = { ...fixture.cut, through: '501' };
   const cache = refreshTrace(fixture.cache, { records: [fixture.calls[0]], read_cut: fresh, next_cursor: null });
   expect(cache.readCuts?.[fixture.roots[0].id]).toEqual(fixture.cut);
 });
@@ -302,7 +302,7 @@ it('Trajectory opens a WorkflowStarted-only root without nodes[0] inference and 
   };
   const detailPage = (cut: typeof fixture.cut): CheckpointPage => ({
     domain: `trace.records.${root.id.replace('trace:', '')}.detail`,
-    cursor: cut.revision,
+
     read_cut: cut,
     total: '1',
     collections: [],
@@ -324,7 +324,7 @@ it('Trajectory opens a WorkflowStarted-only root without nodes[0] inference and 
 
   openRunCanvas.mockClear();
   ui.rerender(baseRender({
-    [root.id]: { epoch: fixture.cache.epoch, page: detailPage({ ...fixture.cut, revision: '999', through: '999' }) },
+    [root.id]: { epoch: fixture.cache.epoch, page: detailPage({ ...fixture.cut, through: '999' }) },
   }));
   fireEvent.click(screen.getAllByRole('button', { name: 'View run graph' })[0]);
   expect(openRunCanvas.mock.calls[0][0].runId).toBeUndefined();

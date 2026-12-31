@@ -1,5 +1,5 @@
 import { useReadSnapshot } from '../useReadSnapshot';
-import type { CodeModeChild, ForegroundToolExecution, ToolResultContent } from '../../../../protocol/app-server/v107';
+import type { CodeModeChild, ForegroundToolExecution, ToolResultContent } from '../../../../protocol/app-server/v108';
 import { ContentCache } from '../../../../protocol/app-server/content-cache';
 import { canonicalLocatorKey } from '../../../../protocol/app-server/content-identity';
 import { readContentText } from '../../client/content-text';

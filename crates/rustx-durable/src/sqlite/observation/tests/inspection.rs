@@ -1,6 +1,7 @@
 use crate::model::snapshot::RequestSnapshot;
 use crate::sqlite::test_support::*;
 use crate::sqlite::*;
+use crate::store::observation::RequestFieldSource;
 use crate::{CanonicalStore, InboxStore, JournalStore, ObservationStore, RequestStore};
 use crate::{ConversationStore, ConversationStoreError};
 use chrono::Utc;
@@ -380,7 +381,7 @@ pub fn inspection_definition_bytes(
     loop {
         let chunk = store
             .request_value_read_at(
-                start,
+                RequestFieldSource::Frozen(start),
                 through,
                 &["tools".into(), "1".into()],
                 offset,
@@ -418,7 +419,7 @@ fn request_and_assistant_tool_inspection_retain_original_facts() {
     let cut = store.observation_read_cut().unwrap();
     assert!(
         store
-            .request_field_header_at(start, cut.read.journal, &[])
+            .request_field_header_at(RequestFieldSource::Frozen(start), cut.read.journal, &[])
             .is_ok()
     );
     assert!(

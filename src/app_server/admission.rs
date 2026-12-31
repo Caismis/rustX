@@ -22,8 +22,11 @@ impl RequestLane {
             Method::AgentObserve { .. } => Self::Observation,
             Method::ThreadToolsRead { .. }
             | Method::ThreadToolsStage { .. }
+            | Method::ThreadToolsProvide { .. }
             | Method::ThreadToolsAbort { .. }
             | Method::ThreadRead { .. }
+            | Method::ThreadStatusRead { .. }
+            | Method::ThreadLoadedList { .. }
             | Method::ThreadList { .. }
             | Method::ThreadName { .. }
             | Method::ThreadArchive { .. }
@@ -347,6 +350,47 @@ mod tests {
             tokio::time::Instant::now() >= control.deadline,
             "scheduling cannot reset the complete Observe budget"
         );
+    }
+
+    #[test]
+    fn metadata_calls_leave_room_for_the_final_checkpoint() {
+        let Method::AgentObserve { target, .. } = observation() else {
+            unreachable!()
+        };
+        let checkpoint = Method::SessionCheckpoint {
+            target: target.clone(),
+            trace_records: Vec::new(),
+        };
+        let metadata = [
+            Method::ThreadStatusRead {
+                thread_ids: vec![target.conversation_id.clone()],
+            },
+            Method::ThreadLoadedList {
+                offset: 0,
+                limit: 1,
+            },
+            Method::ThreadToolsProvide {
+                thread_id: target.conversation_id,
+                runtime_incarnation: target.runtime_incarnation,
+                enabled: true,
+            },
+        ];
+        for call in &metadata {
+            let table = Arc::new(Associations::default());
+            let mut pending: Vec<_> = (0..5)
+                .map(|id| {
+                    table
+                        .admit(&RequestId::Integer(id), &Method::ServerInfo {})
+                        .unwrap()
+                })
+                .collect();
+            pending.push(table.admit(&RequestId::Integer(5), call).unwrap());
+            pending.push(table.admit(&RequestId::Integer(6), &checkpoint).unwrap());
+            assert!(matches!(
+                table.admit(&RequestId::Integer(7), &checkpoint),
+                Err(ErrorData::RequestCapacity)
+            ));
+        }
     }
 
     #[test]

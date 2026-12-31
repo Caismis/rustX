@@ -1,115 +1,6 @@
-//! The Runtime Client projection: the one linearization owner of externally
-//! visible Runtime Client state.
-//!
-//! `RuntimeClientProjection` owns:
-//!
-//! ```text
-//! current snapshot read model
-//! RuntimeClientCursor allocation
-//! published RuntimeClientEvent sequence
-//! bounded in-memory replay/resume state
-//! subscriber registration and delivery
-//! ```
-//!
-//! Every externally meaningful runtime transition follows one path:
-//!
-//! ```text
-//! authoritative runtime transition commits
-//!         |
-//!         v
-//! projection fold (update the snapshot read model)
-//!         |
-//!         +--> allocate the next RuntimeClientCursor
-//!         +--> publish the corresponding RuntimeClientEvent
-//!         +--> deliver to every subscriber
-//! ```
-//!
-//! The host captures a finite working transition under its projection lock,
-//! encodes that frozen candidate after unlocking, then installs its cursor and
-//! replay record under the same lock. Readers retain the previous published
-//! seed until the complete source proof and encoded transition are installed:
-//!
-//!
-//! > The returned snapshot describes authoritative Runtime Client state at
-//! > cursor C. A subscription/resume after C observes every subsequently
-//! > published Runtime Client event in that stream, or fails explicitly
-//! > with `resync_required`.
-//!
-//! # Projection replay cache and the one retained backlog
-//!
-//! Replay is a bounded in-memory ring (`cursor -> RuntimeClientEvent`)
-//! with an explicit retention limit. That ring is the **sole** retained
-//! Runtime Client event backlog: a subscription is a consumed cursor into
-//! it, never a second queue.
-//!
-//! ```text
-//! publish  -> allocate cursor -> push into the bounded ring
-//!                             -> evict beyond the retention limit
-//!                             -> wake every subscriber (edge-triggered)
-//!
-//! consume  -> subscriber reads the next retained entry after its cursor
-//!          -> advances its own cursor
-//!          -> falling behind retention yields resync_required
-//! ```
-//!
-//! Consequences, which Issue #38 transport backpressure depends on:
-//!
-//! - a slow consumer costs one `RuntimeClientCursor`, never buffered
-//!   events, so subscriber memory is O(1) and total retained memory is
-//!   bounded by `replay_limit`;
-//! - a consumer that falls behind retention can never silently skip
-//!   events while still looking cursor-contiguous — the next poll is the
-//!   explicit [`RuntimeClientError::ResyncRequired`] terminal result;
-//! - wakeups are edge-triggered notifications only and carry no payload,
-//!   so notification can never grow without bound and never blocks the
-//!   publisher.
-//!
-//! The ring is not durable persistence and is never a recovery input. Durable
-//! Event Journal reads and current Surface bootstrap remain `ConversationStore`
-//! responsibilities.
-//!
-//! Live native interactions follow the same fold. A pending Approval or
-//! Questionnaire is snapshot state and a terminal interaction observation
-//! removes it; neither becomes canonical conversation history. The projection
-//! never answers an interaction or infers an outcome from attachment loss.
-//!
-//! # `RuntimeEvent` mapping policy
-//!
-//! Every internal [`RuntimeEvent`] variant is classified explicitly:
-//!
-//! ```text
-//! PROJECT                         -> one RuntimeClientEvent
-//! FOLD INTO CLIENT STATE ONLY     -> snapshot update, no client event
-//! INTERNAL / NOT EXPOSED          -> no snapshot change, no client event
-//! ```
-//!
-//! Internal provider/request mechanics ([`RuntimeEvent::ModelRequestStarted`],
-//! [`RuntimeEvent::ModelRequestFailed`], [`RuntimeEvent::ModelRetryScheduled`]) and compaction
-//! mechanics stay internal unless they express a client-relevant semantic
-//! fact. The mapping is defined here, in one place, so internal
-//! `RuntimeEvent` evolution cannot silently break the Runtime Client protocol.
-//! Goal is seeded at the same runtime bootstrap cut and all live Goal changes
-//! fold through this owner. Goal journal facts stay audit-only. Every folded
-//! Goal change is a durable phase/revision change: there is no activation-only
-//! Goal event, and no snapshot or event can represent an Active-but-inert Goal.
-//!
-//! # Module structure
-//!
-//! One owner, `RuntimeClientProjection`, with its inherent implementation
-//! grouped by responsibility. No child owns a lock, task or cursor of its own.
-//!
-//! - lifecycle: construction, bootstrap from the native durable cut, activation;
-//! - observe → fold / journal / canonical: admission and folding of native
-//!   observations into the read model and its client events;
-//! - publication: event staging and encoding, the bounded replay ring;
-//! - subscription: subscriber cursors and wakeups over that ring;
-//! - read / `read_domains` / `checkpoint_seed`: the read interface over source-owned
-//!   cuts, durable read domains, and the off-lock checkpoint seed;
-//! - `in_flight` / views: pure in-flight block helpers and native snapshot views.
-
-use super::{checkpoint, response, snapshot, trace};
+use super::{checkpoint, snapshot, trace};
 use shared_snapshot::SharedSnapshot;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use tokio::sync::Notify;
@@ -123,21 +14,18 @@ use crate::observation::capability_source::CapabilityView;
 use crate::observation::head::RuntimeClientCompactionView;
 use crate::observation::status::AgentStatusView;
 use crate::observation::tool::{ForegroundToolExecution, ForegroundToolState};
-use crate::observation::transcript::RuntimeClientTranscriptCursor;
 use crate::publication::{PublicationFrame, PublicationPayload};
-use crate::runtime::identity::{AttemptId, ConversationId, MessageId, ToolCallId, ToolId};
+use crate::runtime::identity::{AttemptId, ConversationId, MessageId, ToolCallId};
 use crate::runtime::inbound::InboundItem;
 use crate::runtime::observation::ConversationObservation;
 use crate::runtime::types::ApprovalMode;
-use crate::runtime_client::event::{RuntimeClientEvent, RuntimeClientOutcome};
+use crate::runtime_client::event::RuntimeClientOutcome;
 use crate::runtime_client::snapshot::{
     AGENT_STATUS_WINDOW, InFlightAssistantMessage, InFlightBlock, InboundDiagnostics,
     InboundDrainView, InboundItemView, RuntimeClientAttempt, RuntimeClientAttemptPhase,
     RuntimeClientContextView, RuntimeClientJob, RuntimeClientSnapshot,
 };
-use crate::runtime_client::types::{
-    RuntimeClientCursor, RuntimeClientError, RuntimeClientProtocolEvent,
-};
+use crate::runtime_client::types::{RuntimeClientCursor, RuntimeClientError};
 use crate::tools::background::BackgroundExecutionSnapshot;
 use crate::tools::types::{ToolExecutionResult, ToolExecutionStatus};
 
@@ -158,71 +46,26 @@ pub(crate) mod views;
 
 use in_flight::{
     append_inline_prefix, arguments_of, block_index_of, bounded_diagnostic, bounded_outcome,
-    deferred_live_block, foreground_slot_for_event, inline_block_bytes, inline_label,
-    inline_prefix, push_in_flight_block, retain_tool_execution, update_stored_tool_slots,
+    deferred_live_block, foreground_slot_for_event, inline_block_bytes, inline_prefix,
+    push_in_flight_block, retain_tool_execution, update_stored_tool_slots,
 };
-#[cfg(test)]
-use publication::encoded_event_bytes;
 use views::{
-    accumulate_finite_facts, activity_view, admit_status, agent_view, background_view,
-    client_failure, inbound_item_view, set_checkpoint_transition_cursor, upsert_background,
-    upsert_interaction, upsert_subagent,
+    activity_view, admit_status, agent_view, background_view, client_failure, inbound_item_view,
+    upsert_background, upsert_interaction, upsert_subagent,
 };
 
-/// The default bounded replay retention of the projection observation stream.
-///
-/// The ring retains at most this many published events; a resume after an
-/// expired cursor fails with `resync_required` and the client repairs with
-/// a fresh snapshot. This is an in-memory bound, never a durability claim.
-pub const RUNTIME_CLIENT_REPLAY_LIMIT_DEFAULT: usize = 4096;
-/// Encoded byte ceiling for every event, in addition to the entry-count limit.
-pub const RUNTIME_CLIENT_REPLAY_BYTES: usize = 16 * 1024 * 1024;
-
-#[cfg(test)]
-struct ReplayWeight(usize);
-#[cfg(test)]
-impl std::io::Write for ReplayWeight {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0 = self
-            .0
-            .saturating_add(bytes.len())
-            .min(RUNTIME_CLIENT_REPLAY_BYTES + 1);
-        if self.0 > RUNTIME_CLIENT_REPLAY_BYTES {
-            return Err(std::io::Error::other("event exceeds replay byte budget"));
-        }
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-/// One registered subscriber of the observation stream.
-///
-/// A subscriber owns **no** event storage: it is a consumed cursor into
-/// the one bounded replay ring plus an edge-triggered wakeup handle. A
-/// stalled subscriber therefore cannot grow memory and cannot make the
-/// publisher block.
 struct Subscriber {
     id: u64,
     consumed: RuntimeClientCursor,
-    bases: publication::DeliveryBases,
     notify: Arc<Notify>,
 }
 
-#[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum SubscriberPoll {
-    Event(RuntimeClientProtocolEvent),
+    Preparing(Arc<CheckpointSeed>),
+    View(Arc<CheckpointSeed>),
     Pending,
     Closed,
-    Lagged {
-        after_cursor: RuntimeClientCursor,
-        earliest_serviceable: RuntimeClientCursor,
-    },
-    Unavailable {
-        message: String,
-    },
+    Unavailable { message: String },
     Exhausted,
 }
 
@@ -233,7 +76,7 @@ enum ForegroundSettlement {
     Missing,
 }
 
-type DomainSources = imbl::OrdMap<String, (Arc<super::domain::DomainSource>, usize, u64)>;
+type DomainSources = imbl::OrdMap<&'static str, Arc<super::domain::DomainSource>>;
 type ContentMetadata = imbl::OrdMap<
     (&'static str, String, u32, &'static str),
     Arc<crate::observation::content::ContentRef>,
@@ -249,7 +92,6 @@ struct ObservationSourceState {
 #[derive(Default)]
 struct NativePublicationState {
     installing_native_batch: bool,
-    publication_commit: bool,
     attempt_receipt_through: u64,
     attempt_receipt_required: u64,
 }
@@ -304,13 +146,16 @@ fn merge_source_frontiers(
     }
 }
 
+#[derive(Default)]
+struct PublicationBatch {
+    staging: bool,
+    changed: bool,
+}
+
 pub(crate) struct RuntimeClientProjection {
-    #[cfg(test)]
-    encoding_profile: Option<Arc<std::sync::Mutex<PublicationEncodingProfile>>>,
     activation_id: Option<crate::runtime::identity::SubagentId>,
-    staged_publication: Option<(Vec<RuntimeClientEvent>, usize, bool)>,
+    batch: PublicationBatch,
     published_seed: Option<Arc<CheckpointSeed>>,
-    published_sources: Option<DomainSources>,
 
     seen_activations: std::collections::HashSet<crate::runtime::identity::SubagentId>,
     journal_through: u64,
@@ -319,8 +164,6 @@ pub(crate) struct RuntimeClientProjection {
     publication_state: NativePublicationState,
     read_through: u64,
     source_cut: Option<crate::durable::observation::ObservationReadCut>,
-    head_bindings: imbl::OrdMap<MessageId, prepared_capture::PreparedBindingHead>,
-    transcript_bindings: prepared_capture::PreparedBindingHead,
     transcript_head: crate::observation::transcript::PreparedTranscriptHead,
     foreground_content: Vec<ForegroundResultContent>,
     #[cfg(test)]
@@ -335,12 +178,10 @@ pub(crate) struct RuntimeClientProjection {
     publication_start: Option<crate::publication::PublicationStreamStart>,
     content_metadata: ContentMetadata,
     prepared_publication_content: Vec<super::checkpoint::PreparedPublicationContent>,
-    batch_events: Option<(Vec<RuntimeClientEvent>, usize, bool)>,
     #[cfg(test)]
     prepared_terminals: std::collections::BTreeMap<AttemptId, crate::durable::TranscriptCursor>,
     #[cfg(test)]
     prepared_pending: Option<Vec<InboundItemView>>,
-    deferred_events: (Vec<RuntimeClientEvent>, usize, bool),
     canonical_foreground: Option<crate::observation::cut::CanonicalForegroundReadCut>,
     native_tool_occurrences: std::collections::BTreeMap<
         ToolCallId,
@@ -386,7 +227,7 @@ pub(crate) struct RuntimeClientProjection {
     read_revision: u64,
     latest_read_revision: Arc<std::sync::atomic::AtomicU64>,
     domain_sources: DomainSources,
-    domain_source_bytes: usize,
+
     source_frontiers: imbl::OrdMap<String, crate::observation::cut::CollectionFrontier>,
     collection_cuts: crate::observation::metadata::MetadataFragment<
         crate::observation::metadata::ReadCutMap<
@@ -402,19 +243,11 @@ pub(crate) struct RuntimeClientProjection {
     domain_revisions: crate::observation::metadata::MetadataFragment<
         crate::observation::metadata::ReadCutMap<u64>,
     >,
-    auxiliary_audit_total: Option<u64>,
     cursor: RuntimeClientCursor,
     exhausted: bool,
     snapshot: SharedSnapshot,
     capability_head: crate::observation::capability_source::PreparedCapabilityHead,
     trace_head: super::checkpoint::PreparedTraceHead,
-    replay: VecDeque<(RuntimeClientCursor, Arc<RuntimeClientEvent>)>,
-    replay_cut_cursors: HashMap<u64, RuntimeClientCursor>,
-    live_page_revisions: HashMap<u64, (crate::runtime::identity::PublicationStreamId, u64)>,
-    initial_read_cut: Option<crate::observation::cut::CheckpointReadCut>,
-    replay_sizes: VecDeque<usize>,
-    replay_bytes: usize,
-    replay_limit: usize,
     subscribers: Vec<Subscriber>,
     next_subscriber_id: u64,
     #[cfg(test)]
@@ -452,7 +285,11 @@ struct ForegroundResultContent {
 
 #[derive(Clone)]
 pub(crate) struct CheckpointSeed {
-    display: Option<Arc<publication::PublicationBasis>>,
+    frozen_head: std::sync::OnceLock<
+        futures_util::future::Shared<futures_util::future::BoxFuture<'static, ()>>,
+    >,
+    display:
+        std::sync::OnceLock<Result<Arc<checkpoint::RuntimeClientCheckpoint>, RuntimeClientError>>,
     prepared: prepared_capture::PreparedCaptures,
     attempt_bindings: prepared_capture::PreparedAttemptBindings,
     prepared_attempt: prepared_attempt::PreparedAttemptItems,
@@ -461,27 +298,18 @@ pub(crate) struct CheckpointSeed {
     read_domains: Option<ReadDomainCut>,
     snapshot: SharedSnapshot,
     capability_head: crate::observation::capability_source::PreparedCapabilityHead,
-    workflow_source: Option<crate::observation::workflow_source::WorkflowReadSource>,
+    domain_sources: DomainSources,
     trace_head: super::checkpoint::PreparedTraceHead,
     cursor: RuntimeClientCursor,
-    read_cut: crate::observation::cut::CheckpointReadCut,
+    read_cut: crate::observation::cut::ViewSources,
     exhausted: bool,
     journal_failure: bool,
     source_pending: bool,
     source_cut: Option<crate::durable::observation::ObservationReadCut>,
-    head_bindings: imbl::OrdMap<MessageId, prepared_capture::PreparedBindingHead>,
-    transcript_bindings: prepared_capture::PreparedBindingHead,
     transcript_head: crate::observation::transcript::PreparedTranscriptHead,
     foreground_content: Vec<ForegroundResultContent>,
     source_frontiers: imbl::OrdMap<String, crate::observation::cut::CollectionFrontier>,
-    collection_cuts: crate::observation::metadata::MetadataFragment<
-        crate::observation::metadata::ReadCutMap<
-            crate::runtime::identity::ObservationCollectionCut,
-        >,
-    >,
-    domain_revisions: crate::observation::metadata::MetadataFragment<
-        crate::observation::metadata::ReadCutMap<u64>,
-    >,
+
     content_metadata: ContentMetadata,
     publication_start: Option<crate::publication::PublicationStreamStart>,
     live_frontiers: imbl::OrdMap<
@@ -497,30 +325,6 @@ pub(crate) struct CheckpointSeed {
     live_block_total: u64,
     live_tool_total: u64,
     canonical_foreground: Option<crate::observation::cut::CanonicalForegroundReadCut>,
-}
-
-pub(crate) struct PublicationDraft {
-    previous: Option<Arc<CheckpointSeed>>,
-    #[cfg(test)]
-    encoding_profile: Option<Arc<std::sync::Mutex<PublicationEncodingProfile>>>,
-    seed: CheckpointSeed,
-    events: Vec<RuntimeClientEvent>,
-    replacement: bool,
-    sources: DomainSources,
-}
-
-#[cfg(test)]
-#[derive(Debug, Default, Clone)]
-pub(crate) struct PublicationEncodingProfile {
-    pub records: u64,
-    pub bytes: usize,
-}
-
-pub(crate) struct EncodedPublication {
-    seed: Arc<CheckpointSeed>,
-    event: RuntimeClientEvent,
-    bytes: usize,
-    sources: DomainSources,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -28,10 +28,10 @@ it.each(['root', 'child'] as const)('%s inspector stays mounted across live upda
   let revision = 1;
   const make = (model: string) => {
     const detail = requestDetail(4); detail.request!.model = model;
-    return nativeTraceFixture(record, detail, { ...base, revision: String(revision) });
+    return nativeTraceFixture(record, detail, { ...base, through: String(revision) });
   };
   let native = make('ORIGINAL_MODEL');
-  const sources = new Map([[native.page.read_cut.revision, native]]);
+  const sources = new Map([[native.page.read_cut.through, native]]);
   const detailMethod = kind === 'root' ? 'session/traceHistoryDetail' : 'agent/traceDetail';
   const pageMethod = kind === 'root' ? 'session/tracePage' : 'conversation/checkpointPage';
   const valueMethod = kind === 'root' ? 'session/traceValueRead' : 'conversation/checkpointValueRead';
@@ -40,11 +40,11 @@ it.each(['root', 'child'] as const)('%s inspector stays mounted across live upda
     : { type: 'domain_page', page: native.page });
   server.handlers.set(pageMethod, request => {
     if (request.method !== pageMethod) throw Error('page');
-    return { type: 'checkpoint_page', page: sources.get(request.params.cut.revision)!.original.page(request.params.cut, request.params.domain, request.params.offset, () => true) };
+    return { type: 'checkpoint_page', page: sources.get(request.params.cut.through)!.original.page(request.params.cut, request.params.domain, request.params.offset, () => true) };
   });
   server.handlers.set(valueMethod, request => {
     if (request.method !== valueMethod) throw Error('value');
-    return { type: 'checkpoint_value_chunk', chunk: sources.get(request.params.cut.revision)!.original.value(request.params.cut, request.params, request.params.offset, () => true) };
+    return { type: 'checkpoint_value_chunk', chunk: sources.get(request.params.cut.through)!.original.value(request.params.cut, request.params, request.params.offset, () => true) };
   });
   server.snapshots.set('A', { ...snapshot(), trace: { records: [record], next_cursor: null } });
   await server.attached('A');
@@ -85,7 +85,7 @@ it.each(['root', 'child'] as const)('%s inspector stays mounted across live upda
 
   server.held.add(detailMethod);
   record = { ...record, preview: { text: 'Updated native body', truncated: false } };
-  revision++; native = make('UPDATED_MODEL'); sources.set(native.page.read_cut.revision, native);
+  revision++; native = make('UPDATED_MODEL'); sources.set(native.page.read_cut.through, native);
   await act(pulse);
   const pending = await server.waitFor(detailMethod, 2);
   expect(screen.getByText('"ORIGINAL_MODEL"')).toBeTruthy();

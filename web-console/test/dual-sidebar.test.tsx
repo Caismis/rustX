@@ -75,8 +75,13 @@ it.each(['Workflows', 'Scheduled Tasks', 'Fleets', 'Settings'])('%s is an indepe
   expect(editor.value).toBe('Unsent Session draft');
   expect(screen.getByText('retained.txt')).toBeTruthy();
   expect(document.querySelector('[data-editor-incarnation]')?.getAttribute('data-editor-incarnation')).toBe(incarnation);
-  expect(server.client.target('A')).toBe(target);
-  expect(executableRequests(at)).toEqual([]);
+  if (name === 'Settings') {
+    expect(server.client.target('A')).toBe(target);
+    expect(executableRequests(at)).toEqual([]);
+  } else {
+    expect(server.client.target('A')).not.toEqual(target);
+    expect(executableRequests(at).map(row => row.request.method)).toEqual(['session/detach', 'thread/resume']);
+  }
 });
 
 it('keeps independent native approvals addressed to the selected stopped Fleet member', async () => {
@@ -100,16 +105,17 @@ it('keeps independent native approvals addressed to the selected stopped Fleet m
   expect(server.replies).toHaveLength(2);
 });
 
-it('returns through Session actions and opens each stopped Fleet member with its own native draft', async () => {
+async function editStoppedFleetDrafts() {
   await mounted();
   const members = ['A','B'].map(id => ({session_id:id, membership_id:`member-${id}`, conversation_id:server.summary(id).thread_id}));
   server.handlers.set('fleet/list', () => ({type:'fleets', fleets:[{fleet_id:'team', name:'Team', revision:'1', max_active_members:2, run_id:null, closing:false, edges:[], members}]}));
   server.handlers.set('fleet/card', () => ({type:'fleet_card', result:{peers:[]}}));
-  const editor = () => screen.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement;
+  const editor = () => screen.getByLabelText('Message') as HTMLTextAreaElement;
   const visit = async (id: string) => {
-    fireEvent.click(screen.getByRole('button', {name:'Session actions'}));
+    fireEvent.click(screen.getByLabelText('Session actions'));
     fireEvent.click(screen.getByRole('menuitem', {name:'Fleets'}));
-    const member = await screen.findByRole('button', {name:`Session ${id}`});
+    const list = await screen.findByLabelText('Members of Team');
+    const member = within(list).getByRole('button', {name:`Session ${id}`});
     await act(async () => fireEvent.click(member));
     await waitForUI(() => expect(document.querySelector('#session-title')?.textContent).toContain(`Session ${id}`));
     expect(primary('Home').getAttribute('aria-current')).toBe('page');
@@ -122,23 +128,35 @@ it('returns through Session actions and opens each stopped Fleet member with its
   expect(screen.queryByText('draft-A.txt')).toBeNull();
   expect(editor().value).toBe('');
   fireEvent.change(editor(), {target:{value:'Draft B'}});
+  return { at, editor, members, visit };
+}
+
+it('returns through Session actions and opens each stopped Fleet member with its own native draft', async () => {
+  const { at, editor, visit } = await editStoppedFleetDrafts();
   await visit('A');
   expect(editor().value).toBe('Draft A');
   expect(screen.getByText('draft-A.txt')).toBeTruthy();
   await visit('B');
   expect(editor().value).toBe('Draft B');
-  expect(executableRequests(at).map(row => row.request.method)).toEqual(['thread/resume']);
+  expect(server.claims()).toEqual([server.client.target('B')]);
+  expect(executableRequests(at).filter(row => !['thread/resume', 'session/detach'].includes(row.request.method))).toEqual([]);
+});
+
+it('a late reply clears only the submitted Fleet member draft', async () => {
+  const { at, editor, members, visit } = await editStoppedFleetDrafts();
   server.held.add('turn/start');
   fireEvent.keyDown(editor(), {key:'Enter'});
   const sent = await server.waitFor('turn/start', 1);
   expect(sent.params).toMatchObject({target:{session_id:'B', conversation_id:members[1].conversation_id}});
+  server.commit(sent);
   await visit('A');
   await act(async () => server.reply(sent));
   expect(editor().value).toBe('Draft A');
   expect(screen.getByText('draft-A.txt')).toBeTruthy();
   await visit('B');
   expect(editor().value).toBe('');
-  expect(executableRequests(at).map(row => row.request.method)).toEqual(['thread/resume', 'turn/start']);
+  expect(executableRequests(at).filter(row => !['thread/resume', 'session/detach'].includes(row.request.method)).map(row => row.request.method)).toEqual(['turn/start']);
+  expect(server.claims()).toEqual([server.client.target('B')]);
 });
 
 it('a new conversation keeps its Workspace, local file, text and incarnation across Settings', async () => {
@@ -386,4 +404,16 @@ it('reselecting active Workflows cancels a pending Home return without leaving i
   expect(f.actor.getSnapshot().context.route.kind).toBe('workflows');
   expect(f.actor.getSnapshot().context.pending).toBeUndefined();
   expect(f.actor.getSnapshot().context.publication?.intent).not.toBe(pending);
+});
+
+it('Workflows releases the Home display and reconnect leaves it idle until Home returns', async () => {
+  await mounted();
+  await act(async () => fireEvent.click(primary('Workflows')));
+  expect(server.claims()).toEqual([]);
+  const before = server.requests.length;
+  await act(async () => { await server.client.disconnect(); await server.connect(); });
+  expect(server.requests.slice(before).filter(row => row.request.method === 'thread/resume')).toEqual([]);
+  expect(server.claims()).toEqual([]);
+  await act(async () => fireEvent.click(primary('Home')));
+  expect(server.claims()).toEqual([server.client.target('A')]);
 });

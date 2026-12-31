@@ -1,7 +1,7 @@
 use super::RuntimeClientError;
 use crate::durable::ConversationStore;
 use crate::observation::content::CanonicalContentLocator;
-use crate::observation::cut::CheckpointReadCut;
+use crate::observation::cut::ViewSources;
 use crate::runtime_client::checkpoint::{CheckpointValueChunk, CheckpointValueRepresentation};
 pub(crate) fn selection(domain: &str) -> Option<(CanonicalContentLocator, Option<u64>)> {
     if domain.len() > 256 {
@@ -36,7 +36,7 @@ pub(crate) fn selection(domain: &str) -> Option<(CanonicalContentLocator, Option
 }
 fn native_cut<'a>(
     store: &dyn ConversationStore,
-    cut: &'a CheckpointReadCut,
+    cut: &'a ViewSources,
 ) -> Result<&'a crate::durable::observation::ObservationReadCut, RuntimeClientError> {
     if &cut.conversation_id != store.conversation_id() {
         return Err(RuntimeClientError::ContentSourceUnavailable);
@@ -52,7 +52,7 @@ fn native_cut<'a>(
 }
 pub(crate) fn value_read(
     store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     item_offset: u64,
     path: &[String],
@@ -92,7 +92,7 @@ pub(crate) fn value_read(
 }
 pub(crate) fn page(
     store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     offset: u64,
     limit: usize,
@@ -129,7 +129,6 @@ pub(crate) fn page(
         })
         .collect();
     Ok(super::checkpoint::CheckpointPage {
-        cursor: super::types::RuntimeClientCursor::new(cut.revision),
         read_cut: cut.clone(),
         domain: domain.into(),
         total: head.total,

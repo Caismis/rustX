@@ -1,6 +1,5 @@
 import {threadFor} from '../../protocol/app-server/testing.ts';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { Request } from '../../protocol/app-server/v107';
 import { firstSubmissions } from '../src/app/new-conversation/first-submit';
 import { firstSubmitPort } from '../src/app/new-conversation/port';
 import { Server, snapshot } from './fixture';
@@ -18,19 +17,13 @@ async function fixture() {
   return server;
 }
 
-function expireSubscription(server: Server, request: Request) {
-  server.socket.deliver({ jsonrpc: '2.0', id: request.id, error: {
-    code: -32000, message: 'Replay expired', data: { kind: 'resync_required' },
-  } });
-}
-
-it.each([false, true])('notifies attachment exactly once after subscription handoff (recovered: %s), without waiting for Settings', async recover => {
+it.each([false, true])('notifies attachment once even if the head moved during handoff (advanced: %s)', async advanced => {
   const server = await fixture(), ready = vi.fn();
   const attaching = server.client.attach('A', undefined, () => true, ready);
-  let subscribe = await server.waitFor('session/subscribe', 1);
-  if (recover) {
-    expireSubscription(server, subscribe);
-    subscribe = await server.waitFor('session/subscribe', 2);
+  const subscribe = await server.waitFor('session/subscribe', 1);
+  if (advanced) {
+    server.snapshots.set('A', {...snapshot(), shutting_down: true});
+    server.cursor = 9n;
   }
   expect(ready).not.toHaveBeenCalled();
   expect(server.client.isAttachmentControlCurrent('A', server.client.getSnapshot().views.A.attachmentObservation)).toBe(false);
@@ -40,14 +33,15 @@ it.each([false, true])('notifies attachment exactly once after subscription hand
   expect(server.client.getSnapshot().views.A).toMatchObject({ attachment: 'attached', observationState: 'following' });
   expect(server.client.isAttachmentControlCurrent('A', server.client.getSnapshot().views.A.attachmentObservation)).toBe(true);
   expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(1);
-  expect(server.requests.filter(row => row.request.method === 'session/checkpoint')).toHaveLength(recover ? 2 : 1);
+  expect(server.requests.filter(row => row.request.method === 'session/checkpoint')).toHaveLength(1);
+  expect(server.client.getSnapshot().views.A.cursor).toBe(advanced ? '9' : '0');
   const settings = await server.waitFor('session/settings', 1);
   server.reply(settings);
   await Promise.resolve();
   expect(ready).toHaveBeenCalledOnce();
 });
 
-it.each(['current', 'navigation', 'disconnect'] as const)('first Send continues only for a current caller after initial subscription recovery (%s)', async caller => {
+it.each(['current', 'navigation', 'disconnect'] as const)('first Send continues only for a current caller after the subscription receipt (%s)', async caller => {
   const server = await fixture();
   const session = { id: 'created', active_node: 'node-created', active_conversation_id: 'conversation-created', node_count: 1, created_at: '0', updated_at: '0' };
   server.snapshots.set(session.id, snapshot(session.id));
@@ -63,9 +57,8 @@ it.each(['current', 'navigation', 'disconnect'] as const)('first Send continues 
   const owner = firstSubmissions(server.client);
   const draft = { workspaceId: 'workspace-a', text: 'First request', files: [new File(['attachment'], 'first.txt')] };
   const submitting = owner.submit('new-draft', draft, port);
-  const first = await server.waitFor('session/subscribe', 1);
-  expireSubscription(server, first);
-  const recovered = await server.waitFor('session/subscribe', 2);
+  const subscribe = await server.waitFor('session/subscribe', 1);
+  server.cursor = 1000n;
   expect(ready).not.toHaveBeenCalled();
   expect(published).not.toHaveBeenCalled();
   expect(server.requests.filter(row => row.request.method === 'session/uploadPrepare' || row.request.method === 'turn/start')).toHaveLength(0);
@@ -73,12 +66,12 @@ it.each(['current', 'navigation', 'disconnect'] as const)('first Send continues 
   if (caller === 'disconnect') {
     const socket = server.socket;
     socket.close();
-    socket.success(recovered, { type: 'subscribed', after_cursor: '0' });
-  } else server.reply(recovered);
+    socket.success(subscribe, { type: 'subscribed', after_cursor: '0' });
+  } else server.reply(subscribe);
   expect(await submitting).toBe(caller === 'current');
   expect(server.requests.filter(row => row.request.method === 'thread/start')).toHaveLength(1);
   expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(1);
-  expect(server.requests.filter(row => row.request.method === 'session/subscribe')).toHaveLength(2);
+  expect(server.requests.filter(row => row.request.method === 'session/subscribe')).toHaveLength(1);
   if (caller === 'current') {
     expect(ready).toHaveBeenCalledExactlyOnceWith(server.client.target(session.id));
     expect(published).toHaveBeenCalledExactlyOnceWith(session.id);

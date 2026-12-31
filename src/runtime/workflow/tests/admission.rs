@@ -99,7 +99,7 @@ fn release_check_reports_both_blockers_before_dispatch() {
             agents,
             &crate::capabilities::AvailableToolCatalog::default(),
             &crate::capabilities::CapabilityAvailability::default(),
-            &SkillSnapshot::new(Vec::new()),
+            &SkillSnapshot::default(),
         );
         assert!(catalog.executable(&id).is_err());
         assert!(catalog.entries()[&id].request().is_none());
@@ -172,7 +172,7 @@ fn release_check_rejects_incompatible_fixed_contracts_before_any_call() {
         &agents,
         &available,
         &[(ToolSourceId::Mcp(git), CapabilitySourceState::Ready)].into(),
-        &SkillSnapshot::new(Vec::new()),
+        &SkillSnapshot::default(),
     );
     let paths = cfg274_reasons(&catalog)
         .iter()
@@ -190,7 +190,7 @@ fn release_check_rejects_incompatible_fixed_contracts_before_any_call() {
 
 #[test]
 fn missing_roles_block_admission_but_offline_optional_extensions_do_not() {
-    let skills = SkillSnapshot::new(Vec::new());
+    let skills = SkillSnapshot::default();
     let available = crate::capabilities::AvailableToolCatalog::default();
     let availability = crate::capabilities::CapabilityAvailability::new();
     let absent = cfg274_admit_child(
@@ -260,7 +260,7 @@ fn cfg274_all_freezes_exact_source_set_and_recovery_readmits_only_new_catalog() 
         }))
     };
     let program = cfg274_agent_source;
-    let skills = SkillSnapshot::new(Vec::new());
+    let skills = SkillSnapshot::default();
     let r1 = cfg274_admit_child(program(), &agents, &available(&["a", "b"]), &ready, &skills);
     let r2 = cfg274_admit_child(program(), &agents, &available(&["c"]), &ready, &skills);
     let frozen = |catalog: &WorkflowCatalog| {
@@ -396,7 +396,7 @@ async fn cfg274_disabled_direct_start_runs_zero_nodes_tools_and_children() {
     let context = context(
         &plane,
         probe.clone(),
-        crate::agent::AttemptLifecycle::default(),
+        crate::agent::AttemptLifecycle::full_access(),
     );
     let mut source = program_definition();
     let WorkflowNodeDefinition::Tool { selector, .. } =
@@ -583,7 +583,7 @@ async fn cfg274_enabled_run_freezes_generation_across_dependency_loss() {
     let r1 = context(
         &plane,
         probe.clone(),
-        crate::agent::AttemptLifecycle::default(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .with_test_workflow(&source);
     assert_eq!(
@@ -621,7 +621,7 @@ async fn cfg274_enabled_run_freezes_generation_across_dependency_loss() {
     release.notify_one();
     assert_eq!(running.await.unwrap().unwrap(), json!({"passed":true}));
     assert_eq!(probe.starts.load(Ordering::SeqCst), 1);
-    let r3 = context(&plane, probe, crate::agent::AttemptLifecycle::default())
+    let r3 = context(&plane, probe, crate::agent::AttemptLifecycle::full_access())
         .with_test_workflow(&source);
     assert!(
         r3.agent
@@ -646,7 +646,7 @@ fn workflow_exposure_requires_native_admission() {
     let context = context(
         &plane,
         Probe::new(ToolExecutionStatus::Success),
-        crate::agent::AttemptLifecycle::default(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .with_test_workflow(&source);
     let catalog = context.agent.resources().workflows();
@@ -675,7 +675,7 @@ fn workflow_exposure_requires_native_admission() {
         admitted_workflows: catalog.enabled_exposures(),
         ..Default::default()
     };
-    let skills = SkillSnapshot::new(Vec::new());
+    let skills = SkillSnapshot::default();
     let availability = crate::capabilities::CapabilityAvailability::new();
     let select = |activation: &crate::capabilities::AgentActivation| {
         let profile =
@@ -729,7 +729,7 @@ fn cfg275_disabled_workflow_metadata_never_becomes_an_ordinary_agent_tool() {
                 profile,
                 ..Default::default()
             },
-            &SkillSnapshot::new(Vec::new()),
+            &SkillSnapshot::default(),
             &crate::capabilities::CapabilityAvailability::new(),
         )
         .is_err()
@@ -781,7 +781,7 @@ fn tool_node_admission_is_capability_plane_selection_without_agents() {
         },
     )]
     .into();
-    let skills = SkillSnapshot::new(Vec::new());
+    let skills = SkillSnapshot::default();
     let admit = |name: &str, availability| {
         let catalog = cfg274_admit_child(
             program(name),
@@ -917,7 +917,7 @@ fn resource_authority_follows_effective_workflow_agent_selection_and_frozen_gene
         (root_only, crate::capabilities::CapabilitySourceState::Ready),
     ]
     .into();
-    let skills = SkillSnapshot::new(Vec::new());
+    let skills = SkillSnapshot::default();
     let agents = cfg274_agents("---\ndescription: Review\ncapabilities: [extensions]\n---\nReview");
     let bind = |catalog: &WorkflowCatalog| {
         context

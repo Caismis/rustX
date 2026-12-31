@@ -194,12 +194,14 @@ fn terminals(
 
 pub(in crate::sqlite::canonical) fn copy(
     transaction: &Transaction<'_>,
+    conversation: &rustx_types::runtime::identity::ConversationId,
     seed: &LineageSeed,
 ) -> Result<SurfaceRevision, ConversationStoreError> {
-    let (base, mut rank): (u64, u64) = transaction.query_row(
-        "SELECT coalesce((SELECT max(id) FROM entries),0),
-            coalesce((SELECT transcript_rank FROM visible_transcript ORDER BY position DESC LIMIT 1),0)", [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+    let (base, mut rank, queued): (u64, u64, bool) = transaction.query_row(
+        concat!("SELECT coalesce((SELECT max(id) FROM entries),0),
+            coalesce((SELECT transcript_rank FROM visible_transcript ORDER BY position DESC LIMIT 1),0),
+            EXISTS(SELECT 1 FROM submissions WHERE ", crate::sqlite::inbox::queued!(), ")"), [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     ).map_err(|error| storage(format!("read copy frontier: {error}")))?;
     let mut terminal_ordinals = BTreeMap::<Option<&MessageId>, Vec<usize>>::new();
     for (index, turn) in seed.turns().iter().enumerate() {
@@ -217,7 +219,7 @@ pub(in crate::sqlite::canonical) fn copy(
     let mut batches = seed.adopted_batches().iter().peekable();
     terminals(&mut rows, terminal_ordinals.get(&None), &mut rank)?;
     for (index, message) in seed.canonical().iter().enumerate() {
-        if pending_message_exists(transaction, message.id())? {
+        if queued && pending_message_exists(transaction, message.id())? {
             return Err(ConversationStoreError::DuplicateMessageId(
                 message.id().clone(),
             ));
@@ -274,9 +276,9 @@ pub(in crate::sqlite::canonical) fn copy(
         let _ = optional_display_layout(transaction, || {
             observation::index::index_message_capture(
                 transaction,
+                conversation,
                 message,
                 Some(index as u64 + 1),
-                false,
                 cursor,
                 seed.inbound_receipts()
                     .get(&(index + 1))

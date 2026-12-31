@@ -2,14 +2,14 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import type {
   CheckpointPage,
-  CheckpointReadCut,
+  ViewSources,
   TraceRecord,
   WorkflowFileDocument,
   WorkflowInstanceView,
   WorkflowRunId,
   WorkflowRunView,
   WorkflowTraceNode,
-} from '../../protocol/app-server/v107';
+} from '../../protocol/app-server/v108';
 import { boundedDocument } from '../src/app/workflows/document/commands';
 import { organizeDocument } from '../src/app/workflows/ui/editor/layout';
 import { RpcFailure } from '../src/client/errors';
@@ -352,7 +352,7 @@ describe('Workflow run snapshot reader and fencing', () => {
 
   it('pages trace workflow nodes cleanly up to cap without eagerly calling value or content reads', async () => {
     const runId = baseRunId();
-    const cut: CheckpointReadCut = { conversation_id: 'conv-1', revision: '10', through: '10', domain_revisions: {}, collection_cuts: {} };
+    const cut: ViewSources = { conversation_id: 'conv-1', through: '10', domain_revisions: {}, collection_cuts: {} };
     const root: TraceRecord = {
       id: 'trace:30',
       kind: 'workflow',
@@ -367,7 +367,7 @@ describe('Workflow run snapshot reader and fencing', () => {
 
     const valueSpy = vi.fn(async () => { throw new Error('Should not eagerly read visit values'); });
     const contentSpy = vi.fn(async () => { throw new Error('Should not eagerly read content'); });
-    const pageSpy = vi.fn(async (_cut: CheckpointReadCut, domain: string, offset: number): Promise<CheckpointPage> => {
+    const pageSpy = vi.fn(async (_cut: ViewSources, domain: string, offset: number): Promise<CheckpointPage> => {
       const items = Array.from({ length: 32 }, (_, idx): CheckpointPage['items'][number] | null => {
         const ordinal = offset + idx;
         if (ordinal >= 50) return null;
@@ -387,7 +387,7 @@ describe('Workflow run snapshot reader and fencing', () => {
         return { offset: String(ordinal), identity: node.id, value: node, content: [], deferred: false, body_complete: true };
       }).filter((x): x is CheckpointPage['items'][number] => x !== null);
       return {
-        cursor: '10',
+
         read_cut: cut,
         domain,
         total: '50',
@@ -421,7 +421,7 @@ describe('Workflow run snapshot reader and fencing', () => {
   it('rejects malformed, inconsistent, duplicate, or foreign-run canonical trace pages', async () => {
     const runA = baseRunId('72');
     const runB = baseRunId('71');
-    const cut: CheckpointReadCut = { conversation_id: 'conv-1', revision: '10', through: '10', domain_revisions: {}, collection_cuts: {} };
+    const cut: ViewSources = { conversation_id: 'conv-1', through: '10', domain_revisions: {}, collection_cuts: {} };
     const root = {
       id: 'trace:31',
       kind: 'workflow',
@@ -449,7 +449,7 @@ describe('Workflow run snapshot reader and fencing', () => {
       value: vi.fn(),
       content: vi.fn(),
       page: vi.fn(async () => ({
-        cursor: '9',
+
         read_cut: { ...cut, revision: '9' },
         domain: 'trace.records.31.workflow.nodes',
         total: '2',
@@ -467,7 +467,7 @@ describe('Workflow run snapshot reader and fencing', () => {
       value: vi.fn(),
       content: vi.fn(),
       page: vi.fn(async () => ({
-        cursor: '10',
+
         read_cut: cut,
         domain: 'trace.records.31.workflow.nodes',
         total: '2',
@@ -485,7 +485,7 @@ describe('Workflow run snapshot reader and fencing', () => {
       value: vi.fn(),
       content: vi.fn(),
       page: vi.fn(async () => ({
-        cursor: '10',
+
         read_cut: cut,
         domain: 'trace.records.31.workflow.nodes',
         total: '2',
@@ -717,7 +717,7 @@ describe('Workflow run snapshot reader and fencing', () => {
 
   it('commits dedup sets atomically so a mid-batch page failure does not poison caller state on retry', async () => {
     const run = baseRunId('88');
-    const cut: CheckpointReadCut = { conversation_id: 'conv-1', revision: '10', through: '10', domain_revisions: {}, collection_cuts: {} };
+    const cut: ViewSources = { conversation_id: 'conv-1', through: '10', domain_revisions: {}, collection_cuts: {} };
     const total = 128;
     const allNodes: WorkflowTraceNode[] = Array.from({ length: total }, (_, idx) => ({
       id: `wn-atomic-${idx}`,
@@ -758,7 +758,7 @@ describe('Workflow run snapshot reader and fencing', () => {
         const slice = allNodes.slice(offset, offset + 32);
         const next = offset + slice.length;
         return {
-          cursor: '10',
+
           read_cut: cut,
           domain,
           total: String(total),
@@ -858,7 +858,7 @@ describe('Workflow run snapshot reader and fencing', () => {
     const historyScene = projectScene(historyDoc);
     const visits = longRunVisits(run, 'repeated');
     expect(visits).toHaveLength(3903);
-    const cut: CheckpointReadCut = { conversation_id: run.conversation_id, revision: '1', through: '16000', domain_revisions: {}, collection_cuts: {} };
+    const cut: ViewSources = { conversation_id: run.conversation_id, through: '16000', domain_revisions: {}, collection_cuts: {} };
     const domain = 'trace.records.1.workflow.nodes';
     const root: TraceRecord = {
       id: 'trace:1', position: 'trace:1', kind: 'workflow', state: 'completed',
@@ -870,7 +870,7 @@ describe('Workflow run snapshot reader and fencing', () => {
       value: vi.fn(), content: vi.fn(),
       page: vi.fn(async (_cut, selectedDomain, offset) => {
         const nodes = visits.slice(offset, offset + 32), next = offset + nodes.length;
-        return { domain: selectedDomain, cursor: '1', read_cut: cut, total: String(visits.length), collections: [], next_offset: next < visits.length ? String(next) : null,
+        return { domain: selectedDomain, read_cut: cut, total: String(visits.length), collections: [], next_offset: next < visits.length ? String(next) : null,
           items: nodes.map((node, index) => ({ offset: String(offset + index), identity: node.id, value: node as unknown as Record<string, unknown>, content: [], deferred: false, body_complete: true })),
         } satisfies CheckpointPage;
       }),

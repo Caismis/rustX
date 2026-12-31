@@ -1320,6 +1320,38 @@ def greet(name: str) -> str:
     );
     assert_eq!(&envelope["structuredContent"], value);
 
+    let name = "🌊".repeat(12_800);
+    let expected = format!("hello:{name}");
+    let long = server
+        .call("greet", serde_json::json!({ "name": name }))
+        .await;
+    assert!(matches!(long.status, ToolExecutionStatus::Success));
+    let normalized = format!("{expected}\n{}", serde_json::json!({ "result": expected }));
+    assert_eq!(
+        long.truncation,
+        Some(TruncationState {
+            truncated: true,
+            original_bytes: Some(normalized.len() as u64),
+        })
+    );
+    let [ToolResultContent::Text(preview)] = long.content.as_slice() else {
+        panic!("expected one bounded Python preview");
+    };
+    assert!(preview.text.starts_with("hello:🌊"));
+    assert!(preview.text.contains("[truncated "));
+    assert!(preview.text.len() <= 16 * 1024);
+    let [original] = long.artifacts.as_slice() else {
+        panic!("expected one complete MCP envelope");
+    };
+    let bytes = server
+        .bundle
+        .artifacts()
+        .read_bounded(&original.artifact_id)
+        .unwrap();
+    let original: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(original["content"][0]["text"], expected);
+    assert_eq!(original["structuredContent"]["result"], expected);
+
     assert_eq!(
         server.runtime.protocol_version(),
         &ProtocolVersion::V_2026_07_28,

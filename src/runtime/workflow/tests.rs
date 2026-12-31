@@ -343,7 +343,7 @@ fn workflow_test_context_for_generation(
         CapabilityRevision::new(1),
         Arc::new(ToolRegistry::new()),
         Arc::new(crate::capabilities::AvailableToolCatalog::default()),
-        Arc::new(SkillSnapshot::new(Vec::new())),
+        Arc::new(SkillSnapshot::default()),
         ToolEnvironment::new(),
         Arc::new(McpRuntimeLeaseAuthority::empty()),
         Arc::new(std::collections::BTreeMap::new()),
@@ -369,7 +369,9 @@ fn workflow_test_context_for_generation(
     let attempt_id = agent.attempt_id().expect("workflow test attempt").clone();
     let services = std::sync::Arc::new(crate::tools::invocation::NativeInvocationServices {
         task: None,
-        lifecycle: crate::agent::AttemptLifecycle::default().with_approval_mode(approval_mode),
+        lifecycle: crate::agent::AttemptLifecycle::from_policy(
+            crate::agent::lifecycle::ConfiguredApprovalPolicy::new(approval_mode),
+        ),
         runtime: crate::tools::runtime::ConversationToolRuntime::new(
             plane.conversation_id.clone(),
             plane.dir.path().join("workspace"),

@@ -124,7 +124,7 @@ test('Code Mode renders the native child tree and restores it from history', asy
 });
 
 test('a direct questionnaire precedes the script and delivery follows a committed write and failed script', async ({ page }) => {
-  const fixture = await startDogfood('web_scripted_tools');
+  const fixture = await startDogfood('web_scripted_tools', undefined, { approvalMode: 'automatic' });
   let passed = false;
   try {
     const session = await createBoundSession(fixture);
@@ -144,11 +144,12 @@ test('a direct questionnaire precedes the script and delivery follows a committe
     await questionnaire.getByRole('button', { name: 'Submit', exact: true }).click();
 
     const approval = page.getByRole('region', { name: 'Approval', exact: true });
-    await expect(approval.getByText('codemode', { exact: true })).toBeVisible();
-    await expect(approval).toContainText('Write the selected release report and record the Todo');
-    const program = approval.locator('pre:not([aria-busy])');
-    await expect(program).toContainText('await tools.write');
-    await expect(program).toContainText("throw new Error('post-write ' + 'failure')");
+    await expect(approval.getByText('write', { exact: true })).toBeVisible();
+    const input = approval.getByRole('group', { name: 'Approval details' });
+    await expect(input).toContainText('Confirm the release report path');
+    await expect(input).toContainText('.agents/reports/release-report.md');
+    await expect(input).toContainText('# Detailed release report');
+    await expect(input).not.toContainText('tools.todo_write');
     await approval.getByRole('button', { name: 'Allow once', exact: true }).click();
     const conversation = page.getByLabel('Canonical conversation', { exact: true });
     const settled = conversation.getByText('The report was written before the script failed and delivered afterwards.', { exact: true });
@@ -162,7 +163,7 @@ test('a direct questionnaire precedes the script and delivery follows a committe
       await expect(todo.locator('li')).toHaveAttribute('data-status', 'completed');
     };
     await committed();
-    expect(readFileSync(join(fixture.workspaceA, 'release-report.md'), 'utf8')).toBe('# Detailed release report\n');
+    expect(readFileSync(join(fixture.workspaceA, '.agents/reports/release-report.md'), 'utf8')).toBe('# Detailed release report\n');
     const turn = page.locator('[data-turn-process][aria-expanded]');
     await expect(turn).toBeEnabled();
     if (await turn.getAttribute('aria-expanded') === 'false') await turn.click();
@@ -181,9 +182,9 @@ test('a direct questionnaire precedes the script and delivery follows a committe
     await conversation.getByRole('button', { name: 'Preview release-report.md in sidebar' }).click();
     await expect(page.getByRole('complementary', { name: 'Previews' }).getByRole('heading', { name: 'Detailed release report' })).toBeVisible();
     const { requests } = await fixture.control('requests');
-    expect(requests).toHaveLength(4);
+    expect(requests).toHaveLength(5);
     expect(requests[0].body.tools.map((tool: { function: { name: string } }) => tool.function.name).sort()).toEqual(rootToolNames);
-    expect(requests[3].body.messages.filter((message: { role: string }) => message.role === 'tool').map((message: { tool_call_id: string }) => message.tool_call_id))
+    expect(requests[4].body.messages.filter((message: { role: string }) => message.role === 'tool').map((message: { tool_call_id: string }) => message.tool_call_id))
       .toEqual(['report-format', 'scripted-delivery', 'deliver-report']);
     passed = true;
   } finally {

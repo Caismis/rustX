@@ -134,7 +134,7 @@ async fn cancellation_after_atomic_final_commit_preserves_completed_winner() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime(&adapter),
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .expect("execution construction");
     execution.observe(&observer);
@@ -259,7 +259,7 @@ async fn final_terminal_failure_rolls_back_answer_and_never_publishes_success() 
         crate::scripted_suites::support::default_execution_policy(),
         runtime(&adapter),
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .expect("execution construction");
     execution.observe(&observer);

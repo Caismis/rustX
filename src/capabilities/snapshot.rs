@@ -58,7 +58,7 @@ pub struct CapabilitySnapshot {
     available_tools: Arc<AvailableToolCatalog>,
     skills: Arc<SkillSnapshot>,
     resolved_profile: Option<Arc<crate::runtime::agent_profile::ResolvedAgentProfile>>,
-    selected_skill_entries: Arc<[crate::skills::SkillCatalogEntry]>,
+    model_skills: Arc<crate::skills::SkillCatalog>,
     effective_environment: ToolEnvironment,
     mcp_lease_authority: Arc<McpRuntimeLeaseAuthority>,
     /// The MCP server bindings of this exact generation (Issue #145): the
@@ -158,18 +158,9 @@ impl CapabilitySnapshot {
         mut self,
         profile: Option<Arc<crate::runtime::agent_profile::ResolvedAgentProfile>>,
     ) -> Self {
-        self.selected_skill_entries = self
+        self.model_skills = self
             .skills
-            .catalog_entries()
-            .iter()
-            .filter(|entry| {
-                profile
-                    .as_ref()
-                    .is_none_or(|profile| profile.skills.contains(&entry.name))
-            })
-            .cloned()
-            .collect::<Vec<_>>()
-            .into();
+            .model_catalog(profile.as_ref().map(|p| p.skills.as_slice()));
         self.resolved_profile = profile;
         self
     }
@@ -199,7 +190,7 @@ impl CapabilitySnapshot {
             permission_mode: crate::runtime::ApprovalMode::default(),
             collaboration: None,
             available_tools,
-            selected_skill_entries: skills.catalog_entries().into(),
+            model_skills: skills.model_catalog(None),
             skills,
             resolved_profile: None,
             effective_environment,
@@ -460,7 +451,19 @@ impl CapabilitySnapshot {
     /// Exact profile-selected Skill metadata, independent of Tool selection.
     #[must_use]
     pub fn model_skill_entries(&self) -> &[crate::skills::SkillCatalogEntry] {
-        &self.selected_skill_entries
+        self.model_skills.entries()
+    }
+
+    pub(crate) fn model_skill(
+        &self,
+        ordinal: usize,
+    ) -> Option<(
+        &crate::skills::SkillCatalogEntry,
+        &crate::protocol::manifest::SkillBinding,
+    )> {
+        let entry = self.model_skill_entries().get(ordinal)?;
+        let index = self.model_skills.binding_index(ordinal);
+        Some((entry, &self.skills.bindings()[index]))
     }
 
     /// The deterministic `CapabilitiesManifest` data of this snapshot.

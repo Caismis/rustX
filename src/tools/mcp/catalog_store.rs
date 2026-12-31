@@ -161,6 +161,8 @@ pub(crate) struct McpCatalogSnapshot {
     pub(crate) version: u64,
     pub(crate) discovery: Arc<McpDiscoveryOutcome>,
     pub(crate) tool_bytes: Vec<usize>,
+    pub(crate) all_tools_contract: OnceLock<String>,
+    pub(crate) tool_contracts: OnceLock<Box<[OnceLock<String>]>>,
     observed_at: Instant,
     encoded_bytes: usize,
 }
@@ -177,6 +179,10 @@ impl McpCatalogSnapshot {
                     .len()
             })
             .collect();
+        Self::with_tool_bytes(discovery, tool_bytes)
+    }
+
+    fn with_tool_bytes(discovery: Arc<McpDiscoveryOutcome>, tool_bytes: Vec<usize>) -> Arc<Self> {
         let encoded_bytes = tool_bytes.iter().sum::<usize>()
             + tool_bytes.len().saturating_sub(1)
             + serde_json::to_vec(&(
@@ -191,6 +197,8 @@ impl McpCatalogSnapshot {
             version: NEXT_VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             discovery,
             tool_bytes,
+            all_tools_contract: OnceLock::new(),
+            tool_contracts: OnceLock::new(),
             observed_at: Instant::now(),
             encoded_bytes,
         })
@@ -498,7 +506,8 @@ mod tests {
             icons: Vec::new(),
             annotations: None,
             app_uri: None,
-            input_schema: serde_json::json!({"type":"object","properties":{"key":{"const":i}}}),
+            input_schema: serde_json::json!({"type":"object","properties":{"key":{"const":i}}})
+                .into(),
             output_schema: None,
         };
         let mut index = super::super::tool_index::ToolIndex::new().unwrap();
@@ -518,7 +527,7 @@ mod tests {
             assert!(catalog.validates(&declaration(i)).unwrap());
         }
         let mut changed = declaration(512);
-        changed.input_schema = serde_json::json!({"type":"string"});
+        changed.input_schema = serde_json::json!({"type":"string"}).into();
         assert!(!catalog.validates(&changed).unwrap());
         let mut annotated = declaration(2);
         annotated.annotations = Some(crate::tools::types::McpToolAnnotations {
@@ -550,16 +559,19 @@ mod tests {
     async fn oversized_management_snapshot_keeps_the_same_pages_until_revocation() {
         let key = key(189);
         let publication = CatalogPublication::capture(key).unwrap();
-        let tools:Vec<_> = (0..5).map(|i| super::super::CanonicalMcpTool {
-            name: format!("tool{i}"),
-            description: "界".repeat(9000),
-            title: None,
-            icons: Vec::new(),
-            annotations: None,
-            app_uri: None,
-            input_schema: serde_json::json!({"type":"object", "properties": {"x": {"const": i}}}),
-            output_schema: Some(serde_json::json!({"type":"object"})),
-        }).collect();
+        let tools: Vec<_> = (0..5)
+            .map(|i| super::super::CanonicalMcpTool {
+                name: format!("tool{i}"),
+                description: "界".repeat(9000),
+                title: None,
+                icons: Vec::new(),
+                annotations: None,
+                app_uri: None,
+                input_schema:
+                    serde_json::json!({"type":"object", "properties": {"x": {"const": i}}}).into(),
+                output_schema: Some(serde_json::json!({"type":"object"}).into()),
+            })
+            .collect();
         let mut index = super::super::tool_index::ToolIndex::new().unwrap();
         for tool in &tools {
             index.insert(tool).unwrap();
@@ -647,9 +659,10 @@ mod tests {
             app_uri: None,
             input_schema: serde_json::json!({
                 "type": "object", "properties": {"fixture-token": {"const": "fixture-token"}}
-            }),
+            })
+            .into(),
             output_schema: Some(
-                serde_json::json!({"type": "object", "description": "fixture-token"}),
+                serde_json::json!({"type": "object", "description": "fixture-token"}).into(),
             ),
         };
         let snapshot = McpCatalogSnapshot::new(Arc::new(McpDiscoveryOutcome {

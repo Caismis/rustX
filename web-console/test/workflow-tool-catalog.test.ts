@@ -4,7 +4,7 @@ import { bashSeconds, selectedInputs } from '../src/app/workflows/document/tool-
 import { chosenNode } from '../src/app/workflows/ui/editor/NodeChooser';
 import { rootBlock } from './workflow-root';
 import { expect, it, vi } from 'vitest';
-import type { WorkflowToolCatalogCursor, WorkflowToolSource } from '../../protocol/app-server/v107';
+import type { WorkflowToolCatalogCursor, WorkflowToolSource } from '../../protocol/app-server/v108';
 import { readToolCatalog, type ToolCatalogPage } from '../../protocol/app-server/tool-catalog';
 import { ToolCatalogReads } from '../src/client/tool-catalog';
 

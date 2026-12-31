@@ -46,7 +46,7 @@ async fn reattach(
     AttachmentTarget,
     Box<crate::runtime_client::RuntimeClientSnapshot>,
 ) {
-    let MethodResult::Session { session } = call(
+    let MethodResult::Session { session, .. } = call(
         connection,
         468,
         Method::SessionRead {

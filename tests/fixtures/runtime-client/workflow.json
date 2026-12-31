@@ -1,0 +1,84 @@
+{
+  "revision": 7,
+  "omitted_runs": 0,
+  "runs": [
+    {
+      "id": {
+        "conversation_id": "conv_5d71cacf-35af-790f-8022-fe16cd1b9fe0",
+        "origin": {
+          "type": "tool",
+          "attempt_id": "attempt",
+          "occurrence": {
+            "assistant_message_id": "assistant",
+            "block_index": 1
+          }
+        },
+        "invocation": 1
+      },
+      "workflow_id": "review",
+      "program_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "resource_revision": 1,
+      "tool_call_id": "outer",
+      "state": {
+        "type": "draining"
+      },
+      "instances": [
+        {
+          "admission": 4,
+          "block": {
+            "run": {
+              "conversation_id": "conv_5d71cacf-35af-790f-8022-fe16cd1b9fe0",
+              "origin": {
+                "type": "tool",
+                "attempt_id": "attempt",
+                "occurrence": {
+                  "assistant_message_id": "assistant",
+                  "block_index": 1
+                }
+              },
+              "invocation": 1
+            },
+            "definition": {
+              "workflow_id": "review",
+              "blocks": [
+                "repair",
+                "body"
+              ]
+            },
+            "invocations": [
+              0,
+              2
+            ]
+          },
+          "node": "check",
+          "visit": 0,
+          "kind": "tool",
+          "state": {
+            "type": "settled",
+            "outcome": "completed"
+          },
+          "child": null,
+          "child_agent_id": null,
+          "auxiliary_call_id": null,
+          "invocation": null,
+          "tool_id": null,
+          "interaction": null,
+          "iteration": null,
+          "iterations_max": null,
+          "loop_exit": null,
+          "checks_passed": false
+        }
+      ],
+      "omitted_instances": 3,
+      "steps_consumed": 7,
+      "steps_max": 20,
+      "agents_consumed": 1,
+      "model_calls_consumed": 0,
+      "deadline": {
+        "started_at_millis": 1700000000000,
+        "effective_millis": 3600000,
+        "source": "workflow"
+      }
+    }
+  ]
+}

@@ -1,5 +1,4 @@
 use super::sources::source_value;
-use super::sources::weighted_sources;
 use super::{
     Arc, ConversationRuntime, ConversationStore, HostConstructionError, PendingObservations,
     RuntimeBootstrapError, RuntimeClientProjection, durable_bootstrap,
@@ -9,7 +8,6 @@ use crate::runtime_client::types::RuntimeClientError;
 
 pub(super) fn durable_projection(
     store: &dyn ConversationStore,
-    replay_limit: usize,
 ) -> Result<RuntimeClientProjection, HostConstructionError> {
     let conversation_id = store.conversation_id().clone();
     let source_cut = store
@@ -25,20 +23,14 @@ pub(super) fn durable_projection(
         ));
     }
     let capabilities = crate::observation::capability_source::CapabilityView {
-        configured_tools: Vec::new(),
         revision: crate::runtime::identity::CapabilityRevision::new(0),
         tools: Vec::new(),
         available_tools: Vec::new(),
         skills: Vec::new(),
         sources: Vec::new(),
     };
-    let mut projection = RuntimeClientProjection::new(
-        conversation_id,
-        Vec::new(),
-        capabilities,
-        None,
-        replay_limit,
-    );
+    let mut projection =
+        RuntimeClientProjection::new(conversation_id, Vec::new(), capabilities, None);
     projection.set_auxiliary_audit_total(auxiliary_total);
     projection.set_settings_evidence(super::super::settings::SettingsEvidence::HistoricalPartial);
     projection
@@ -63,7 +55,6 @@ pub(super) fn durable_projection(
 pub(super) fn bootstrap_live_projection(
     seed: &crate::runtime::conversation_runtime::RuntimeBootstrapSnapshot,
     store: &dyn ConversationStore,
-    replay_limit: usize,
 ) -> RuntimeClientProjection {
     seed.model.prepare();
     let resource_source =
@@ -82,17 +73,19 @@ pub(super) fn bootstrap_live_projection(
         },
         capability_source.header(),
         seed.model.inline(),
-        replay_limit,
     );
     let auxiliary_journal = seed
         .observation_cut
         .as_ref()
         .map_or(seed.journal_through, |cut| cut.read.journal);
-    if let Ok(total) = store.auxiliary_audit_total(crate::model::auxiliary::AuxiliaryAuditCut {
+    match store.auxiliary_audit_total(crate::model::auxiliary::AuxiliaryAuditCut {
         journal: auxiliary_journal,
-    }) && total <= 9_007_199_254_740_991
-    {
-        projection.set_auxiliary_audit_total(total);
+    }) {
+        Ok(total) if total <= 9_007_199_254_740_991 => projection.set_auxiliary_audit_total(total),
+        Ok(_) => projection.mark_observation_unavailable(
+            "auxiliary audit total exceeds the protocol integer domain".into(),
+        ),
+        Err(error) => projection.mark_observation_unavailable(error.to_string()),
     }
     install_bootstrap_sources(&mut projection, seed, &resource_source, &capability_source);
     projection.bootstrap(seed);
@@ -117,12 +110,9 @@ pub(super) fn bootstrap_live_projection(
         }
     }
     if let Ok(checkpoint) = projection.checkpoint_candidate() {
-        projection.install_domain_sources(weighted_sources(vec![(
-            "context".into(),
-            Arc::new(super::super::domain::DomainSource::Context(source_value(
-                checkpoint.snapshot.context,
-            ))),
-        )]));
+        projection.install_domain_sources(vec![Arc::new(
+            super::super::domain::DomainSource::Context(source_value(checkpoint.snapshot.context)),
+        )]);
     }
     let references = seed
         .messages
@@ -139,47 +129,29 @@ pub(super) fn install_bootstrap_sources(
     resource_source: &crate::observation::resource_source::ResourceReadSource,
     capability_source: &crate::observation::capability_source::CapabilityReadSource,
 ) {
-    projection.install_domain_sources(weighted_sources(vec![
-        (
-            "resources".into(),
-            Arc::new(super::super::domain::DomainSource::Resources(source_value(
-                resource_source.clone(),
-            ))),
-        ),
-        (
-            "model_catalog".into(),
-            Arc::new(super::super::domain::DomainSource::Catalog(source_value(
-                seed.model.catalog_source(),
-            ))),
-        ),
-        (
-            "model".into(),
-            Arc::new(super::super::domain::DomainSource::Model(source_value(
-                seed.model.clone(),
-            ))),
-        ),
-        (
-            "capabilities".into(),
-            Arc::new(super::super::domain::DomainSource::Capability(
-                source_value(capability_source.clone()),
-            )),
-        ),
-    ]));
+    projection.install_domain_sources(vec![
+        Arc::new(super::super::domain::DomainSource::Resources(source_value(
+            resource_source.clone(),
+        ))),
+        Arc::new(super::super::domain::DomainSource::Catalog(source_value(
+            seed.model.catalog_source(),
+        ))),
+        Arc::new(super::super::domain::DomainSource::Model(source_value(
+            seed.model.clone(),
+        ))),
+        Arc::new(super::super::domain::DomainSource::Capability(
+            source_value(capability_source.clone()),
+        )),
+    ]);
     if let Some(goal) = &seed.goal {
-        projection.install_domain_sources(weighted_sources(vec![(
-            "goal".into(),
-            Arc::new(super::super::domain::DomainSource::Goal(source_value(
-                goal.clone(),
-            ))),
-        )]));
+        projection.install_domain_sources(vec![Arc::new(
+            super::super::domain::DomainSource::Goal(source_value(goal.clone())),
+        )]);
     }
     if let Some(todos) = &seed.todos {
-        projection.install_domain_sources(weighted_sources(vec![(
-            "todos".into(),
-            Arc::new(super::super::domain::DomainSource::Todo(source_value(
-                todos.clone(),
-            ))),
-        )]));
+        projection.install_domain_sources(vec![Arc::new(
+            super::super::domain::DomainSource::Todo(source_value(todos.clone())),
+        )]);
     }
 }
 pub(super) fn install_bootstrap_frontiers(

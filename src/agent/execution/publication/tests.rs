@@ -185,7 +185,7 @@ async fn generation_bridge_survives_settlement_and_reopen() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime(&seed),
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .unwrap();
     execution
@@ -332,7 +332,7 @@ async fn long_attempt_history_is_durable_and_boundedly_inspectable() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime(&adapter),
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime")
     .run()

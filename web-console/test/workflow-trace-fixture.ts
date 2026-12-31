@@ -1,11 +1,11 @@
-import type { CheckpointPage, CheckpointReadCut, TraceRecord, WorkflowRunId } from '../../protocol/app-server/v107';
+import type { CheckpointPage, ViewSources, TraceRecord, WorkflowRunId } from '../../protocol/app-server/v108';
 import type { TraceCache, TraceFieldReader } from '../src/client/trace';
 import type { WorkflowTraceNode } from '../src/app/trajectory/workflow';
 import { traceRecord, traceTool } from './trace-fixture';
 import { replaceTrace } from '../src/client/trace';
 
 export function workflowTraceFixture(count = 121) {
-  const cut: CheckpointReadCut = { conversation_id: 'workflow-conversation', revision: '500', through: '500', domain_revisions: {}, collection_cuts: {} };
+  const cut: ViewSources = { conversation_id: 'workflow-conversation', through: '500', domain_revisions: {}, collection_cuts: {} };
   const location = { attempt_id: 'attempt-a', step_id: '1' };
   const inputs = new Map<string, string>(), nodes = new Map<string, WorkflowTraceNode[]>();
   const roots: TraceRecord[] = [], calls: TraceRecord[] = [];
@@ -35,7 +35,7 @@ export function workflowTraceFixture(count = 121) {
     page: async (given, domain, offset, current): Promise<CheckpointPage> => {
       if (!current() || JSON.stringify(given) !== JSON.stringify(cut) || !nodes.has(domain)) throw Error('Fixture original Workflow source mismatch');
       reads.push({ domain, offset }); const all = nodes.get(domain)!;
-      return { cursor: cut.revision, read_cut: cut, domain, total: String(all.length), collections: [],
+      return { read_cut: cut, domain, total: String(all.length), collections: [],
         items: all.slice(offset, offset + 32).map((node, i) => ({ offset: String(offset + i), identity: node.id, value: node, content: [], deferred: false, body_complete: true })), next_offset: offset + 32 < all.length ? String(offset + 32) : null };
     },
     value: async (given, field, offset, current) => {

@@ -53,26 +53,15 @@ def identity(binary, source):
                            for path in companions if path.is_file() and os.access(path, os.X_OK)}}
 
 
-def terminals(event):
-    if isinstance(event, dict):
-        if event.get("type") == "attempt_settled":
-            yield event
-        else:
-            for value in event.values():
-                yield from terminals(value)
-    elif isinstance(event, list):
-        for value in event:
-            yield from terminals(value)
-
-
 class Client:
-    """Sequential RPC and native session events over the authenticated carrier."""
+    """Sequential RPC and current session views over the authenticated carrier."""
 
     def __init__(self, connection, timeout):
         self.connection = connection
         self.timeout = timeout
         self.sequence = 0
-        self.settled = []
+        self.registration = None
+        self.settled = None
         self.notifications = Counter()
 
     async def receive(self):
@@ -81,11 +70,20 @@ class Client:
             return message
         method = message["method"]
         self.notifications[method] += 1
-        if method == "session/event":
+        if method == "session/view":
             params = message["params"]
-            for terminal in terminals(params["event"]):
-                self.settled.append((params["target"]["conversation_id"], terminal, monotonic_ns()))
-        require(method not in ("session/observationUnavailable", "session/resyncRequired"), str(message))
+            registration = self.registration
+            if not registration or params["registration_id"] != registration["registration_id"] or params["target"] != registration["target"]:
+                return None
+            view = params["view"]
+            if int(view["cursor"]) <= int(registration["after_cursor"]):
+                return None
+            registration["after_cursor"] = view["cursor"]
+            attempt = view["snapshot"].get("attempt")
+            if attempt and attempt["phase"]["type"] == "settled" and (not self.settled or self.settled[0]["attempt_id"] != attempt["attempt_id"]):
+                terminal = {"attempt_id": attempt["attempt_id"], "outcome": attempt["phase"]["outcome"]}
+                self.settled = terminal, monotonic_ns()
+        require(method != "session/observationUnavailable", str(message))
         return None
 
     async def call(self, method, params):
@@ -99,17 +97,19 @@ class Client:
         except TimeoutError as error:
             raise TimeoutError(f"App Server RPC deadline: {method}") from error
         require(response["id"] == self.sequence and "error" not in response, f"{method}: {response}")
+        if method == "session/subscribe":
+            self.registration = response["result"].copy()
+            self.settled = None
         return response["result"]
 
-    async def settle(self, thread):
+    async def settle(self, turn_id):
         try:
             async with asyncio.timeout(self.timeout):
-                while not self.settled:
+                while not self.settled or self.settled[0]["attempt_id"] != turn_id:
                     require(await self.receive() is None, "unexpected RPC response during settlement")
         except TimeoutError as error:
             raise TimeoutError("native Attempt settlement deadline") from error
-        observed_thread, terminal, at = self.settled.pop(0)
-        require(observed_thread == thread, f"terminal for wrong Conversation: {observed_thread}")
+        terminal, at = self.settled
         require(terminal["outcome"]["type"] == "completed", f"native turn failed: {terminal}")
         return terminal, at
 
@@ -314,7 +314,7 @@ async def phase(client, journal, collected, workspace, label, task, mode, thread
     accepted = await client.call("turn/start", {"target": target, "inputId": label,
                                                "content": [{"type": "text", "text": f"mcp-benchmark:{label}"}]})
     marks["accepted"] = monotonic_ns()
-    terminal, marks["settled"] = await client.settle(thread)
+    terminal, marks["settled"] = await client.settle(accepted["turnId"])
     row.update(acknowledged_turn=accepted["turnId"], terminal=terminal,
                notifications=dict(Counter(client.notifications) - Counter(before)))
     require(terminal["attempt_id"] == accepted["turnId"], "settled the wrong Attempt")

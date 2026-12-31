@@ -1,11 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { TrajectoryInspector, type TrajectoryInspectorProps } from '../src/app/trajectory/TrajectoryInspector';
-import { parseJson } from '../src/presentation/primitives/json';
+import { parseJson } from '../../protocol/app-server/json';
 import { readTraceBlocks, readTraceCollection, readTraceValue } from '../src/client/trace-content';
 import { nativeTraceFixture } from './native-trace-fixture';
 import { traceRecord, traceTool, requestDetail, toolDetail } from './trace-fixture';
-import type { TraceDetail, TraceRecord } from '../../protocol/app-server/v107';
+import type { TraceDetail, TraceRecord } from '../../protocol/app-server/v108';
 afterEach(cleanup);
 const props = (record: TraceRecord): TrajectoryInspectorProps => ({ item: { type: 'RecordRow', record, display_key: record.id, owner_record_id: record.id, facet: 'overview', label: '', preview: '' }, facet: 'overview', onFacet: vi.fn(), onLoadDetail: vi.fn(), onClose: vi.fn(), records: [record], executions: new Map(), requestNumbers: new Map(), completeHistory: true, onOpen: vi.fn() });
 const assistant = () => {
@@ -61,15 +61,15 @@ it('a selected native page cannot publish its late blocks into a replacement eve
   await act(async () => finish(await page(native.page.read_cut, 'messages.ledger:100.blocks', 0, () => true)));
   expect(screen.queryByText(/Plan the review/)).toBeNull(); expect(screen.queryByRole('button', { name: 'Thinking' })).toBeNull();
 });
-it.each(['cut', 'cursor', 'offset', 'total', 'empty'] as const)('rejects a changed native block page %s before reading content', async fault => {
+it.each(['cut', 'activation', 'offset', 'total', 'empty'] as const)('rejects a changed native block page %s before reading content', async fault => {
   const { record, detail } = assistant(), native = nativeTraceFixture(record, detail), original = native.reader.page;
-  native.reader.page = async (...args) => { const page = await original(...args); if (fault === 'cut') page.read_cut = { ...page.read_cut, revision: '999' }; if (fault === 'cursor') page.cursor = '999'; if (fault === 'offset') page.items[0].offset = '1'; if (fault === 'total') page.total = '900'; if (fault === 'empty') page.items = []; return page; };
+  native.reader.page = async (...args) => { const page = await original(...args); if (fault === 'cut') page.read_cut = { ...page.read_cut, through: '999' }; if (fault === 'activation') page.read_cut = { ...page.read_cut, activation_id: 'other' }; if (fault === 'offset') page.items[0].offset = '1'; if (fault === 'total') page.total = '900'; if (fault === 'empty') page.items = []; return page; };
   const read = vi.spyOn(native.reader, 'content');
   await expect(readTraceBlocks(native.reader, native.page.read_cut, [{ domain: 'messages.ledger:100.blocks', total: '3', revision: '1', loaded: '0' }], () => true)).rejects.toThrow(); expect(read).not.toHaveBeenCalled();
 });
 it('sparse native Tool index coordinates stay intact at the read boundary without being rendered twice', async () => {
   const { record, detail } = assistant(), native = nativeTraceFixture(record, detail), cut = native.page.read_cut, offsets: number[] = [];
-  native.reader.page = async (_cut, domain, offset) => { offsets.push(offset); const at = offset === 0 ? 2 : offset; return { read_cut: cut, cursor: cut.revision, domain, total: '3', next_offset: at === 2 ? '7' : at === 7 ? '11' : null, collections: [], items: [{ offset: String(at), identity: 'call', value: null, content: [], deferred: true }] }; };
+  native.reader.page = async (_cut, domain, offset) => { offsets.push(offset); const at = offset === 0 ? 2 : offset; return { read_cut: cut, domain, total: '3', next_offset: at === 2 ? '7' : at === 7 ? '11' : null, collections: [], items: [{ offset: String(at), identity: 'call', value: null, content: [], deferred: true }] }; };
   const items = await readTraceCollection(native.reader, cut, { domain: 'messages.ledger:100.tools', total: '3' }, () => true);
   expect(items.map(item => item.offset)).toEqual(['2', '7', '11']); expect(offsets).toEqual([0, 7, 11]);
 });

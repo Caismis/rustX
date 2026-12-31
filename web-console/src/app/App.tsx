@@ -41,18 +41,17 @@ import { WorkspaceSessionAdmission } from '../workspaces/session-admission';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useActorRef, useSelector } from '@xstate/react';
 import { shellNavigationMachine, isHomeRoute, committedRouteCurrent, draftSessionCurrent, type ShellNavigationActor } from './navigation/machine';
-import { navigationPreferencesKey, readNavigationPreferences, restoreRoute, resumableViews, saveRoute } from './navigation/preferences';
-import { RecentInactiveViews, recentViewSnapshot } from './navigation/recent-views';
+import { SessionTabs, navigationPreferencesKey, readNavigationPreferences, restoreRoute, resumableViews, saveRoute } from './navigation/preferences';
 import { SessionPins } from '../workspaces/session-pins';
 import type { AppServerClient } from '../client/app-server';
-import type { CompletedResponseView, SourceTarget } from '../../../protocol/app-server/v107';
+import type { CompletedResponseView, SourceTarget } from '../../../protocol/app-server/v108';
 import { CommandPanel, type CommandRequest } from './commands/CommandPanel';
 import { type ResponseAction } from './commands/native';
 import { available, commands } from './commands/registry';
-import { activeAttempt, lineageSwitchSafe, json } from '../bindings/projection';
+import { activeAttempt, canActivateHistory, lineageSwitchSafe, json } from '../bindings/projection';
 import { goalDock } from '../bindings/composer-context';
 
-import { PreviewContext } from './components/ArtifactPreview';
+import { PreviewContext, type PreviewArtifact } from './components/ArtifactPreview';
 import { ChangesReviewContext } from './changes-review';
 import { PreviewWorkspaceOwner } from './preview-workspace';
 import { PreviewWorkspace } from './components/PreviewWorkspace';
@@ -208,10 +207,9 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
     return new WorkspaceSelectionPreference(storage);
   });
   const endpoint = state.endpoint ?? '';
-  const initialViews = sameEndpoint(preferences.endpoint, state.endpoint) ? resumableViews(preferences.openViews, state) : [];
-  const [openViews, setOpenViews] = useState<string[]>(initialViews);
+  const tabs = useMemo(() => new SessionTabs(shell, client, preferences, previewOwner), [shell, client, preferences, previewOwner]);
+  const { openViews, preferencesApplied } = useSyncExternalStore(tabs.subscribe, tabs.snapshot);
   const routeState = useSelector(shell, snapshot => snapshot);
-  useEffect(() => { const subscription = shell.subscribe(() => client.recheckAdmissions()); return () => subscription.unsubscribe(); }, [shell, client]);
   const previewCurrent = useMemo(() => { const context = routeState.context; return () => shell.getSnapshot().context === context; }, [shell, routeState.context]);
   const primaryRoute = routeState.context.route;
   const home = isHomeRoute(primaryRoute);
@@ -253,30 +251,10 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
     try { storage = globalThis.localStorage; } catch {  }
     return new SessionPins(pinScope, storage);
   }, [pinScope]);
-  const recent = useMemo(() => new RecentInactiveViews(
-    () => recentViewSnapshot(client.getSnapshot(), new Set(pins.getSnapshot()), navigationSession(shell)),
-    (id, claim) => client.releaseHeldView(id, claim),
-  ), [client, pins, shell]);
   if (presentationAuthority !== state.authorityRevision) {
     setPresentationAuthority(state.authorityRevision);
-    setOpenViews([]);
     setDeletingSession(undefined); setError(''); setConsumed(undefined);
-    recent.reset();
   }
-
-  useEffect(() => { if (center.kind === 'session' || center.kind === 'session-draft') { client.restoreViews([center.sessionId]); setOpenViews(open => open.includes(center.sessionId) ? open : [...open, center.sessionId]); } }, [client, center]);
-  useEffect(() => {
-    recent.setListener(evicted => setOpenViews(open => {
-      const keep = navigationSession(shell);
-      const next = open.filter(id => id === keep || !evicted.includes(id));
-      return next.length === open.length ? open : next;
-    }));
-    const stopClient = client.subscribe(() => recent.sync());
-    const stopPins = pins.subscribe(() => recent.sync());
-    recent.sync();
-    return () => { recent.setListener(undefined); stopClient(); stopPins(); };
-  }, [client, pins, recent, shell]);
-  useEffect(() => { recent.show(selected); }, [recent, selected]);
 
   const selectedView = selected ? state.views[selected] : center.kind === 'new-conversation' && routeState.context.draftSession ? state.views[routeState.context.draftSession.sessionId] : undefined;
   const view = selectedView?.deleting && !selectedView.target ? undefined : selectedView;
@@ -287,29 +265,48 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
   const workbenchTarget: WorkbenchTarget | undefined = view?.summary
     ? { session_id: view.id, active_node: view.summary.active_node }
     : center.kind === 'new-conversation' && workspace ? { workspace_id: workspace } : undefined;
-  useLayoutEffect(() => previewOwner.selectSession(selected), [previewOwner, selected]);
+  const previewSession = center.kind === 'session-draft' && routeState.context.pending && !routeState.context.pending.recovery ? undefined : selected;
+  useLayoutEffect(() => {
+    previewOwner.selectSession(previewSession);
+    if (!home || !previewSession) return;
+    const current = committedRouteCurrent(shell);
+    void previewOwner.restoreVisible(() => current() && isHomeRoute(shell.getSnapshot().context.route));
+  }, [previewOwner, previewSession, home, previews.mode, shell]);
   const artifacts = useMemo(() => selected && view?.target ? new ArtifactResources(client, selected) : undefined, [client, selected, view?.target, state.generation, state.authorityRevision, fileAuthority]);
   useEffect(() => () => artifacts?.dispose(), [artifacts]);
   const connected = state.connection === 'connected';
   const attached = home && center.kind === 'session' && !view?.deleting && connected && view?.attachmentIntent === 'wanted' && view.attachment === 'attached';
   const commandOpen = !!command && command.route.kind === 'session' && command.route.sessionId === selected && commandCurrent();
   const commandable = () => {
-    if (!home || center.kind !== 'session') return;
-    const currentState = client.getSnapshot();
-    const view = selected ? currentState.views[selected] : undefined;
-    if (view && firstSubmissions(client).session(view.id) && !['admitted', 'discarded'].includes(firstSubmissions(client).session(view.id)!.phase)) return;
-    if (!view || currentState.connection !== 'connected' || view.attachment !== 'attached' || view.attachmentIntent !== 'wanted' || view.modelMutation || view.snapshot?.shutting_down || view.snapshot?.durability_failure) return;
+    if (!home || !selected) return;
+    const state = client.getSnapshot(), view = state.views[selected];
+    const pending = firstSubmissions(client).session(selected);
+    if (!view || state.connection !== 'connected' || pending && !['admitted', 'discarded'].includes(pending.phase)) return;
+    if (center.kind === 'session-draft' && canActivateHistory(view)) return view;
+    if (center.kind !== 'session' || view.attachment !== 'attached' || view.attachmentIntent !== 'wanted'
+      || view.modelMutation || view.snapshot?.shutting_down || view.snapshot?.durability_failure) return;
     return view;
   };
   const invokeCommand = (request: CommandRequest | { id: 'new' } | { id: 'compact' }) => {
     const view = commandable();
     if (!view) return;
+    const observing = canActivateHistory(view);
     const definition = commands.find(item => item.id === request.id);
-    if (definition && !available(definition, activeAttempt(view.snapshot), !!view.snapshot?.goal, lineageSwitchSafe(view))) return;
+    if (definition && !available(definition, activeAttempt(view.snapshot), !!view.snapshot?.goal, observing || lineageSwitchSafe(view))) return;
     if (request.id === 'new') { createInWorkspace(workspace); return; }
     if (request.id === 'compact') {
-      client.compact(view.id, () => setConsumed(previous => ({ id: 'compact', sequence: (previous?.sequence ?? 0) + 1 })));
+      const compact = () => client.compact(view.id, () => setConsumed(previous => ({ id: 'compact', sequence: (previous?.sequence ?? 0) + 1 })));
+      if (observing) runGlobal(async () => {
+        await client.ensureAttached(view.id, startupCurrent);
+        const live = client.getSnapshot().views[view.id];
+        if (startupCurrent() && !activeAttempt(live?.snapshot) && client.isAttachmentControlCurrent(view.id, live?.attachmentObservation)) compact();
+      }, startupCurrent);
+      else compact();
       if (command && commandCurrent()) shell.send({ type: 'COMMAND.CLOSE', command });
+      return;
+    }
+    if (observing) {
+      shell.send({ type: 'OPEN', destination: { kind: 'session', sessionId: view.id, sidebar: false, command: request } });
       return;
     }
     if (request.id === 'goal' && goalDock(view.snapshot)) {
@@ -339,25 +336,6 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
     const generation = client.getSnapshot().generation; setError('');
     void action().catch(cause => { if (generation === client.getSnapshot().generation && current()) setError(actionError(cause)); });
   };
-  const [preferencesApplied, setPreferencesApplied] = useState(false);
-  useEffect(() => {
-    if (!endpoint || state.connection !== 'connected' || settingsOpen || preferencesApplied) return;
-    setPreferencesApplied(true);
-    const owner = shell.getSnapshot().context, native = client.getSnapshot();
-    const route = restoreRoute(preferences, native);
-    if (!route || owner.intentRevision !== 0 || owner.pending) return;
-    const views = resumableViews(preferences.openViews, native);
-    setOpenViews(views);
-    recent.restore(views);
-    if (route.kind === 'session') shell.send({ type: 'OPEN', destination: { kind: 'restore-session', sessionId: route.sessionId, sidebar: false } });
-    else if (!sameValue(owner.route, route)) {
-      if (route.kind === 'workflows') shell.send({ type: 'WORKFLOWS' });
-      else if (route.kind === 'schedules') shell.send({ type: 'SCHEDULES' });
-      else if (route.kind === 'fleets') shell.send({ type: 'FLEETS' });
-      else if (route.kind === 'new-conversation') shell.send({ type: 'DRAFT' });
-      else shell.send({ type: 'RESOURCES', module: route.kind });
-    }
-  }, [client, shell, endpoint, preferences, state.connection, settingsOpen, preferencesApplied]);
   const resumeRoute = JSON.stringify(saveRoute(routeState.context, JSON.parse(resumeViews)));
   useEffect(() => {
     if (!endpoint || state.connection !== 'connected' || settingsOpen || !preferencesApplied) return;
@@ -381,19 +359,16 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
   };
   const open = (id: string, command?: CommandRequest, sidebar?: SidebarGeometry, node?: { nodeId?: string; conversationId: string }) => {
     shell.send({ type: 'OPEN', destination: { kind: 'session', sessionId: id, sidebar: !!sidebar?.overlay, command, ...node } });
-    if (navigationSession(shell) === id) recent.show(id);
   };
   const closeView = (id: string) => {
-    recent.forget(id);
     const remaining = openViews.filter(item => item !== id);
-    setOpenViews(remaining);
+    tabs.close(id);
     if (selected === id) focusSession(remaining[0]);
     runGlobal(() => client.release(id));
   };
   const closeAllViews = () => {
     const closing = [...openViews];
-    recent.reset();
-    setOpenViews([]); shell.send({ type: 'DRAFT' });
+    tabs.clear(); shell.send({ type: 'DRAFT' });
     runGlobal(() => Promise.all(closing.map(id => client.release(id))));
   };
   const focusDraft = () => document.querySelector<HTMLTextAreaElement>('[data-resident-composer] textarea')?.focus();
@@ -412,6 +387,22 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
   };
   const newConversationCurrent = useMemo(() => committedRouteCurrent(shell), [shell, routeState.context.control, state.generation, state.authorityRevision]);
   const startupCurrent = useMemo(() => routeState.context.draftSession ? draftSessionCurrent(shell, routeState.context.draftSession.intent) : newConversationCurrent, [shell, routeState.context.draftSession, newConversationCurrent]);
+  const withFileTarget = (artifact: PreviewArtifact, action: () => void) => {
+    const { source } = artifact;
+    const session = selected && client.getSnapshot().views[selected];
+    if (source.kind !== 'session_file' || source.agentId || !session || session.passiveHistory !== 'observing') return action();
+    const id = session.id, node = session.nodeId;
+    const current = () => {
+      const { route } = shell.getSnapshot().context, latest = client.getSnapshot().views[id];
+      return startupCurrent() && (route.kind === 'session' || route.kind === 'session-draft') && route.sessionId === id
+        && workspaceAuthority.getRevision() === fileAuthority && latest?.nodeId === node && latest?.nodeConversationId === source.conversationId;
+    };
+    if (!current() || !canActivateHistory(session)) return;
+    runGlobal(async () => {
+      await client.ensureAttached(id, current);
+      if (current() && client.target(id).conversation_id === source.conversationId) action();
+    }, current);
+  };
   const openOwningSettings = (owner: SourceTarget) => {
     if (owner.kind === 'user') openSettings(userSettingsTarget);
     else shell.send({ type: 'SETTINGS', destination: { type: 'OPEN.OWNER', directory: owner.directory } });
@@ -427,7 +418,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
   } : undefined;
   const managerOpen = manager && manage && manager.current();
   const conversationVisible = home && !(managerOpen && manager.panel);
-  return <WorkspaceActions value={manage}><ToolFileLinks.Provider value={(file, source) => { previewOwner.showWorkbench(); void fileWorkbench.current?.openFile(file.path, file.line, source); }}><TaskNavigationProvider value={{ openTask: (task, title) => { previewOwner.showWorkbench(); fileWorkbench.current?.openTask(taskKey(task), title); }, openTasks: () => shell.send({ type: 'SCHEDULES' }) }}><SubagentScope onMode={setConversationMode} client={client} sessionId={activeSessionId} openAside={(id, title) => { previewOwner.showWorkbench(); fileWorkbench.current?.openAgent(id, title); }}><PreviewContext value={{ openPreview: artifact => { previewOpener.current = document.activeElement as HTMLElement; previewOwner.openPreview(artifact); setPreviewFocus(value => value + 1); }, download: artifact => { void previewOwner.download(artifact); } }}><ChangesReviewContext value={request => { previewOpener.current=document.activeElement as HTMLElement; previewOwner.showWorkbench(); fileWorkbench.current?.openChanges(request); }}><NavigationGuardProvider><AppFrame home={home} initialSidebarPreference={initialSidebarPreference} onSidebarPreferenceChange={saveShellLayout} sidebarPublication={routeState.context.publication} dismissSidebarLabel={tx('sidebar:toggle.dismiss')} onSidebarDismiss={retirePendingSidebarNavigation}
+  return <WorkspaceActions value={manage}><ToolFileLinks.Provider value={(file, source) => { previewOwner.showWorkbench(); void fileWorkbench.current?.openFile(file.path, file.line, source); }}><TaskNavigationProvider value={{ openTask: (task, title) => { previewOwner.showWorkbench(); fileWorkbench.current?.openTask(taskKey(task), title); }, openTasks: () => shell.send({ type: 'SCHEDULES' }) }}><SubagentScope onMode={setConversationMode} client={client} sessionId={activeSessionId} openAside={(id, title) => { previewOwner.showWorkbench(); fileWorkbench.current?.openAgent(id, title); }}><PreviewContext value={{ openPreview: artifact => { previewOpener.current = document.activeElement as HTMLElement; withFileTarget(artifact, () => { previewOwner.openPreview(artifact); setPreviewFocus(value => value + 1); }); }, download: artifact => withFileTarget(artifact, () => { void previewOwner.download(artifact); }) }}><ChangesReviewContext value={request => { previewOpener.current=document.activeElement as HTMLElement; previewOwner.showWorkbench(); fileWorkbench.current?.openChanges(request); }}><NavigationGuardProvider><AppFrame home={home} initialSidebarPreference={initialSidebarPreference} onSidebarPreferenceChange={saveShellLayout} sidebarPublication={routeState.context.publication} dismissSidebarLabel={tx('sidebar:toggle.dismiss')} onSidebarDismiss={retirePendingSidebarNavigation}
     primary={geometry => <GuardedRail {...geometry} searchFocus={searchFocus} label={tx('sidebar:navigation.label')} activeId={home ? 'home' : primaryRoute.kind}
       items={[
         { id: 'home', label: tx('sidebar:navigation.home'), icon: <SidebarIcon name="house"/>, controls: 'home-sidebar', expanded: geometry.sidebarExpanded, select: () => { if (home) geometry.expandSidebar(); else shell.send({ type: 'HOME' }); } },
@@ -453,7 +444,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
         openSession={id => open(id, undefined, geometry)} openViews={openViews} closeView={closeView} closeAllViews={closeAllViews} createSession={id => { createInWorkspace(id, true); geometry.dismissSidebar(); }} deleteSession={setDeletingSession}
         forkSession={id => shell.send({ type: 'OPEN', destination: { kind: 'fork-session', sessionId: id, sidebar: !!geometry.overlay } })} />}/>}
     rightOpen={conversationVisible && previews.mode !== 'collapsed'} rightPanel={geometry => <RightPanel docked={previews.mode !== 'preview'} {...geometry} fullscreen={previews.mode === 'workbench' ? workbenchFullscreen : previews.mode === 'preview' && previews.workspace?.fullscreen} open={home && previews.mode !== 'collapsed'} title={previews.mode === 'preview' ? tx('artifacts:workspace.title') : tx('artifacts:workbench.start')}>
-      <Workbench renderSideQuestion={sideQuestionAvailable ? visible => <BtwPanel client={client} sessionId={view!.id} visible={visible} close={collapsePanel}/> : undefined} renderTaskTitle={(id, fallback) => <TaskTabTitle client={client} identity={id} fallback={fallback}/>} renderTask={id => { const task = parseTaskKey(id); return task && <div className={schedCss.taskTab}><TaskDetail client={client} sessionId={activeSessionId} task={task} openSession={openTaskSession}/></div>; }} renderAgent={(id, visible) => <SubagentAside id={id} visible={visible}/>} fileRef={fileWorkbench} key={JSON.stringify([state.generation, state.authorityRevision, selected, view?.target, workbenchTarget, fileAuthority])} closePanel={resetPresentation=>{if(resetPresentation)setWorkbenchFullscreen(false);collapsePanel();}} host={workspaceHost} previews={workbenchPreviews} scope={workspaceAuthority.getCatalog()} target={workbenchTarget} active={home} visible={previews.mode === 'workbench'} floatingVisible={previews.mode === 'workbench' || previews.mode === 'collapsed'} fullscreen={workbenchFullscreen || !geometry.canShow} toggleFullscreen={() => { if (!geometry.canShow) {setWorkbenchFullscreen(false);collapsePanel();} else setWorkbenchFullscreen(value => !value); }}/>
+      <Workbench renderSideQuestion={sideQuestionAvailable ? visible => <BtwPanel client={client} sessionId={view!.id} visible={visible} close={collapsePanel}/> : undefined} renderTaskTitle={(id, fallback) => <TaskTabTitle client={client} identity={id} fallback={fallback}/>} renderTask={id => { const task = parseTaskKey(id); return task && <div className={schedCss.taskTab}><TaskDetail client={client} sessionId={activeSessionId} task={task} openSession={openTaskSession}/></div>; }} renderAgent={(id, visible) => <SubagentAside id={id} visible={visible}/>} fileRef={fileWorkbench} key={JSON.stringify([state.generation, state.authorityRevision, selected, workbenchTarget, fileAuthority])} closePanel={resetPresentation=>{if(resetPresentation)setWorkbenchFullscreen(false);collapsePanel();}} host={workspaceHost} previews={workbenchPreviews} scope={workspaceAuthority.getCatalog()} target={workbenchTarget} active={home} visible={previews.mode === 'workbench'} floatingVisible={previews.mode === 'workbench' || previews.mode === 'collapsed'} fullscreen={workbenchFullscreen || !geometry.canShow} toggleFullscreen={() => { if (!geometry.canShow) {setWorkbenchFullscreen(false);collapsePanel();} else setWorkbenchFullscreen(value => !value); }}/>
       <PreviewWorkspace active={home} openSideQuestion={sideQuestionAvailable ? openSideQuestion : undefined} openWorkbench={() => previewOwner.showWorkbench()} owner={previewOwner} snapshot={previews} focusRequest={previewFocus} returnFocus={returnPreviewFocus}/>
     </RightPanel>}
     overlay={<><SchedulerNotices client={client}/><SettingsNavigationFeedback navigation={navigationActor}/></>}>
@@ -476,7 +467,6 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
     {state.uncertain.some(item => !item.sessionId) && <div className="notice" role="status">{tx('common:app.a-global-operation-needs-verification-review-connection-settings')}</div>}
     {deletingSession && <SessionDeletion key={JSON.stringify([state.authorityRevision, deletingSession])} client={client} sessionId={deletingSession} title={sessionDisplayTitle(tx, state.sessions.find(session => session.id === deletingSession) ?? state.views[deletingSession]?.summary)} close={() => setDeletingSession(undefined)} deleted={() => {
       const remaining = openViews.filter(id => id !== deletingSession);
-      setOpenViews(remaining);
       if (selected === deletingSession) {
         const next = remaining[0] ?? client.getSnapshot().sessions.find(session => session.id !== deletingSession)?.id;
         if (next) open(next); else focusSession();
@@ -544,11 +534,11 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
         messageVersionFocus={messageVersionFocus}
         onRetryMessage={(locator, replacementText) => {
           const view = commandable();
-          if (view && lineageSwitchSafe(view)) shell.send({ type: 'OPEN', destination: { kind: 'retry-message', sessionId: view.id, locator, replacementText } });
+          if (view && (canActivateHistory(view) || lineageSwitchSafe(view))) shell.send({ type: 'OPEN', destination: { kind: 'retry-message', sessionId: view.id, locator, replacementText } });
         }}
         onSwitchMessageVersion={version => {
           const view = commandable();
-          if (view && lineageSwitchSafe(view)) shell.send({ type: 'OPEN', destination: { kind: 'node', sessionId: view.id,
+          if (view && (canActivateHistory(view) || lineageSwitchSafe(view))) shell.send({ type: 'OPEN', destination: { kind: 'node', sessionId: view.id,
             nodeId: version.node_id, conversationId: version.conversation_id, messageId: version.message_id ?? undefined } });
         }}/></SearchDestination>
       </AppDraft>

@@ -8,9 +8,7 @@ use crate::tools::executor::ToolExecutionContext;
 use crate::tools::invocation::ProgrammaticResultContent;
 use crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES;
 use crate::tools::managed_import::BufferedImport;
-use crate::tools::output::{
-    CapturedOutput, TextPreviewCapture, ToolOutputCapture, ToolOutputWriter, truncation_for_capture,
-};
+use crate::tools::output::{TextPreviewCapture, ToolOutputWriter};
 use crate::tools::types::{
     ManagedOutputContinuation, ToolExecutionResult, ToolExecutionStatus, ToolResultContent,
 };
@@ -213,15 +211,19 @@ fn translate_output(
     started: Instant,
     import: &mut impl FnMut(&str),
 ) -> (ToolExecutionResult, Option<DirectSpill>) {
-    let mut capture = ToolOutputCapture::preview_only();
-    let captured = capture_mcp_content(result, &mut capture, import);
-    let capture_result = capture.finish(captured.encoding_error.is_none());
+    let captured = capture_mcp_content(result, import);
+    let truncated = captured.text_bytes > FOREGROUND_TOOL_RESULT_PREVIEW_BYTES as u64;
+    let complete = captured.encoding_error.is_none();
     let (model_blocks, storage_error) =
-        materialize_mcp_blocks(captured.pending_blocks, &capture_result, artifacts);
+        materialize_mcp_blocks(captured.pending_blocks, truncated || !complete, artifacts);
     let mut terminal = mcp_empty_terminal(reported_status(result.is_error), started);
     terminal.content = model_blocks;
-    terminal.truncation = truncation_for_capture(&capture_result);
-    if capture_result.truncated {
+    terminal.truncation =
+        (truncated || !complete).then_some(crate::tools::types::TruncationState {
+            truncated: true,
+            original_bytes: complete.then_some(captured.text_bytes),
+        });
+    if truncated {
         terminal.managed_output = Some(Box::new(ManagedOutputContinuation::Unavailable {
             diagnostic:
                 "No eligible Execution Client was available to save a normalized text copy."
@@ -235,7 +237,7 @@ fn translate_output(
         return (terminal, None);
     }
     let needs_original = captured.omitted || storage_error.is_some();
-    if needs_original || captured.metadata || capture_result.truncated {
+    if needs_original || captured.metadata || truncated {
         terminal
             .truncation
             .get_or_insert(crate::tools::types::TruncationState {
@@ -269,34 +271,25 @@ enum McpPendingBlock {
     Image(Vec<u8>),
 }
 
-fn display_candidate(
-    preview: TextPreviewCapture,
-    remaining_textual_preview: &mut usize,
-) -> Option<String> {
-    if preview.total() == 0 && *remaining_textual_preview == 0 {
-        return None;
+fn display_candidate(preview: TextPreviewCapture, remaining: &mut usize) -> Option<String> {
+    let available = *remaining;
+    let consumed = usize::try_from(preview.total()).unwrap_or(usize::MAX);
+    *remaining = available.saturating_sub(consumed);
+    match available {
+        0 => None,
+        1 => preview
+            .first_char()
+            .filter(char::is_ascii)
+            .map(|c| c.to_string()),
+        _ => Some(preview.finish().0),
     }
-    if *remaining_textual_preview < 2 {
-        if *remaining_textual_preview == 1
-            && let Some(character) = preview.first_char()
-            && character.len_utf8() == 1
-        {
-            *remaining_textual_preview = 0;
-            return Some(character.to_string());
-        }
-        return None;
-    }
-    let (text, _) = preview.finish_within(*remaining_textual_preview);
-    *remaining_textual_preview = (*remaining_textual_preview).saturating_sub(text.len());
-    Some(text)
 }
 
 fn materialize_mcp_blocks(
     pending_blocks: Vec<McpPendingBlock>,
-    capture_result: &CapturedOutput,
+    textual_overflow: bool,
     artifacts: &ArtifactStore,
 ) -> (Vec<ToolResultContent>, Option<String>) {
-    let textual_overflow = capture_result.truncated || !capture_result.complete;
     let mut model_blocks = Vec::with_capacity(pending_blocks.len());
     let mut aggregate_error = None;
     for pending in pending_blocks {
@@ -331,6 +324,7 @@ fn materialize_mcp_blocks(
 }
 
 struct McpContentCapture {
+    text_bytes: u64,
     pending_blocks: Vec<McpPendingBlock>,
     omitted: bool,
     metadata: bool,
@@ -378,14 +372,18 @@ fn decode_media(data: &str, remaining: &mut usize, kind: &str) -> Result<Vec<u8>
 
 fn capture_mcp_content(
     result: &CallToolResult,
-    capture: &mut ToolOutputCapture,
     import: &mut impl FnMut(&str),
 ) -> McpContentCapture {
     let mut captured = McpContentCapture {
+        text_bytes: 0,
         pending_blocks: Vec::new(),
         omitted: false,
         metadata: result.meta.is_some(),
         encoding_error: None,
+    };
+    let mut append = |text: &str| {
+        captured.text_bytes = captured.text_bytes.saturating_add(text.len() as u64);
+        import(text);
     };
     let mut remaining_text = FOREGROUND_TOOL_RESULT_PREVIEW_BYTES;
     let mut remaining_images = super::resources::MAX_RESOURCE_BYTES;
@@ -398,14 +396,12 @@ fn capture_mcp_content(
         match block {
             ContentBlock::Text(text) => {
                 if !first {
-                    capture.push("\n");
-                    import("\n");
+                    append("\n");
                 }
                 first = false;
-                capture.push(&text.text);
-                import(&text.text);
+                append(&text.text);
                 if visible && remaining_text > 0 {
-                    let mut preview = TextPreviewCapture::new(FOREGROUND_TOOL_RESULT_PREVIEW_BYTES);
+                    let mut preview = TextPreviewCapture::new(remaining_text);
                     preview.push(&text.text);
                     if let Some(display) = display_candidate(preview, &mut remaining_text) {
                         captured.pending_blocks.push(McpPendingBlock::Text(display));
@@ -436,14 +432,12 @@ fn capture_mcp_content(
     }
     if let Some(value) = &result.structured_content {
         if !first {
-            capture.push("\n");
-            import("\n");
+            append("\n");
         }
-        let mut preview = TextPreviewCapture::new(FOREGROUND_TOOL_RESULT_PREVIEW_BYTES);
+        let mut preview = TextPreviewCapture::new(remaining_text);
         let mut writer = ToolOutputWriter::over_sink(|text| {
             preview.push(text);
-            capture.push(text);
-            import(text);
+            append(text);
             Ok(())
         });
         let encoded = serde_json::to_writer(&mut writer, value)
@@ -453,7 +447,7 @@ fn capture_mcp_content(
             captured.encoding_error = Some(error);
         } else if result.content.len() >= PREVIEW_BLOCKS {
             captured.omitted = true;
-        } else if capture.total_bytes() <= FOREGROUND_TOOL_RESULT_PREVIEW_BYTES as u64 {
+        } else if captured.text_bytes <= FOREGROUND_TOOL_RESULT_PREVIEW_BYTES as u64 {
             captured
                 .pending_blocks
                 .push(McpPendingBlock::Json(value.clone()));
@@ -1053,6 +1047,23 @@ mod tests {
             truncation.truncated && truncation.original_bytes == Some(expected_len as u64)
         }));
         assert_unavailable_no_save(&result, runtime.tool_output());
+    }
+
+    #[test]
+    fn truncated_utf8_spends_the_text_budget_but_preserves_later_media() {
+        let (_directory, runtime) = runtime("conv_92a48cd5-55c3-7bbe-871f-c113e2736868");
+        let text = format!("hello:{}", "🌊".repeat(12_800));
+        let mut call = CallToolResult::success(vec![
+            ContentBlock::text(text.clone()),
+            image_block(64),
+            ContentBlock::text("later"),
+        ]);
+        call.structured_content = Some(serde_json::json!({ "result": text }));
+        let result = translate_result(&call, &context(&runtime, None, &NoProgress), Instant::now());
+        assert_eq!(content_kinds(&result.content), ["text", "image"]);
+        assert!(matches!(&result.content[0], ToolResultContent::Text(block)
+            if block.text.starts_with("hello:🌊") && block.text.ends_with("🌊")));
+        assert_eq!(result.artifacts.len(), 1);
     }
 
     #[test]

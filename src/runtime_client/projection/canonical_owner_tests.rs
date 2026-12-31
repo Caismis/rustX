@@ -46,13 +46,16 @@ fn native_canonical_receipts_do_not_stage_retired_headers() {
         );
         assert_eq!(actual.snapshot, expected.snapshot);
         assert_eq!(actual.checkpoint_read_cut(), expected.checkpoint_read_cut());
-        assert_eq!(actual.replay.back(), expected.replay.back());
+        assert_eq!(
+            actual.checkpoint_candidate().unwrap(),
+            expected.checkpoint_candidate().unwrap()
+        );
         assert!(
             actual.snapshot.message_descriptors.len()
                 <= crate::runtime_client::checkpoint::CHECKPOINT_NATIVE_HEAD_ITEMS
         );
         assert!(
-            actual.head_bindings.len()
+            actual.snapshot.messages.len()
                 <= crate::runtime_client::checkpoint::CHECKPOINT_NATIVE_HEAD_ITEMS
         );
         if [32, 128, 512].contains(&count) {
@@ -63,6 +66,5 @@ fn native_canonical_receipts_do_not_stage_retired_headers() {
             );
         }
     }
-    assert_eq!(actual.replay.len(), expected.replay.len());
-    assert_eq!(actual.replay_bytes, expected.replay_bytes);
+    assert_eq!(actual.cursor(), expected.cursor());
 }

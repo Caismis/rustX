@@ -1,51 +1,12 @@
+import { LiveText } from '../../../protocol/app-server/live-text.ts';
 import { materializeApplication } from '../../../protocol/app-server/application-observation.ts';
 import { UncertainOutcomeError, AppServerRequestError } from './client.ts';
 import { materializeEffective } from '../../../protocol/app-server/effective-observation.ts';
 import { domainItems, domainValue } from '../../../protocol/app-server/domain-observation.ts';
-import { checkpointSnapshot, expandRuntimeEvent } from '../../../protocol/app-server/projection.ts';
-import { ObservationChain, validateRootCheckpoint, validateRootEvent } from '../../../protocol/app-server/observation.ts';
+import { checkpointSnapshot } from '../../../protocol/app-server/projection.ts';
+import { ViewSubscription, validateRootCheckpoint } from '../../../protocol/app-server/observation.ts';
 import { uploadOperationId } from '../../../protocol/app-server/upload.ts';
-/**
- * One attached Session: its authoritative projection and its typed operations.
- *
- * ```text
- * thread/resume -> bounded Target receipt -> checkpoint -> subscribe receipt
- *                -> fold consecutive registration-scoped events
- * ```
- *
- * The locally Applied Cursor advances only after a successful complete fold.
- * Recovery installs an exact checkpoint, then registers after that cut. Cache
- * eviction never changes execution facts or the Applied Cursor.
- *
- * # Identity and fencing
- *
- * An {@link AttachmentTarget} names four distinct domains at once: the Session,
- * the Conversation, the runtime incarnation, and this attachment. They are not
- * aliases of each other, and neither is the projection cursor or a JSON-RPC
- * request id. Every notification repeats the full target, and this object folds
- * an event only when all four match — so an event addressed to a previous
- * incarnation of the same Session cannot reach a replacement projection.
- *
- * Responses are fenced the same way, by epoch: an authoritative read issued
- * against one attachment can still be in flight when the attachment is replaced
- * or released, and installing its result afterwards would overwrite current
- * truth with stale truth. The epoch check makes that impossible without any
- * reliance on timing.
- *
- * # Resync
- *
- * `session/resyncRequired` means the incremental projection can no longer be
- * trusted. The response is never to guess at the gap:
- *
- * ```text
- * incremental state no longer trusted
- *   -> session/checkpoint
- *   -> replace the projection wholesale
- *   -> session/subscribe after the new cursor
- * ```
- *
- * Nothing is replayed from what the UI thought happened.
- */
+
 
 import {
   compareExact,
@@ -62,8 +23,7 @@ import {
   type ModelCatalogView,
   type Notification,
   type RuntimeClientJob,
-  type RuntimeClientCursor,
-  type RuntimeClientSnapshot,
+
   type RuntimeClientAgent,
   type SessionModelConfig,
   type SessionModelView,
@@ -76,16 +36,15 @@ import {
 } from "../protocol/app-server.ts";
 import {
   deferredContent,
-  presentationCheckpoint,
   mergeTranscriptPage,
-  reduce,
   replaceFromSnapshot,
+  withLiveText,
 } from "../presentation/projection.ts";
 import type { PresentationState } from "../presentation/state.ts";
-import { AppServerClient, isResyncRequired, isUncertainOutcome } from "./client.ts";
+import { AppServerClient, isUncertainOutcome } from "./client.ts";
 import { requestEffect } from "../../../protocol/app-server/method-policy.ts";
 import { sameTarget } from "../../../protocol/app-server/attachment-identity.ts";
-import type { Request1 } from "../../../protocol/app-server/v107.ts";
+import type { Request1, RuntimeClientCheckpoint } from "../../../protocol/app-server/v108.ts";
 import { SessionReaders, TRANSCRIPT_PROJECTION_PAGE_LIMIT } from "./session-readers.ts";
 
 interface SkillOriginsRead {
@@ -105,6 +64,8 @@ export class AppServerSession {
   readonly nodeId: SessionNodeId | undefined;
   readonly #client: AppServerClient;
   #stopCallbacks: () => void = () => {};
+  #stopConnection: () => void = () => {};
+  #detaching?: Promise<void>;
   #target: AttachmentTarget;
   #state: PresentationState;
   #configuration?: ConfigurationApplication;
@@ -124,8 +85,8 @@ export class AppServerSession {
   readonly #unknownModelSelections: Set<string>;
   /** Serializes repairs so two resyncs cannot interleave their installs. */
   #repair: Promise<void> | undefined;
-  readonly #observation = new ObservationChain<Parameters<typeof reduce>[1]['event']>();
-  #checkpoint?: import('../../../protocol/app-server/v107.ts').RuntimeClientCheckpoint;
+  #observation: ViewSubscription;
+  #checkpoint?: RuntimeClientCheckpoint;
   get observationPhase() { return this.#observation.phase; }
   /** Cancellation needs the live attachment, not an observed execution baseline. */
   get cancellationReady() { return !this.#released && !this.#serverClosed; }
@@ -153,6 +114,10 @@ export class AppServerSession {
   readonly #reads = new SessionReaders({
     client: () => this.#client,
     call: (method, params, expected) => this.#call(method, params, expected),
+    history: () => {
+      if (this.#released || this.#serverClosed) throw new Error('Session attachment is unavailable.');
+      return { session_id: this.#target.session_id, node_id: this.nodeId ?? null };
+    },
     target: () => this.#target,
     epoch: () => this.#epoch,
     released: () => this.#released,
@@ -196,6 +161,7 @@ export class AppServerSession {
   observationPage(...args: Parameters<SessionReaders['observationPage']>) { return this.#reads.observationPage(...args); }
   observationValue(...args: Parameters<SessionReaders['observationValue']>) { return this.#reads.observationValue(...args); }
   checkpointPage(...args: Parameters<SessionReaders['checkpointPage']>) { return this.#reads.checkpointPage(...args); }
+  loadInteractionBody(...args: Parameters<SessionReaders['loadInteractionBody']>) { return this.#reads.loadInteractionBody(...args); }
   interactionValue(...args: Parameters<SessionReaders['interactionValue']>) { return this.#reads.interactionValue(...args); }
   capabilitiesPage(...args: Parameters<SessionReaders['capabilitiesPage']>) { return this.#reads.capabilitiesPage(...args); }
   get projectionHistory() { return this.#reads.projectionHistory; }
@@ -214,14 +180,12 @@ export class AppServerSession {
     this.#client = client;
     this.#target = target;
     this.#state = state;
-    this.#stopCallbacks = client.callbacks.onChange(() => this.#publish());
-    this.#unknownModelSelections = unknownModelSelections;
-    this.#observation.installCheckpoint(state.cursor);
-    client.onClose(() => {
-      this.#released = true;
-      this.#stopCallbacks();
-      this.#epoch += 1;
+    this.#stopCallbacks = client.callbacks.onChange(thread => {
+      if (!thread || thread === this.#target.conversation_id) this.#publish();
     });
+    this.#unknownModelSelections = unknownModelSelections;
+    this.#observation = new ViewSubscription(target, state.cursor);
+    this.#stopConnection = client.onClose(() => this.#retire());
   }
 
   /**
@@ -252,7 +216,7 @@ export class AppServerSession {
         threadId = selected.active_conversation_id; nodeId = selected.active_node;
       }
     }
-    let attached: Extract<import('../../../protocol/app-server/v107.ts').MethodResult,{type:'attached'}>;
+    let attached: Extract<import('../../../protocol/app-server/v108.ts').MethodResult,{type:'attached'}>;
     try {
       attached = await client.call('thread/resume', {threadId}, 'attached');
     } catch (error) {
@@ -269,35 +233,30 @@ export class AppServerSession {
     const sameAttachment=previous && client.authorityId!==undefined && client.authorityId===previous.#client.authorityId
       && previous.#target.session_id===attached.target.session_id && previous.#target.conversation_id===attached.target.conversation_id
       && previous.#target.runtime_incarnation===attached.target.runtime_incarnation ? previous : undefined;
-    const applied=sameAttachment ? sameAttachment.#observation.applied : undefined;
-    const resume=sameAttachment && applied!==undefined && sameAttachment.#state.cursor===applied && sameAttachment.#checkpoint?.cursor===applied
-      ? sameAttachment : undefined;
-    const checkpoint=(resume ? resume.#checkpoint : undefined) ?? (await client.call('session/checkpoint',{target:attached.target,trace_records:[]},'checkpoint')).checkpoint;
-    validateRootCheckpoint(attached.target, checkpoint, resume ? resume.#observation.applied : undefined);
-    const session = new AppServerSession(client, attached.target,
-      (resume ? resume.#state : undefined) ?? replaceFromSnapshot(checkpointSnapshot(checkpoint), checkpoint.cursor,
-        sameAttachment ? sameAttachment.#state : undefined), nodeId,unknownModelSelections);
+    let checkpoint: RuntimeClientCheckpoint;
+    try {
+      checkpoint = (await client.call('session/checkpoint', { target: attached.target, trace_records: [] }, 'checkpoint')).checkpoint;
+      validateRootCheckpoint(attached.target, checkpoint);
+    } catch (error) {
+      await releaseTarget(client, attached.target);
+      throw error;
+    }
+    const state = replaceFromSnapshot(checkpointSnapshot(checkpoint), checkpoint.cursor,
+      sameAttachment ? sameAttachment.#state : undefined);
+    const session = new AppServerSession(client, attached.target, state, nodeId, unknownModelSelections);
     session.#checkpoint = checkpoint;
     prepared?.(session);
     const stopTemporaryRouting = prepared ? () => {} : client.onNotification(notification => session.applyNotification(notification));
     try {
       if (session.#released || session.#serverClosed) return session;
-      const epoch = session.#epoch, chain = session.#observation;
-      session.#observation.beginSubscription(checkpoint.cursor);
-      try {
-        const receipt = await client.call('session/subscribe', { target: attached.target, after_cursor: checkpoint.cursor }, 'subscribed');
-        if (epoch !== session.#epoch || session.#released || session.#serverClosed || session.#observation !== chain) return session;
-        if (!sameTarget(receipt.target, attached.target) || !session.#observation.acceptReceipt(receipt.registration_id, receipt.after_cursor)) {
-          session.#observationError ??= `Subscription receipt could not join Applied ${session.#observation.applied}; receipt cursor ${receipt.after_cursor}, phase ${session.#observation.phase}`;
-          session.#publish();
-          if (session.#observation.phase !== 'unavailable') await session.resync();
-        }
-        session.#publish();
-      } catch(error) {if (session.#released || session.#serverClosed) return session;if(!isResyncRequired(error))throw error;await session.resync();}
+      await session.#subscribe();
       if (session.#released || session.#serverClosed) return session;
       const configuration = await client.call('session/configuration', { session_id: sessionId }, 'session_configuration');
       const application=await materializeApplication(configuration.projection,async(reference,offset)=>(await client.call('session/configurationValueRead',{session_id:sessionId,reference,offset,max_bytes:65536},'session_application_value_chunk')).chunk,()=>!session.#released);
       if(application)session.#installConfiguration(application);
+    } catch (error) {
+      await session.detach();
+      throw error;
     } finally { stopTemporaryRouting(); }
     return session;
   }
@@ -309,11 +268,6 @@ export class AppServerSession {
 
   get sessionId(): string {
     return this.#target.session_id;
-  }
-
-  /** The current presentation state. Always a projection, never authority. */
-  interactionVisible(interaction: InteractionRef): boolean {
-    return this.#client.closed !== undefined || this.#client.callbacks.canAnswer(interaction);
   }
 
   #skillOrigins?: SkillOriginsRead;
@@ -345,8 +299,11 @@ export class AppServerSession {
   get state(): PresentationState {
     const origins = this.#skillOrigins;
     const state = origins?.rows && this.#ownsSkillOrigins(origins) ? { ...this.#state, pluginSkillOrigins: origins.rows } : this.#state;
-    const pendingInteractions = state.pendingInteractions.filter(item => this.interactionVisible(item.interaction));
-    return pendingInteractions.length === state.pendingInteractions.length ? state : { ...state, pendingInteractions };
+    if (this.#client.closed !== undefined) return state;
+    const { callbacks } = this.#client;
+    const pendingInteractions = callbacks.headers(this.#target.conversation_id)
+      .map(header => callbacks.bodies.get(header, this.#target) ?? header);
+    return pendingInteractions.length || state.pendingInteractions.length ? { ...state, pendingInteractions } : state;
   }
 
   /** How many authoritative repairs this attachment has performed. */
@@ -413,43 +370,34 @@ export class AppServerSession {
       return false;
     }
     switch (notification.method) {
-      case "session/event": {
-        const result = this.#observation.deliver({ registrationId: notification.params.registration_id, cursor: notification.params.cursor, event: notification.params.event },
-          (event, cursor) => this.#applyEvent(cursor, event));
-        if (result === 'recovery') {
-          this.#observationError ??= `Observation continuity lost at cursor ${notification.params.cursor}; Applied ${this.#observation.applied}`;
-          this.#publish();
-          this.#enqueueRepair();
-        }
-        return true;
-      }
+      case "session/view":
       case "session/observationUnavailable": {
-        const result = this.#observation.deliver({ registrationId: notification.params.registration_id, unavailable: true }, (event, cursor) => this.#applyEvent(cursor, event));
-        if (result === 'unavailable') {
-          this.#observationError = `Observation source unavailable: ${notification.params.message}`.slice(0, 512);
-          this.#publish();
+        const registration = notification.params.registration_id;
+        if (!this.#observation.follows(registration)) return false;
+        try {
+          if (notification.method === "session/observationUnavailable") throw new Error(notification.params.message);
+          this.#observation.deliver(registration, notification.params.view, view => {
+            this.#state = replaceFromSnapshot(checkpointSnapshot(view), view.cursor, this.#state);
+            this.#checkpoint = view;
+            this.#followLiveText();
+            this.#observationError = undefined;
+          });
+        } catch (error) {
+          this.#observation.markUnavailable();
+          this.#observationError = (error instanceof Error ? error.message : String(error)).slice(0, 512);
         }
-        return true;
-      }
-      case "session/resyncRequired": {
-        const result = this.#observation.deliver({ registrationId: notification.params.registration_id, resync: true }, (event, cursor) => this.#applyEvent(cursor, event));
-        if (result === 'recovery') {
-          this.#observationError = `Observation recovery required: ${notification.params.reason}`.slice(0,512);
-          this.#publish();
-          this.#enqueueRepair();
-        }
+        this.#publish();
         return true;
       }
       case "auxiliary/segment":
         return false;
-      case "session/closed":
+      case "session/closed": {
+        const listeners = [...this.#closedListeners];
         this.#serverClosed = true;
-        this.#observation.retire();
-        this.#epoch += 1;
-        for (const listener of [...this.#closedListeners]) {
-          listener();
-        }
+        this.#retire();
+        for (const listener of listeners) listener();
         return true;
+      }
       default: {
         const exhaustive: never = notification;
         void exhaustive;
@@ -543,13 +491,13 @@ export class AppServerSession {
     response: InteractionResponse,
   ): Promise<void> {
     this.#assertControlReady();
-    await this.#client.callbacks.answer(interaction, response);
+    await this.#client.callbacks.answer(this.#target.conversation_id, interaction, response);
   }
 
   /** Decline the exact live server request. */
   async cancelInteraction(interaction: InteractionRef): Promise<void> {
     this.#assertControlReady();
-    await this.#client.callbacks.answer(interaction);
+    await this.#client.callbacks.answer(this.#target.conversation_id, interaction);
   }
 
   /** Loads the next older page without changing the live event cursor. */
@@ -557,7 +505,7 @@ export class AppServerSession {
     limit = TRANSCRIPT_PROJECTION_PAGE_LIMIT,
   ): Promise<boolean> {
     const beforeCursor = this.#state.transcriptNextCursor;
-    if (beforeCursor === undefined || beforeCursor === null) {
+    if (this.#released || this.#serverClosed || beforeCursor == null) {
       return false;
     }
     const epoch = this.#epoch;
@@ -578,7 +526,7 @@ export class AppServerSession {
     if (!deferred.length) return undefined;
     return `Binding ${this.#state.modelStatus?.binding_revision ?? 'unavailable'}: deferred model/profile choices at native positions ${deferred.map(item => item.offset).join(', ')}. Read /observation model_catalog.models; /model-position selects native defaults at the displayed binding revision.`;
   }
-  #modelCatalogPage?: import('../../../protocol/app-server/v107.ts').CheckpointPage;
+  #modelCatalogPage?: import('../../../protocol/app-server/v108.ts').CheckpointPage;
   get nextModelOffset() { return this.#modelCatalogPage?.next_offset == null ? undefined : Number(this.#modelCatalogPage.next_offset); }
   /** Runs one manual idle compaction to its committed or skipped result. */
   async compactContext(instructions?: string): Promise<NonNullable<ResultOf<'context_compacted'>['compaction']> | undefined> {
@@ -601,12 +549,12 @@ export class AppServerSession {
     return domainValue<RuntimeClientGoalView>(page,this.#reads.domainReader());
   }
 
-  #configurationCut?:import('../../../protocol/app-server/v107.ts').BoundedSessionApplication;
+  #configurationCut?:import('../../../protocol/app-server/v108.ts').BoundedSessionApplication;
   #configurationRead?:Promise<void>;
   #configurationObservationError?:string;
   get configurationObservationError(){return this.#configurationObservationError;}
   get deferredConfiguration(){return this.#configurationRead?this.#configurationCut:undefined;}
-  #observeConfiguration(cut:import('../../../protocol/app-server/v107.ts').BoundedSessionApplication) {
+  #observeConfiguration(cut:import('../../../protocol/app-server/v108.ts').BoundedSessionApplication) {
     if(this.#configurationCut && BigInt(cut.version)<=BigInt(this.#configurationCut.version))return;
     this.#configurationCut=cut;
     if(cut.inline){this.#configurationObservationError=undefined;this.#installConfiguration(cut.inline);return;}
@@ -684,7 +632,7 @@ export class AppServerSession {
    * a NoOp acknowledgement cannot settle an earlier unanswered request.
    */
   /** Selects native catalog defaults by finite ordinals at the displayed source revision. */
-  async modelSelect(choice:import('../../../protocol/app-server/v107.ts').CatalogModelSelection) {
+  async modelSelect(choice:import('../../../protocol/app-server/v108.ts').CatalogModelSelection) {
     if(!Number.isSafeInteger(choice.model_position)||choice.model_position<0 ||choice.profile_position!=null&&(!Number.isSafeInteger(choice.profile_position)||choice.profile_position<0))throw new Error('Invalid native model selection ordinal.');
     if(this.#released||this.#serverClosed)throw new Error('Session attachment is unavailable.');
     if(this.#modelMutationInFlight)throw new Error('A model selection request is still in flight; wait for its response or connection recovery.');
@@ -776,7 +724,7 @@ export class AppServerSession {
   }
 
   /** One native bounded Agent viewport; continuations retain its exact cut. */
-  async agentPage(offset = 0, previous?: import('../../../protocol/app-server/v107.ts').CheckpointPage) {
+  async agentPage(offset = 0, previous?: import('../../../protocol/app-server/v108.ts').CheckpointPage) {
     const epoch=this.#epoch;
     const page=previous
       ? await this.#reads.domainReader().page(previous,offset)
@@ -792,7 +740,7 @@ export class AppServerSession {
     return domainValue<RuntimeClientAgent>(page,this.#reads.domainReader());
   }
 
-  async sendMessage(agentId: AgentId, message: string, attachments: import("../../../protocol/app-server/v107.js").UploadReceipt[] = []) {
+  async sendMessage(agentId: AgentId, message: string, attachments: import("../../../protocol/app-server/v108.js").UploadReceipt[] = []) {
     return this.#call("agent/sendMessage", { target: this.#target, agent_id: agentId, message, attachments }, "agent_message");
   }
 
@@ -811,48 +759,74 @@ export class AppServerSession {
     return receipt;
   }
 
-  /**
-   * Takes a fresh authoritative snapshot and replaces the projection.
-   *
-   * The snapshot and the re-subscription are two requests, so the cursor is
-   * what joins them: the new registration starts exactly where the snapshot
-   * ends, and any observation in between is either already described by the
-   * snapshot or arrives after that cursor.
-   */
+  readonly #liveText = new Map<number, LiveText>();
+
+  #followLiveText() {
+    const following = new Set<number>();
+    let remaining = 2 * 65_536;
+    for (const {content_ref: ref, deferred, path} of this.#checkpoint?.content ?? []) {
+      const source = ref.source;
+      if (!deferred || path[1] !== "in_flight" || ref.representation !== "utf8_text"
+        || source.type !== "live_publication_prefix" || source.component !== "payload"
+        || Math.min(ref.readable_end, 65_536) > remaining) continue;
+      const index = source.block_index;
+      remaining -= Math.min(ref.readable_end, 65_536);
+      following.add(index);
+      const live = this.#liveText.get(index) ?? new LiveText((ref, offset) => this.readContent(ref, offset), 65_536);
+      this.#liveText.set(index, live);
+      const prefix = live.follow({
+        ref,
+        current: () => this.controlReady && this.#liveText.get(index) === live,
+        publish: (_, text) => {
+          this.#state = withLiveText(this.#state, index, text);
+          this.#publish();
+        },
+        failed: error => {
+          this.#observationError = ("Live content unavailable: " + String(error)).slice(0, 512);
+          this.#publish();
+        },
+      });
+      if (prefix) this.#state = withLiveText(this.#state, index, prefix);
+    }
+    for (const index of this.#liveText.keys()) {
+      if (!following.has(index)) this.#liveText.delete(index);
+    }
+  }
+
+  async #subscribe() {
+    const subscription = this.#observation;
+    await this.#client.call("session/subscribe", {
+      target: this.#target, after_cursor: subscription.applied,
+    }, "subscribed", receipt => subscription.accept(receipt));
+    if (this.#released || this.#serverClosed || this.#observation !== subscription) return;
+    if (subscription.phase === "subscribePending") throw new Error("Subscription receipt does not match this view.");
+    if (subscription.phase === "following") this.#followLiveText();
+    this.#publish();
+  }
+
   resync(): Promise<void> {
     if (this.#repair) return this.#repair;
     if (this.#released || this.#serverClosed) return Promise.resolve();
-    this.#observation.requireRecovery();
-    let epoch = ++this.#epoch;
+    this.#liveText.clear();
+    this.#observation.retire();
+    const epoch = ++this.#epoch;
     const target = this.#target;
     const work = (async () => {
-      for (let attempt = 0; attempt < 3; attempt++) {
-        this.#observation.beginCheckpointLoading();
+
         const { checkpoint } = await this.#call("session/checkpoint", { target, trace_records: [] }, "checkpoint");
         if (epoch !== this.#epoch || this.#released || this.#serverClosed) return;
         validateRootCheckpoint(target, checkpoint, this.#observation.applied);
         this.#resyncCount += 1;
         this.#checkpoint = checkpoint;
-        this.#install(checkpointSnapshot(checkpoint), checkpoint.cursor);
-        this.#observation.installCheckpoint(checkpoint.cursor);
-        epoch = this.#epoch;
-        try {
-          const chain = this.#observation;
-          chain.beginSubscription(checkpoint.cursor);
-          const receipt = await this.#call("session/subscribe", { target, after_cursor: checkpoint.cursor }, "subscribed");
-          if (epoch !== this.#epoch || this.#released || this.#serverClosed || this.#observation !== chain) return;
-          if (!sameTarget(receipt.target, target) || !chain.acceptReceipt(receipt.registration_id, receipt.after_cursor)) throw new Error(chain.phase === 'unavailable' ? "Observation source unavailable for the accepted registration." : "Subscription recovery required.");
-          this.#publish();
-          return;
-        } catch (error) {
-          if (epoch !== this.#epoch || this.#released || this.#serverClosed) return;
-          if (!isResyncRequired(error) || attempt === 2) throw error;
-        }
-      }
+        this.#state = replaceFromSnapshot(checkpointSnapshot(checkpoint), checkpoint.cursor, this.#state);
+        this.#observation = new ViewSubscription(target, checkpoint.cursor);
+        this.#observationError = undefined;
+        for (const listener of [...this.#snapshotListeners]) listener();
+        await this.#subscribe();
+        if (this.#observation.phase === "unavailable") throw new Error(this.#observationError);
     })().catch(error => {
       if (epoch === this.#epoch && !this.#released && !this.#serverClosed) {
-        if (error instanceof AppServerRequestError && error.kind === 'observation_unavailable' || this.#observation.phase === 'unavailable') this.#observation.markUnavailable();
-        else this.#observation.requireRecovery();
+        this.#observation.markUnavailable();
         this.#observationError = `Observation source unavailable: ${String(error)}`.slice(0, 512);
         this.#publish();
       }
@@ -872,70 +846,51 @@ export class AppServerSession {
    * cancel a turn, settle an interaction, unload the runtime, or shut anything
    * down, and the Session keeps running in the App Server afterwards.
    */
-  async detach(): Promise<void> {
-    if (this.#released) {
-      return;
-    }
-    this.#released = true;
-    this.#stopCallbacks();
-    this.#epoch += 1;
-    this.#observation.retire();
-    await this.#call(
-      "session/detach",
-      { target: this.#target },
-      "detached",
-    );
+  detach(): Promise<void> {
+    this.#retire();
+    return this.#detaching ??= releaseTarget(this.#client, this.#target).catch(error => {
+      this.#detaching = undefined;
+      throw error;
+    });
   }
 
-  /** Switch the durable branch; native retirement remains manager-owned. */
-  async switchNode(nodeId: string): Promise<SessionView> {
+  #retire() {
+    if (this.#released) return;
     this.#released = true;
-    this.#stopCallbacks();
     this.#epoch += 1;
+    this.#stopCallbacks();
+    this.#stopConnection();
+    this.#listeners.clear();
+    this.#snapshotListeners.clear();
+    this.#closedListeners.clear();
+    this.#liveText.clear();
     this.#observation.retire();
+  }
+
+  async switchNode(nodeId: string): Promise<SessionView> {
+    this.#retire();
     return (await this.#call("session/switchNode", { target: this.#target, node_id: nodeId }, "session")).session;
   }
 
-  #enqueueRepair(): void {
-    void this.resync().catch(() => {});
-  }
-
-  #applyEvent(
-    cursor: RuntimeClientCursor,
-    event: Parameters<typeof reduce>[1]["event"],
-  ): void {
-    if (compareExact(cursor, this.#state.cursor) <= 0) {
-      return;
-    }
-    if (BigInt(cursor) !== BigInt(this.#state.cursor) + 1n) throw new Error("Non-contiguous observation.");
-    const base = presentationCheckpoint(this.#state);
-    if (base) event = expandRuntimeEvent(base.snapshot, event);
-    validateRootEvent(this.#target, event, cursor);
-    try { this.#state = reduce(this.#state, { cursor, event }); }
-    catch(error) {
-      this.#observationError=`${event.type} at ${cursor}: ${String(error)}`.slice(0,512);
-      this.#publish();
-      throw error;
-    }
-    this.#observationError=undefined;
-    this.#checkpoint = presentationCheckpoint(this.#state) ?? this.#checkpoint;
-    this.#publish();
-
-  }
-
-  #install(snapshot: RuntimeClientSnapshot, cursor: RuntimeClientCursor): void {
-    this.#epoch += 1;
-    this.#state = replaceFromSnapshot(snapshot, cursor, this.#state);
-    this.#observationError = undefined;
-    for (const listener of [...this.#snapshotListeners]) {
-      listener();
-    }
-    this.#publish();
-  }
 
   #publish(): void {
     for (const listener of [...this.#listeners]) {
       listener(this.state);
+    }
+  }
+}
+
+async function releaseTarget(client: AppServerClient, target: AttachmentTarget) {
+  if (client.closed) return;
+  const detach = () => client.call('session/detach', { target }, 'detached');
+  try { await detach(); }
+  catch (error) {
+    if (client.closed || error instanceof AppServerRequestError && error.kind === 'stale_attachment') return;
+    const status = await client.call('session/attachmentStatus', { session_id: target.session_id }, 'attachment_status');
+    if (!status.target || !sameTarget(status.target, target)) return;
+    try { await detach(); }
+    catch (retry) {
+      if (!client.closed && !(retry instanceof AppServerRequestError && retry.kind === 'stale_attachment')) throw retry;
     }
   }
 }

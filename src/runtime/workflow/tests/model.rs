@@ -503,7 +503,7 @@ fn setup_with_executor(
     .with_test_workflow(program);
     let services = Arc::new(crate::tools::invocation::NativeInvocationServices {
         task: None,
-        lifecycle: crate::agent::AttemptLifecycle::inert(),
+        lifecycle: crate::agent::AttemptLifecycle::full_access(),
         runtime: crate::tools::runtime::ConversationToolRuntime::new(
             plane.conversation_id.clone(),
             plane.dir.path().join("workspace"),

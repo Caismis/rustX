@@ -4,8 +4,11 @@
 //! publication transaction and derive finite display headers from the facts
 //! that transaction commits. They are read layouts only, never authority.
 
-#[cfg(any(test, feature = "test-hooks"))]
-use super::PUBLICATION_CAPTURE_WORK;
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+thread_local! { static PUBLICATION_CAPTURES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 #[cfg(any(test, feature = "test-hooks"))]
 thread_local! { static DESCRIPTOR_WORK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0,0)) }; }
 use super::{cut, has_text_preview, identity, kind, message_locator};
@@ -27,98 +30,59 @@ pub fn append_message_metadata(
     semantic_fits: bool,
     capture: &mut Capture,
 ) -> Result<bool, ConversationStoreError> {
+    use rustx_types::observation::content::{
+        CanonicalContentComponent::{BlockMetadata, MessageMetadata, Payload},
+        ContentRepresentation::{BinaryBytes, CanonicalJsonV1},
+    };
+    let Some(position) = position else {
+        return Ok(false);
+    };
+    let locator = message_locator(message.id(), position);
+    let resolved = crate::sqlite::content::canonical_position(connection, &locator)?;
+    let mut fields = crate::sqlite::content::MessageFields::from_resolved_position(
+        connection,
+        conversation,
+        &locator,
+        resolved,
+    );
+    let mut bind = |reference, path: Vec<String>, deferred| {
+        capture.content.push(
+            crate::observation::cut::ContentBinding {
+                source_path: None,
+                path,
+                content_ref: std::sync::Arc::new(reference),
+                deferred,
+            }
+            .into(),
+        );
+    };
     let mut metadata_deferred = false;
-    if let Some(position) = position {
-        let source = rustx_types::observation::content::ContentSource::CanonicalMessageBlock {
-            component:
-                rustx_types::observation::content::CanonicalContentComponent::MessageMetadata,
-            locator: message_locator(message.id(), position),
-            block_index: rustx_types::message::types::ContentBlockIndex::new(0),
+    if let Some(reference) = fields.descriptor(MessageMetadata, 0, CanonicalJsonV1)? {
+        metadata_deferred = !semantic_fits || reference.readable_end > 1024;
+        bind(reference, vec!["display".into()], metadata_deferred);
+    }
+    for index in 0..count.min(HEADER_PAGE_MAX) {
+        let block = u32::try_from(index).map_err(|_| storage("canonical block index exhausted"))?;
+        let path = || {
+            let mut path = vec!["display".into()];
+            if matches!(message, MessageBlock::Tool(_)) {
+                path.push("result".into());
+            }
+            path.extend(["content".into(), index.to_string()]);
+            path
         };
-        if let Some(reference) = crate::sqlite::content::descriptor(
-            connection,
-            conversation,
-            &source,
-            rustx_types::observation::content::ContentRepresentation::CanonicalJsonV1,
-        )? {
-            metadata_deferred = !semantic_fits || reference.readable_end > 1024;
-            capture.content.push(
-                crate::observation::cut::ContentBinding {
-                    source_path: None,
-                    path: vec!["display".into()],
-                    content_ref: reference.into(),
-                    deferred: metadata_deferred,
-                }
-                .into(),
-            );
+        if let Some(reference) = fields.descriptor(Payload, block, BinaryBytes)? {
+            let mut path = path();
+            path.push("binary".into());
+            bind(reference, path, true);
+        }
+        if let Some(reference) = fields.descriptor(BlockMetadata, block, CanonicalJsonV1)?
+            && reference.readable_end > 1024
+        {
+            metadata_deferred = true;
+            bind(reference, path(), true);
         }
     }
-    if let Some(position) = position {
-        for index in 0..count.min(HEADER_PAGE_MAX) {
-            let binary_source =
-                rustx_types::observation::content::ContentSource::CanonicalMessageBlock {
-                    component:
-                        rustx_types::observation::content::CanonicalContentComponent::Payload,
-                    locator: message_locator(message.id(), position),
-                    block_index: rustx_types::message::types::ContentBlockIndex::new(
-                        u32::try_from(index).map_err(|_| storage("block index"))?,
-                    ),
-                };
-            if let Some(reference) = crate::sqlite::content::descriptor(
-                connection,
-                conversation,
-                &binary_source,
-                rustx_types::observation::content::ContentRepresentation::BinaryBytes,
-            )? {
-                let mut path = vec!["display".into()];
-                if matches!(message, MessageBlock::Tool(_)) {
-                    path.push("result".into());
-                }
-                path.extend(["content".into(), index.to_string(), "binary".into()]);
-                capture.content.push(
-                    crate::observation::cut::ContentBinding {
-                        source_path: None,
-                        path,
-                        content_ref: reference.into(),
-                        deferred: true,
-                    }
-                    .into(),
-                );
-            }
-            let source = rustx_types::observation::content::ContentSource::CanonicalMessageBlock {
-                component:
-                    rustx_types::observation::content::CanonicalContentComponent::BlockMetadata,
-                locator: message_locator(message.id(), position),
-                block_index: rustx_types::message::types::ContentBlockIndex::new(
-                    u32::try_from(index).map_err(|_| storage("canonical block index exhausted"))?,
-                ),
-            };
-            if let Some(reference) = crate::sqlite::content::descriptor(
-                connection,
-                conversation,
-                &source,
-                rustx_types::observation::content::ContentRepresentation::CanonicalJsonV1,
-            )? && reference.readable_end > 1024
-            {
-                metadata_deferred = true;
-                let mut path = vec!["display".into()];
-                if matches!(message, MessageBlock::Tool(_)) {
-                    path.push("result".into());
-                }
-                path.extend(["content".into(), index.to_string()]);
-                capture.content.push(
-                    crate::observation::cut::ContentBinding {
-                        source_path: None,
-                        path,
-                        content_ref: reference.into(),
-                        deferred: true,
-                    }
-                    .into(),
-                );
-            }
-        }
-    }
-
     Ok(metadata_deferred)
 }
 
@@ -158,24 +122,8 @@ pub fn tool_call_count(message: &MessageBlock) -> u64 {
     }
 }
 
-#[cfg(not(any(test, feature = "test-hooks")))]
-pub type PublicationHeader = ();
-
-#[cfg(any(test, feature = "test-hooks"))]
-/// A single publication's finite pre-trim draft. It never outlives the
-/// canonical transaction and is admitted only without custom SQL triggers.
-/// Keep the pre-trim value: shorter final raw bindings can restore a display
-/// that the original canonical representation could not fit.
-#[derive(Debug)]
-pub struct PublicationHeader {
-    pub header: MessageHeader,
-    pub captured_bindings: usize,
-}
-
 struct CapturedMessageHeader {
     header: MessageHeader,
-    #[cfg(any(test, feature = "test-hooks"))]
-    captured_bindings: usize,
     inline: bool,
     bytes: Option<Vec<u8>>,
 }
@@ -186,82 +134,26 @@ pub enum Adoption<'a> {
     Inherited(RuntimeClientInboundReceipt),
 }
 
-#[allow(clippy::too_many_lines)]
 pub fn index_message_capture(
     connection: &Connection,
+    conversation: &ConversationId,
     message: &MessageBlock,
     position: Option<u64>,
-    retain_publication: bool,
     transcript_cursor: Option<crate::TranscriptCursor>,
     adopting: Option<Adoption<'_>>,
     preserve_admission: bool,
-) -> Result<Option<PublicationHeader>, ConversationStoreError> {
-    #[cfg(any(test, feature = "test-hooks"))]
-    PUBLICATION_CAPTURE_WORK.with(|work| {
-        let (messages, reused) = work.get();
-        work.set((messages + 1, reused));
-    });
-    let conversation = identity(connection)?;
-    let CapturedMessageHeader {
-        mut header,
-        #[cfg(any(test, feature = "test-hooks"))]
-        captured_bindings,
-        #[cfg(any(test, feature = "test-hooks"))]
-        bytes,
-        ..
-    } = capture_message_header(
+) -> Result<(), ConversationStoreError> {
+    #[cfg(test)]
+    PUBLICATION_CAPTURES.with(|count| count.set(count.get() + 1));
+    let captured = capture_message_header(
         connection,
-        &conversation,
+        conversation,
         message,
         position,
         transcript_cursor,
         adopting,
     )?;
-    let (bytes, prepared) = match retain_publication {
-        #[cfg(any(test, feature = "test-hooks"))]
-        true => {
-            if let Some(bytes) = bytes {
-                ensure_message_header_renderable(&header)?;
-                (
-                    bytes,
-                    Some(PublicationHeader {
-                        header,
-                        captured_bindings,
-                    }),
-                )
-            } else {
-                let prepared =
-                    (rustx_types::observation::preflight::bounded_fit(&header, 128 * 1024)
-                        == Some(true))
-                    .then(|| PublicationHeader {
-                        header: header.clone(),
-                        captured_bindings,
-                    });
-                (message_header_bytes(&mut header)?, prepared)
-            }
-        }
-        _ => {
-            let original = if preserve_admission && header.transcript_cursor.is_some() {
-                let cursor = header.transcript_cursor.take();
-                let admitted = bounded_bytes(&header, HEADER_ENCODED_MAX).is_some();
-                header.transcript_cursor = cursor;
-                admitted
-                    .then(|| serde_json::to_vec(&header).ok())
-                    .flatten()
-                    .filter(|bytes| bytes.len() <= HEADER_ENCODED_MAX)
-            } else {
-                None
-            };
-            let bytes = match original {
-                Some(bytes) => {
-                    ensure_message_header_renderable(&header)?;
-                    bytes
-                }
-                None => message_header_bytes(&mut header)?,
-            };
-            (bytes, None)
-        }
-    };
+    let bytes = captured.encode(preserve_admission)?;
     let result = if let MessageBlock::Tool(tool) = message {
         let result = crate::sqlite::observation_tools::result_header(&tool.result);
         Some(
@@ -275,7 +167,32 @@ pub fn index_message_capture(
         "UPDATE entries SET header_json=?2,tool_result_json=?3,header_journal=CASE WHEN header_json IS NULL THEN coalesce(wire_sequence,(SELECT (record->>'$.event_seq')+?4 FROM conversations WHERE rowid=rustx_conversation_row())) ELSE header_journal END WHERE conversation_id=rustx_conversation_row() AND message_id=?1",
         params![message.id().as_str(), bytes, result, matches!(adopting, Some(Adoption::Live(_)))],
     ).map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    Ok(prepared)
+    Ok(())
+}
+
+impl CapturedMessageHeader {
+    fn encode(self, preserve_admission: bool) -> Result<Vec<u8>, ConversationStoreError> {
+        let Self {
+            mut header, bytes, ..
+        } = self;
+        if let Some(bytes) = bytes
+            && (header.display.is_some() || header.block_count == 0)
+        {
+            return Ok(bytes);
+        }
+        if preserve_admission && let Some(cursor) = header.transcript_cursor.take() {
+            let admitted = bounded_bytes(&header, HEADER_ENCODED_MAX).is_some();
+            header.transcript_cursor = Some(cursor);
+            if admitted
+                && let Ok(bytes) = serde_json::to_vec(&header)
+                && bytes.len() <= HEADER_ENCODED_MAX
+            {
+                ensure_message_header_renderable(&header)?;
+                return Ok(bytes);
+            }
+        }
+        message_header_bytes(&mut header)
+    }
 }
 
 fn capture_message_header(
@@ -365,8 +282,6 @@ fn captured_message_header(
     } else {
         capture.content.clear();
     }
-    #[cfg(any(test, feature = "test-hooks"))]
-    let captured_bindings = capture.content.len();
     let metadata_deferred = append_message_metadata(
         connection,
         conversation,
@@ -479,8 +394,6 @@ fn captured_message_header(
     let bytes = bounded_bytes(&header, HEADER_ENCODED_MAX);
     Ok(CapturedMessageHeader {
         header,
-        #[cfg(any(test, feature = "test-hooks"))]
-        captured_bindings,
         inline,
         bytes,
     })
@@ -522,7 +435,15 @@ pub fn index_message(
         "message",
         message.id().as_str(),
     )?;
-    index_message_capture(connection, message, position, false, cursor, None, false).map(|_| ())
+    index_message_capture(
+        connection,
+        &identity(connection)?,
+        message,
+        position,
+        cursor,
+        None,
+        false,
+    )
 }
 
 fn message_blocks_domain(header: &MessageHeader) -> String {
@@ -572,7 +493,7 @@ fn install_message_blocks_frontier(header: &mut MessageHeader) {
     header.collections.push(frontier);
 }
 
-pub fn message_header_bytes(header: &mut MessageHeader) -> Result<Vec<u8>, ConversationStoreError> {
+fn message_header_bytes(header: &mut MessageHeader) -> Result<Vec<u8>, ConversationStoreError> {
     loop {
         install_message_blocks_frontier(header);
         if let Some(bytes) = bounded_bytes(&header, HEADER_ENCODED_MAX) {
@@ -744,7 +665,7 @@ pub fn prepare_native_event_header(
     execution: Option<&crate::sqlite::observation_execution::Captured>,
 ) -> Result<Vec<u8>, ConversationStoreError> {
     let header = if kind == "attempt_terminal" {
-        let mut cut = cut(transaction, &event.conversation_id)?;
+        let mut cut = super::cut(transaction, &event.conversation_id)?;
         cut.read.transcript = cursor.get();
         let counts = members.ok_or_else(|| storage("native member header unavailable"))?;
         let process = crate::sqlite::observation_members::pending_process_view(
@@ -922,9 +843,9 @@ pub fn index_item(
     store_transcript_header(transaction, kind, header)
 }
 
-#[cfg(any(test, feature = "test-hooks"))]
-pub fn take_publication_capture_work() -> (usize, usize) {
-    PUBLICATION_CAPTURE_WORK.with(|work| work.replace((0, 0)))
+#[cfg(test)]
+pub(crate) fn take_publication_captures() -> usize {
+    PUBLICATION_CAPTURES.with(std::cell::Cell::take)
 }
 
 #[cfg(any(test, feature = "test-hooks"))]

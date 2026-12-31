@@ -20,6 +20,7 @@ type Models = (u64, u64, Option<u64>);
 
 struct Reader<'a> {
     connection: &'a Connection,
+    fork: super::forks::Page,
     conversation: &'a ConversationId,
     cut: &'a ObservationReadCut,
     executions: BTreeMap<u64, (AttemptExecutionSummary, u64, u64)>,
@@ -123,6 +124,7 @@ pub fn read_validated(
         ));
     }
     let mut reader = Reader {
+        fork: super::forks::Page::default(),
         connection,
         conversation,
         cut,
@@ -290,13 +292,6 @@ impl Reader<'_> {
         let mut deps = self.dependencies.get();
         deps.transcript = deps.transcript.max(cursor);
         self.dependencies.set(deps);
-        if cursor <= self.cut.inherited_through.get() && super::forks::is_fork(self.connection)? {
-            self.fully_proven = false;
-            return Ok((
-                super::forks::process(self.connection, self.cut, cursor)?,
-                super::forks::response_at(self.connection, cursor)?,
-            ));
-        }
         let position: Option<u64> = self.connection.prepare_cached("SELECT message_ordinal FROM conversation_entries WHERE position=?1 AND transcript_kind='message' AND message_ordinal<=?2").and_then(|mut statement| statement.query_row(params![cursor,self.cut.ledger_through], |row| row.get(0))).optional().map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
         let Some(position) = position else {
             self.fully_proven = false;
@@ -580,11 +575,47 @@ impl Reader<'_> {
             owner,
         })
     }
+    fn matches_response(
+        &self,
+        selection: &ResponsePageSelection,
+        value: &CompletedResponseView,
+    ) -> Result<bool, ConversationStoreError> {
+        Ok(match &selection.kind {
+            ResponsePageSelectionKind::Process => false,
+            ResponsePageSelectionKind::Message(id) => {
+                let position: u64 = self
+                    .connection
+                    .prepare_cached(
+                        "SELECT message_ordinal FROM ledger_entries WHERE message_id=?1",
+                    )
+                    .and_then(|mut statement| statement.query_row([id.as_str()], |row| row.get(0)))
+                    .map_err(|error| {
+                        crate::sqlite::sqlite_error(&error, "native response locator unavailable")
+                    })?;
+                self.ledger(position);
+                value.closing_locator == CanonicalContentLocator::ByLedgerPosition { position }
+            }
+            ResponsePageSelectionKind::Deferred(locator) => {
+                locator.as_ref() == serde_json::to_value(&value.closing_locator).ok().as_ref()
+            }
+        })
+    }
+
     fn read_item(
         &mut self,
         selection: &ResponsePageSelection,
     ) -> Result<ResponsePageItem, ConversationStoreError> {
-        let (process, source) = self.owner(selection.cursor)?;
+        let cursor = selection.cursor;
+        let (process, source, inherited) = if cursor <= self.cut.inherited_through.get()
+            && super::forks::is_fork(self.connection)?
+        {
+            self.fully_proven = false;
+            let (process, response) = self.fork.read(self.connection, self.cut, cursor)?;
+            (process, None, response)
+        } else {
+            let (process, source) = self.owner(cursor)?;
+            (process, source, None)
+        };
         let deferred = matches!(&selection.kind, ResponsePageSelectionKind::Deferred(_));
         let mut failure_deferred = false;
         if !deferred && let Some(ResponseIdentitySource::Attempt { sequence }) = source.as_ref() {
@@ -594,8 +625,24 @@ impl Reader<'_> {
                 return Err(storage("native failure layout unavailable"));
             }
         }
+        let mut inherited_models = None;
         let mut response = if matches!(&selection.kind, ResponsePageSelectionKind::Process) {
             None
+        } else if let Some(value) = &inherited {
+            let (summary, total, next) =
+                super::provenance::response_summary(self.connection, value, || {
+                    match super::forks::response_at(self.connection, cursor)? {
+                        Some(ResponseIdentitySource::Inherited { ordinal }) => Ok(ordinal),
+                        _ => Err(storage("missing inherited response ordinal")),
+                    }
+                })?;
+            let revision = self
+                .append_revision(summary.closing_ledger_position)?
+                .ok_or_else(|| storage("inherited response revision unavailable"))?;
+            inherited_models = Some((total, summary.models.len() as u64, next));
+            Some(crate::response_completed::inherited_response_view_at(
+                summary, revision,
+            ))
         } else {
             source
                 .as_ref()
@@ -603,34 +650,10 @@ impl Reader<'_> {
                 .transpose()?
                 .flatten()
         };
-        if let Some(value) = &response {
-            let matches = match &selection.kind {
-                ResponsePageSelectionKind::Process => false,
-                ResponsePageSelectionKind::Message(id) => {
-                    let position: u64 = self
-                        .connection
-                        .prepare_cached(
-                            "SELECT message_ordinal FROM ledger_entries WHERE message_id=?1",
-                        )
-                        .and_then(|mut statement| {
-                            statement.query_row([id.as_str()], |row| row.get(0))
-                        })
-                        .map_err(|error| {
-                            crate::sqlite::sqlite_error(
-                                &error,
-                                "native response locator unavailable",
-                            )
-                        })?;
-                    self.ledger(position);
-                    value.closing_locator == CanonicalContentLocator::ByLedgerPosition { position }
-                }
-                ResponsePageSelectionKind::Deferred(locator) => {
-                    locator.as_ref() == serde_json::to_value(&value.closing_locator).ok().as_ref()
-                }
-            };
-            if !matches {
-                response = None;
-            }
+        if let Some(value) = &response
+            && !self.matches_response(selection, value)?
+        {
+            response = None;
         }
         let visible = response.is_some() || (deferred && process.is_some());
         let models = if visible {
@@ -638,6 +661,7 @@ impl Reader<'_> {
                 .as_ref()
                 .map(|source| self.models(source))
                 .transpose()?
+                .or(inherited_models)
         } else {
             None
         };
@@ -646,7 +670,16 @@ impl Reader<'_> {
                 || response
                     .as_ref()
                     .is_some_and(|value| !value.deferred_fields.is_empty()));
-        let identity_fields = if needs_fields {
+        let identity_fields = if needs_fields && let Some(value) = &inherited {
+            super::observation::identity_fields_from_lengths(|field| {
+                match field {
+                    0 => Some(&value.closing_message_id),
+                    1 => value.retry_message_id.as_ref(),
+                    _ => Some(&value.origin.closing_message_id),
+                }
+                .map(|id| id.as_str().len() as u64)
+            })
+        } else if needs_fields {
             source
                 .as_ref()
                 .map_or_else(Vec::new, |source| self.identity_fields(source))

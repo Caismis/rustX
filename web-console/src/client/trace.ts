@@ -1,13 +1,17 @@
-import { checkpointReadCutKey } from '../../../protocol/app-server/content-identity';
+import { viewSourcesKey } from '../../../protocol/app-server/content-identity';
 export {traceInspectionHead} from '../../../protocol/app-server/trace-inspection';
 import {traceInspectionHead} from '../../../protocol/app-server/trace-inspection';
 import type {TraceValueSelector} from '../../../protocol/app-server/trace-field';
-import type { TraceDetail, TracePage, TraceRecord, TraceLifecycle,CheckpointReadCut,CheckpointPage,CheckpointValueChunk,ContentRef,ContentChunk, Request1, WorkflowNodeInstance, WorkflowTraceNode } from '../../../protocol/app-server/v107';
+import type { TraceDetail, TracePage, TraceRecord, TraceLifecycle,ViewSources,CheckpointPage,CheckpointValueChunk,ContentRef,ContentChunk, Request1, WorkflowNodeInstance, WorkflowTraceNode } from '../../../protocol/app-server/v108';
 import { TraceOfflineError, TraceScopeReplacedError } from './errors';
+import { TRACE_WINDOW_RECORDS, traceWindowReady } from './history-policy';
 import type { TraceReadErrorKind } from './trace-errors';
 
 /** Records requested per older page. */
 export const TRACE_PAGE_SIZE = 32;
+export const TRACE_WINDOW_PAGES = TRACE_WINDOW_RECORDS / TRACE_PAGE_SIZE;
+const TRACE_RECORD_LIMIT = 512;
+const TRACE_RECORD_BYTES = 8 * 1024 * 1024;
 /** Most record details retained at once; selection is one, neighbours warm. */
 export const TRACE_DETAIL_LIMIT = 8;
 /** Aggregate UTF-8 encoded detail/cache evidence budget. */
@@ -100,8 +104,8 @@ export interface TraceDetailEntry {
   /** One in-flight read; lifecycle refreshes may mark its result stale without cancelling it. */
   readonly read?: object;
   readonly stale?: boolean;
-  readonly content?:import('../../../protocol/app-server/v107').ContentBinding[];
-  readonly readContent?:(ref:import('../../../protocol/app-server/v107').ContentRef,offset:number,current:()=>boolean)=>Promise<import('../../../protocol/app-server/v107').ContentChunk>;
+  readonly content?:import('../../../protocol/app-server/v108').ContentBinding[];
+  readonly readContent?:(ref:import('../../../protocol/app-server/v108').ContentRef,offset:number,current:()=>boolean)=>Promise<import('../../../protocol/app-server/v108').ContentChunk>;
   /** A positive finite descriptor is not a complete TraceDetail. */
   readonly page?: CheckpointPage;
   readonly reader?: TraceFieldReader;
@@ -109,12 +113,6 @@ export interface TraceDetailEntry {
   readonly loading?: boolean;
   readonly error?: string;
   readonly errorKind?: TraceReadErrorKind;
-}
-
-export interface TraceFieldRecovery {
-  readonly cut: CheckpointReadCut;
-  readonly page?: CheckpointPage;
-  readonly reader: TraceFieldReader;
 }
 
 /**
@@ -128,12 +126,10 @@ export interface TraceFieldRecovery {
  */
 export interface TraceFieldReader {
  readonly scope?:string;
- value(cut:CheckpointReadCut,field:TraceValueSelector,offset:number,current:()=>boolean):Promise<CheckpointValueChunk>;
- content(cut:CheckpointReadCut,reference:ContentRef,offset:number,current:()=>boolean):Promise<ContentChunk>;
- page(cut:CheckpointReadCut,domain:string,offset:number,current:()=>boolean,limit?:number):Promise<CheckpointPage>;
- workflowNode?(cut:CheckpointReadCut,instance:WorkflowNodeInstance,current:()=>boolean):Promise<WorkflowTraceNode|null>;
- recover?(expiredCut:CheckpointReadCut,current:()=>boolean):Promise<TraceFieldRecovery|undefined>;
- recoverRecord?(recordId:string,expiredCut:CheckpointReadCut,current:()=>boolean):Promise<TraceFieldRecovery|undefined>;
+ value(cut:ViewSources,field:TraceValueSelector,offset:number,current:()=>boolean):Promise<CheckpointValueChunk>;
+ content(cut:ViewSources,reference:ContentRef,offset:number,current:()=>boolean):Promise<ContentChunk>;
+ page(cut:ViewSources,domain:string,offset:number,current:()=>boolean,limit?:number):Promise<CheckpointPage>;
+ workflowNode?(cut:ViewSources,instance:WorkflowNodeInstance,current:()=>boolean):Promise<WorkflowTraceNode|null>;
 }
 const readerScopes = new WeakMap<TraceFieldReader, string>();
 const readerIdentities = new WeakMap<TraceFieldReader, number>();
@@ -153,6 +149,7 @@ export function traceReaderIdentity(reader: TraceFieldReader | undefined): numbe
  return id;
 }
 export interface TraceCache {
+  pendingSelection?: string;
   /** Navigation marker only; locating history never pauses live appends. */
   located?: true;
   page: TracePage;
@@ -166,7 +163,7 @@ export interface TraceCache {
   /** Unloaded history between retained records and a newer native interval. */
   gaps?: readonly TraceGap[];
   /** Issued for each represented row; renewed only by that row's native head. */
-  readCuts?:Readonly<Record<string,CheckpointReadCut>>;
+  readCuts?:Readonly<Record<string,ViewSources>>;
   fields?:TraceFieldReader;
   contentCache?: TraceImmutableCache;
   epoch: number;
@@ -179,17 +176,117 @@ export interface TraceCache {
 }
 export interface TraceGap { after: string; before: string; cursor: string }
 
-export function pageTraceCuts(page:TracePage,outerCut?:CheckpointReadCut):Record<string,CheckpointReadCut> {
+export function pageTraceCuts(page:TracePage,outerCut?:ViewSources):Record<string,ViewSources> {
  const cut=page.read_cut??outerCut;
- const cuts:Record<string,CheckpointReadCut>=cut?Object.fromEntries(page.records.map(record=>[record.id,cut])):{};
+ const cuts:Record<string,ViewSources>=cut?Object.fromEntries(page.records.map(record=>[record.id,cut])):{};
  for(const [id,recordCut] of Object.entries(page.record_cuts??{}))if(cuts[id]||page.records.some(record=>record.id===id))cuts[id]=recordCut;
  return cuts;
 }
-function retainedCuts(cuts:Readonly<Record<string,CheckpointReadCut>>,records:readonly TraceRecord[],selection?:TraceRecord,lineageRecords?:readonly TraceRecord[]) {
+function retainedCuts(cuts:Readonly<Record<string,ViewSources>>,records:readonly TraceRecord[],selection?:TraceRecord,lineageRecords?:readonly TraceRecord[]) {
  return Object.fromEntries([...records,...(lineageRecords??[]),...(selection?[selection]:[])].flatMap(record=>cuts[record.id]?[[record.id,cuts[record.id]]]:[]));
 }
-export function replaceTrace(page: TracePage, previous?: TraceCache,outerCut?:CheckpointReadCut): TraceCache {
-  return { page,readCuts:pageTraceCuts(page,outerCut),fields:previous?.fields,contentCache:previous?.contentCache, epoch: (previous?.epoch ?? 0) + 1, details: {} };
+const traceWeights = new WeakMap<object, number>();
+const traceEncoder = new TextEncoder();
+
+function traceWeight(value: object) {
+  let weight = traceWeights.get(value);
+  if (weight == null) {
+    weight = traceEncoder.encode(JSON.stringify(value)).length;
+    traceWeights.set(value, weight);
+  }
+  return weight;
+}
+
+function traceRows(cache: TraceCache, rows: readonly TraceRecord[], keep: 'oldest' | 'newest' | 'both') {
+  const seen = new Set<ViewSources>();
+  let bytes = 0;
+  const take = (record: TraceRecord) => {
+    const cut = cache.readCuts?.[record.id];
+    const size = traceWeight(record) + (cut && !seen.has(cut) ? traceWeight(cut) : 0);
+    if (bytes + size > TRACE_RECORD_BYTES) return false;
+    if (cut) seen.add(cut);
+    bytes += size;
+    return true;
+  };
+  let head = 0;
+  let tail = rows.length;
+  const recent = keep === 'oldest' ? 0 : keep === 'both' ? TRACE_PAGE_SIZE : TRACE_RECORD_LIMIT;
+  while (tail && rows.length - tail < recent && take(rows[tail - 1]!)) tail--;
+  if (keep !== 'newest') {
+    while (head < tail && rows.length - tail + head < TRACE_RECORD_LIMIT && take(rows[head]!)) head++;
+  }
+  return { head, tail };
+}
+
+function boundTrace(cache: TraceCache, keep: 'oldest' | 'newest' | 'both'): TraceCache {
+  if (cache.pendingSelection) cache = restoreTraceSelection(cache, cache.pendingSelection);
+  const rows = cache.page.records;
+  const { head, tail } = traceRows(cache, rows, keep);
+  if (head === tail) return cache;
+  const records = [...rows.slice(0, head), ...rows.slice(tail)];
+  const ids = new Set(records.map(record => record.id));
+  const gaps = (cache.gaps ?? []).filter(gap => ids.has(gap.before) && ids.has(gap.after));
+  if (head && tail < rows.length) {
+    const before = rows[tail]!;
+    gaps.push({ after: rows[head - 1]!.id, before: before.id, cursor: before.position });
+  }
+  return {
+    ...cache, gaps,
+    readCuts: retainedCuts(cache.readCuts ?? {}, records, cache.selection, cache.lineageRecords),
+    page: { read_cut: null, records, next_cursor: head ? cache.page.next_cursor : records[0]?.position },
+  };
+}
+
+export function prependLineage(cache: TraceCache, added: TraceRecord[], cuts: Record<string, ViewSources>, cursor: string | null) {
+  const rows = [...added, ...cache.lineageRecords ?? []];
+  const next = { ...cache, loading: false, readCuts: { ...cache.readCuts, ...cuts }, lineageCursor: cursor };
+  const { head } = traceRows(next, rows, 'oldest');
+  const lineageRecords = rows.slice(0, head);
+  const merged = { ...next, lineageRecords, readCuts: retainedCuts(next.readCuts, cache.page.records, cache.selection, lineageRecords) };
+  return cache.pendingSelection ? restoreTraceSelection(merged, cache.pendingSelection) : merged;
+}
+
+export async function readTraceWindow(
+  cache: TraceCache, initial: boolean, fetch: (before: string) => Promise<TracePage | undefined>,
+) {
+  const visited = new Set<string>();
+  const records = initial ? [...cache.page.records] : [];
+  const pages: TracePage[] = [];
+  let before = cache.page.next_cursor;
+  while (before != null && pages.length < TRACE_WINDOW_PAGES && !traceWindowReady(records)) {
+    if (visited.has(before)) throw new Error('Native Trace history did not advance.');
+    visited.add(before);
+    const page = await fetch(before);
+    if (!page) break;
+    if (page.next_cursor != null && visited.has(page.next_cursor)) throw new Error('Native Trace history did not advance.');
+    pages.push(page);
+    records.push(...page.records);
+    before = page.next_cursor;
+  }
+  return (live: TraceCache) => {
+    let boundary = cache.page.next_cursor;
+    for (const page of pages) {
+      const older = page.records.at(-1);
+      const newer = live.page.records[0];
+      const cursor = live.page.next_cursor;
+      if (boundary !== cursor && cursor != null && newer) {
+        if (!older) continue;
+        if (!page.records.some(row => row.id === newer.id)) {
+          const gap = { after: older.id, before: newer.id, cursor };
+          live = { ...live, gaps: [...live.gaps ?? [], gap] };
+        }
+      }
+      live = prependTrace(live, page);
+      boundary = page.next_cursor;
+    }
+    return { ...live, loading: false };
+  };
+}
+
+export function replaceTrace(page: TracePage, previous?: TraceCache,outerCut?:ViewSources): TraceCache {
+  return boundTrace({ page, readCuts: pageTraceCuts(page, outerCut), fields: previous?.fields,
+    contentCache: previous?.contentCache, epoch: (previous?.epoch ?? 0) + 1, details: {},
+  }, 'newest');
 }
 
 function merge(older: TraceRecord[], newer: TraceRecord[]) {
@@ -208,7 +305,7 @@ function merge(older: TraceRecord[], newer: TraceRecord[]) {
 }
 
 /** Standalone responses supply their own complete immutable reader scope. */
-export function standaloneTraceCut(page:TracePage,conversationId:string,activation?:CheckpointReadCut['activation_id']) {
+export function standaloneTraceCut(page:TracePage,conversationId:string,activation?:ViewSources['activation_id']) {
   const cut=page.read_cut;
   if(!cut||cut.conversation_id!==conversationId||JSON.stringify(cut.activation_id??null)!==JSON.stringify(activation??null))throw new Error('Original Trace page cut is unavailable.');
   return cut;
@@ -235,15 +332,15 @@ export function retainedTraceDetailPage(page:CheckpointPage,id:string):Checkpoin
  const item=page.items[0];
  if(!item?.deferred)return;
  const sequence=/^trace:(0|[1-9][0-9]*)$/.exec(id)?.[1];
- if(!sequence||page.domain!==`trace.records.${sequence}.detail`||page.total!=='1'||page.cursor!==page.read_cut.revision||page.items.length!==1||page.next_offset!=null
+ if(!sequence||page.domain!==`trace.records.${sequence}.detail`||page.total!=='1'||page.items.length!==1||page.next_offset!=null
   ||item.offset!=='0'||item.identity!==id||!item.value||typeof item.value!=='object'||Array.isArray(item.value)||!('id' in item.value)||item.value.id!==id)throw new Error('Original Trace detail descriptor changed.');
  traceInspectionHead(page,id);
  return page;
 }
 /** The selected page keeps its own owner and cut, independently of a later Trace head. */
-export function bindTraceDetailReader(reader:TraceFieldReader,page:CheckpointPage,current:()=>boolean,recover?:TraceFieldReader['recover']):TraceFieldReader {
- const valid=(cut:CheckpointReadCut,owned:()=>boolean)=>{
-  if(!current()||!owned()||checkpointReadCutKey(cut)!==checkpointReadCutKey(page.read_cut))throw new TraceScopeReplacedError('Original Trace detail view was replaced.');
+export function bindTraceDetailReader(reader:TraceFieldReader,page:CheckpointPage,current:()=>boolean):TraceFieldReader {
+ const valid=(cut:ViewSources,owned:()=>boolean)=>{
+  if(!current()||!owned()||viewSourcesKey(cut)!==viewSourcesKey(page.read_cut))throw new TraceScopeReplacedError('Original Trace detail view was replaced.');
  };
  return {
   scope:traceReaderScope(reader),
@@ -251,7 +348,6 @@ export function bindTraceDetailReader(reader:TraceFieldReader,page:CheckpointPag
   page:async(cut,domain,offset,owned,limit)=>{valid(cut,owned);const result=await reader.page(cut,domain,offset,()=>current()&&owned(),limit);valid(cut,owned);return result;},
   content:async(cut,ref,offset,owned)=>{valid(cut,owned);const chunk=await reader.content(cut,ref,offset,()=>current()&&owned());valid(cut,owned);return chunk;},
   ...(reader.workflowNode?{workflowNode:async(cut,instance,owned)=>{valid(cut,owned);const node=await reader.workflowNode!(cut,instance,()=>current()&&owned());valid(cut,owned);return node;}}:{}),
-  ...(recover?{recover}:{}),
  };
 }
 
@@ -315,13 +411,20 @@ function boundDetails(
   return Object.fromEntries(entries);
 }
 
+export function restoreTraceSelection(cache: TraceCache, id: string): TraceCache {
+  if (cache.page.records.some(row => row.id === id) || cache.lineageRecords?.some(row => row.id === id)) {
+    return selectTrace(cache, id);
+  }
+  return { ...cache, pendingSelection: id };
+}
+
 export function selectTrace(cache: TraceCache, id?: string): TraceCache {
   const selection = cache.page.records.find(record => record.id === id)
     ?? cache.lineageRecords?.find(record => record.id === id)
     ?? (cache.selection?.id === id ? cache.selection : undefined);
   const details = { ...cache.details };
   if (id && details[id]?.error) details[id] = { ...details[id], error: undefined, errorKind: undefined, stale: true };
-  return { ...cache, selection, readCuts:retainedCuts(cache.readCuts??{},cache.page.records,selection,cache.lineageRecords),details: boundDetails(details, id) };
+  return { ...cache, selection, pendingSelection: undefined, readCuts:retainedCuts(cache.readCuts??{},cache.page.records,selection,cache.lineageRecords),details: boundDetails(details, id) };
 }
 
 /** Records a detail request so a late or superseded reply can be rejected. */
@@ -423,7 +526,7 @@ function mergeTraceGaps(gaps: readonly TraceGap[], page: TracePage, paging?: Tra
   });
 }
 
-export function refreshTrace(previous: TraceCache | undefined, page: TracePage, updates: TraceLifecycle[] = [],outerCut?:CheckpointReadCut,lifecycleOnly=false): TraceCache {
+export function refreshTrace(previous: TraceCache | undefined, page: TracePage, updates: TraceLifecycle[] = [],outerCut?:ViewSources,lifecycleOnly=false): TraceCache {
   if (!previous) return replaceTrace(page,undefined,outerCut);
   const overlap = new Set(previous.page.records.map(record => record.id));
   const retainPage = lifecycleOnly;
@@ -456,7 +559,9 @@ export function refreshTrace(previous: TraceCache | undefined, page: TracePage, 
   const selection = previous.selection
     ? repair(page.records.find(record => record.id === previous.selection!.id) ?? previous.selection)
     : undefined;
-  if (previous.page.records.length === 0) return { ...previous, page, selection,readCuts:retainedCuts(readCuts,page.records,selection,previous.lineageRecords) };
+  if (previous.page.records.length === 0) return boundTrace({ ...previous, page, selection,
+    readCuts: retainedCuts(readCuts, page.records, selection, previous.lineageRecords),
+  }, 'newest');
   const gaps = retainPage ? [...previous.gaps ?? []] : mergeTraceGaps(previous.gaps ?? [], page);
   if (!retainPage && page.records.length && !page.records.some(record => overlap.has(record.id)) && page.next_cursor) {
     gaps.push({ after: previous.page.records.at(-1)!.id, before: page.records[0]!.id, cursor: page.next_cursor });
@@ -482,7 +587,10 @@ export function refreshTrace(previous: TraceCache | undefined, page: TracePage, 
   ));
   const nextCursor = records[0]?.id === previous.page.records[0]?.id
     ? previous.page.next_cursor : page.next_cursor;
-  return { ...previous, gaps, selection, details, readCuts:retainedCuts(readCuts,records,selection,previous.lineageRecords),page: { read_cut:null,records, next_cursor: nextCursor } };
+  return boundTrace({ ...previous, gaps, selection, details,
+    readCuts: retainedCuts(readCuts, records, selection, previous.lineageRecords),
+    page: { read_cut: null, records, next_cursor: nextCursor },
+  }, 'newest');
 }
 
 /** Insert one bounded native page at its own gap, without replacing the live tail. */
@@ -494,14 +602,17 @@ export function fillTraceGap(previous: TraceCache, gap: TraceGap, page: TracePag
   const oldRecords = new Map(older.map(record => [record.id, record]));
   const records = [...merge(older, page.records.map(record => oldRecords.get(record.id) ?? record)), ...newer];
   const gaps = mergeTraceGaps(previous.gaps, page, gap);
-  return { ...previous, gaps, loading: false, error: undefined, errorKind: undefined,
+  return boundTrace({ ...previous, gaps, loading: false, error: undefined, errorKind: undefined,
     readCuts: retainedCuts({ ...pageTraceCuts(page), ...previous.readCuts }, records, previous.selection, previous.lineageRecords),
-    page: { read_cut: null, records, next_cursor: previous.page.next_cursor } };
+    page: { read_cut: null, records, next_cursor: previous.page.next_cursor } }, 'newest');
 }
 
-export function prependTrace(previous: TraceCache, page: TracePage): TraceCache {
+export function prependTrace(previous: TraceCache, page: TracePage, keep: 'both' | 'oldest' = 'both'): TraceCache {
   const records = merge(page.records, previous.page.records);
-  return { ...previous, loading: false, error: undefined, errorKind: undefined,readCuts:retainedCuts({...previous.readCuts,...pageTraceCuts(page)},records,previous.selection,previous.lineageRecords),page: { read_cut:null,records, next_cursor: page.next_cursor } };
+  return boundTrace({ ...previous, loading: false, error: undefined, errorKind: undefined,
+    readCuts: retainedCuts({ ...previous.readCuts, ...pageTraceCuts(page) }, records, previous.selection, previous.lineageRecords),
+    page: { read_cut: null, records, next_cursor: page.next_cursor },
+  }, keep);
 }
 
 function retainRecord(previous: TraceRecord | undefined, current: TraceRecord): TraceRecord {

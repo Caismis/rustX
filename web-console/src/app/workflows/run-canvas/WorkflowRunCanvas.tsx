@@ -11,17 +11,17 @@ import {
   useState,
 } from 'react';
 import type {
-  CheckpointReadCut,
+  ViewSources,
   RuntimeClientInteractionHeader,
   TraceFieldSource,
   WorkflowNodeInstance,
   WorkflowRunView,
   WorkflowRunId,
   WorkflowTraceNode,
-} from '../../../../../protocol/app-server/v107';
+} from '../../../../../protocol/app-server/v108';
 import { RunTime } from '../RunTime';
 import { workflowKey } from '../../../bindings/workflow-children';
-import { checkpointReadCutKey } from '../../../../../protocol/app-server/content-identity';
+import { traceSourceKey, viewSourcesKey } from '../../../../../protocol/app-server/content-identity';
 import { traceInspectionHead, type TraceFieldReader } from '../../../client/trace';
 import { readWorkflowNodeBody } from '../../../client/trace-content';
 import { useTranslation } from '../../../locale/react';
@@ -217,12 +217,12 @@ function VisitFieldPanel({
   field?: TraceFieldSource | null;
   omitted: boolean;
   reader?: TraceFieldReader;
-  cut?: CheckpointReadCut;
+  cut?: ViewSources;
   owned: () => boolean;
 }) {
   const tx = useTranslation();
   const [state, setState] = useState<{ key: string; loading: boolean; value?: unknown; error?: string }>({ key: '', loading: false });
-  const cutKey = cut ? checkpointReadCutKey(cut) : 'none';
+  const cutKey = cut ? traceSourceKey(cut) : 'none';
   const requestKey = `${visitKey}:${fieldKind}:${readerIdentityToken(reader)}:${cutKey}:${field ? JSON.stringify(field) : 'none'}`;
   const latest = useRef(requestKey);
   latest.current = requestKey;
@@ -314,7 +314,7 @@ export function WorkflowRunCanvas({
   const [committedTrace, setCommittedTrace] = useState<{
     ownerKey: string;
     runIdentityKey: string;
-    cut: CheckpointReadCut;
+    cut: ViewSources;
     reader: TraceFieldReader;
     nodes: readonly WorkflowTraceNode[];
     incomplete: boolean;
@@ -349,9 +349,9 @@ export function WorkflowRunCanvas({
   const sessionRef = useRef<WorkflowRunSnapshotSession | null>(null);
   if (!sessionRef.current) sessionRef.current = new WorkflowRunSnapshotSession(organizeFn);
 
-  const openTraceCutKey = target.traceCut ? checkpointReadCutKey(target.traceCut) : null;
+  const openTraceCutKey = target.traceCut ? traceSourceKey(target.traceCut) : null;
   const hasNewerResolvedTrace = Boolean(
-    resolvedTrace && (!openTraceCutKey || checkpointReadCutKey(resolvedTrace.traceCut) !== openTraceCutKey),
+    resolvedTrace && (!openTraceCutKey || traceSourceKey(resolvedTrace.traceCut) !== openTraceCutKey),
   );
   const effectiveTraceRoot = hasNewerResolvedTrace ? resolvedTrace!.traceRoot : (target.traceRoot ?? resolvedTrace?.traceRoot);
   const effectiveTraceCut = hasNewerResolvedTrace ? resolvedTrace!.traceCut : (target.traceCut ?? resolvedTrace?.traceCut);
@@ -364,7 +364,7 @@ export function WorkflowRunCanvas({
   const pageIdentity = JSON.stringify([
     target.conversationId,
     target.runId ? workflowKey(target.runId) : (effectiveTraceRoot?.id ?? target.workflowId ?? ''),
-    effectiveTraceCut ? checkpointReadCutKey(effectiveTraceCut) : null,
+    effectiveTraceCut ? traceSourceKey(effectiveTraceCut) : null,
     readerIdentityToken(effectiveTraceReader),
   ]);
   const committedForExactCut = committedTrace?.ownerKey === pageIdentity ? committedTrace : null;
@@ -386,7 +386,7 @@ export function WorkflowRunCanvas({
   const coherentTraceCut = useStaticTargetTrace ? target.traceCut : (committedForCurrent?.cut ?? effectiveTraceCut);
   const coherentTraceReader = useStaticTargetTrace ? target.traceReader : (committedForCurrent?.reader ?? effectiveTraceReader);
   const traceIncomplete = useStaticTargetTrace ? (target.traceIncomplete ?? false) : (committedForCurrent?.incomplete ?? false);
-  const coherentCutKey = coherentTraceCut ? checkpointReadCutKey(coherentTraceCut) : null;
+  const coherentCutKey = coherentTraceCut ? traceSourceKey(coherentTraceCut) : null;
   const targetSelectedTraceNodeAtCut = target.selectedTraceNode
     && (!openTraceCutKey || !coherentCutKey || openTraceCutKey === coherentCutKey)
     ? target.selectedTraceNode
@@ -397,7 +397,7 @@ export function WorkflowRunCanvas({
     ? JSON.stringify([
       target.conversationId,
       effectiveTraceRoot.id,
-      checkpointReadCutKey(effectiveTraceCut),
+      traceSourceKey(effectiveTraceCut),
       rootReaderToken,
       retryCount,
     ])
@@ -490,7 +490,7 @@ export function WorkflowRunCanvas({
     void fetchReader.page(fetchCut, `trace.records.${sequence}.detail`, 0, owned)
       .then(page => {
         if (!owned()) return;
-        if (checkpointReadCutKey(page.read_cut) !== checkpointReadCutKey(fetchCut)) {
+        if (viewSourcesKey(page.read_cut) !== viewSourcesKey(fetchCut)) {
           throw new Error('Original Workflow inspection head cut changed.');
         }
         const head = traceInspectionHead(page, fetchRoot.id);
@@ -785,7 +785,7 @@ export function WorkflowRunCanvas({
     ? JSON.stringify([
       target.conversationId,
       exactLookupCut.activation_id ?? null,
-      checkpointReadCutKey(exactLookupCut),
+      traceSourceKey(exactLookupCut),
       exactLookupVisitKey,
       readerIdentityToken(exactLookupReader),
       retryCount,

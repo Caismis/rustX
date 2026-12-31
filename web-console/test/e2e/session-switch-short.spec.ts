@@ -82,7 +82,7 @@ async function installSampler(page: Page) {
       }
       f.selected = document.querySelector('button[data-session-id][aria-current="page"]')?.getAttribute('data-session-id') ?? null;
       f.title = document.title;
-      f.live = document.querySelector('#session-view')?.getAttribute('data-shell-route') === 'session';
+      f.observing = document.querySelector('#session-view')?.getAttribute('data-shell-route') === 'session-draft';
       diag.frames.push(f);
       requestAnimationFrame(loop);
     };
@@ -97,7 +97,7 @@ async function installSampler(page: Page) {
         const s = ok ? scrollKey(f) : '', a = ok ? allKey(f) : '';
         streak = (s && s === prevS && a === prevA) ? streak + 1 : (ok ? 1 : 0);
         prevS = s; prevA = a;
-        if (streak >= 5 && enabled(f) && f.live) return { n, done: true, settledAt: f.t };
+        if (streak >= 5 && enabled(f) && f.observing) return { n, done: true, settledAt: f.t };
       }
       return { n, done: false, lastT };
     };
@@ -173,7 +173,7 @@ async function runLeg(page: Page, wire: Awaited<ReturnType<typeof wireProbe>>, s
     ...spec, clickError, settled: done, waitedMs: +waitedMs.toFixed(1),
     clickToFirstBodyMs: rel(collected.firstBodyT),
     clickToActionableMs: rel(collected.firstActionT),
-    clickToLiveMs: rel(collected.frames.find((f: any) => f.live && f.selected === spec.sessionId && f.reply)?.t),
+    clickToObservedMs: rel(collected.frames.find((f: any) => f.observing && f.selected === spec.sessionId && f.reply)?.t),
     clickToStableScrollMs: collected.stableScroll ? rel(collected.stableScroll.end) : null,
     clickToStableGeometryMs: collected.stableAll ? rel(collected.stableAll.end) : null,
     clickToSidebarSelectedMs: rel(collected.selectedT),
@@ -232,17 +232,20 @@ test('short A-B-A session switching frame diagnostics', async ({ page, seeded })
   };
   await test.info().attach('session-switch-short-report', { body: JSON.stringify(report, null, 2), contentType: 'application/json' });
   for (const leg of results) {
-    console.log(`[leg] ${leg.name} settled=${leg.settled} waited=${leg.waitedMs}ms body=${leg.clickToFirstBodyMs}ms live=${leg.clickToLiveMs}ms action=${leg.clickToActionableMs}ms stableScroll=${leg.clickToStableScrollMs}ms stableGeom=${leg.clickToStableGeometryMs}ms sidebar=${leg.clickToSidebarSelectedMs}ms counts=${JSON.stringify(leg.counts)} rpcs=${leg.rpcs.requests.map(r => r.method).join(',')}${leg.clickError ? ` ERROR=${leg.clickError}` : ''}`);
+    console.log(`[leg] ${leg.name} settled=${leg.settled} waited=${leg.waitedMs}ms body=${leg.clickToFirstBodyMs}ms observed=${leg.clickToObservedMs}ms action=${leg.clickToActionableMs}ms stableScroll=${leg.clickToStableScrollMs}ms stableGeom=${leg.clickToStableGeometryMs}ms sidebar=${leg.clickToSidebarSelectedMs}ms counts=${JSON.stringify(leg.counts)} rpcs=${leg.rpcs.requests.map(r => r.method).join(',')}${leg.clickError ? ` ERROR=${leg.clickError}` : ''}`);
   }
   if (errors.length) console.log(`[pageerrors] ${errors.join(' | ')}`);
   expect(errors).toEqual([]);
   for (const leg of results) {
     expect(leg.settled, leg.name).toBe(true);
     expect(leg.clickToStableGeometryMs, leg.name).not.toBeNull();
-    if (leg.name.startsWith('p1-') && leg.name.endsWith('-first')) {
-      expect(leg.clickToLiveMs, leg.name).not.toBeNull();
-      expect(leg.clickToFirstBodyMs!, 'history visible during the delayed MCP handshake').toBeLessThan(leg.clickToLiveMs!);
-    }
+    expect(leg.clickToFirstBodyMs, leg.name).not.toBeNull();
+    expect(leg.clickToActionableMs, leg.name).not.toBeNull();
+    expect(leg.clickToObservedMs, leg.name).not.toBeNull();
+    const methods = leg.rpcs.requests.map(row => row.method);
+    expect(methods, leg.name).toContain('session/history');
+    expect(methods, leg.name).not.toContain('thread/resume');
+    expect(methods, leg.name).not.toContain('session/subscribe');
     expect(leg.counts.bodyShiftPx, leg.name).toBeLessThan(3);
     if (leg.name.includes('warm')) {
       expect(leg.counts.blank, leg.name).toBe(0);

@@ -668,7 +668,6 @@ struct RuntimeRegistry(Mutex<RegistryState>);
 #[derive(Clone)]
 pub struct SessionRuntimeManager {
     pub(crate) environment: Arc<super::environment::Environment>,
-    status: Arc<status::StatusPublisher>,
     interaction_lifecycle:
         Arc<std::sync::OnceLock<Arc<dyn crate::runtime_client::host::InteractionLifecycleSink>>>,
     pub(super) sessions: SessionController,
@@ -872,7 +871,6 @@ impl SessionRuntimeManager {
         );
         Ok(Self {
             environment,
-            status: Arc::default(),
             sessions,
             search_worker: Arc::default(),
             registry: Arc::new(RuntimeRegistry(Mutex::new(RegistryState {
@@ -948,10 +946,13 @@ impl SessionRuntimeManager {
         });
     }
 
-    pub(crate) fn history_observation_cut(
+    pub(crate) fn published_history(
         &self,
         conversation: &ConversationId,
-    ) -> Result<Option<crate::observation::cut::CheckpointReadCut>, RuntimeManagerError> {
+    ) -> Result<
+        Option<crate::runtime_client::history_observation::PublishedHistory>,
+        RuntimeManagerError,
+    > {
         let resident = {
             let state = self.registry.0.lock().expect("registry mutex");
             match state.entries.get(conversation) {
@@ -970,7 +971,7 @@ impl SessionRuntimeManager {
             .host()
             .clone();
         let cut = host
-            .published_read_cut()
+            .published_history()
             .map_err(RuntimeManagerError::Client)?;
         drop(lease);
         Ok(Some(cut))
@@ -993,6 +994,23 @@ impl SessionRuntimeManager {
             Some(Entry::Loaded(_)) => ResidencyState::Loaded,
             Some(Entry::Unloading { .. }) => ResidencyState::Unloading,
         }
+    }
+    pub(crate) fn provider_lifecycle(
+        &self,
+        id: &ConversationId,
+        incarnation: RuntimeIncarnationId,
+    ) -> Option<crate::runtime::types::ConversationLifecycle> {
+        let resident = {
+            let registry = self.registry.0.lock().expect("registry mutex");
+            let Entry::Loaded(resident) = registry.entries.get(id)? else {
+                return None;
+            };
+            if registry.fenced(id) || resident.identity.incarnation != incarnation {
+                return None;
+            }
+            resident.clone()
+        };
+        Some(resident.shutdown_runtime()?.lifecycle())
     }
     /// Semantic seam for stale control rejection, without transport DTOs.
     #[must_use]

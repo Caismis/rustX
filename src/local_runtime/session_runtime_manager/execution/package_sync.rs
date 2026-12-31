@@ -133,7 +133,7 @@ impl LocalExecutionEndpoint {
             .join("data");
         let root = self.client_user_root()?.join(PLUGIN_CACHE).join(&relative);
         self.with_bounded_data_connection_cancellable(deadline, Some(signal), |connection| {
-            let pair = self.plugin_pair_revision();
+            let pair = self.pair_revision();
             if let Some(retained) = self
                 .plugins
                 .lock()

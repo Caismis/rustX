@@ -103,10 +103,13 @@ fn tree_fork_serves_a_client_head_cut_after_the_head_advances() {
         .unwrap();
     assert!(
         store
-            .observation_entry_cut(&crate::reading::EntryReadCut {
-                conversation_id: parent.clone(),
-                through: head.read.through,
-            })
+            .observation_entry_cut(
+                &crate::reading::EntryReadCut {
+                    conversation_id: parent.clone(),
+                    through: head.read.through,
+                },
+                None
+            )
             .is_ok()
     );
 
@@ -128,7 +131,7 @@ fn tree_fork_serves_a_client_head_cut_after_the_head_advances() {
         conversation_id: child.clone(),
         through: advertised.read.through,
     };
-    let cut = fork.observation_entry_cut(&requested);
+    let cut = fork.observation_entry_cut(&requested, None);
     assert!(
         cut.is_ok(),
         "a tree node must keep serving the entry cut its history advertised: {cut:?}"

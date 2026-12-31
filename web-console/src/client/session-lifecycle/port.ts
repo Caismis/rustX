@@ -1,4 +1,4 @@
-import type { AttachmentTarget, MethodResult, RuntimeClientSessionDeletionResult } from '../../../../protocol/app-server/v107';
+import type { AttachmentTarget, MethodResult, RuntimeClientSessionDeletionResult } from '../../../../protocol/app-server/v108';
 
 export interface Admission {
   current(): boolean;
@@ -28,12 +28,12 @@ export interface LifecycleFacts {
   readonly deletionCommitted?: LifecycleFacts['deletionRecovery'];
   readonly recoveringDeletion?: boolean;
   readonly error?: string;
-  /** Selected Session whose activation was refused for capacity. Durable history only. */
-  readonly passiveHistory?: boolean;
+  /** Durable history only, by selection or after activation was refused for capacity. */
+  readonly passiveHistory?: 'observing' | 'capacity';
 }
 /** Finite I/O only. No lifecycle decisions or writable SessionView dependency. */
 export interface SessionLifecyclePort {
-  resolveNode(current: () => boolean): Promise<{ node: string; conversation: string }>;
+  resolveNode(current: () => boolean, admission?: Admission): Promise<{ node: string; conversation: string; observable?: boolean }>;
   conversation(node: string, current: () => boolean): Promise<string>;
   admit(current: () => boolean): Promise<false | Admission>;
   attach(node: string, conversation: string, admission: Admission): Promise<Attached>;

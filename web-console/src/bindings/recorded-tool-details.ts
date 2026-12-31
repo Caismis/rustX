@@ -1,4 +1,4 @@
-import type { TodoSnapshot } from '../../../protocol/app-server/v107';
+import type { TodoSnapshot } from '../../../protocol/app-server/v108';
 import type { Translate } from '../locale/translation';
 import type { ToolDetailsModel } from '../presentation/agent/ToolDetails';
 import { jobDetails, jobResultItems } from './jobs';

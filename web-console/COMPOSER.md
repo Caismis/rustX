@@ -27,11 +27,10 @@ composer-stack geometry; see [PROVENANCE.md](PROVENANCE.md).
 ## Authority
 
 Every dock reads the replaceable authoritative `RuntimeClientSnapshot` through
-`src/bindings/composer-context.ts`. Complete consecutive `session/event`
-transitions fold into the applied projection;
-`session/checkpoint` supplies bounded initialization or recovery. Transcript pages, Trace
-entries and historical `todo`/Goal Tool facts stay visible in Chat and Trajectory
-as history; they never feed a dock.
+`src/bindings/composer-context.ts`. A `session/checkpoint` initializes the
+display. Each newer `session/view` for that subscription replaces it.
+Transcript pages, Trace entries and historical Todo and Goal Tool facts
+remain available in Chat and Trajectory. Only current native state feeds a dock.
 
 | Dock | Native owner | Projection | Controls |
 | --- | --- | --- | --- |

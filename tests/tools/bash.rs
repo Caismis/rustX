@@ -1353,19 +1353,6 @@ fn bash_preflights_flat_calls_and_rejects_unsupported_options() {
             .expect("known Bash tool")
     };
     let business = json!({"command":"true","description":"Inspect workspace"});
-    let long_reason = "Inspect outputs ".repeat(100);
-    for reason in [json!(null), json!("  "), json!(long_reason)] {
-        let mut arguments = business.clone();
-        arguments["elevation_reason"] = reason.clone();
-        let PreflightOutcome::Ready(prepared) = preflight(arguments) else {
-            panic!("valid Bash call rejected");
-        };
-        assert_eq!(prepared.invocation.arguments, business);
-        assert_eq!(
-            prepared.elevation_reason.as_deref(),
-            reason.as_str().map(str::trim).filter(|s| !s.is_empty())
-        );
-    }
     for arguments in [
         json!({"command":"true"}),
         json!({"command":"true","description":"Inspect workspace","timeout_seconds":7200}),
@@ -1373,20 +1360,13 @@ fn bash_preflights_flat_calls_and_rejects_unsupported_options() {
         json!({"command":"true","timeout_seconds":0.001}),
         json!({"command":"true","timeout_seconds":0.5}),
         json!({"command":"true","run_in_background":true,"timeout_seconds":1}),
-        json!({"command":"true","run_in_background":false,"elevation_reason":"Inspect outputs"}),
+        json!({"command":"true","run_in_background":false}),
     ] {
         let outcome = preflight(arguments.clone());
         let PreflightOutcome::Ready(prepared) = outcome else {
             panic!("expected ready for {arguments}, got {outcome:?}");
         };
         assert_eq!(prepared.invocation.arguments["command"], "true");
-        assert!(
-            prepared
-                .invocation
-                .arguments
-                .get("elevation_reason")
-                .is_none()
-        );
         assert_eq!(
             prepared.invocation.mode == ToolInvocationMode::Background,
             arguments["run_in_background"] == true
@@ -1394,7 +1374,7 @@ fn bash_preflights_flat_calls_and_rejects_unsupported_options() {
     }
     for invalid in [
         json!({"arguments":business}),
-        json!({"command":"true","elevation_reason":true}),
+        json!({"command":"true","elevation_reason":"Inspect outputs"}),
         json!({}),
         json!({"command":"true","timeout_seconds":0}),
         json!({"command":"true","timeout":1}),

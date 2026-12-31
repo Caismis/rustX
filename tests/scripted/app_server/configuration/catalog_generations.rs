@@ -124,10 +124,8 @@ async fn issue459_attempt_admitted_before_mixed_publication_stays_frozen() {
 
 struct Issue459Observations {
     _attachment: crate::runtime_client::RuntimeAttachment,
-    subscription: crate::runtime_client::EventSubscription,
+    subscription: crate::runtime_client::ViewSubscription,
     conversation_id: crate::runtime::identity::ConversationId,
-    resource_revision: crate::runtime::identity::RuntimeResourceRevision,
-    model_binding: Option<u64>,
 }
 
 impl Issue459Observations {
@@ -140,91 +138,29 @@ impl Issue459Observations {
             .checkpoint()
             .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
             .unwrap();
-        let subscription = attachment.subscribe_events(cursor).unwrap();
+        let subscription = attachment.subscribe_view(cursor).unwrap();
         Self {
             _attachment: attachment,
             subscription,
             conversation_id: snapshot.conversation_id,
-            resource_revision: snapshot.resources.revision,
-            model_binding: snapshot
-                .model_status
-                .and_then(|status| status.binding_revision),
         }
     }
 
     async fn through(
-        &mut self,
-        marker: &crate::model::session::SessionModelConfig,
-    ) -> Vec<(&'static str, crate::model::session::SessionModelView)> {
-        use crate::runtime_client::{EventDelivery, RuntimeClientEvent};
-        let mut observed = Vec::new();
+        &self,
+        expected: &crate::model::session::SessionModelView,
+        resources: crate::runtime::identity::RuntimeResourceRevision,
+    ) {
         loop {
-            let EventDelivery::Event(event) = self.subscription.next().await else {
+            let crate::runtime_client::ViewDelivery::View(view) = self.subscription.next().await
+            else {
                 panic!("observation stream ended")
             };
-            for fact in event.event.facts() {
-                match fact {
-                    RuntimeClientEvent::SessionModelChanged {
-                        model,
-                        model_status,
-                    } => {
-                        let model = model.as_deref().expect("finite model fixture stays inline");
-                        self.model_binding = model_status.binding_revision;
-                        let done = model.configured == *marker;
-                        observed.push(("model", model.clone()));
-                        if done {
-                            return observed;
-                        }
-                    }
-                    RuntimeClientEvent::ResourceGenerationUpdated {
-                        model,
-                        model_status,
-                        resources,
-                        ..
-                    } => {
-                        self.resource_revision = resources.revision;
-                        self.model_binding = model_status.binding_revision;
-                        observed.push((
-                            "resources",
-                            model
-                                .as_deref()
-                                .expect("finite resource model fixture stays inline")
-                                .clone(),
-                        ));
-                    }
-                    RuntimeClientEvent::CheckpointAdvanced { checkpoint, .. } => {
-                        assert_eq!(checkpoint.snapshot.conversation_id, self.conversation_id);
-                        assert_eq!(checkpoint.cursor, event.cursor);
-                        let revision = checkpoint.snapshot.resources.revision;
-                        let binding = checkpoint
-                            .snapshot
-                            .model_status
-                            .and_then(|status| status.binding_revision);
-                        let kind = if revision != self.resource_revision {
-                            Some("resources")
-                        } else if binding != self.model_binding {
-                            Some("model")
-                        } else {
-                            None
-                        };
-                        self.resource_revision = revision;
-                        self.model_binding = binding;
-                        if let Some(kind) = kind {
-                            let model = checkpoint
-                                .snapshot
-                                .model
-                                .as_ref()
-                                .expect("finite fixture model in native replacement");
-                            let done = kind == "model" && model.configured == *marker;
-                            observed.push((kind, model.clone()));
-                            eprintln!("model replacement at {:?}: {kind}", checkpoint.cursor);
-                            if done {
-                                return observed;
-                            }
-                        }
-                    }
-                    _ => {}
-                }
+            assert_eq!(view.snapshot.conversation_id, self.conversation_id);
+            if view.snapshot.resources.revision == resources
+                && view.snapshot.model.as_ref() == Some(expected)
+            {
+                return;
             }
         }
     }
@@ -274,7 +210,7 @@ async fn issue459_publication_selection_race(selection_first: bool) {
     };
     let binding = retained();
     let revision = runtime.runtime_resources().revision();
-    let mut observations = Issue459Observations::open(&fixture, &id);
+    let observations = Issue459Observations::open(&fixture, &id);
     let profiles = || {
         runtime
             .model_catalog()
@@ -319,6 +255,7 @@ async fn issue459_publication_selection_race(selection_first: bool) {
             .unwrap()
             .0;
         assert!(selected.unavailable.is_none());
+        observations.through(&selected, revision).await;
         probe.before_catalog_publication.release();
         let application = applied(&fixture, 0).await;
         assert!(
@@ -347,21 +284,21 @@ async fn issue459_publication_selection_race(selection_first: bool) {
             ))
         ));
         assert_eq!(retained(), before);
+        observations
+            .through(&view, runtime.runtime_resources().revision())
+            .await;
         let marker = issue459_pinned(Some("deep"));
         fixture
             .manager
             .set_model(&id, marker.clone())
             .await
             .unwrap();
-        let observed = observations.through(&marker).await;
-        assert_eq!(observed[0].0, "model", "{observed:?}");
-        assert!(observed[0].1.unavailable.is_none());
-        assert!(
-            observed.iter().any(|(kind, view)| *kind == "resources"
-                && view.configured == issue459_pinned(Some("fast"))
-                && view.unavailable.is_some()),
-            "{observed:?}"
-        );
+        observations
+            .through(
+                &runtime.model_view(),
+                runtime.runtime_resources().revision(),
+            )
+            .await;
         applied(&fixture, 0).await;
         assert_eq!(reviewers(), ["explore", "general-purpose", "reviewer"]);
         assert_eq!(runtime.model_view().configured, marker);
@@ -395,22 +332,21 @@ async fn issue459_publication_selection_race(selection_first: bool) {
             fixture.manager.configuration_application(&id).unwrap(),
             application
         );
+        observations
+            .through(&view, runtime.runtime_resources().revision())
+            .await;
         let marker = issue459_pinned(Some("deep"));
         fixture
             .manager
             .set_model(&id, marker.clone())
             .await
             .unwrap();
-        let observed = observations.through(&marker).await;
-        assert!(
-            observed[..observed.len() - 1]
-                .iter()
-                .all(
-                    |(_, view)| view.configured == issue459_pinned(Some("balanced"))
-                        && view.unavailable.is_none()
-                ),
-            "{observed:?}"
-        );
+        observations
+            .through(
+                &runtime.model_view(),
+                runtime.runtime_resources().revision(),
+            )
+            .await;
         applied(&fixture, 0).await;
         assert_eq!(reviewers(), ["explore", "general-purpose", "reviewer"]);
         assert_eq!(runtime.model_view().configured, marker);

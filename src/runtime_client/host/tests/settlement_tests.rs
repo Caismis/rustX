@@ -11,15 +11,15 @@ impl Drop for PublicationPark {
     }
 }
 
-fn park_publication(inner: &super::super::ClientInner, encoding: bool) -> PublicationPark {
+fn park_publication(inner: &super::super::ClientInner, install: bool) -> PublicationPark {
     let (entered_tx, entered) = std::sync::mpsc::channel();
     let (release, release_rx) = std::sync::mpsc::channel();
     let hook: Box<dyn FnOnce() + Send> = Box::new(move || {
         entered_tx.send(()).unwrap();
         let _ = release_rx.recv();
     });
-    let slot = if encoding {
-        &inner.publication_gate.encoding_hook
+    let slot = if install {
+        &inner.publication_gate.before_install
     } else {
         &inner.publication_gate.preparation_hook
     };
@@ -53,11 +53,10 @@ fn start_settlement_waiter(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn projection_settled_joins_encoding_before_model_baseline() {
+async fn projection_settled_joins_publication_before_model_baseline() {
     let (adapter, fixture) = runtime_only_fixture(Vec::new(), ToolRegistry::new(), None).await;
     let host = RuntimeClientHost::new(RuntimeClientHostConfig {
         runtime: fixture.runtime.clone(),
-        replay_limit: None,
     })
     .unwrap();
     fixture.runtime.activate();
@@ -74,7 +73,7 @@ async fn projection_settled_joins_encoding_before_model_baseline() {
         .recv_timeout(BACKGROUND_LIVENESS_GUARD)
         .unwrap();
     assert!(inner.observation_preparation.try_lock().is_ok());
-    assert_eq!(inner.state.lock().unwrap().projection.cursor(), cursor);
+    assert!(inner.state.try_lock().is_err());
     let (waiter, contended) = start_settlement_waiter(inner.clone());
     wait_signal(contended).await;
     drop(parked);
@@ -158,7 +157,6 @@ async fn drained_activity_preserves_terminal_owner_and_unrelated_live_updates() 
     let (_, fixture) = runtime_only_fixture(Vec::new(), ToolRegistry::new(), None).await;
     let host = RuntimeClientHost::new(RuntimeClientHostConfig {
         runtime: fixture.runtime.clone(),
-        replay_limit: None,
     })
     .unwrap();
     fixture.runtime.activate();
@@ -207,12 +205,12 @@ async fn drained_activity_preserves_terminal_owner_and_unrelated_live_updates() 
     publish_owner(&first, AgentState::Active, 3, 0);
     publish_owner(&second, AgentState::Active, 3, 1);
     let baseline = host.checkpoint().unwrap();
-    let initial_agents = baseline.snapshot.agents;
+
     let before = baseline.cursor;
     let (attachment, _) = host
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .unwrap();
-    let replay = attachment.subscribe_events(before).unwrap();
+    let resumed = attachment.subscribe_view(before).unwrap();
 
     first.state = SubagentState::Stopping;
     first.observation.revision += 1;
@@ -278,80 +276,26 @@ async fn drained_activity_preserves_terminal_owner_and_unrelated_live_updates() 
                 .lock()
                 .unwrap()
                 .projection
-                .domain_source(&format!("agents.{}", agent.agent_id), 0)
+                .domain_source(&format!("agents.{}", agent.agent_id))
                 .is_none(),
             "Agent detail is owned by the native registry, never a duplicate Projection source"
         );
     }
-    let mut updates = Vec::new();
-    let mut replayed_agents = initial_agents;
-    let mut replay_cursor = before;
-    loop {
-        let event = match replay.try_next() {
-            EventDelivery::Event(event) => event,
-            EventDelivery::Pending => break,
-            other => panic!("unexpected replay boundary: {other:?}"),
-        };
-        assert_eq!(
-            event.cursor.get(),
-            replay_cursor.get() + 1,
-            "replay cursors remain contiguous"
-        );
-        replay_cursor = event.cursor;
-        for fact in event.event.facts() {
-            match fact {
-                RuntimeClientEvent::AgentUpdated { agent, .. } => {
-                    if agent.agent_id == terminal.agent_id {
-                        assert_eq!(
-                            agent.as_ref(),
-                            &terminal,
-                            "no replay delta resurrects the terminal Agent"
-                        );
-                    }
-                    if let Some(current) = replayed_agents
-                        .iter_mut()
-                        .find(|current| current.agent_id == agent.agent_id)
-                    {
-                        *current = agent.as_ref().clone();
-                    } else {
-                        replayed_agents.push(agent.as_ref().clone());
-                    }
-                    updates.push(agent.as_ref().clone());
-                }
-                RuntimeClientEvent::CheckpointAdvanced { checkpoint, .. } => {
-                    assert_eq!(
-                        checkpoint
-                            .snapshot
-                            .agents
-                            .iter()
-                            .find(|agent| agent.agent_id == terminal.agent_id),
-                        Some(&terminal),
-                        "replacement carries the terminal owner and neutral activity"
-                    );
-                    replayed_agents.clone_from(&checkpoint.snapshot.agents);
-                }
-                _ => {}
-            }
-        }
-    }
-    assert_eq!(
-        replay_cursor, checkpoint.cursor,
-        "replay reaches the exact published checkpoint"
-    );
+    let ViewDelivery::View(view) = resumed.try_next() else {
+        panic!("latest owner state")
+    };
+    assert_eq!(view.cursor, checkpoint.cursor);
+    assert_eq!(view.snapshot.agents, checkpoint.snapshot.agents);
     for expected in [&terminal, other] {
         assert_eq!(
-            replayed_agents
+            view.snapshot
+                .agents
                 .iter()
                 .find(|agent| agent.agent_id == expected.agent_id),
-            Some(expected),
-            "full replay agrees with terminal and unrelated live snapshot values"
+            Some(expected)
         );
     }
-    assert_eq!(
-        updates,
-        vec![terminal, other.clone()],
-        "ordinary replay retains both exact Agent deltas"
-    );
+    assert!(matches!(resumed.try_next(), ViewDelivery::Pending));
     fixture.runtime.shutdown().await.unwrap();
     inner.drain_projection().await.unwrap();
 }

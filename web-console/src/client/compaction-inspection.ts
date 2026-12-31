@@ -1,5 +1,5 @@
-import type { CheckpointPage, CheckpointReadCut, TraceInspectionCompactionCall, TraceInspectionCompactionCalls } from '../../../protocol/app-server/v107';
-import { checkpointReadCutKey } from '../../../protocol/app-server/content-identity';
+import type { CheckpointPage, ViewSources, TraceInspectionCompactionCall, TraceInspectionCompactionCalls } from '../../../protocol/app-server/v108';
+import { viewSourcesKey } from '../../../protocol/app-server/content-identity';
 
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const quantity = (value: unknown): value is string => typeof value === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(value) && BigInt(value) <= 18446744073709551615n;
@@ -12,13 +12,13 @@ export function compactionPageOffset(value: string): number {
   return Number(value);
 }
 
-function checkPage(page: CheckpointPage, cut: CheckpointReadCut, domain: string) {
-  if (page.domain !== domain || checkpointReadCutKey(page.read_cut) !== checkpointReadCutKey(cut)
-    || page.cursor !== cut.revision || !quantity(page.total) || page.items.length > 32
+function checkPage(page: CheckpointPage, cut: ViewSources, domain: string) {
+  if (page.domain !== domain || viewSourcesKey(page.read_cut) !== viewSourcesKey(cut)
+    || !quantity(page.total) || page.items.length > 32
     || new TextEncoder().encode(JSON.stringify(page)).length > 786432) throw Error('Compaction inspection page changed.');
 }
 
-export function compactionCallsPage(page: CheckpointPage, cut: CheckpointReadCut, original: TraceInspectionCompactionCalls, after: string): TraceInspectionCompactionCalls {
+export function compactionCallsPage(page: CheckpointPage, cut: ViewSources, original: TraceInspectionCompactionCalls, after: string): TraceInspectionCompactionCalls {
   checkPage(page, cut, original.domain);
   if (page.total !== original.total || !quantity(after)) throw Error('Compaction Call frontier changed.');
   let previous = BigInt(after);
@@ -51,7 +51,7 @@ export interface CompactionPhysicalRequest {
   remoteUncertain: boolean;
 }
 
-export function compactionRequestsPage(page: CheckpointPage, cut: CheckpointReadCut, call: TraceInspectionCompactionCall, offset: string): { items: CompactionPhysicalRequest[]; next?: string | null } {
+export function compactionRequestsPage(page: CheckpointPage, cut: ViewSources, call: TraceInspectionCompactionCall, offset: string): { items: CompactionPhysicalRequest[]; next?: string | null } {
   checkPage(page, cut, call.requests_domain);
   if (page.total !== call.request_count || !quantity(offset)) throw Error('Compaction request frontier changed.');
   let expected = BigInt(offset);

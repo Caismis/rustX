@@ -40,6 +40,8 @@ pub struct RuntimeClientMessageDescriptor {
     pub inbound: Option<RuntimeClientInboundReceipt>,
     pub deliveries: Option<crate::observation::delivery::RuntimeClientDeliveryHead>,
     pub identity: Option<MessageId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transcript_cursor: Option<RuntimeClientTranscriptCursor>,
     pub locator: crate::observation::content::CanonicalContentLocator,
     pub role: String,
     pub kind: String,
@@ -63,6 +65,7 @@ impl RuntimeClientMessageDescriptor {
             agent_id: header.agent_id.clone(),
             deliveries: header.deliveries.clone(),
             identity: header.identity.clone(),
+            transcript_cursor: header.transcript_cursor.map(Into::into),
             locator: header.locator.clone()?,
             role: header.role.clone(),
             kind: header.kind.clone(),

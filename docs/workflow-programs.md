@@ -712,7 +712,7 @@ toward the Workflow definition limit independently. Permission checks, approval
 and the invocation audit digest cover the runner and the complete frozen
 `stdin` object containing `code` and `inputs`. An automatic reviewer that cannot
 inspect the complete request within its budget cannot grant approval based on
-the runner alone.
+the runner alone. The Server asks a human to review the complete operation.
 
 The Execution Client stages pages of up to 64 KiB and verifies their combined
 length and SHA-256 against the registered operation before START. It delivers

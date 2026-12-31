@@ -1,6 +1,6 @@
 use super::checkpoint::CheckpointValueChunk;
 use super::types::RuntimeClientError;
-use crate::observation::cut::CheckpointReadCut;
+use crate::observation::cut::ViewSources;
 use base64::Engine as _;
 use serde::Serialize;
 use std::sync::Arc;
@@ -16,20 +16,25 @@ pub(crate) enum DomainSource {
     Context(Arc<SourceValue<super::snapshot::RuntimeClientContextView>>),
     Goal(Arc<SourceValue<crate::observation::goal::RuntimeClientGoalView>>),
     Todo(Arc<SourceValue<crate::tools::todo::TodoSnapshot>>),
-    Job(Arc<SourceValue<super::snapshot::RuntimeClientJob>>),
 }
 impl DomainSource {
-    pub(crate) fn encoded_weight(&self) -> usize {
-        // Indexed sources retain no open reader or SQLite cache while idle.
-        // Reserve one reader's configured 1 MiB cache per retained handle;
-        // the existing 16 MiB source budget therefore also bounds concurrent
-        // cache potential without scanning or cloning original native values.
-        1024 * 1024 + std::mem::size_of_val(self)
+    pub(crate) fn key(&self) -> &'static str {
+        match self {
+            Self::AttemptModel(_) => "attempt.model",
+            Self::Model(_) => "model",
+            Self::Catalog(_) => "model_catalog",
+            Self::Capability(_) => "capabilities",
+            Self::Resources(_) => "resources",
+            Self::Workflow(_) => "workflows",
+            Self::Context(_) => "context",
+            Self::Goal(_) => "goal",
+            Self::Todo(_) => "todos",
+        }
     }
 
     pub(crate) fn page(
         &self,
-        cut: &CheckpointReadCut,
+        cut: &ViewSources,
         domain: &str,
         path: &[String],
         offset: u64,
@@ -63,12 +68,11 @@ impl DomainSource {
             Self::Context(value) => page!(value),
             Self::Goal(value) => page!(value),
             Self::Todo(value) => page!(value),
-            Self::Job(value) => page!(value),
         }
     }
     pub(crate) fn read(
         &self,
-        cut: &CheckpointReadCut,
+        cut: &ViewSources,
         domain: &str,
         item_offset: u64,
         path: &[String],
@@ -157,7 +161,6 @@ impl DomainSource {
             Self::Context(value) => read!(value),
             Self::Goal(value) => read!(value),
             Self::Todo(value) => read!(value),
-            Self::Job(value) => read!(value),
         }
     }
 }
@@ -247,7 +250,7 @@ impl<T: Serialize + schemars::JsonSchema> SourceValue<T> {
 }
 pub(crate) fn read_source<T: Serialize + schemars::JsonSchema>(
     value: &SourceValue<T>,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     item_offset: u64,
     path: &[String],
@@ -284,7 +287,7 @@ pub(crate) fn source_error(
 
 fn source_page<T: Serialize + schemars::JsonSchema>(
     source: &SourceValue<T>,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     path: &[String],
     offset: u64,
@@ -331,9 +334,9 @@ fn ordinal(part: &str) -> Result<u64, RuntimeClientError> {
         .parse()
         .map_err(|_| invalid())
 }
-fn chunk_result(
+pub(super) fn chunk_result(
     chunk: rustx_durable::read_layout::ObservationChunk,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     item_offset: u64,
     path: &[String],
@@ -352,7 +355,7 @@ fn chunk_result(
     }
 }
 fn bounded_page(
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     total: u64,
     items: Vec<crate::observation::cut::CheckpointPageItem>,
@@ -360,7 +363,6 @@ fn bounded_page(
     collections: Vec<crate::observation::cut::CollectionFrontier>,
 ) -> super::checkpoint::CheckpointPage {
     super::checkpoint::CheckpointPage {
-        cursor: super::types::RuntimeClientCursor::new(cut.revision),
         read_cut: cut.clone(),
         domain: domain.into(),
         total,
@@ -391,7 +393,7 @@ fn next_page(offset: u64, count: usize, total: u64) -> Option<u64> {
 }
 fn indexed_page(
     layout: &rustx_durable::read_layout::SeekableObservationSource,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     path: &[String],
     offset: u64,
@@ -407,7 +409,7 @@ fn indexed_page(
             if field.children > 0 {
                 collections.push(CollectionFrontier {
                     domain: format!("{domain}.{}", field.ordinal),
-                    revision: cut.revision,
+                    revision: cut.domain_revision(domain),
                     total: field.children,
                     loaded: 0,
                     next_offset: Some(0),
@@ -476,7 +478,7 @@ fn catalog_row<'a>(
 }
 fn catalog_page(
     source: &SourceValue<crate::model::session::ModelCatalogReadSource>,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     path: &[String],
     offset: u64,
@@ -501,7 +503,7 @@ fn catalog_page(
             if row.profile_count > 0 {
                 collections.push(CollectionFrontier {
                     domain: format!("{domain}.{position}.profiles"),
-                    revision: cut.revision,
+                    revision: cut.domain_revision(domain),
                     total: row.profile_count,
                     loaded: 0,
                     next_offset: Some(0),
@@ -563,7 +565,7 @@ fn capability_row<'a>(
 }
 fn capability_page(
     source: &SourceValue<crate::observation::capability_source::CapabilityReadSource>,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     path: &[String],
     offset: u64,
@@ -577,11 +579,23 @@ fn capability_page(
         if offset > 1 {
             return Err(invalid());
         }
-        let header = source.value().header();
-        let collections = source.value().frontiers();
-        let complete = collections.iter().all(|field| field.loaded == field.total);
-        let mut item = row_item(domain, 0, &header);
-        item.body_complete = Some(complete);
+        let mut item = row_item(domain, 0, &source.value().header());
+        let mut collections = source.value().frontiers();
+        for field in &mut collections {
+            if item.deferred {
+                field.loaded = 0;
+            }
+            if item.deferred
+                || matches!(
+                    field.domain.as_str(),
+                    "capabilities.tools" | "capabilities.available_tools"
+                )
+            {
+                field.next_offset = (field.total != 0).then_some(0);
+            }
+        }
+        item.body_complete =
+            Some(!item.deferred && collections.iter().all(|field| field.next_offset.is_none()));
         return Ok(bounded_page(
             cut,
             domain,
@@ -614,7 +628,7 @@ fn capability_page(
 
 fn resource_frontiers(
     source: &SourceValue<crate::observation::resource_source::ResourceReadSource>,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     node: &crate::observation::resource_source::ResourceNode<'_>,
 ) -> Result<Vec<crate::observation::cut::CollectionFrontier>, RuntimeClientError> {
@@ -634,7 +648,7 @@ fn resource_frontiers(
                         "{domain}.{}",
                         name.map_or_else(|| position.to_string(), str::to_owned)
                     ),
-                    revision: cut.revision,
+                    revision: cut.domain_revision(domain),
                     total: count as u64,
                     loaded: 0,
                     next_offset: (count > 0).then_some(0),
@@ -647,7 +661,7 @@ fn resource_frontiers(
 
 fn resource_page(
     source: &SourceValue<crate::observation::resource_source::ResourceReadSource>,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     path: &[String],
     offset: u64,
@@ -727,7 +741,7 @@ fn resource_page(
         if let Some(children) = child.children() {
             collections.push(CollectionFrontier {
                 domain: format!("{domain}.{position}"),
-                revision: cut.revision,
+                revision: cut.domain_revision(domain),
                 total: children as u64,
                 loaded: 0,
                 next_offset: (children > 0).then_some(0),
@@ -744,7 +758,7 @@ fn resource_page(
 }
 fn resource_read(
     source: &SourceValue<crate::observation::resource_source::ResourceReadSource>,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     item_offset: u64,
     path: &[String],
@@ -845,7 +859,7 @@ fn resource_item(
 
 fn resource_context_page(
     source: &SourceValue<crate::observation::resource_source::ResourceReadSource>,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     offset: u64,
     limit: usize,

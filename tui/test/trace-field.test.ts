@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import {it} from 'node:test';
-import type {CheckpointReadCut,CheckpointValueChunk} from '../../protocol/app-server/v107.ts';
+import type {ViewSources,CheckpointValueChunk} from '../../protocol/app-server/v108.ts';
 import {readTraceFieldWindow,type TraceValueField} from '../../protocol/app-server/trace-field.ts';
 
-const cut:CheckpointReadCut={conversation_id:'original',revision:'4',through:'4',domain_revisions:{},collection_cuts:{}};
+const cut:ViewSources={conversation_id:'original',through:'4',domain_revisions:{},collection_cuts:{}};
 const source=(bytes:number):TraceValueField=>({type:'value',field:'model',domain:'trace.records.4.detail.request.model',item_offset:0,path:[],encoded_bytes:String(bytes)});
 const chunk=(field:TraceValueField,bytes:Uint8Array,offset=0,next:number|null=null):CheckpointValueChunk=>({cut,domain:field.domain,item_offset:0,path:[],representation:'utf8_text',offset,bytes_base64:Buffer.from(bytes).toString('base64'),readable_end:Number(field.encoded_bytes),next_offset:next});
 
@@ -20,7 +20,7 @@ it('original Canonical JSON wide integer bytes are never parsed or rounded',asyn
 });
 it('retains the selected cut and refuses foreign or late replies without retry',async()=>{
  const field=source(1);
- await assert.rejects(readTraceFieldWindow(field,cut,0,async()=>({...chunk(field,Buffer.from('a')),cut:{...cut,revision:'5'}}),()=>true),/identity changed/);
+ await assert.rejects(readTraceFieldWindow(field,cut,0,async()=>({...chunk(field,Buffer.from('a')),cut:{...cut,through:'5'}}),()=>true),/identity changed/);
  let current=true,reads=0;
  await assert.rejects(readTraceFieldWindow(field,cut,0,async()=>{reads++;current=false;return chunk(field,Buffer.from('a'));},()=>current),/view was replaced/);
  assert.equal(reads,1);

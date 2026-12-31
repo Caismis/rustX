@@ -358,6 +358,68 @@ async fn format_four_session_backfills_without_activation_and_resolves_lineage_w
 }
 
 #[tokio::test]
+async fn lineage_catch_up_repairs_recovered_history_before_entry_reuse() {
+    for keep_first in [true, false] {
+        let root = TempDir::new().unwrap();
+        let controller = SessionController::open(root.path()).unwrap();
+        let session = controller
+            .create_session(settings(root.path()))
+            .await
+            .unwrap()
+            .session;
+        let path = controller.catalog.lock().await.database_path(&session.id);
+        let checkpoint = || {
+            let db = Connection::open(&path).unwrap();
+            let busy: i64 = db
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(busy, 0);
+        };
+        let scope = || {
+            SqliteConversationStore::open(session.active_conversation_id.clone(), &path)
+                .unwrap()
+                .capture_history_scope()
+                .unwrap()
+        };
+        if keep_first {
+            append_to(&controller, &session, user_msg("m1", "kept")).await;
+        }
+        let saved = root.path().join("before.sqlite");
+        let prior = scope();
+        checkpoint();
+        fs::copy(&path, &saved).unwrap();
+        append_to(&controller, &session, user_msg("m2", "discarded")).await;
+        let index = controller.search_index();
+        let catch_up = || {
+            index
+                .catch_up_lineage(&session.id, &scope(), CatchUpBudget::default())
+                .unwrap()
+        };
+        let hits = |query| {
+            index
+                .search(sessions_query(vec![session.id.clone()], query))
+                .unwrap()
+                .hits
+        };
+        assert!(catch_up().is_complete());
+        let reused = hits("discarded")[0].entry_id;
+        checkpoint();
+        fs::rename(saved, &path).unwrap();
+        assert_eq!(scope(), prior);
+        let repaired = catch_up();
+        assert!(repaired.is_complete() && repaired.rewound, "{repaired:?}");
+        assert_eq!(hits("discarded"), []);
+        append_to(&controller, &session, user_msg("m3", "replacement")).await;
+        assert!(catch_up().is_complete());
+        let replacement = hits("replacement");
+        assert_eq!(replacement.len(), 1);
+        assert_eq!(replacement[0].entry_id, reused);
+        assert_eq!(replacement[0].message_id, MessageId::new("m3"));
+        assert_eq!(hits("discarded"), []);
+    }
+}
+
+#[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn duplicate_overlapping_gap_empty_batches_rewind_cancel_and_restart() {
     let root = TempDir::new().expect("tempdir");

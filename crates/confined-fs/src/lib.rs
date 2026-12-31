@@ -761,7 +761,10 @@ pub fn read_open_range(
         return Err(conflict());
     }
     file.seek(SeekFrom::Start(offset))?;
-    let mut bytes = Vec::new();
+    let length = usize::try_from(before.size - offset)
+        .unwrap_or(usize::MAX)
+        .min(max_bytes);
+    let mut bytes = Vec::with_capacity(length);
     (&mut file).take(max_bytes as u64).read_to_end(&mut bytes)?;
     if before != FileMetadata::of(&file)? {
         return Err(conflict());

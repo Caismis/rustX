@@ -1,4 +1,5 @@
 use super::*;
+use rustx_durable::store::observation::RequestFieldSource;
 
 pub type ShapeField = (Vec<String>, u64, u64, u64, Vec<u8>);
 
@@ -291,15 +292,21 @@ pub fn assert_missing_shape_field(store: &SqliteConversationStore, sequence: u64
         "caller_field_does_not_exist".into(),
     ];
     assert!(matches!(
-        store.request_field_header_at(sequence, sequence, &path),
+        store.request_field_header_at(RequestFieldSource::Frozen(sequence), sequence, &path),
         Err(ConversationStoreError::InvalidReference(_))
     ));
     assert!(matches!(
-        store.request_value_read_at(sequence, sequence, &path, 0, 257),
+        store.request_value_read_at(
+            RequestFieldSource::Frozen(sequence),
+            sequence,
+            &path,
+            0,
+            257
+        ),
         Err(ConversationStoreError::InvalidReference(_))
     ));
     assert!(matches!(
-        store.request_field_page_at(sequence, sequence, &path, 0, 3),
+        store.request_field_page_at(RequestFieldSource::Frozen(sequence), sequence, &path, 0, 3),
         Err(ConversationStoreError::InvalidReference(_))
     ));
 }

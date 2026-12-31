@@ -189,6 +189,7 @@ pub struct AppServerConnection {
     delivery_access: Option<tokio_util::sync::CancellationToken>,
     deliveries: Arc<super::delivery_access::Operations>,
     associations: Arc<super::admission::Associations>,
+    trace_reader: crate::durable::sqlite::TraceReader,
     resource_upload: Arc<Mutex<resource_upload::Slot>>,
     python_jobs: Arc<Mutex<BTreeMap<String, tokio_util::sync::CancellationToken>>>,
     oauth: Arc<crate::mcp_oauth::Login>,
@@ -353,6 +354,7 @@ impl AppServerConnection {
             schedule_changes,
             ownership_invalidations_delivered: Arc::new(Mutex::new(delivered)),
             sessions,
+            trace_reader: crate::durable::sqlite::TraceReader::default(),
             resource_upload: Arc::default(),
             python_jobs: Arc::default(),
             oauth: Arc::default(),
@@ -995,11 +997,13 @@ impl AppServerConnection {
             &call,
             Method::SessionEditorRead { .. }
                 | Method::SessionHistory { .. }
+                | Method::ConversationTurns { .. }
                 | Method::SessionMessageBoundary { .. }
                 | Method::SessionMessageVersions { .. }
                 | Method::SessionStatistics { .. }
                 | Method::SessionTraceHistory { .. }
                 | Method::SessionTraceSearch { .. }
+                | Method::SessionTraceHistoryLocateTool { .. }
                 | Method::SessionTraceHistoryDetail { .. }
                 | Method::SessionTracePage { .. }
                 | Method::SessionTraceValueRead { .. }

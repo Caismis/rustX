@@ -6,29 +6,17 @@ use super::{
 };
 use std::sync::Arc;
 
-pub(super) fn inline_label(value: &str) -> String {
-    let mut end = value.len().min(256);
-    while !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    value[..end].to_owned()
-}
+const LIVE_PREVIEW_BYTES: usize = 256;
+
 pub(super) fn inline_prefix(value: &str) -> String {
-    let mut end = value
-        .len()
-        .min(crate::observation::bounded::CHECKPOINT_ITEM_BYTES);
-    while !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    value[..end].to_owned()
+    value[..value.floor_char_boundary(LIVE_PREVIEW_BYTES)].to_owned()
 }
+
 pub(super) fn append_inline_prefix(prefix: &mut String, suffix: &str) {
-    if suffix.len()
-        <= crate::observation::bounded::CHECKPOINT_ITEM_BYTES.saturating_sub(prefix.len())
-    {
-        prefix.push_str(suffix);
-    }
+    let remaining = LIVE_PREVIEW_BYTES.saturating_sub(prefix.len());
+    prefix.push_str(&suffix[..suffix.floor_char_boundary(remaining)]);
 }
+
 pub(super) fn bounded_diagnostic(value: &str) -> String {
     let mut end = value.len().min(1024);
     while !value.is_char_boundary(end) {

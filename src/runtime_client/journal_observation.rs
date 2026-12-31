@@ -1,7 +1,6 @@
-use super::RuntimeClientCursor;
 use super::types::RuntimeClientError;
 use crate::durable::ConversationStore;
-use crate::observation::cut::{CheckpointPageItem, CheckpointReadCut};
+use crate::observation::cut::{CheckpointPageItem, ViewSources};
 use crate::runtime_client::checkpoint::{
     CheckpointPage, CheckpointValueChunk, CheckpointValueRepresentation,
 };
@@ -14,7 +13,7 @@ pub(crate) fn selection(domain: &str) -> Option<(u64, Vec<String>)> {
 }
 fn authorize(
     store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     sequence: u64,
     path: &[String],
 ) -> Result<(), RuntimeClientError> {
@@ -91,7 +90,7 @@ fn authorize(
 }
 pub(crate) fn value_read(
     store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     item_offset: u64,
     path: &[String],
@@ -136,7 +135,7 @@ pub(crate) fn value_read(
 }
 pub(crate) fn page(
     store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     offset: u64,
     limit: usize,
@@ -151,7 +150,6 @@ pub(crate) fn page(
         .map_err(RuntimeClientError::observation_store_error)?;
     let items=page.fields.into_iter().enumerate().map(|(index,field)|CheckpointPageItem {offset:offset+index as u64,identity:format!("journal:{sequence}:{}",offset+index as u64),value:Some(serde_json::json!({"path":field.path,"key":field.key,"encoded_bytes":field.encoded_bytes.to_string(),"children":field.children_total.to_string(),"value":(!field.deferred).then_some(field.value)})),deferred:field.deferred,content:field.content,key:None,body_complete:None}).collect();
     Ok(CheckpointPage {
-        cursor: RuntimeClientCursor::new(cut.revision),
         read_cut: cut.clone(),
         domain: domain.into(),
         total: page.total,

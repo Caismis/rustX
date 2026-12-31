@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  reduce,
+
   replaceFromSnapshot,
 } from "../src/presentation/projection.ts";
 import {
@@ -12,7 +12,7 @@ import {
 import type { PresentationState } from "../src/presentation/state.ts";
 import type {
   AgentStatusView,
-  RuntimeClientEvent,
+
 } from "../src/protocol/app-server.ts";
 import {
   agentStatusFacets,
@@ -35,7 +35,7 @@ import {
   toolMessage,
   transcriptCursor,
   userMessage,
-  nextCursor,
+  attemptView,
 } from "./support/fixtures.ts";
 import { stateOf, transcriptText } from "./support/render.ts";
 import { renderTranscript } from "../src/ui/components/transcript.ts";
@@ -43,19 +43,6 @@ import { defaultPreferences } from "../src/ui/preferences.ts";
 
 function renderBlocks(state: PresentationState) {
   return renderTranscript(state, defaultPreferences());
-}
-
-function fold(
-  state: PresentationState,
-  events: RuntimeClientEvent[],
-): PresentationState {
-  let current = state;
-  let cursor = current.cursor;
-  for (const event of events) {
-    cursor = nextCursor(cursor);
-    current = reduce(current, { cursor, event });
-  }
-  return current;
 }
 
 function annotationIndexes(lines: string[]): number[] {
@@ -223,13 +210,10 @@ describe("Agent Status placement", () => {
     });
     const before = transcriptText(base);
 
-    const after = fold(base, [
-      {
-        type: "attempt_started", execution_settings: null,
-        attempt_id: "a2",
-        model: base.sessionModel!.effective as never,
-      },
-    ]);
+    const after = replaceFromSnapshot(snapshot({
+      messages:[userMessage("m1","first"),userMessage("m2","second")], statuses:[first],
+      attempt:attemptView({attempt_id:"a2"}),
+    }),"8",base);
     assert.deepEqual(transcriptText(after), before);
     assert.deepEqual(after.statuses, [first]);
   });
@@ -246,13 +230,8 @@ describe("Agent Status placement", () => {
       opportunities: { fresh_inbound: { target_message_id: "m2" } },
       sections: [todoSection({ active_count: 4 })],
     });
-    const state = fold(
-      stateOf({
-        messages: [userMessage("m1", "first"), userMessage("m2", "second")],
-        statuses: [first],
-      }),
-      [{ type: "agent_status_composed", attempt_id: "a2", turn: 1, status: second }],
-    );
+    const messages=[userMessage("m1","first"),userMessage("m2","second")];
+    const state=replaceFromSnapshot(snapshot({messages,statuses:[first,second]}),"55",stateOf({messages,statuses:[first]}));
 
     const lines = transcriptText(state);
     const anchors = annotationIndexes(lines);
@@ -285,10 +264,8 @@ describe("Agent Status placement", () => {
       opportunities: { fresh_inbound: { target_message_id: "m1" } },
       sections: [todoSection({ active_count: 1 })],
     });
-    const state = fold(stateOf({ messages: [userMessage("m1", "hi")] }), [
-      { type: "agent_status_composed", attempt_id: "a1", turn: 1, status },
-      { type: "agent_status_composed", attempt_id: "a1", turn: 1, status },
-    ]);
+    const head = snapshot({messages:[userMessage("m1","hi")],statuses:[status]});
+    const state = replaceFromSnapshot(head,"9",replaceFromSnapshot(head,"1"));
 
     assert.equal(state.statuses.length, 1);
     assert.equal(annotationIndexes(transcriptText(state)).length, 1);
@@ -318,9 +295,10 @@ describe("Agent Status placement", () => {
       ],
     });
 
-    const live = fold(state, [
-      { type: "message_committed", attempt_id: "a1", message: hidden },
-    ]);
+    const live = replaceFromSnapshot(snapshot({
+      messages:[userMessage("m1","hello"),hidden],statuses:state.statuses,
+      transcript:{entries:[{cursor:"1",item:{type:"message",message:userMessage("m1","hello")}}]},
+    }),"7",state);
 
     for (const lines of [transcriptText(state), transcriptText(live)]) {
       assert.ok(
@@ -346,11 +324,8 @@ describe("Agent Status projection convergence", () => {
   });
   const messages = [userMessage("m1", "hello"), assistantMessage("m2", "answer")];
 
-  it("places statuses identically whether folded or repaired", () => {
-    const folded = fold(stateOf({ messages }), [
-      { type: "agent_status_composed", attempt_id: "a1", turn: 1, status: first },
-      { type: "agent_status_composed", attempt_id: "a1", turn: 2, status: second },
-    ]);
+  it("places statuses identically on replacement and cold attachment", () => {
+    const folded = replaceFromSnapshot(snapshot({messages,statuses:[first,second]}),"12",stateOf({messages,statuses:[first]}));
     const repaired = stateOf({ messages, statuses: [first, second] });
 
     assert.deepEqual(repaired.statuses, folded.statuses);
@@ -381,7 +356,6 @@ describe("Agent Status projection convergence", () => {
 
 describe("Agent Status bounded-window convergence", () => {
   function runtimeWindow(bound: number, count: number) {
-    const events: RuntimeClientEvent[] = [];
     const authoritative: AgentStatusView[] = [];
     for (let index = 0; index < count; index += 1) {
       const status = agentStatus({
@@ -392,26 +366,9 @@ describe("Agent Status bounded-window convergence", () => {
         },
         sections: [todoSection({ active_count: index + 1 })],
       });
-      let evicted: string | undefined;
-      if (
-        !authoritative.some(
-          (existing) => existing.status_message_id === status.status_message_id,
-        )
-      ) {
-        authoritative.push(status);
-        if (authoritative.length > bound) {
-          evicted = authoritative.shift()?.status_message_id ?? undefined;
-        }
-      }
-      events.push({
-        type: "agent_status_composed",
-        attempt_id: "a1",
-        turn: index + 1,
-        status,
-        ...(evicted === undefined ? {} : { evicted_status_message_id: evicted }),
-      });
+      authoritative.push(status);
     }
-    return { events, authoritative };
+    return authoritative.slice(-bound);
   }
 
   function messagesFor(count: number) {
@@ -420,15 +377,15 @@ describe("Agent Status bounded-window convergence", () => {
     );
   }
 
-  for (const bound of [64, 3]) {
+  for (const bound of [32, 3]) {
     const overshoot = 6;
     const count = bound + overshoot;
 
     it(`converges past a runtime window of ${bound} (${count} compositions)`, () => {
       const messages = messagesFor(count);
-      const { events, authoritative } = runtimeWindow(bound, count);
-
-      const folded = fold(stateOf({ messages }), events);
+      const authoritative = runtimeWindow(bound, count);
+      const earlier = stateOf({messages,statuses:runtimeWindow(bound,bound)});
+      const folded = replaceFromSnapshot(snapshot({messages,statuses:authoritative}),"73",earlier);
       const repaired = stateOf({ messages, statuses: authoritative });
 
       assert.equal(
@@ -467,27 +424,6 @@ describe("Agent Status bounded-window convergence", () => {
       }
     });
 
-    it(`replays a composition without evicting another (window ${bound})`, () => {
-      const messages = messagesFor(count);
-      const { events, authoritative } = runtimeWindow(bound, count);
-      const settled = fold(stateOf({ messages }), events);
-
-      const replayed = fold(settled, [
-        events[events.length - 1]!,
-        events[events.length - 2]!,
-      ]);
-
-      assert.deepEqual(
-        replayed.statuses.map((status) => status.status_message_id),
-        authoritative.map((status) => status.status_message_id),
-        "a replay moves no window",
-      );
-      assert.deepEqual(
-        transcriptText(replayed),
-        transcriptText(stateOf({ messages, statuses: authoritative })),
-        "and changes nothing on screen",
-      );
-    });
   }
 
   it("applies the eviction the runtime published, not one it inferred", () => {
@@ -508,16 +444,7 @@ describe("Agent Status bounded-window convergence", () => {
       sections: [todoSection({ active_count: 2 })],
     });
 
-    const state = fold(stateOf({ messages }), [
-      { type: "agent_status_composed", attempt_id: "a1", turn: 1, status: first },
-      {
-        type: "agent_status_composed",
-        attempt_id: "a1",
-        turn: 2,
-        status: second,
-        evicted_status_message_id: "status-1",
-      },
-    ]);
+    const state=replaceFromSnapshot(snapshot({messages,statuses:[second]}),"41",stateOf({messages,statuses:[first,second]}));
 
     assert.deepEqual(
       state.statuses.map((status) => status.status_message_id),
@@ -649,7 +576,7 @@ it('T14 T15 native Status locators remain distinct and FreshInbound T anchors de
   const annotation=blocks.find(row=>row.key.startsWith('agent-status:'));
   assert.ok(annotation?.kind==='text');
   assert.match(annotation.text,/15:42 UTC/);
-  const next=reduce(initial,{cursor:runtimeCursor(8),event:{type:'agent_status_composed',attempt_id:'a1',turn:1,status:second,evicted_status_locator:first.source_locator}});
+  const next=replaceFromSnapshot({...native,statuses:[second]},runtimeCursor(8),initial);
   assert.equal(next.statuses.length,1);
   assert.deepEqual(next.statuses[0]?.source_locator,second.source_locator);
 });

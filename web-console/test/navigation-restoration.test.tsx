@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
 import { App } from '../src/app/App';
-import { Server, applicationReceipt, endpoint, TOKEN } from './fixture';
+import { Server, applicationReceipt, endpoint, snapshot, TOKEN } from './fixture';
 import { RpcFailure } from '../src/client/errors';
 import { cfg3Application } from './cfg3-data';
 const key = 'rustx-console-view-v3';
@@ -84,6 +84,24 @@ it('a later user selection owns navigation after the restored Attach completes',
   await act(async () => server.reply(pending));
   expect(document.querySelector('[data-workflows-level]')).not.toBeNull();
   expect(hints().route).toEqual({kind:'workflows'});
+  expect(server.claims()).toEqual([]);
+  server.held.clear();
+  const beforeReconnect = server.requests.length;
+  await act(async () => { await server.client.disconnect(); await server.connect(); });
+  expect(server.requests.slice(beforeReconnect).filter(row => row.request.method === 'thread/resume')).toEqual([]);
+});
+it('returning Home offline resumes only the selected conversation on reconnect', async () => {
+  server = newServer(); await server.connect();
+  const ui = await mount();
+  await click(ui, 'Open Session A');
+  await click(ui, 'Workflows');
+  expect(server.claims()).toEqual([]);
+  await act(async () => server.client.disconnect());
+  await click(ui, 'Home');
+  expect(title()).toBe('Session A');
+  await act(async () => server.connect());
+  expect(title()).toBe('Session A');
+  expect(server.claims().map(target => target.session_id)).toEqual(['A']);
 });
 it('another endpoint never restores a saved route or view membership', async () => {
   seed({kind:'session',sessionId:'B'}, ['A','B'], 'wss://other.example/'); server = newServer();
@@ -321,4 +339,26 @@ it('a failed startup hint survives Settings while its same Home return awaits au
     await act(async () => release());
   }
   expect(hints().route).toEqual({ kind: 'session', sessionId: 'B' });
+});
+
+it('restores fifty tab identities and opens just the selected display on each connection', async () => {
+  server = newServer();
+  const tabs = Array.from({ length: 50 }, (_, index) => `saved-${String(index).padStart(2, '0')}`);
+  server.snapshots.clear();
+  for (const id of tabs) server.snapshots.set(id, snapshot(id));
+  const sessionId = tabs.at(-1)!;
+  seed({ kind: 'session', sessionId }, tabs);
+  await mount();
+  await act(async () => server.connect());
+  const assertSelected = (count: number) => {
+    expect(hints().openViews).toEqual(tabs);
+    expect(server.claims().map(target => target.session_id)).toEqual([sessionId]);
+    const opened = server.requests.filter(row => row.request.method === 'thread/resume');
+    expect(opened.map(row => row.request.params)).toEqual(Array(count).fill({ threadId: 'conversation-' + sessionId }));
+    expect(server.requests.filter(row => row.request.method === 'session/subscribe')).toHaveLength(count);
+  };
+  await waitFor(() => assertSelected(1));
+  await act(async () => { await server.client.disconnect(); await server.connect(); });
+  await waitFor(() => assertSelected(2));
+  expect(server.requests.filter(row => row.request.method === 'thread/read')).toEqual([]);
 });

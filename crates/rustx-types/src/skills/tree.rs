@@ -20,7 +20,7 @@ pub trait SkillTree {
         &self,
         path: &Path,
         signal: &CancellationSignal,
-        revision: &mut Option<String>,
+        revision: &mut Option<rustx_execution_protocol::ResourceRevision>,
     ) -> io::Result<Vec<u8>>;
     fn observe(&self, path: &Path);
 }
@@ -92,7 +92,7 @@ impl SkillTree for Native {
         &self,
         path: &Path,
         signal: &CancellationSignal,
-        revision: &mut Option<String>,
+        revision: &mut Option<rustx_execution_protocol::ResourceRevision>,
     ) -> io::Result<Vec<u8>> {
         *revision = None;
         super::frontmatter::read(path, signal)

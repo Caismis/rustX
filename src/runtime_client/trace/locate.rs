@@ -69,11 +69,47 @@ impl TraceProjection<'_> {
         self.locate_workflow_at(run_id, self.cut()?)
     }
 
-    pub(crate) fn locate_tool_at(
+    pub(crate) fn history_tool_page(
+        &self,
+        locator: &TraceToolLocator,
+    ) -> Result<TracePage, ConversationStoreError> {
+        use crate::observation::content::CanonicalContentLocator;
+        let cut = self.cut()?;
+        let position = match &locator.occurrence.locator {
+            CanonicalContentLocator::ByMessageId { message_id }
+                if message_id.as_str().len() <= 256 =>
+            {
+                self.store.message_ledger_position(message_id)?
+            }
+            CanonicalContentLocator::ByLedgerPosition { position } => Some(*position),
+            _ => {
+                return Err(ConversationStoreError::InvalidReference(
+                    "invalid historical Tool locator".into(),
+                ));
+            }
+        };
+        let Some(position) = position.filter(|p| (1..=cut.ledger_through).contains(p)) else {
+            return Ok(TracePage::default());
+        };
+        let Some(sequence) = self.store.observation_tool_trace_sequence(
+            cut,
+            position,
+            locator.occurrence.block_index,
+        )?
+        else {
+            return Ok(TracePage::default());
+        };
+        if self.tool_position(locator, cut)? != Some(position) {
+            return Ok(TracePage::default());
+        }
+        Ok(self.tool_location(sequence)?.page)
+    }
+
+    fn tool_position(
         &self,
         locator: &TraceToolLocator,
         cut: &crate::durable::observation::ObservationReadCut,
-    ) -> Result<Option<TraceToolLocation>, ConversationStoreError> {
+    ) -> Result<Option<u64>, ConversationStoreError> {
         if locator
             .call_id
             .as_ref()
@@ -120,6 +156,17 @@ impl TraceProjection<'_> {
                 "Tool occurrence has no native canonical position".into(),
             ));
         };
+        Ok(Some(position))
+    }
+
+    pub(crate) fn locate_tool_at(
+        &self,
+        locator: &TraceToolLocator,
+        cut: &crate::durable::observation::ObservationReadCut,
+    ) -> Result<Option<TraceToolLocation>, ConversationStoreError> {
+        let Some(position) = self.tool_position(locator, cut)? else {
+            return Ok(None);
+        };
         let Some(sequence) = self.store.observation_tool_trace_sequence(
             cut,
             position,
@@ -128,14 +175,28 @@ impl TraceProjection<'_> {
         else {
             return Ok(None);
         };
+        self.tool_location(sequence).map(Some)
+    }
+
+    fn tool_location(&self, sequence: u64) -> Result<TraceToolLocation, ConversationStoreError> {
         let cursor = TraceCursor::at(sequence);
         let end = TraceCursor::at(sequence.checked_add(1).ok_or_else(|| {
             ConversationStoreError::InvalidReference("Trace cursor exhausted".into())
         })?);
-        Ok(Some(TraceToolLocation {
+        let page = self.page(Some(&end), TRACE_PAGE_LIMIT)?;
+        if page
+            .records
+            .last()
+            .is_none_or(|record| record.id != cursor.0)
+        {
+            return Err(ConversationStoreError::InvalidReference(
+                "original Tool Trace record is unavailable".into(),
+            ));
+        }
+        Ok(TraceToolLocation {
             record_id: cursor.0,
-            page: self.page(Some(&end), TRACE_PAGE_LIMIT)?,
-        }))
+            page,
+        })
     }
 
     /// Locates a canonical occurrence at the complete cut captured by `new`.

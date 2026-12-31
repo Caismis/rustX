@@ -1,9 +1,16 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator } from '@playwright/test';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { returnHome, connectRemote, leaveRetainedDetail, openEmptySession, openSettingsPage, openWorkspaceSettings, settledSave } from './shell-actions';
 import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
+
+async function expandAdvanced(modal: Locator) {
+  const trigger = modal.getByRole('button', { name: 'Advanced configuration', exact: true });
+  await trigger.click();
+  const panel = modal.locator(`[id="${await trigger.getAttribute('aria-controls')}"]`);
+  await expect.poll(() => panel.evaluate(node => node.clientHeight > 0 && node.clientHeight === node.scrollHeight)).toBe(true);
+}
 
 test('parseable invalid Model orders expose whole-source repair and restore native editing', async ({ page }) => {
   const fixture = await startDogfood();
@@ -45,7 +52,7 @@ reasoning_profile_order = [${id === 'a' ? '"low", "high"' : second}]
     await settings.getByRole('button', { name: 'fixture →', exact: true }).click();
     await settings.getByRole('listitem', { name: 'b', exact: true }).getByRole('button', { name: 'Edit Model', exact: true }).click();
     const modal = page.getByRole('dialog', { name: 'Model b', exact: true });
-    await modal.getByRole('button', { name: 'Advanced configuration', exact: true }).click();
+    await expandAdvanced(modal);
     const list = modal.getByRole('list', { name: 'Reasoning order (low to high)' });
     expect(await list.locator('li').evaluateAll(rows => rows.map(row => row.getAttribute('data-profile-order')))).toEqual(['high', 'low']);
     for (const id of ['high', 'low']) await expect(modal.getByRole('button', { name: `Profile ${id}`, exact: true })).toBeVisible();
@@ -91,7 +98,7 @@ profiles = { a-high = { request_params = '{"effort":"high"}' }, z-off = { max_ou
       await leaveRetainedDetail(back, settings.getByRole('button', { name: 'fixture →', exact: true }));
       await settings.getByRole('button', { name: 'fixture →', exact: true }).click();
       await settings.getByRole('listitem', { name: 'ordered', exact: true }).getByRole('button', { name: 'Edit Model', exact: true }).click();
-      await page.getByRole('dialog', { name: 'Model ordered', exact: true }).getByRole('button', { name: 'Advanced configuration', exact: true }).click();
+      await expandAdvanced(page.getByRole('dialog', { name: 'Model ordered', exact: true }));
     };
     await open();
     const modal = page.getByRole('dialog', { name: 'Model ordered', exact: true });

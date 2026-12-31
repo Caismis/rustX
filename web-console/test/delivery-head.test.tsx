@@ -4,7 +4,7 @@ import {TurnDeliveries} from '../src/app/agent/TurnDeliveries';
 import {JournalSourceProvider} from '../src/app/agent/ObservationSource';
 import {PreviewContext} from '../src/app/components/ArtifactPreview';
 import {checkpoint,readCut,Server,snapshot} from './fixture';
-import type {CheckpointPage,MethodResult,RuntimeClientDeliveryHead,RuntimeClientDeliveryItem,SessionFileReference} from '../../protocol/app-server/v107';
+import type {CheckpointPage,MethodResult,RuntimeClientDeliveryHead,RuntimeClientDeliveryItem,SessionFileReference} from '../../protocol/app-server/v108';
 import {deliveryHead,deliveryPage,readDeliveryMetadata} from '../../protocol/app-server/delivery-observation';
 import {validDeliveryLocator} from '../host/file-read';
 import {latestTurnDeliveries} from '../src/bindings/present';
@@ -30,12 +30,12 @@ it('binds workflow metadata, host access and same-path previews to the exact cal
   expect(()=>deliveryHead({domain,total:'1',items:[invalid]})).toThrow();
  }
  const cut=checkpoint(snapshot()).read_cut,owner:RuntimeClientDeliveryHead={domain,total:'1',items:[],next_offset:0};
- const page:CheckpointPage={cursor:'0',read_cut:cut,domain,total:'1',items:[{offset:'0',identity:'delivery',value:workflowItem(8,0),content:[],deferred:false}],collections:[]};
+ const page:CheckpointPage={read_cut:cut,domain,total:'1',items:[{offset:'0',identity:'delivery',value:workflowItem(8,0),content:[],deferred:false}],collections:[]};
  const source_cut={read:{...readCut(cut.conversation_id),journal:'6'},ledger_through:'0',transcript_total:'0',surface_revision:'0',inherited_through:'0'};
  expect(()=>deliveryHead(owner,{...cut,source_cut})).toThrow(/journal cut/);
  expect(()=>deliveryHead(owner,{...cut,source_cut:{...source_cut,read:{...source_cut.read,journal:'7'}}})).not.toThrow();
  expect(()=>deliveryPage(owner,page,cut,0)).toThrow(/owner/);
- expect(()=>deliveryPage(owner,{...page,items:[{...page.items[0]!,value:selected}]},{...cut,revision:'2'},0)).toThrow(/advance/);
+ expect(()=>deliveryPage(owner,{...page,items:[{...page.items[0]!,value:selected}]},{...cut,through: '2'},0)).toThrow(/advance/);
 });
 it.each([null,'tool-result','workflow'])('successful C ninth-item discovery preserves native read ownership and preview identity %s',async(mode)=>{
  const workflow=mode==='workflow',messageIdentity=workflow?null:mode;
@@ -43,18 +43,18 @@ it.each([null,'tool-result','workflow'])('successful C ninth-item discovery pres
  server=new Server();await server.attached('A');const cut=checkpoint(snapshot()).read_cut,target=server.target('A'),openPreview=vi.fn(),download=vi.fn();
  const selected=workflow?workflowItem(7,8):item(8),original=new TextEncoder().encode(JSON.stringify(file));
  const previewLocator=messageIdentity==null?selected.locator:{type:'by_message_id',message_id:messageIdentity};
- server.handlers.set('conversation/checkpointPage',request=>{
-  if(request.method!=='conversation/checkpointPage')throw new Error('method');
-  expect(request.params).toEqual({target,agent_id:null,cut,domain:batchHead.domain,offset:8,limit:8});
-  return {type:'checkpoint_page',page:{cursor:'0',read_cut:cut,domain:batchHead.domain,total:'9',items:[{offset:'8',identity:'delivery 8',value:selected,content:[],deferred:false}],next_offset:null,collections:[]}};
+ server.handlers.set('session/tracePage',request=>{
+  if(request.method!=='session/tracePage')throw new Error('method');
+  expect(request.params).toEqual({session_id:target.session_id,node_id:'delivery-node',cut,domain:batchHead.domain,offset:8,limit:8});
+  return {type:'checkpoint_page',page:{read_cut:cut,domain:batchHead.domain,total:'9',items:[{offset:'8',identity:'delivery 8',value:selected,content:[],deferred:false}],next_offset:null,collections:[]}};
  });
- server.handlers.set('conversation/checkpointValueRead',request=>{
-  if(request.method!=='conversation/checkpointValueRead')throw new Error('method');
-  expect(request.params).toMatchObject({target,agent_id:null,cut,domain:selected.metadata_domain,item_offset:0,path:[],max_bytes:65536});
+ server.handlers.set('session/traceValueRead',request=>{
+  if(request.method!=='session/traceValueRead')throw new Error('method');
+  expect(request.params).toMatchObject({session_id:target.session_id,node_id:'delivery-node',cut,domain:selected.metadata_domain,item_offset:0,path:[],max_bytes:65536});
   const offset=request.params.offset,end=Math.min(original.length,offset+17);
   return {type:'checkpoint_value_chunk',chunk:{representation:'canonical_json_v1',cut,domain:selected.metadata_domain,item_offset:0,path:[],offset,bytes_base64:btoa(String.fromCharCode(...original.slice(offset,end))),readable_end:original.length,next_offset:end===original.length?null:end}};
  });
- const source={client:server.client,target,cut:()=>cut,owned:()=>true};
+ const source={client:server.client,target,nodeId:'delivery-node',cut:()=>cut,owned:()=>true};
  const ui=render(<JournalSourceProvider source={source}><PreviewContext.Provider value={{openPreview,download}}><TurnDeliveries conversationId="conversation-A" batches={[{position:'2',messageIdentity,head:batchHead}]}/></PreviewContext.Provider></JournalSourceProvider>);
  await act(async()=>fireEvent.click(ui.getByRole('button',{name:'Show more'})));
  expect(ui.queryByRole('button',{name:'Show more'})).toBeNull();
@@ -71,10 +71,10 @@ it.each([null,'tool-result','workflow'])('successful C ninth-item discovery pres
 });
 it('a metadata response after exact owner retirement cannot dispatch Preview or Download',async()=>{
  server=new Server();await server.attached('A');const cut=checkpoint(snapshot()).read_cut,target=server.target('A'),openPreview=vi.fn(),download=vi.fn(),selected=item(0);let owned=true;
- server.held.add('conversation/checkpointValueRead');
+ server.held.add('session/traceValueRead');
  const ui=render(<JournalSourceProvider source={{client:server.client,target,cut:()=>cut,owned:()=>owned}}><PreviewContext.Provider value={{openPreview,download}}><TurnDeliveries conversationId="conversation-A" batches={[{position:'2',head:{...head,items:[selected],next_offset:null}}]}/></PreviewContext.Provider></JournalSourceProvider>);
  expect(ui.queryByRole('button',{name:'Preview 1/9'})).toBeNull();
- const request=await server.waitFor('conversation/checkpointValueRead',1);owned=false;
+ const request=await server.waitFor('session/traceValueRead',1);owned=false;
  await act(async()=>server.socket.success(request,{type:'checkpoint_value_chunk',chunk:{representation:'canonical_json_v1',cut,domain:selected.metadata_domain,item_offset:0,path:[],offset:0,bytes_base64:btoa(JSON.stringify(file)),readable_end:Number(selected.encoded_bytes),next_offset:null}}));
  expect(openPreview).not.toHaveBeenCalled();expect(download).not.toHaveBeenCalled();expect(ui.queryByText('report.md')).toBeNull();
 });
@@ -82,17 +82,17 @@ it.each([
  ['hidden','success'],['returned','success'],['hidden','failure'],['returned','failure'],
 ] as const)('returning from a child restores pagination and rejects a retired page settled while %s with %s',async(settle,result)=>{
  server=new Server();await server.attached('A');const cut=checkpoint(snapshot()).read_cut,target=server.target('A'),openPreview=vi.fn(),download=vi.fn();let owned=true;
- server.held.add('conversation/checkpointPage');
+ server.held.add('session/tracePage');
  const first={...head,total:'17'},source={client:server.client,target,cut:()=>cut,owned:()=>owned};
  const view=()=> <JournalSourceProvider source={source}><PreviewContext.Provider value={{openPreview,download}}><TurnDeliveries conversationId="conversation-A" batches={[{position:'2',head:first}]}/></PreviewContext.Provider></JournalSourceProvider>;
  const ui=render(view());
- const response=(offset:number,count:number,name:string):MethodResult=>({type:'checkpoint_page',page:{cursor:'0',read_cut:cut,domain:head.domain,total:'17',items:Array.from({length:count},(_,at)=>({offset:String(offset+at),identity:`delivery ${offset+at}`,value:{...item(offset+at),file:{...file,path:`out/${name}-${offset+at}.md`,name:`${name}-${offset+at}.md`},metadata_deferred:false},content:[],deferred:false})),next_offset:offset+count<17?String(offset+count):null,collections:[]}});
+ const response=(offset:number,count:number,name:string):MethodResult=>({type:'checkpoint_page',page:{read_cut:cut,domain:head.domain,total:'17',items:Array.from({length:count},(_,at)=>({offset:String(offset+at),identity:`delivery ${offset+at}`,value:{...item(offset+at),file:{...file,path:`out/${name}-${offset+at}.md`,name:`${name}-${offset+at}.md`},metadata_deferred:false},content:[],deferred:false})),next_offset:offset+count<17?String(offset+count):null,collections:[]}});
  await act(async()=>fireEvent.click(ui.getByRole('button',{name:'Show more'})));
- const firstPage=await server.waitFor('conversation/checkpointPage',1);
+ const firstPage=await server.waitFor('session/tracePage',1);
  await act(async()=>server.socket.success(firstPage,response(8,8,'loaded')));
  expect(ui.getByRole('button',{name:'Show all 16 delivered files'})).toBeTruthy();
  await act(async()=>fireEvent.click(ui.getByRole('button',{name:'Show more'})));
- const retired=await server.waitFor('conversation/checkpointPage',2);
+ const retired=await server.waitFor('session/tracePage',2);
  expect(retired).toMatchObject({params:{offset:16,cut}});
  const settleRetired=()=>result==='success'?server.socket.success(retired,response(16,1,'retired'))
   :server.socket.deliver({jsonrpc:'2.0',id:retired.id,error:{code:-32000,message:'Retired page failed',data:{kind:'invalid_state'}}});
@@ -105,7 +105,7 @@ it.each([
  expect((ui.getByRole('button',{name:'Show more'}) as HTMLButtonElement).disabled).toBe(false);
  expect(ui.queryByRole('button',{name:'Show all 17 delivered files'})).toBeNull();
  await act(async()=>fireEvent.click(ui.getByRole('button',{name:'Show more'})));
- const fresh=await server.waitFor('conversation/checkpointPage',3);
+ const fresh=await server.waitFor('session/tracePage',3);
  expect(fresh).toMatchObject({params:{offset:16,cut}});
  await act(async()=>server.socket.success(fresh,response(16,1,'current')));
  fireEvent.click(ui.getByRole('button',{name:'Show all 17 delivered files'}));
@@ -117,7 +117,7 @@ it.each([
 it('selected ranges reject oversized scalar evidence before reads and collection pages preserve exact u64 totals',async()=>{
  const cut=checkpoint(snapshot()).read_cut,read=vi.fn();
  await expect(readDeliveryMetadata({...item(0),encoded_bytes:'9'.repeat(1_000_000)},cut,read,()=>true)).rejects.toThrow('unavailable');expect(read).not.toHaveBeenCalled();
- const page:CheckpointPage={cursor:'0',read_cut:cut,domain:head.domain,total:'18446744073709551615',items:[{offset:'8',identity:'original',value:item(8),content:[],deferred:true}],next_offset:'9',collections:[]};
+ const page:CheckpointPage={read_cut:cut,domain:head.domain,total:'18446744073709551615',items:[{offset:'8',identity:'original',value:item(8),content:[],deferred:true}],next_offset:'9',collections:[]};
  const next=deliveryPage({...head,total:page.total},page,cut,8);
  expect(next.total).toBe('18446744073709551615');expect(next.next_offset).toBe(9);
  expect(()=>deliveryPage(head,{...page,read_cut:{...cut,conversation_id:'foreign'}},cut,8)).toThrow('exactly');

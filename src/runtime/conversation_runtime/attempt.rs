@@ -188,9 +188,11 @@ impl RuntimeInner {
                 cancellation.signal().child(),
             ),
         );
-        let lifecycle = crate::agent::AttemptLifecycle::inert()
-            .with_native_interaction(self.interaction.clone())
-            .with_approval_mode_and_reviewer(approval_mode, reviewer);
+        let lifecycle = crate::agent::AttemptLifecycle::from_policy(
+            crate::agent::lifecycle::ConfiguredApprovalPolicy::new(approval_mode)
+                .with_reviewer(reviewer),
+        )
+        .with_native_interaction(self.interaction.clone());
         #[cfg(test)]
         let lifecycle = {
             let test_policy = self
@@ -252,9 +254,7 @@ impl RuntimeInner {
         let settled = execution.run_to_settlement().await;
         {
             let mut steering = self.mailbox.steering.lock().expect("steering admission");
-            if steering.active.as_ref() == Some(&attempt_id) {
-                steering.open = false;
-            }
+            steering.target.close(&attempt_id);
         }
 
         if let Some(changes) = workspace_changes {

@@ -39,7 +39,7 @@ pub async fn thread_id(
     else {
         panic!("resolve Session")
     };
-    let MethodResult::Session { session } = response.result else {
+    let MethodResult::Session { session, .. } = response.result else {
         panic!("Session projection")
     };
     session.active_conversation_id

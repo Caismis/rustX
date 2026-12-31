@@ -1,15 +1,15 @@
 import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
-import { checkpointSnapshot, foldRuntimeEvent, statusIdentity } from '../../protocol/app-server/projection';
+import { checkpointSnapshot, statusIdentity } from '../../protocol/app-server/projection';
 import { translator } from '../src/locale/translation';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { AgentStatusView, MessageBlock, RuntimeClientSnapshot, RuntimeClientStatusSection, RuntimeClientTranscriptEntry, UserMessageBlock } from '../../protocol/app-server/v107';
+import type { AgentStatusView, MessageBlock, RuntimeClientSnapshot, RuntimeClientStatusSection, RuntimeClientTranscriptEntry, UserMessageBlock } from '../../protocol/app-server/v108';
 import { App } from '../src/app/App';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { isRoutineStatus, agentStatusFacets, agentStatusAnchor, agentStatusPlacement, isRuntimeStatusContext, statusesAt } from '../src/bindings/agent-status';
 import { todoDock } from '../src/bindings/composer-context';
 import { replaceTranscript } from '../src/client/transcript';
-import { Server, snapshot, checkpoint, readingWindow } from './fixture';
+import { Server, snapshot, checkpoint, readingWindow, readCut, domainReceipt } from './fixture';
 
 let server: Server;
 afterEach(() => { cleanup(); server?.client.disconnect(); localStorage.clear(); });
@@ -263,12 +263,32 @@ describe('cold attach, live folding and resync converge on one placement', () =>
   const statuses = [status('s1', fresh('u1'), [todoSection('Todo A')]), status('s2', batch('3'))];
   const full = () => withTranscript(CONVERSATION(), statuses, { ...snapshot(), todos: { todos: [{ content: 'Todo A', status: 'in_progress' }], counts: { pending: 0, inProgress: 1, completed: 0 } } });
   const mount = async (initial: RuntimeClientSnapshot, holdHistory = false) => {
-    server = new Server(); if (holdHistory) server.held.add('session/transcript'); server.snapshots.set('A', initial);
+    server = new Server(); if (holdHistory) server.held.add('session/history'); server.snapshots.set('A', initial);
     await server.attached('A');
     localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint: 'ws://127.0.0.1:8080/', openViews: ['A'], route: { kind: 'session', sessionId: 'A' } }));
     await act(async () => { render(<App client={server.client} workspaceHost={server.workspaceHost} />); });
   };
   const transcript = () => document.querySelector('[aria-label="Canonical conversation"]') as HTMLElement;
+
+  it('places the resident status at its message before any execution attachment', async () => {
+    server = new Server();
+    server.idleHistory.add('A');
+    server.handlers.set('session/historyPage', () => ({ type: 'checkpoint_page', page: domainReceipt('projections', []).page }));
+    const data = withTranscript(Array.from({ length: 90 }, (_, i) => user('u' + (i + 1), String(i + 1))), [status('latest', fresh('u90'))]);
+    const read = { ...readCut('conversation-A'), through: '1000', journal: '1000', transcript: '1000' };
+    data.transcript.source_cut = { read, inherited_through: '0', ledger_through: '0', surface_revision: '0', transcript_total: '0' };
+    server.snapshots.set('A', data);
+    await server.connect();
+    localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint: server.client.getSnapshot().endpoint, openViews: ['A'], route: { kind: 'session', sessionId: 'A' } }));
+    await act(async () => { render(<App client={server.client} workspaceHost={server.workspaceHost} />); });
+    const placement = [['latest', 'message:u90']];
+    expect(annotations(transcript())).toEqual(placement);
+    await act(async () => { expect(await server.client.navigateMessage('A', 'u1')).toBe(true); });
+    await act(async () => server.client.returnToLatest('A'));
+    expect(screen.getByText('Ask u90')).toBeTruthy();
+    expect(annotations(transcript())).toEqual(placement);
+    expect(server.requests.some(row => row.request.method === 'thread/resume')).toBe(false);
+  });
 
   it('R12: a cold snapshot reproduces the identity, placement and order that live folding produced', async () => {
     await mount(withTranscript([], []));
@@ -297,17 +317,15 @@ describe('cold attach, live folding and resync converge on one placement', () =>
     const page = CONVERSATION();
     await mount({ ...snapshot(), statuses: [status('old', fresh('u0')), ...statuses], transcript: { entries: page, next_cursor: '0' } }, true);
     expect(annotations(transcript())).toEqual([['s1', 'message:u1'], ['s2', 'message:t1']]);
-    server.held.add('session/transcript');
+    server.held.add('session/history');
     const earlier = server.client.loadEarlier('A');
-    const request = await server.waitFor('session/transcript', 1);
-    await act(async () => { server.socket.success(request, { type: 'transcript_window', window: readingWindow({ entries: [user('u0', '0')] }) }); await earlier; });
+    const request = await server.waitForWindow(1);
+    await act(async () => { server.socket.success(request, { type: 'session_history', conversation_id: 'conversation-A', window: readingWindow({ entries: [user('u0', '0')] }) }); await earlier; });
     expect(annotations(transcript())).toEqual([['old', 'message:u0'], ['s1', 'message:u1'], ['s2', 'message:t1']]);
     expect(server.client.getSnapshot().views.A.snapshot?.statuses).toHaveLength(3);
   });
 
-
 });
-
 
 it('background Agent Status translates every lifecycle label while preserving exact native Tool identity', () => {
   const tool = 'native.Tool /路径  exact';
@@ -338,9 +356,9 @@ it('T14 giant status and inbound identities fold and place by their exact native
   expect(statusesAt(placement,{cursor:'1'})).toEqual([one,two]);
   expect(statusesAt(placement,{cursor:'3'})).toEqual([]);
   const initial = checkpointSnapshot(checkpoint({...snapshot(),statuses:[one]}));
-  const folded = foldRuntimeEvent(initial,{type:'agent_status_composed',attempt_id:two.attempt_id,turn:two.turn,status:two,evicted_status_message_id:null,evicted_status_locator:one.source_locator});
-  expect(folded.statuses).toEqual([two]);
-  expect(foldRuntimeEvent(folded,{type:'agent_status_composed',attempt_id:two.attempt_id,turn:two.turn,status:two})).toEqual(folded);
+  const current = checkpointSnapshot(checkpoint({...snapshot(),statuses:[two]}, '37'));
+  expect(current.statuses).toEqual([two]);
+  expect(initial.statuses).toEqual([one]);
 });
 
 it('Goal status is model context, with no raw JSON or empty Current context disclosure in chat', () => {

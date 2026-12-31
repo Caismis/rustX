@@ -1,7 +1,7 @@
 import { domainOriginalValue, domainValue } from '../../../protocol/app-server/domain-observation';
 import type { AppServerClient } from './app-server';
-import { readFreshCut } from './trace-content';
-import type { RuntimeClientJob } from '../../../protocol/app-server/v107';
+import { isReadCutExpiredError } from './trace-errors';
+import type { RuntimeClientJob } from '../../../protocol/app-server/v108';
 
 type State = RuntimeClientJob['state'];
 const order: Partial<Record<State, number>> = { starting: 0, running: 1, cancelling: 2, publishing_terminal: 3 };
@@ -25,9 +25,18 @@ export function retainJobProgress(rows: RuntimeClientJob[], known: readonly Runt
   return result;
 }
 
+export async function readJobPage<T>(current: () => boolean, read: (restart: boolean) => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try { return await read(attempt > 0); }
+    catch (error) {
+      if (attempt >= 2 || !current() || !isReadCutExpiredError(error)) throw error;
+    }
+  }
+}
+
 export function readJob(client: AppServerClient, session: string, row: RuntimeClientJob, current: () => boolean, signal: AbortSignal) {
   const target = client.target(session);
-  return readFreshCut(current, async () => {
+  return readJobPage(current, async () => {
     const { page } = await client.request({ method: 'job/status', params: { target, job_id: row.job_id } }, 'domain_page', undefined, current, signal);
     if (page.domain !== `jobs.${row.job_id}` || page.read_cut.conversation_id !== target.conversation_id) throw Error('Job details source changed.');
     const reader = client.reads.domainReader(target, current);

@@ -9,6 +9,14 @@ const KIND: &str = "code_mode";
 const RECEIPT: &str = "script_handover";
 
 impl ScriptJournal for SqliteConversationStore {
+    fn script_approval_requested(
+        &self,
+        child: &rustx_types::tools::types::ToolInvocationId,
+    ) -> Result<bool, ConversationStoreError> {
+        let key = super::journal::reference::native_approval_key(child);
+        self.read_transaction(|tx| Ok(super::journal::terminal_sequence(tx, &key)?.is_some()))
+    }
+
     fn script_handover(&self) -> Result<Option<Handover>, ConversationStoreError> {
         self.read_transaction(|tx| {
             documents::read_document(tx, self.conversation_id.as_str(), RECEIPT, "latest")?
@@ -172,7 +180,6 @@ mod tests {
                 mode: rustx_types::tools::types::ToolInvocationMode::Foreground,
                 arguments: serde_json::json!({"code":"return 1"}),
             },
-            approved: false,
             binding: "original".into(),
             post: None,
         };

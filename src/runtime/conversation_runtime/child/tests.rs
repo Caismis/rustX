@@ -21,7 +21,6 @@ async fn child_transcript_invalid_limits_precede_unavailable_history_access() {
     let host = crate::runtime_client::RuntimeClientHost::new(
         crate::runtime_client::RuntimeClientHostConfig {
             runtime: runtime.clone(),
-            replay_limit: None,
         },
     )
     .expect("host");

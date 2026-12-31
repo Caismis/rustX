@@ -1,9 +1,9 @@
-import { applicationReceipt, contentAdvance } from './fixture';
+import { applicationReceipt, streamingText } from './fixture';
 // @vitest-environment jsdom
 import { afterEach, expect, it } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { SessionConfiguration } from '../src/app/SessionConfiguration';
-import type { ConfigurationApplication, RuntimeClientEvent } from '../../protocol/app-server/v107';
+import type { ConfigurationApplication } from '../../protocol/app-server/v108';
 import { RpcFailure } from '../src/client/errors';
 import { cfg3Application } from './cfg3-data';
 import { cfg3Client, cfg3Session } from './cfg3-fixture';
@@ -130,18 +130,13 @@ async function session(application: ConfigurationApplication | null) {
   await waitFor(() => expect(reads(s)).toHaveLength(1));
   return s;
 }
-function emit(s: Server, event: RuntimeClientEvent) {
-  s.cursor++;
-  s.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: s.target('A'), cursor: String(s.cursor), event } });
-}
 
 it('C18 hundreds of streamed deltas never read Session configuration and never flicker the banner', async () => {
   const s = await session({ ...cfg3Application(), scope: 'A' });
   expect(screen.queryByLabelText('Session configuration')).toBeNull();
-  await act(async () => emit(s, { type: 'attempt_started', attempt_id: 'attempt' }));
-  await act(async () => emit(s, { type: 'assistant_message_started', attempt_id: 'attempt', message_id: 'message', request_id: 'request' }));
+  const initial = s.snapshots.get('A')!;
   for (let delta = 0; delta < 300; delta++) {
-    await act(async () => emit(s, contentAdvance({ attempt_id: 'attempt', message_id: 'message', block_index: 0, kind: 'text', delta: 'x' }, delta, delta + 1)));
+    await act(async () => s.durableUpdate('A',streamingText(initial,'x'.repeat(delta+1))));
     expect(unavailableLine()).toBeNull();
     expect(screen.queryByLabelText('Session configuration')).toBeNull();
   }

@@ -12,7 +12,6 @@ fn running_trace_snapshot(
         store.conversation_id().clone(),
         vec![],
         CapabilityView {
-            configured_tools: vec![],
             revision: CapabilityRevision::new(0),
             tools: vec![],
             available_tools: vec![],
@@ -20,7 +19,6 @@ fn running_trace_snapshot(
             sources: vec![],
         },
         None,
-        16,
     )
     .snapshot()
     .unwrap()

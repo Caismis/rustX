@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
-import type { CheckpointPage, RuntimeClientGoalSnapshot } from '../../protocol/app-server/v107';
+import type { CheckpointPage, RuntimeClientGoalSnapshot } from '../../protocol/app-server/v108';
 import { useComposerContent } from '../src/app/agent/useComposerContent';
 import { TodoDock } from '../src/app/composer/TodoDock';
 import { GoalDock } from '../src/app/composer/GoalDock';
@@ -68,7 +68,7 @@ async function hydratedDock(expanded = true) {
  server = new Server(); server.snapshots.set('A', { ...snapshot(), todos: { todos: [], counts: { pending: 3, inProgress: 0, completed: 0 } } }); await server.attached('A');
  const view = server.client.getSnapshot().views.A, cut = view.checkpoint!.read_cut;
  view.checkpoint!.collections.push({ domain: 'todos.todos', total: '3', loaded: '0', revision: '1', next_offset: '0' });
- server.handlers.set('conversation/checkpointPage', () => ({ type: 'checkpoint_page', page: { read_cut: cut, cursor: cut.revision, domain: 'todos.todos', total: '3', next_offset: null, collections: [], items: tasks.map((value, index) => ({ offset: String(index), identity: String(index), value, content: [], deferred: false })) } }));
+ server.handlers.set('conversation/checkpointPage', () => ({ type: 'checkpoint_page', page: { read_cut: cut, domain: 'todos.todos', total: '3', next_offset: null, collections: [], items: tasks.map((value, index) => ({ offset: String(index), identity: String(index), value, content: [], deferred: false })) } }));
  const ui = render(<Dock view={view}/>);
  await waitFor(() => expect(screen.getByRole('button', { name: /To-dos/ }).textContent).toBe('To-dos3 pending'));
  if (expanded) {
@@ -99,7 +99,7 @@ it.each([false, true])('refreshes hydrated Todos without a loading flash and rep
  expect(ui.container.textContent).not.toContain('Loading');
  expect(screen.queryByRole('status')).toBeNull();
  const next = [{ ...tasks[0], status: 'completed' as const }, ...tasks.slice(1), { content: 'New task after refresh', status: 'pending' as const }];
- await act(async () => server.socket.success(request, { type: 'checkpoint_page', page: { read_cut: checkpoint.read_cut, cursor: checkpoint.read_cut.revision, domain: 'todos.todos', total: '4', next_offset: null, collections: [], items: next.map((value, index) => ({ offset: String(index), identity: String(index), value, content: [], deferred: false })) } }));
+ await act(async () => server.socket.success(request, { type: 'checkpoint_page', page: { read_cut: checkpoint.read_cut, domain: 'todos.todos', total: '4', next_offset: null, collections: [], items: next.map((value, index) => ({ offset: String(index), identity: String(index), value, content: [], deferred: false })) } }));
  expect(header).toBe(screen.getByRole('button', { name: /To-dos/ }));
  expect(header.getAttribute('aria-expanded')).toBe(String(expanded));
  expect(header.textContent).toContain('1 completed');
@@ -158,7 +158,7 @@ it('fills bounded Todo and Goal headers in the existing docks without changing n
  server.handlers.set('conversation/checkpointPage', request => {
   if (request.method !== 'conversation/checkpointPage') throw Error('page');
   expect(request.params.cut).toEqual(cut); expect(request.params.domain).toBe('todos.todos');
-  return { type: 'checkpoint_page', page: { read_cut: cut, cursor: cut.revision, domain: 'todos.todos', total: '3', next_offset: null, collections: [], items: tasks.map((value, index) => ({ offset: String(index), identity: String(index), value, content: [], deferred: false })) } };
+  return { type: 'checkpoint_page', page: { read_cut: cut, domain: 'todos.todos', total: '3', next_offset: null, collections: [], items: tasks.map((value, index) => ({ offset: String(index), identity: String(index), value, content: [], deferred: false })) } };
  });
  const objective = 'Original goal objective. '.repeat(80).trim(), reason = 'Original blocking reason.';
  server.handlers.set('conversation/checkpointValueRead', request => {
@@ -178,7 +178,7 @@ it('a late Todo continuation cannot repaint another selected conversation', asyn
  first.checkpoint!.collections.push({ domain: 'todos.todos', total: '3', loaded: '0', revision: '1', next_offset: '0' }); server.held.add('conversation/checkpointPage');
  const ui = renderHook(({ view }) => useComposerContent(server.client, view), { initialProps: { view: first } }); const request = await server.waitFor('conversation/checkpointPage', 1);
  ui.rerender({ view: replacement });
- const page: CheckpointPage = { read_cut: cut, cursor: cut.revision, domain: 'todos.todos', total: '3', next_offset: null, collections: [], items: tasks.map((value, index) => ({ offset: String(index), identity: String(index), value, content: [], deferred: false })) };
+ const page: CheckpointPage = { read_cut: cut, domain: 'todos.todos', total: '3', next_offset: null, collections: [], items: tasks.map((value, index) => ({ offset: String(index), identity: String(index), value, content: [], deferred: false })) };
  await act(async () => server.socket.success(request, { type: 'checkpoint_page', page }));
  expect(ui.result.current.snapshot).toBe(replacement.snapshot); expect(ui.result.current.todoLoaded).toBe(false);
 });

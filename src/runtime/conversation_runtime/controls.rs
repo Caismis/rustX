@@ -54,16 +54,6 @@ impl ConversationRuntime {
     > {
         self.inner.interaction.observation_page(cut, after, limit)
     }
-    pub(crate) fn pending_interaction_source_at(
-        &self,
-        cut: crate::runtime::identity::ObservationCollectionCut,
-        sequence: u64,
-    ) -> Result<
-        Arc<crate::runtime::interaction::PendingInteractionSource>,
-        crate::runtime::identity::ObservationCollectionReadError,
-    > {
-        self.inner.interaction.observation_source_at(cut, sequence)
-    }
     pub(crate) fn pending_interaction_source(
         &self,
         interaction: &crate::runtime::interaction::InteractionRef,

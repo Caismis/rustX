@@ -730,7 +730,6 @@ mod tests {
             prepared.runs[0].id.conversation_id.clone(),
             vec![],
             crate::observation::capability_source::CapabilityView {
-                configured_tools: Vec::new(),
                 revision: crate::runtime::identity::CapabilityRevision::new(1),
                 tools: vec![],
                 available_tools: vec![],
@@ -738,7 +737,6 @@ mod tests {
                 sources: vec![],
             },
             Some(model),
-            64,
         );
         client.fold_workflows(prepared.clone());
         let (snapshot, cursor) = client.snapshot().unwrap();
@@ -749,7 +747,7 @@ mod tests {
         }
         assert!(matches!(
             client.poll_subscriber(subscriber),
-            SubscriberPoll::Event(_)
+            SubscriberPoll::View(_)
         ));
         assert!(matches!(
             client.snapshot().unwrap().0.workflows.runs[0].instances[0].state,

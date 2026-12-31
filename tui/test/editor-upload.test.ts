@@ -59,11 +59,15 @@ it('TUI refuses an ambiguous restored edit without turn/start and retains the dr
     closed: undefined,
     onClose: () => () => {},
     onNotification: () => () => {},
-    call: async (method: string, params: { content: UserInputBlock[] }) => {
+    call: async (method: string, params: { content: UserInputBlock[] }, _expected: string, acknowledge?: (result: unknown) => void) => {
       if(method==='session/read')return {session:sessionView({id:'destination'})};
       if (method === 'thread/resume') return {target,configuration_revision:'0',attachment_kind:'writable',observation_source:'live'};
       if(method==='session/checkpoint')return {checkpoint:checkpoint({...snapshot(),conversation_id:target.conversation_id},runtimeCursor(1))};
-      if(method==='session/subscribe')return {target,registration_id:'fixture-registration',after_cursor:runtimeCursor(1)};
+      if (method === 'session/subscribe') {
+        const receipt = {type:'subscribed',target,registration_id:'fixture-registration',after_cursor:runtimeCursor(1)};
+        acknowledge?.(receipt);
+        return receipt;
+      }
       if(method==='session/configuration')return {projection:null};
       assert.equal(method, 'turn/start');
       turns.push(params.content);

@@ -4,8 +4,8 @@ import type { TraceCache } from './trace';
 import type { TranscriptCache } from './transcript';
 import type {
   AttachmentTarget, ConfigRepairReceipt, ConfigurationApplication, InteractionRef, MethodResult, ObservedTurnPage, PendingMutationOutcome,
-  Request1, RuntimeClientCursor, RuntimeClientSnapshot, ServerCapabilities, SessionPersistentState, SessionSummary as NativeSessionSummary, ThreadStatusEntry, SourceTarget, UserInputBlock,
-} from '../../../protocol/app-server/v107';
+  Request1, RuntimeClientCursor, RuntimeClientSnapshot, ServerCapabilities, SessionModelConfig, SessionPersistentState, SessionSummary as NativeSessionSummary, ThreadStatusEntry, SourceTarget, UserInputBlock,
+} from '../../../protocol/app-server/v108';
 
 /** Optional only in the replaceable local view before a native status read. */
 export type SessionSummary = Omit<NativeSessionSummary, 'thread_id'> & {thread_id?:string;thread_status?:ThreadStatusEntry|null};
@@ -45,21 +45,24 @@ export interface SessionView extends Omit<LifecycleFacts, 'error' | 'attachmentI
   /** Last native catalog row, retained when the Sidebar reads a different page. */
   summary?: SessionSummary;
   threadStatus?:ThreadStatusEntry;
+  closed?: boolean;
+  background?: 'idle' | 'running' | 'unread';
   snapshot?: RuntimeClientSnapshot;
   /** Monotonic display rows, separate from the native checkpoint used for deltas. */
   jobPreview?: RuntimeClientSnapshot['jobs'];
-  checkpoint?: import('../../../protocol/app-server/v107').RuntimeClientCheckpoint;
+  checkpoint?: import('../../../protocol/app-server/v108').RuntimeClientCheckpoint;
   observationState?: import('../../../protocol/app-server/observation').ObservationPhase;
-  interactionDetail?:{target:AttachmentTarget;cut:import('../../../protocol/app-server/v107').CheckpointReadCut;body:import('../../../protocol/app-server/v107').RoutedInteraction};
-  interactionPage?:{target:AttachmentTarget;page:import('../../../protocol/app-server/v107').CheckpointPage;rows:import('../../../protocol/app-server/v107').RuntimeClientInteractionHeader[];offset:number};
+  selectedInteraction?: InteractionRef;
+  questionnaireDraftKeys?: ReadonlyMap<string, InteractionRef>;
   trace?: TraceCache;
   cursor?: RuntimeClientCursor;
   history?: TranscriptCache;
+  readingBookmark?: { conversationId: string; message?: string; trace?: string };
   /** Read-only durable history, never an execution snapshot or control claim. */
-  preview?: { conversationId: string; history: TranscriptCache };
-  statisticsPreview?: { conversationId: string; nodeId?: string; cut: import('../../../protocol/app-server/v107').CheckpointReadCut; statistics: import('../../../protocol/app-server/v107').ConversationStatistics; occupancy?: import('../../../protocol/app-server/v107').RuntimeClientContextOccupancy | null };
+  preview?: { conversationId: string; history: TranscriptCache; statuses?: RuntimeClientSnapshot['statuses']; tail?: TranscriptCache['page'] };
+  statisticsPreview?: { conversationId: string; nodeId?: string; cut: import('../../../protocol/app-server/v108').ViewSources; statistics: import('../../../protocol/app-server/v108').ConversationStatistics; occupancy?: import('../../../protocol/app-server/v108').RuntimeClientContextOccupancy | null };
   tracePreview?: { conversationId: string; cache: TraceCache };
-  turnOutline?: { paging: OutlinePagingIntent; page?: ObservedTurnPage; loading?: boolean; error?: string };
+  turnOutline?: { paging: OutlinePagingIntent; page?: ObservedTurnPage; tail?: ObservedTurnPage; loading?: boolean; error?: string };
   turnNavigation?: { intent: number; pending?: string; error?: string };
   settings?: SessionPersistentState;
   /** Exact acknowledged MessageIds awaiting projection reconciliation, not queue authority. */
@@ -69,8 +72,8 @@ export interface SessionView extends Omit<LifecycleFacts, 'error' | 'attachmentI
   /** Current-generation turn/start or turn/steer requests awaiting an outcome.
    * Transport ownership only, including unsent requests in the bounded pipeline. */
   inboundRequests?: number;
-  modelIntent?: { config: import('../../../protocol/app-server/v107').SessionModelConfig; phase: 'waiting' | 'applying' | 'failed'; error?: string };
-  modelMutation?: { generation: number; status: 'in-flight' | 'acknowledged' | 'uncertain' };
+  modelIntent?: { config: SessionModelConfig; phase: 'waiting' | 'applying' | 'failed'; error?: string };
+  modelMutation?: { config?: SessionModelConfig; generation: number; status: 'in-flight' | 'acknowledged' | 'uncertain' };
   cancellation?: { attemptId?: string; status: 'in-flight' | 'acknowledged' | 'uncertain' };
   error?: string;
 }
@@ -151,7 +154,7 @@ export interface ClientView {
   nextOffset?: number | null;
   views: Readonly<Record<string, SessionView>>;
   uncertain: readonly UncertainOperation[];
-  interactionOperations: Readonly<Record<string, { sessionId: string; status: 'in-flight' | 'uncertain' | 'acknowledged' }>>;
+  interactionOperations: Readonly<Record<string, { sessionId: string; status: 'in-flight' | 'uncertain' }>>;
 }
 /** Read-only historical evidence. Never consulted by attachment/control admission. */
 export interface DetachedEvidence {

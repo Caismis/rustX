@@ -2,7 +2,7 @@ use super::*;
 
 fn read_profile(
     inner: &super::super::ClientInner,
-    cut: &crate::observation::cut::CheckpointReadCut,
+    cut: &crate::observation::cut::ViewSources,
     profile_domain: &str,
 ) -> crate::runtime::capability_inspection::AgentInspection {
     use base64::Engine as _;

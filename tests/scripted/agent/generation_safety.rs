@@ -140,7 +140,7 @@ async fn run_with(
         support::default_execution_policy(),
         runtime(model),
         &tool_runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        rustx::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime");
     if let Some(policy) = setup.policy {
@@ -955,7 +955,7 @@ async fn cancellation_racing_a_rejected_generation_has_one_terminal_winner() {
         support::default_execution_policy(),
         runtime(&model),
         &tool_runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        rustx::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime");
     execution.install_generation_anomaly_pause(pause);

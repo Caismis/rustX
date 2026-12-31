@@ -1,6 +1,5 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Derived from pinned Harness ui-primitives/src/JsonTree.tsx; see PROVENANCE.md. */
 import clsx from 'clsx'
-import { isJsonNumber } from './json';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type {
   CSSProperties,
@@ -168,7 +167,7 @@ function JsonCopyAction({ store, target, persistent, labels, focusOwner, onCopy,
 }
 
 function isExpandableValue(value: unknown): value is object | unknown[] {
-  return typeof value === 'object' && value !== null && !(value instanceof Date) && !isJsonNumber(value)
+  return typeof value === 'object' && value !== null && !(value instanceof Date) && !JSON.isRawJSON(value)
 }
 
 function entriesOf(value: object | unknown[]): readonly (readonly [string, unknown])[] {
@@ -186,7 +185,7 @@ function bracketOf(value: object | unknown[]): readonly [string, string] {
 }
 
 function previewPrimitive(value: unknown): ReactNode {
-  if (isJsonNumber(value)) return <span className={jsonTreeCss.numberValue}>{value.rawJSON}</span>
+  if (JSON.isRawJSON(value)) return <span className={jsonTreeCss.numberValue}>{value.rawJSON}</span>
   if (value === null) return <span className={jsonTreeCss.keywordValue}>null</span>
   if (typeof value === 'string') {
     return <span className={jsonTreeCss.stringValue}>{JSON.stringify(value)}</span>
@@ -247,7 +246,7 @@ function previewValue(value: unknown, depth: number): ReactNode {
 }
 
 function primitiveValue(value: unknown): ReactNode {
-  if (isJsonNumber(value)) return <span className={jsonTreeCss.numberValue}>{value.rawJSON}</span>
+  if (JSON.isRawJSON(value)) return <span className={jsonTreeCss.numberValue}>{value.rawJSON}</span>
   if (value === null) return <span className={jsonTreeCss.keywordValue}>null</span>
   if (typeof value === 'string') {
     return <span className={jsonTreeCss.stringValue}>{JSON.stringify(value)}</span>

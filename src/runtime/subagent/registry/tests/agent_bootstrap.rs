@@ -588,7 +588,6 @@ fn child_head_header(
         kind: crate::runtime::interaction::InteractionKind::Approval {
             approval_mode: crate::runtime::types::ApprovalMode::Plan,
             cwd: None,
-            elevation_reason: None,
             invocation_id: crate::tools::types::ToolInvocationId::Agent {
                 call_id: crate::runtime::identity::ToolCallId::new(format!(
                     "child-head-call-{index}"
@@ -649,9 +648,10 @@ async fn t15_t18_t20_child_pending_head_uses_sparse_native_route_index_and_retir
         .unwrap();
     assert_eq!(third.head.len(), 9);
     assert_eq!(third.next_sequence, None);
+    let reference = child_head_header(&conversation, 70).interaction;
     let source = plane
         .registry
-        .pending_interaction_source_at(first.cut, 70)
+        .with_pending_interaction_header(&reference, Clone::clone)
         .unwrap();
     assert_eq!(source.request_id.as_str(), "child-head-70");
     assert!(source.body.is_none());
@@ -673,8 +673,8 @@ async fn t15_t18_t20_child_pending_head_uses_sparse_native_route_index_and_retir
     assert!(
         plane
             .registry
-            .pending_interaction_source_at(first.cut, 70)
-            .is_err()
+            .with_pending_interaction_header(&first.head[0].interaction, |_| ())
+            .is_none()
     );
     assert!(
         plane
@@ -685,7 +685,7 @@ async fn t15_t18_t20_child_pending_head_uses_sparse_native_route_index_and_retir
     assert_eq!(
         plane
             .registry
-            .pending_interaction_source_at(changed.cut, 70)
+            .with_pending_interaction_header(&reference, Clone::clone)
             .unwrap(),
         source
     );
@@ -736,10 +736,12 @@ async fn t14_t18_agent_and_routed_pending_errors_preserve_source_cut_and_range()
         registry.pending_interaction_page(pending, None, 0),
         Err(ObservationCollectionReadError::InvalidRequest(_))
     ));
-    assert!(matches!(
-        registry.pending_interaction_source_at(pending, 0),
-        Err(ObservationCollectionReadError::Unavailable(_))
-    ));
+    let missing = child_head_header(&crate::runtime::identity::ConversationId::generate(), 0);
+    assert!(
+        registry
+            .with_pending_interaction_header(&missing.interaction, |_| ())
+            .is_none()
+    );
     {
         let mut state = registry.state.lock().unwrap();
         state.observation_generation = u64::MAX;
@@ -800,4 +802,45 @@ async fn delegated_work_tracks_pending_input_only_while_the_activation_is_live()
         .await
         .unwrap();
     assert_eq!(registry.delegated_work().len(), 0);
+}
+
+#[tokio::test]
+async fn duplicate_nested_request_cannot_redirect_a_live_child_response() {
+    let plane = plane(4);
+    let owner = stage_exit0(&plane);
+    let first = start(&plane, &start_spec("original route")).await;
+    let contender = stage_exit0(&plane);
+    let second = start(&plane, &start_spec("other route")).await;
+    let registry = &plane.registry;
+    let conversation = registry
+        .snapshot(&first.subagent_id)
+        .unwrap()
+        .child_conversation_id;
+    let original = registry
+        .apply_child_interaction_requested(&first.subagent_id, child_head_header(&conversation, 0))
+        .unwrap();
+    assert!(
+        registry
+            .apply_child_interaction_requested(&second.subagent_id, original.clone())
+            .is_none()
+    );
+    let cancelled = crate::runtime::interaction::InteractionOutcome::Cancelled {
+        reason: CancellationReason::UserRequested,
+    };
+    assert!(!registry.apply_child_interaction_settled(
+        &second.subagent_id,
+        &original.interaction,
+        &cancelled
+    ));
+    assert!(registry.apply_child_interaction_settled(
+        &first.subagent_id,
+        &original.interaction,
+        &cancelled
+    ));
+    for (child, id) in [(contender, second.subagent_id), (owner, first.subagent_id)] {
+        child
+            .complete(ChildResultStatus::Succeeded, Some("done"))
+            .await;
+        registry.wait_until_settled(&id).await.unwrap();
+    }
 }

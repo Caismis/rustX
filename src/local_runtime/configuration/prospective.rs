@@ -129,8 +129,8 @@ impl ProspectiveSessionConfig {
                 ..Default::default()
             };
             source
-                .skill_discovery
-                .packages
+                .skills
+                .packages()
                 .iter()
                 .filter(|package| activation.selects_skill(package))
                 .map(|package| {
@@ -151,7 +151,9 @@ impl ProspectiveSessionConfig {
     }
 
     pub(crate) fn same_skill_catalog(&self, other: &Self) -> bool {
-        self.skill_discovery == other.skill_discovery
+        self.skills == other.skills
+            && self.invalid_skills == other.invalid_skills
+            && self.observed_skills == other.observed_skills
     }
 
     pub(crate) fn same_provider(&self, other: &Self) -> bool {

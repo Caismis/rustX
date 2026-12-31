@@ -51,7 +51,7 @@ fn assert_resource_helpers_require_approval(snapshot: &crate::capabilities::Capa
         } else {
             serde_json::json!({"server":"documents"})
         };
-        let crate::tools::PreflightOutcome::Ready(prepared) = snapshot
+        let crate::tools::PreflightOutcome::Ready(_) = snapshot
             .tool_registry()
             .preflight(&crate::tools::ToolCall {
                 id: crate::runtime::identity::ToolCallId::new("child-resource"),
@@ -64,7 +64,6 @@ fn assert_resource_helpers_require_approval(snapshot: &crate::capabilities::Capa
         else {
             panic!("the frozen resource helper arguments are valid")
         };
-        assert!(prepared.elevation_reason.is_none());
     }
 }
 
@@ -210,7 +209,7 @@ async fn child_binds_only_its_frozen_exact_namespace() {
         &AgentProfileAuthority {
             tools: &AvailableToolCatalog::default(),
             availability: &[(source.clone(), CapabilitySourceState::Unprepared)].into(),
-            skills: &crate::skills::SkillSnapshot::new(Vec::new()),
+            skills: &crate::skills::SkillSnapshot::default(),
             workflows: &std::collections::BTreeMap::new(),
             scope: AgentScope::OneShotChild,
         },

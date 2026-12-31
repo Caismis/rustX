@@ -113,7 +113,7 @@ test('warm A-B-A session switching preserves detached reading position', async (
   const report: Record<string, unknown> = {};
 
   await page.locator(`button[data-session-id="${a}"]`).click();
-  await expect(page.locator('#session-view')).toHaveAttribute('data-shell-route', 'session');
+  await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeEditable();
   const aOpen = await waitBottom(page, 'Native reading answer 71');
   report.aFirstOpen = { settledTop: aOpen.settled.top, floor: aOpen.settled.floor, marker: aOpen.settled.marker, samples: aOpen.series.length };
   await viewport.evaluate(el => { el.scrollTop = Math.floor(el.scrollHeight * 0.35); el.dispatchEvent(new Event('scroll')); });
@@ -137,7 +137,7 @@ test('warm A-B-A session switching preserves detached reading position', async (
   await page.locator(`button[data-session-id="${b}"]`).click();
   const bOpen = await waitBottom(page, 'Native reading answer 143');
   report.bFirstOpen = { settledTop: bOpen.settled.top, floor: bOpen.settled.floor, marker: bOpen.settled.marker, samples: bOpen.series.length };
-  await expect(page.locator('#session-view')).toHaveAttribute('data-shell-route', 'session');
+  await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeEditable();
   const frames = await page.evaluate(() => {
     const frames = (window as any).__coldFrames as { y: number; gap: number }[];
     delete (window as any).__coldFrames;

@@ -33,6 +33,8 @@ mod asynchronous_compaction;
 mod asynchronous_process_death;
 #[path = "agent_loop/conversation_recall.rs"]
 mod conversation_recall;
+#[path = "agent_loop/long_context.rs"]
+mod long_context;
 #[path = "agent_loop/multi_source_summary.rs"]
 mod multi_source_summary;
 
@@ -67,7 +69,7 @@ use rustx::model::session::{AuxiliaryModelPolicy, SessionModelConfig};
 use rustx::observation::failure::RuntimeClientAttemptFailure;
 use rustx::runtime::recovery::{AttemptRecoveryClass, ResumeDisposition};
 use rustx::runtime_client::snapshot::RuntimeClientAttemptPhase;
-use rustx::runtime_client::{RuntimeClientEvent, RuntimeClientOutcome};
+use rustx::runtime_client::{RuntimeClientOutcome, checkpoint::RuntimeClientCheckpoint};
 
 // ---------------------------------------------------------------------------
 // The scenario contract, mirrored from the Python scenarios
@@ -125,25 +127,24 @@ struct Driver {
     target: AttachmentTarget,
     access: SessionAccess,
     store: Arc<SqliteConversationStore>,
-    events: tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<NotificationMethod>>,
+    events: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<NotificationMethod>>,
     submitted_after: std::sync::atomic::AtomicU64,
     consumed_cursor: std::sync::atomic::AtomicU64,
     relay: tokio::task::JoinHandle<()>,
 }
 
-#[derive(Debug, Default)]
-struct ObservedEvents {
-    records: Vec<NotificationMethod>,
+#[derive(Debug)]
+struct ObservedTurn {
+    view: Arc<RuntimeClientCheckpoint>,
+    records: usize,
 }
-impl ObservedEvents {
-    fn iter(&self) -> impl DoubleEndedIterator<Item = &RuntimeClientEvent> {
-        self.records.iter().flat_map(|record| match record {
-            NotificationMethod::Event { event, .. } => event.facts(),
-            _ => &[],
-        })
-    }
-    fn last(&self) -> Option<&RuntimeClientEvent> {
-        self.iter().next_back()
+impl ObservedTurn {
+    fn has_tool_result(&self) -> bool {
+        self.view
+            .snapshot
+            .messages
+            .iter()
+            .any(|message| matches!(message, MessageBlock::Tool(_)))
     }
 }
 
@@ -447,18 +448,18 @@ impl Driver {
             )
             .expect("durable read handle"),
         );
-        let (send, events) = tokio::sync::mpsc::unbounded_channel();
+        let (send, events) = tokio::sync::mpsc::channel(1);
         let notifications = connection.clone();
         let relay = tokio::spawn(async move {
             loop {
                 match notifications.next_notification().await.notification {
-                    record @ NotificationMethod::Event { .. } => {
-                        if send.send(record).is_err() {
+                    record @ NotificationMethod::View { .. } => {
+                        if send.send(record).await.is_err() {
                             return;
                         }
                     }
                     ending @ (NotificationMethod::Closed { .. }
-                    | NotificationMethod::ResyncRequired { .. }) => {
+                    | NotificationMethod::ObservationUnavailable { .. }) => {
                         eprintln!("conformance attachment stopped: {ending:?}");
                         break;
                     }
@@ -766,15 +767,15 @@ impl Driver {
         );
     }
 
-    async fn settle(&self) -> (ObservedEvents, RuntimeClientOutcome) {
+    async fn settle(&self) -> (ObservedTurn, RuntimeClientOutcome) {
         self.settle_observing(|_| {}).await
     }
 
     async fn settle_observing(
         &self,
-        mut observe: impl FnMut(&RuntimeClientEvent),
-    ) -> (ObservedEvents, RuntimeClientOutcome) {
-        let mut observed = ObservedEvents::default();
+        mut observe: impl FnMut(&RuntimeClientCheckpoint),
+    ) -> (ObservedTurn, RuntimeClientOutcome) {
+        let mut records = 0;
         let mut events = self.events.lock().await;
         let mut owner = None;
         loop {
@@ -796,65 +797,38 @@ impl Driver {
                 ),
                 Err(elapsed) => panic!(
                     "the attempt never settled ({elapsed}); {} complete records, cursor={}, owner={owner:?}",
-                    observed.records.len(),
+                    records,
                     self.consumed_cursor
                         .load(std::sync::atomic::Ordering::SeqCst)
                 ),
             };
-            let NotificationMethod::Event { cursor, event, .. } = &record else {
+            let NotificationMethod::View { view, .. } = record else {
                 unreachable!()
             };
-            for fact in event.facts() {
-                observe(fact);
-            }
             let previous = self
                 .consumed_cursor
-                .swap(cursor.get(), std::sync::atomic::Ordering::SeqCst);
-            assert_eq!(
-                cursor.get(),
-                previous + 1,
-                "complete native records stay contiguous"
-            );
-            match event.as_ref() {
-                RuntimeClientEvent::ProjectionTransition { metadata, .. } => {
-                    assert_eq!(metadata.read_cut.revision, cursor.get());
-                }
-                RuntimeClientEvent::ProjectionDelta { metadata, .. } => {
-                    assert_eq!(metadata.read_cut.revision, cursor.get());
-                    assert_eq!(metadata.base_cursor.get() + 1, cursor.get());
-                }
-                _ => {}
-            }
+                .swap(view.cursor.get(), std::sync::atomic::Ordering::SeqCst);
+            assert!(view.cursor.get() > previous, "view versions advance");
+            observe(&view);
+            records += 1;
             if owner.is_none() {
                 owner = self.submitted_attempt();
             }
             let outcome = owner.as_ref().and_then(|(start, expected)| {
-                event.facts().iter().find_map(|fact| match fact {
-                    RuntimeClientEvent::AttemptSettled {
-                        attempt_id,
-                        outcome,
-                    } if attempt_id == expected => Some(outcome.clone()),
-                    RuntimeClientEvent::CheckpointAdvanced { checkpoint, .. }
-                        if checkpoint.read_cut.through >= *start =>
-                    {
-                        let attempt = checkpoint.snapshot.attempt.as_ref()?;
-                        if attempt.attempt_id.as_ref() != Some(expected) {
-                            return None;
-                        }
-                        if let RuntimeClientAttemptPhase::Settled { outcome } = &attempt.phase {
-                            Some(outcome.clone())
-                        } else {
-                            None
-                        }
-                    }
-                    _ => None,
-                })
+                let attempt = view.snapshot.attempt.as_ref()?;
+                if view.read_cut.through < *start || attempt.attempt_id.as_ref() != Some(expected) {
+                    return None;
+                }
+                if let RuntimeClientAttemptPhase::Settled { outcome } = &attempt.phase {
+                    Some(outcome.clone())
+                } else {
+                    None
+                }
             });
-            observed.records.push(record);
             if let Some(outcome) = outcome {
                 let (start, attempt_id) = owner.as_ref().unwrap();
                 self.assert_original_terminal(*start, attempt_id);
-                return (observed, outcome);
+                return (ObservedTurn { view, records }, outcome);
             }
         }
     }
@@ -1256,7 +1230,29 @@ async fn a_normal_streamed_turn_settles_once_on_every_protocol() {
         let driver = Driver::start(&emulator, &Setup::new(&model)).await;
 
         driver.submit(TURN_ONE);
-        let (events, outcome) = driver.settle().await;
+        let (events, outcome) = driver
+            .settle_observing(|view| {
+                if let Some(live) = view
+                    .snapshot
+                    .attempt
+                    .as_ref()
+                    .and_then(|a| a.in_flight.as_ref())
+                {
+                    for block in &live.blocks {
+                        if let rustx::runtime_client::snapshot::InFlightBlock::Reasoning {
+                            text,
+                            ..
+                        } = block
+                        {
+                            assert!(
+                                "the conformance plan".starts_with(text),
+                                "{scenario}: released reasoning prefix"
+                            );
+                        }
+                    }
+                }
+            })
+            .await;
 
         assert!(
             matches!(outcome, RuntimeClientOutcome::Completed { .. }),
@@ -1268,12 +1264,12 @@ async fn a_normal_streamed_turn_settles_once_on_every_protocol() {
             "{scenario}: the streamed deltas commit as one canonical message"
         );
         let committed: Vec<_> = events
+            .view
+            .snapshot
+            .messages
             .iter()
-            .filter_map(|event| match event {
-                RuntimeClientEvent::MessageCommitted {
-                    message: MessageBlock::Assistant(assistant),
-                    ..
-                } => Some(assistant),
+            .filter_map(|message| match message {
+                MessageBlock::Assistant(assistant) => Some(assistant),
                 _ => None,
             })
             .collect();
@@ -1302,35 +1298,9 @@ async fn a_normal_streamed_turn_settles_once_on_every_protocol() {
                 .contains(&MessageBlock::Assistant(committed[0].clone())),
             "{scenario}: canonical client content equals the original native body"
         );
-        let partial_reasoning: String = events
-            .iter()
-            .filter_map(|event| match event {
-                RuntimeClientEvent::BlockContentAdvanced {
-                    kind,
-                    inline_delta: Some(delta),
-                    ..
-                } if kind == "reasoning" => Some(delta.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert!(
-            reasoning.starts_with(&partial_reasoning),
-            "{scenario}: any released partial is the exact reasoning prefix"
-        );
         assert_eq!(
-            events
-                .iter()
-                .filter(|event| matches!(event, RuntimeClientEvent::AttemptSettled { .. }))
-                .count(),
-            1,
-            "{scenario}: exactly one terminal settlement"
-        );
-        assert!(
-            matches!(
-                events.last(),
-                Some(RuntimeClientEvent::AttemptSettled { .. })
-            ),
-            "{scenario}: the terminal event is last"
+            events.view.snapshot.attempt.as_ref().unwrap().phase,
+            RuntimeClientAttemptPhase::Settled { outcome }
         );
 
         let requests = emulator.requests().await;
@@ -1492,9 +1462,7 @@ async fn a_tool_call_runs_the_real_tool_and_continues() {
 
     assert!(matches!(outcome, RuntimeClientOutcome::Completed { .. }));
     assert!(
-        events
-            .iter()
-            .any(|event| matches!(event, RuntimeClientEvent::ToolExecutionSettled { .. })),
+        events.has_tool_result(),
         "the real tool plane executed the call: {events:?}"
     );
     assert!(driver.committed_assistant_text().contains(NOTE_MARKER));
@@ -1643,11 +1611,8 @@ async fn a_provider_failure_settles_once_without_a_retry() {
         "the projected failure never carries a credential"
     );
     assert_eq!(
-        events
-            .iter()
-            .filter(|event| matches!(event, RuntimeClientEvent::AttemptSettled { .. }))
-            .count(),
-        1
+        events.view.snapshot.attempt.as_ref().unwrap().phase,
+        RuntimeClientAttemptPhase::Settled { outcome }
     );
     assert_eq!(driver.committed_assistant_text(), "");
     assert_eq!(
@@ -1719,11 +1684,8 @@ async fn cancellation_at_a_provider_gate_settles_once_and_closes_the_stream() {
         "{outcome:?}"
     );
     assert_eq!(
-        events
-            .iter()
-            .filter(|event| matches!(event, RuntimeClientEvent::AttemptSettled { .. }))
-            .count(),
-        1
+        events.view.snapshot.attempt.as_ref().unwrap().phase,
+        RuntimeClientAttemptPhase::Settled { outcome }
     );
     assert!(
         !driver
@@ -1790,11 +1752,9 @@ async fn compaction_invokes_the_real_provider_on_both_summary_policies() {
             matches!(outcome, RuntimeClientOutcome::Completed { .. }),
             "{scenario}: {outcome:?}"
         );
-        assert!(
-            events
-                .iter()
-                .any(|event| matches!(event, RuntimeClientEvent::ContextCompacted { .. })),
-            "{scenario}: the runtime committed the canonical compaction: {events:?}"
+        assert_eq!(
+            events.view.snapshot.context.compaction_count, 1,
+            "{scenario}"
         );
 
         let (snapshot, _) = driver.snapshot().expect("snapshot");
@@ -2280,20 +2240,20 @@ async fn chunked_compaction_falls_back_once_across_real_provider_requests() {
     driver.submit(&prompt);
 
     tokio::select! {
-        _ = emulator.await_gate_with_timeout("first-prompt-summary", std::time::Duration::from_secs(300)) => {}
-        (_, early_outcome) = driver.settle_observing(|event| {
-            if let RuntimeClientEvent::InteractionPending { interaction } = event {
-                panic!("unexpected interaction while waiting for Summary: {interaction:?}");
+            _ = emulator.await_gate_with_timeout("first-prompt-summary", std::time::Duration::from_secs(300)) => {}
+            (_, early_outcome) = driver.settle_observing(|event| {
+    if let Some(interaction)=event.snapshot.pending_interactions.first(){
+                    panic!("unexpected interaction while waiting for Summary: {interaction:?}");
+                }
+            }) => {
+                let requests = emulator.requests().await;
+                panic!(
+                    "Attempt settled before the first Prompt summary: {early_outcome:?}; \
+                     provider requests: {}, last model: {:?}; provider diagnostics: {}",
+                    requests.len(), requests.last().map(|r| &r["model"]), emulator.diagnostics(),
+                );
             }
-        }) => {
-            let requests = emulator.requests().await;
-            panic!(
-                "Attempt settled before the first Prompt summary: {early_outcome:?}; \
-                 provider requests: {}, last model: {:?}; provider diagnostics: {}",
-                requests.len(), requests.last().map(|r| &r["model"]), emulator.diagnostics(),
-            );
         }
-    }
     driver
         .model_set(SessionModelConfig::of(
             ModelRef::parse(&format!("emulator/{SECOND_MODEL}")).unwrap(),
@@ -2867,12 +2827,7 @@ async fn repeated_compaction_invokes_the_real_provider_on_both_summary_policies(
             matches!(outcome, RuntimeClientOutcome::Completed { .. }),
             "{scenario}: {outcome:?}"
         );
-        assert!(
-            events_two
-                .iter()
-                .any(|event| matches!(event, RuntimeClientEvent::ContextCompacted { .. })),
-            "{scenario}: compaction #1 committed: {events_two:?}"
-        );
+        assert_eq!(events_two.view.snapshot.context.compaction_count, 1);
 
         driver.submit(TURN_THREE);
         let (events_three, outcome) = driver.settle().await;
@@ -2881,17 +2836,15 @@ async fn repeated_compaction_invokes_the_real_provider_on_both_summary_policies(
             "{scenario}: {outcome:?}"
         );
 
-        let generations: Vec<u64> = events_two
-            .iter()
-            .chain(events_three.iter())
-            .filter_map(|event| match event {
-                RuntimeClientEvent::ContextCompacted { context, .. } => context
-                    .latest_compaction
-                    .as_ref()
-                    .map(|view| view.generation),
-                _ => None,
-            })
-            .collect();
+        let generations = [events_two, events_three].map(|turn| {
+            turn.view
+                .snapshot
+                .context
+                .latest_compaction
+                .as_ref()
+                .unwrap()
+                .generation
+        });
         assert_eq!(
             generations,
             [1, 2],

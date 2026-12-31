@@ -132,9 +132,7 @@ impl SessionRuntimeManager {
         registry.initialize_loading(&flight, session, &node)?;
         registry.failed_submissions.remove(&id);
         registry.by_session.insert(session.clone(), id.clone());
-        registry
-            .entries
-            .insert(id.clone(), Entry::Loading(flight.clone()));
+        registry.entries.insert(&id, Entry::Loading(flight.clone()));
         self.spawn_load(id, session.clone(), node, flight);
         Ok(())
     }
@@ -221,10 +219,9 @@ impl SessionRuntimeManager {
                         registry
                             .by_session
                             .insert(session.clone(), target.conversation_id.clone());
-                        registry.entries.insert(
-                            target.conversation_id.clone(),
-                            Entry::Loading(flight.clone()),
-                        );
+                        registry
+                            .entries
+                            .insert(&target.conversation_id, Entry::Loading(flight.clone()));
                         (Some(flight), None)
                     }
                 }
@@ -315,9 +312,7 @@ impl SessionRuntimeManager {
                             flight.startup.note_recovery_receipt(recovery_received);
                             registry.initialize_loading(&flight, session, &target.id)?;
                             registry.by_session.insert(session.clone(), id.clone());
-                            registry
-                                .entries
-                                .insert(id.clone(), Entry::Loading(flight.clone()));
+                            registry.entries.insert(&id, Entry::Loading(flight.clone()));
                             self.spawn_load(id, session.clone(), target.id, flight.clone());
                             flight
                         }
@@ -387,10 +382,9 @@ impl SessionRuntimeManager {
                         state
                             .by_session
                             .insert(binding.session_id.clone(), binding.conversation_id.clone());
-                        state.entries.insert(
-                            binding.conversation_id.clone(),
-                            Entry::Loading(flight.clone()),
-                        );
+                        state
+                            .entries
+                            .insert(&binding.conversation_id, Entry::Loading(flight.clone()));
                         let terminal = TerminalGuard::new(
                             self,
                             binding.conversation_id.clone(),
@@ -518,8 +512,9 @@ impl SessionRuntimeManager {
         for _ in 0..3 {
             let (input, expected_settings) = {
                 let catalog = self.sessions.catalog.blocking_lock();
+                let (_, state) = catalog.selected_lineage(session, None).map_err(error)?;
                 (
-                    catalog.lineage(session, None).map_err(error)?.1.input(),
+                    state.input(),
                     catalog.settings_revision(session).map_err(error)?,
                 )
             };
@@ -908,7 +903,7 @@ impl SessionRuntimeManager {
                         let runtime = runtime.clone();
                         let flight = Flight::new();
                         registry.entries.insert(
-                            id.clone(),
+                            id,
                             Entry::Unloading {
                                 _runtime: runtime.clone(),
                                 flight: flight.clone(),
@@ -959,7 +954,7 @@ impl SessionRuntimeManager {
             let runtime = runtime.clone();
             let flight = Flight::new();
             registry.entries.insert(
-                id.clone(),
+                id,
                 Entry::Unloading {
                     _runtime: runtime.clone(),
                     flight: flight.clone(),
@@ -1002,9 +997,7 @@ impl SessionRuntimeManager {
                         registry.initialize_loading(&flight, session, &target.id)?;
                         registry.failed_submissions.remove(&id);
                         registry.by_session.insert(session.clone(), id.clone());
-                        registry
-                            .entries
-                            .insert(id.clone(), Entry::Loading(flight.clone()));
+                        registry.entries.insert(&id, Entry::Loading(flight.clone()));
                         self.spawn_load(id, session.clone(), target.id, flight.clone());
                         (flight, true)
                     }
@@ -1018,7 +1011,7 @@ impl SessionRuntimeManager {
                         flight.startup.note_recovery_receipt(recovery_received);
                         registry.initialize_loading(&flight, session, &target.id)?;
                         registry.entries.insert(
-                            id.clone(),
+                            &id,
                             Entry::Unloading {
                                 _runtime: runtime.clone(),
                                 flight: flight.clone(),
@@ -1132,9 +1125,7 @@ impl SessionRuntimeManager {
                     if registry.draining {
                         false
                     } else {
-                        registry
-                            .entries
-                            .insert(id.clone(), Entry::Loading(flight.clone()));
+                        registry.entries.insert(&id, Entry::Loading(flight.clone()));
                         true
                     }
                 };
@@ -1235,7 +1226,7 @@ impl TerminalGuard {
                     .expect("registry mutex")
                     .entries
                     .insert(
-                        self.id.clone(),
+                        &self.id,
                         Entry::Unloading {
                             _runtime: runtime.clone(),
                             flight: self.flight.clone(),
@@ -1284,7 +1275,7 @@ impl TerminalGuard {
             {
                 drop(control);
                 registry.entries.insert(
-                    self.id.clone(),
+                    &self.id,
                     Entry::Unloading {
                         _runtime: runtime.clone(),
                         flight: self.flight.clone(),
@@ -1313,7 +1304,7 @@ impl TerminalGuard {
             }
             registry
                 .entries
-                .insert(self.id.clone(), Entry::Loaded(runtime.clone()));
+                .insert(&self.id, Entry::Loaded(runtime.clone()));
             drop(control);
             #[cfg(test)]
             let attach = registry.resident_attach.clone();
@@ -1436,7 +1427,7 @@ impl TerminalGuard {
                     }
                     registry
                         .entries
-                        .insert(self.id.clone(), Entry::Loading(flight.clone()));
+                        .insert(&self.id, Entry::Loading(flight.clone()));
                     registry.by_session.insert(session.clone(), self.id.clone());
                     restart = Some((session, node, flight));
                 } else if result.is_err()
@@ -1466,7 +1457,9 @@ impl TerminalGuard {
             }
         };
         self.flight.result.send_replace(Some(outcome));
-        self.owner.status.wake.notify_one();
+        if matches!(self.writer, WriterCertainty::Unproven) {
+            registry.entries.retirement_failed(&self.id);
+        }
         drop(registry);
         if let Some((session, node, flight)) = restart {
             self.owner
@@ -1485,7 +1478,7 @@ impl Drop for TerminalGuard {
                     .expect("registry mutex")
                     .entries
                     .insert(
-                        self.id.clone(),
+                        &self.id,
                         Entry::Unloading {
                             _runtime: candidate,
                             flight: self.flight.clone(),

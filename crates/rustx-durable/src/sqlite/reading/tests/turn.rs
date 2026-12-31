@@ -2,7 +2,7 @@ use super::*;
 
 pub fn observed_outline_matches_native(store: &SqliteConversationStore) {
     let native = store.conversation_turns(0, 64).unwrap();
-    let observed = store.observation_turns(Some(0), 64).unwrap();
+    let observed = store.observation_turns(None, Some(0), 64).unwrap();
     assert_eq!(observed.cut, native.cut);
     assert_eq!(observed.total, native.total as u64);
     assert_eq!(observed.turns.len(), native.turns.len());
@@ -39,7 +39,7 @@ fn t08_t12_t14_t19_observed_turn_previews_preserve_idle_owned_and_inherited_inpu
     start(&store, "outline-three");
     timeout(&store, "outline-three");
     observed_outline_matches_native(&store);
-    let page = store.observation_turns(Some(0), 64).unwrap();
+    let page = store.observation_turns(None, Some(0), 64).unwrap();
     assert_eq!(page.turns[0].prompt, "Open turn one");
     assert_eq!(page.turns[0].response, format!("{}…", "水".repeat(119)));
     assert_eq!(page.turns[1].prompt, format!("{}…", "🙂".repeat(49)));
@@ -55,7 +55,7 @@ fn t08_t12_t14_t19_observed_turn_previews_preserve_idle_owned_and_inherited_inpu
     let inherited = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
     inherited.initialize_lineage(&seed).unwrap();
     observed_outline_matches_native(&inherited);
-    let copied = inherited.observation_turns(Some(0), 64).unwrap();
+    let copied = inherited.observation_turns(None, Some(0), 64).unwrap();
     assert_eq!(
         copied
             .turns
@@ -122,7 +122,7 @@ fn t08_t12_t14_t19_giant_local_outline_and_window_keep_the_original_cut() {
     store.initialize(&[]).unwrap();
     let original = "\u{feff}owner🙂水".repeat(80_000);
     start(&store, &original);
-    let opened = store.observation_turns(Some(0), 64).unwrap();
+    let opened = store.observation_turns(None, Some(0), 64).unwrap();
     assert_eq!(opened.total, 1);
     assert!(opened.turns[0].cursor.is_none());
     assert!(opened.turns[0].id.attempt_id.is_none());
@@ -137,7 +137,7 @@ fn t08_t12_t14_t19_giant_local_outline_and_window_keep_the_original_cut() {
         "outline-giant-first",
         &"first body 水".repeat(100_000),
     );
-    let before = store.observation_turns(Some(0), 64).unwrap();
+    let before = store.observation_turns(None, Some(0), 64).unwrap();
     let at = ConversationWindowAt::TurnOrdinal {
         ordinal: 1,
         cut: before.cut.clone(),
@@ -162,13 +162,19 @@ fn t08_t12_t14_t19_giant_local_outline_and_window_keep_the_original_cut() {
         .unwrap()
         .authorizer(Some(deny_outline_original_bodies))
         .unwrap();
-    let after = store.observation_turns(Some(0), 64).unwrap();
+    assert_eq!(
+        store
+            .observation_turns(Some(&before.cut), None, 64)
+            .unwrap(),
+        before
+    );
+    let after = store.observation_turns(None, Some(0), 64).unwrap();
     assert_eq!((after.total, after.turns.len()), (64, 64));
     assert_eq!(after.turns[0].response, "Final native answer");
     assert_eq!(after.turns[0].cursor, before.turns[0].cursor);
     assert_eq!(after.turns[0].id, before.turns[0].id);
     assert!(serde_json::to_vec(&after).unwrap().len() < 65_536);
-    let next = store.observation_turns(Some(1), 1).unwrap();
+    let next = store.observation_turns(None, Some(1), 1).unwrap();
     assert_eq!((next.offset, next.turns[0].ordinal), (1, 2));
     assert_eq!(
         next.turns[0].id.attempt_id.as_ref().unwrap().as_str(),
@@ -189,7 +195,7 @@ fn t08_t12_t14_t19_giant_local_outline_and_window_keep_the_original_cut() {
         .unwrap();
     assert_eq!(store.read_window_headers(&at, 32).unwrap(), window);
     assert!(matches!(
-        store.observation_turns(Some(9_007_199_254_740_992), 64),
+        store.observation_turns(None, Some(9_007_199_254_740_992), 64),
         Err(crate::ConversationStoreError::InvalidContentRange)
     ));
 }
@@ -200,7 +206,7 @@ fn t10_t14_t19_turn_header_fault_preserves_original_j_c_t_and_bootstrap() {
     store.initialize(&[]).unwrap();
     start(&store, "outline-fault");
     commit_text(&store, "outline-fault", "outline-fault-c", "Original body");
-    let before = store.observation_turns(Some(0), 64).unwrap();
+    let before = store.observation_turns(None, Some(0), 64).unwrap();
     store.lock().unwrap().execute_batch("CREATE TRIGGER turn_header_fault BEFORE UPDATE OF observation_turn_header ON entries BEGIN SELECT RAISE(FAIL,'optional turn header'); END;").unwrap();
     let terminal = store
         .append_event(event(
@@ -229,7 +235,7 @@ fn t10_t14_t19_turn_header_fault_preserves_original_j_c_t_and_bootstrap() {
             .any(|entry| matches!(entry.item, crate::TranscriptItem::AttemptTerminal { .. }))
     );
     assert!(matches!(
-        store.observation_turns(Some(0), 64),
+        store.observation_turns(None, Some(0), 64),
         Err(crate::ConversationStoreError::Storage(_))
     ));
     assert_eq!(
@@ -266,7 +272,7 @@ fn t10_t14_t19_turn_header_fault_preserves_original_j_c_t_and_bootstrap() {
     );
     assert_eq!(inherited.load_inherited_turns().unwrap(), seed.turns());
     assert!(matches!(
-        inherited.observation_turns(Some(0), 64),
+        inherited.observation_turns(None, Some(0), 64),
         Err(crate::ConversationStoreError::Storage(_))
     ));
 }
@@ -298,7 +304,7 @@ fn turn_start_materializes_ordinal_header_once_and_reads_empty_prompt_once() {
     assert_eq!(header["turn"]["prompt"], "");
     drop(connection);
     observed_outline_matches_native(&store);
-    let old = store.observation_turns(Some(0), 64).unwrap();
+    let old = store.observation_turns(None, Some(0), 64).unwrap();
     commit_text(
         &store,
         "one-turn-write",
@@ -323,18 +329,19 @@ fn turn_start_materializes_ordinal_header_once_and_reads_empty_prompt_once() {
         Some("one-turn-write"),
     );
     assert_eq!(
-        store.observation_turns(Some(0), 64).unwrap().turns[0].prompt,
+        store.observation_turns(None, Some(0), 64).unwrap().turns[0].prompt,
         "Later prompt"
     );
-    assert!(matches!(
+    assert_eq!(
         crate::sqlite::observation_turn::selected(
             &store.lock().unwrap(),
             store.conversation_id(),
             &old.cut,
             1,
-        ),
-        Err(crate::ConversationStoreError::ObservationCutExpired),
-    ));
+        )
+        .unwrap(),
+        old.turns[0],
+    );
 }
 
 #[test]
@@ -355,7 +362,7 @@ fn turn_start_ordinal_and_header_failure_keeps_native_and_other_layouts() {
         drop(connection);
         assert_eq!(store.read_events(None, 64).unwrap().events.len(), 1);
         assert_eq!(store.conversation_turns(0, 64).unwrap().turns.len(), 1);
-        assert!(store.observation_turns(Some(0), 64).is_err());
+        assert!(store.observation_turns(None, Some(0), 64).is_err());
         assert_eq!(store.observation_statistics(1).unwrap().turns, 1);
     }
 }

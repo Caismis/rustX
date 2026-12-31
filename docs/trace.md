@@ -359,10 +359,9 @@ The queue releases one semantic observation batch only after every staged
 Trace-affecting receipt has been acknowledged. Thus a later owner's publication
 cannot advance the durable prefix past an earlier uninstalled transition. Under
 the host mutex the batch folds native state, advances the represented prefix and
-publishes one `TraceChanged` even when Session events were also published. Cursor
-movement is never a proxy for Trace invalidation; `read_domains_updated` does not
-invalidate Trace. `snapshot_cut()` then copies all four: native
-state, cursor, Trace frontier, and the lifecycle evidence used by `trace_updates`.
+publishes the current view. A new display version alone does not invalidate
+Trace. The reader captures native state, version, Trace frontier and the
+lifecycle evidence for `trace_updates` together.
 Materialization runs outside that mutex. Runtime owners never wait for Trace.
 The semantic projection worker owns read-model state, the pending queue and the native
 Workflow read model. It cannot retain the host or runtime. A bounded in-flight durable
@@ -404,9 +403,10 @@ progress and submits the remainder. Packing retains the existing frame ceiling;
 lookup failures stay visible even after an earlier batch would have fitted.
 Checkpoint and Agent enrichment retain their eight-interest bound.
 Recovery acquires a bounded `session/checkpoint` and independently
-reloads the Trace window at its native read cut. `trace_changed` schedules a
-coalesced bounded Trace read. These typed patches carry lifecycle/timing, safe
-request usage/failure details and original source references. Each update is
+reloads the Trace window at its native read cut. When a new journal
+frontier overtakes the embedded Trace head, the Web client schedules a
+bounded repair. The returned records carry timing, lifecycle, request
+usage, failure details and original source references. Each update is
 bounded to 64 KiB, retaining its complete own lifecycle source and outcome facts;
 original payload bytes remain behind their advertised selected-field or Content
 readers. Optional inline attachment/detail previews may be omitted with

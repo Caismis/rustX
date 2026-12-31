@@ -16,6 +16,7 @@ const POPUP_FOOTER =
   "Tab/Shift+Tab tabs · arrows rows · Enter choose/submit · Space toggle · PageUp/PageDown preview · Esc dismiss · Ctrl+C cancel attempt";
 
 export interface QuestionnaireOverlayOptions {
+  answers?: QuestionnaireDraft;
   interactionId: string;
   questionnaire: QuestionnaireSpecification;
   /**
@@ -46,6 +47,32 @@ type RenderedBody = {
   focusLine: number;
 };
 
+export class QuestionnaireDraft {
+  readonly selected: Array<Set<number>>;
+  readonly boolean: Array<boolean | undefined>;
+  readonly draft: Array<string | undefined>;
+  readonly inputs: Input[];
+  readonly touched: boolean[];
+  tab = 0;
+  row = 0;
+  submitting = false;
+  notice: string | undefined;
+
+  constructor(options: Pick<QuestionnaireOverlayOptions, "questionnaire" | "requester">) {
+    const native = options.requester?.origin === "builtin" && options.requester.tool_name === "ask_user_question";
+    this.selected = options.questionnaire.questions.map(question => new Set(native ? recommendedIndices(question) : []));
+    this.boolean = options.questionnaire.questions.map(() => undefined);
+    this.draft = options.questionnaire.questions.map(() => undefined);
+    this.inputs = options.questionnaire.questions.map(() => new Input());
+    this.touched = options.questionnaire.questions.map(() => false);
+  }
+
+  submissionFailed(): void {
+    this.submitting = false;
+    this.notice = "The runtime refused that response. Correct it and submit again.";
+  }
+}
+
 /**
  * One ephemeral questionnaire surface.
  *
@@ -71,40 +98,11 @@ export class QuestionnaireOverlay implements PopupContent {
   readonly #onDecline: () => void;
   readonly #onInterrupt: () => void;
   readonly #onChange: (() => void) | undefined;
-  /** Selected option indices, per question. */
-  readonly #selected: Array<Set<number>>;
-  /** The chosen boolean, per question. */
-  readonly #boolean: Array<boolean | undefined>;
-  /** The scalar or custom-answer draft, per question. */
-  readonly #draft: Array<string | undefined>;
-  readonly #inputs: Input[];
-  /** Whether the user has interacted with a question at all. */
-  readonly #touched: boolean[];
-  /**
-   * Whether the user has explicitly committed this question's scalar field.
-   *
-   * This is the **answer-presence bit**, and it is deliberately independent of
-   * the draft's length. For a text question an omitted answer and an explicit
-   * empty string are different facts: the first says nothing was answered, the
-   * second is a real `Text("")` the runtime accepts whenever `min_length` is
-   * absent or `0`, and which reaches an MCP server as `""` rather than a
-   * decline. Inferring presence from `draft.length > 0` would collapse the two
-   * and make an intentional empty answer unsubmittable.
-   *
-   * It is set by editing the field — typing a character and erasing it again
-   * is an explicit empty answer — and by pressing Enter on the field, which
-   * commits the current draft as it stands. An untouched field is never
-   * committed, so a blank questionnaire still submits nothing.
-   */
-  readonly #committed: boolean[];
-  #tab = 0;
-  #row = 0;
-  #submitting = false;
+  readonly answers: QuestionnaireDraft;
   #bodyHeight = 24;
   #previewOffset = 0;
   #previewLineCount = 0;
   #previewContentViewport = PREVIEW_CONTENT_LINES;
-  #notice: string | undefined;
 
   constructor(options: QuestionnaireOverlayOptions) {
     this.interactionId = options.interactionId;
@@ -117,13 +115,7 @@ export class QuestionnaireOverlay implements PopupContent {
     this.#onDecline = options.onDecline;
     this.#onInterrupt = options.onInterrupt;
     this.#onChange = options.onChange;
-    const native = this.requester?.origin === "builtin" && this.requester.tool_name === "ask_user_question";
-    this.#selected = options.questionnaire.questions.map(question => new Set(native ? recommendedIndices(question) : []));
-    this.#boolean = options.questionnaire.questions.map(() => undefined);
-    this.#draft = options.questionnaire.questions.map(() => undefined);
-    this.#inputs = options.questionnaire.questions.map(() => new Input());
-    this.#touched = options.questionnaire.questions.map(() => false);
-    this.#committed = options.questionnaire.questions.map(() => false);
+    this.answers = options.answers ?? new QuestionnaireDraft(options);
   }
 
   invalidate(): void {
@@ -148,31 +140,24 @@ export class QuestionnaireOverlay implements PopupContent {
 
   /** Marks an explicit submission/decline as in flight. */
   beginSubmitting(): void {
-    this.#submitting = true;
+    this.answers.submitting = true;
     this.#changed();
   }
 
   /** Re-enables the surface when the Runtime Client rejects the response. */
   submissionFailed(): void {
-    this.#submitting = false;
-    this.#notice = "The runtime refused that response. Correct it and submit again.";
+    this.answers.submissionFailed();
     this.#changed();
   }
 
-  /**
-   * The explicit Esc decline: a typed `declined` response, exactly once.
-   *
-   * Declining settles this questionnaire; it never cancels the attempt and
-   * never touches any other pending interaction.
-   */
   decline(): void {
-    if (this.#submitting) return;
-    this.beginSubmitting();
+    if (this.answers.submitting) return;
+    if (this.requester) this.beginSubmitting();
     this.#onDecline();
   }
 
   handleInput(data: string): void {
-    if (this.#submitting) return;
+    if (this.answers.submitting) return;
     if (matchesKey(data, Key.ctrl("c"))) {
       this.#onInterrupt();
       return;
@@ -206,19 +191,19 @@ export class QuestionnaireOverlay implements PopupContent {
       return;
     }
 
-    if (this.#tab < this.questionnaire.questions.length) {
+    if (this.answers.tab < this.questionnaire.questions.length) {
       this.#handleQuestionInput(data);
       return;
     }
 
-    if (matchesKey(data, Key.enter) && this.#row === 0) {
+    if (matchesKey(data, Key.enter) && this.answers.row === 0) {
       this.#submit();
     }
   }
 
   #destination(): URL | undefined {
     const origin = this.requester?.origin;
-    const answer = this.questionnaire.questions[this.#tab]?.answer;
+    const answer = this.questionnaire.questions[this.answers.tab]?.answer;
     if (origin && typeof origin === "object" && "mcp" in origin && answer?.type === "single_choice") {
       return externalDestination(answer.external_url);
     }
@@ -231,29 +216,29 @@ export class QuestionnaireOverlay implements PopupContent {
       if (this.#bodyHeight < 4 || !this.#previewLineCount) return;
       const { command, launch } = this.#opener;
       const failed = () => {
-        this.#notice = "Could not open your browser. Open the displayed URL manually.";
+        this.answers.notice = "Could not open your browser. Open the displayed URL manually.";
         this.#changed();
       };
       if (!command) failed();
       else void launch(command, destination.href).then(code => { if (code !== 0) failed(); }, failed);
       return;
     }
-    const question = this.questionnaire.questions[this.#tab]!;
+    const question = this.questionnaire.questions[this.answers.tab]!;
     const rows = rowsOf(question);
-    const row = rows[this.#row];
+    const row = rows[this.answers.row];
     if (row === undefined) return;
     if (row.kind === "scalar" || row.kind === "custom") {
       if (row.kind === "custom" && matchesKey(data, Key.enter)) {
-        if ((this.#draft[this.#tab] ?? "").length > 0) {
-          this.#selected[this.#tab]!.clear();
+        if ((this.answers.draft[this.answers.tab] ?? "").length > 0) {
+          this.answers.selected[this.answers.tab]!.clear();
           this.#changed();
         }
         return;
       }
       if (row.kind === "scalar" && matchesKey(data, Key.enter)) {
-        this.#committed[this.#tab] = true;
-        this.#touched[this.#tab] = true;
-        this.#notice = undefined;
+        this.answers.draft[this.answers.tab] ??= "";
+        this.answers.touched[this.answers.tab] = true;
+        this.answers.notice = undefined;
         this.#changed();
         return;
       }
@@ -267,8 +252,8 @@ export class QuestionnaireOverlay implements PopupContent {
     }
     if (row.kind === "boolean") {
       if (matchesKey(data, Key.enter) || matchesKey(data, Key.space)) {
-        this.#boolean[this.#tab] = row.value;
-        this.#touched[this.#tab] = true;
+        this.answers.boolean[this.answers.tab] = row.value;
+        this.answers.touched[this.answers.tab] = true;
         this.#changed();
       }
       return;
@@ -276,11 +261,11 @@ export class QuestionnaireOverlay implements PopupContent {
     const answer = question.answer;
     const multi = answer.type === "multi_choice";
     if (matchesKey(data, Key.space) && !multi && this.requester?.origin === "builtin" && this.requester.tool_name === "ask_user_question") {
-      const selected = this.#selected[this.#tab]!;
+      const selected = this.answers.selected[this.answers.tab]!;
       const checked = selected.has(row.optionIndex);
       selected.clear();
       if (!checked) selected.add(row.optionIndex);
-      this.#clearDraft(this.#tab);
+      this.#clearDraft(this.answers.tab);
       this.#changed();
       return;
     }
@@ -292,10 +277,10 @@ export class QuestionnaireOverlay implements PopupContent {
       if (multi) {
         this.#toggleOption(row.optionIndex);
       } else {
-        this.#selected[this.#tab]!.clear();
-        this.#selected[this.#tab]!.add(row.optionIndex);
-        this.#clearDraft(this.#tab);
-        this.#touched[this.#tab] = true;
+        this.answers.selected[this.answers.tab]!.clear();
+        this.answers.selected[this.answers.tab]!.add(row.optionIndex);
+        this.#clearDraft(this.answers.tab);
+        this.answers.touched[this.answers.tab] = true;
         this.#changed();
       }
     }
@@ -316,9 +301,9 @@ export class QuestionnaireOverlay implements PopupContent {
     // Reserve one choice row and the scrollable destination even when tabs wrap.
     if (this.#destination()) header.splice(Math.max(0, this.#bodyHeight - 4));
     const available = Math.max(1, this.#bodyHeight - header.length);
-    const body = this.#submitting
+    const body = this.answers.submitting
       ? { lines: [role.pending("Submitting response…")], focusLine: 0 }
-      : this.#tab === this.questionnaire.questions.length
+      : this.answers.tab === this.questionnaire.questions.length
         ? this.#renderReview(safeWidth, available)
         : this.#renderQuestion(safeWidth, available);
     const lines = [...header, ...body.lines];
@@ -328,10 +313,10 @@ export class QuestionnaireOverlay implements PopupContent {
 
   #renderTabs(width: number): string[] {
     const labels = this.questionnaire.questions.map((question, index) =>
-      index === this.#tab ? role.accent(`[${question.header}]`) : role.meta(question.header),
+      index === this.answers.tab ? role.accent(`[${question.header}]`) : role.meta(question.header),
     );
     labels.push(
-      this.#tab === this.questionnaire.questions.length
+      this.answers.tab === this.questionnaire.questions.length
         ? role.accent("[Review / submit]")
         : role.meta("Review / submit"),
     );
@@ -352,12 +337,12 @@ export class QuestionnaireOverlay implements PopupContent {
   }
 
   #renderQuestion(width: number, viewportHeight: number): RenderedBody {
-    const question = this.questionnaire.questions[this.#tab]!;
+    const question = this.questionnaire.questions[this.answers.tab]!;
     const questionLines = this.#destination() ? [] : wrapStyled(role.strong(sanitizeField(question.question, true)), width);
     const guidance = this.#guidance(question);
     const intro = [
       "",
-      ...(this.#notice && this.#destination() ? wrapStyled(role.warning(this.#notice), width) : []),
+      ...(this.answers.notice && this.#destination() ? wrapStyled(role.warning(this.answers.notice), width) : []),
       ...(question.id ? [fitLine(role.meta(`Question · ${JSON.stringify(question.id)}`), width)] : []),
       ...questionLines.map((line) => fitLine(line, width)),
       ...(guidance === undefined ? [] : [fitLine(role.meta(guidance), width)]),
@@ -461,11 +446,11 @@ export class QuestionnaireOverlay implements PopupContent {
     const options = choiceOptions(question);
     const multi = question.answer.type === "multi_choice";
     for (const [index, row] of rows.entries()) {
-      if (index === this.#row) focusLine = lines.length;
-      const marker = index === this.#row ? role.accent("›") : " ";
+      if (index === this.answers.row) focusLine = lines.length;
+      const marker = index === this.answers.row ? role.accent("›") : " ";
       if (row.kind === "option") {
         const option = options[row.optionIndex]!;
-        const selected = this.#selected[this.#tab]!.has(row.optionIndex);
+        const selected = this.answers.selected[this.answers.tab]!.has(row.optionIndex);
         const box = multi
           ? selected ? "[x]" : "[ ]"
           : selected ? "●" : "○";
@@ -477,7 +462,7 @@ export class QuestionnaireOverlay implements PopupContent {
         continue;
       }
       if (row.kind === "boolean") {
-        const chosen = this.#boolean[this.#tab] === row.value;
+        const chosen = this.answers.boolean[this.answers.tab] === row.value;
         lines.push(
           fitLine(
             `${marker} ${chosen ? "●" : "○"} ${role.strong(row.value ? "Yes" : "No")}`,
@@ -495,12 +480,12 @@ export class QuestionnaireOverlay implements PopupContent {
           width,
         ),
       );
-      const input = this.#inputs[this.#tab]!;
-      input.focused = index === this.#row;
+      const input = this.answers.inputs[this.answers.tab]!;
+      input.focused = index === this.answers.row;
       const inputLine = input.render(Math.max(1, width - 2))[0] ?? "";
       input.focused = false;
-      const draft = this.#draft[this.#tab];
-      if (draft !== undefined || index === this.#row) {
+      const draft = this.answers.draft[this.answers.tab];
+      if (draft !== undefined || index === this.answers.row) {
         lines.push(fitLine(`  ${inputLine}`, width));
       } else {
         lines.push(
@@ -512,7 +497,7 @@ export class QuestionnaireOverlay implements PopupContent {
       }
     }
 
-    const error = this.#answerError(this.#tab);
+    const error = this.#answerError(this.answers.tab);
     if (error !== undefined) {
       lines.push(fitLine(role.warning(error), width));
     }
@@ -573,18 +558,18 @@ export class QuestionnaireOverlay implements PopupContent {
         ),
       );
     }
-    if (this.#notice !== undefined) {
-      lines.push(fitLine(role.warning(this.#notice), width));
+    if (this.answers.notice !== undefined) {
+      lines.push(fitLine(role.warning(this.answers.notice), width));
     }
     lines.push(
       "",
       fitLine(
-        `${this.#row === 0 ? role.accent("›") : " "} ${role.strong(this.#hasAnswers() ? "Submit answers" : "Submit (decline)")}`,
+        `${this.answers.row === 0 ? role.accent("›") : " "} ${role.strong(!this.requester || this.#hasAnswers() ? "Submit answers" : "Submit (decline)")}`,
         width,
       ),
       fitLine(
         role.meta(
-          width < 60 ? "Esc declines" : "Esc explicitly declines this questionnaire",
+          !this.requester ? "Esc dismisses" : width < 60 ? "Esc declines" : "Esc explicitly declines this questionnaire",
         ),
         width,
       ),
@@ -595,7 +580,7 @@ export class QuestionnaireOverlay implements PopupContent {
   #focusedPreview(question: QuestionSpecification): string | undefined {
     const destination = this.#destination();
     if (destination) return `${role.strong(sanitizeField(question.question, true))}\n${destination.href}`;
-    const row = rowsOf(question)[this.#row];
+    const row = rowsOf(question)[this.answers.row];
     if (row === undefined || row.kind !== "option") return undefined;
     return choiceOptions(question)[row.optionIndex]?.preview ?? undefined;
   }
@@ -608,15 +593,15 @@ export class QuestionnaireOverlay implements PopupContent {
   #answerError(index: number): string | undefined {
     const question = this.questionnaire.questions[index]!;
     const answer = question.answer;
-    const draft = this.#draft[index];
+    const draft = this.answers.draft[index];
     if (answer.type === "text") {
-      if (!this.#committed[index]) return undefined;
-      return scalarValidationError(answer, draft ?? "");
+      if (draft === undefined) return undefined;
+      return scalarValidationError(answer, draft);
     }
     if (draft) return scalarValidationError(answer, draft);
     if (answer.type === "multi_choice") {
-      const count = this.#selected[index]!.size;
-      if (count === 0 && !this.#touched[index]) return undefined;
+      const count = this.answers.selected[index]!.size;
+      if (count === 0 && !this.answers.touched[index]) return undefined;
       if (count < answer.min_selected) {
         return selectionBoundsLabel(answer.min_selected, answer.max_selected);
       }
@@ -630,23 +615,23 @@ export class QuestionnaireOverlay implements PopupContent {
   #answerFor(index: number): string | undefined {
     const question = this.questionnaire.questions[index]!;
     const answer = question.answer;
-    const draft = this.#draft[index];
+    const draft = this.answers.draft[index];
     if (answer.type === "text") {
-      if (!this.#committed[index]) return undefined;
-      return draft === undefined || draft.length === 0 ? "(empty)" : draft;
+      if (draft === undefined) return undefined;
+      return draft === "" ? "(empty)" : draft;
     }
     if (answer.type === "number" || answer.type === "integer") {
       return draft !== undefined && draft.length > 0 ? draft : undefined;
     }
     if (answer.type === "boolean") {
-      const value = this.#boolean[index];
+      const value = this.answers.boolean[index];
       return value === undefined ? undefined : value ? "Yes (true)" : "No (false)";
     }
     if (draft !== undefined && draft.length > 0) return `custom: ${draft}`;
-    const selected = this.#selected[index]!;
+    const selected = this.answers.selected[index]!;
     if (selected.size === 0) {
       return answer.type === "multi_choice" && answer.min_selected === 0 &&
-          this.#touched[index]
+          this.answers.touched[index]
         ? "(none)"
         : undefined;
     }
@@ -667,14 +652,14 @@ export class QuestionnaireOverlay implements PopupContent {
     );
     if (invalid >= 0) {
       const question = this.questionnaire.questions[invalid]!;
-      this.#notice = `Correct ${question.header} before submitting.`;
-      this.#tab = invalid;
-      this.#row = this.#draft[invalid] && allowsCustom(question.answer) ? rowsOf(question).length - 1 : 0;
+      this.answers.notice = `Correct ${question.header} before submitting.`;
+      this.answers.tab = invalid;
+      this.answers.row = this.answers.draft[invalid] && allowsCustom(question.answer) ? rowsOf(question).length - 1 : 0;
       this.#changed();
       return;
     }
-    this.#notice = undefined;
-    this.#submitting = true;
+    this.answers.notice = undefined;
+    this.answers.submitting = true;
     this.#onSubmit(this.#submission());
     this.#changed();
   }
@@ -693,13 +678,11 @@ export class QuestionnaireOverlay implements PopupContent {
     question: QuestionSpecification,
   ): QuestionnaireAnswer | undefined {
     const answer = question.answer;
-    const draft = this.#draft[index];
+    const draft = this.answers.draft[index];
     const filled = draft !== undefined && draft.length > 0;
     switch (answer.type) {
       case "text":
-        return this.#committed[index]
-          ? { type: "text", value: { value: draft ?? "" } }
-          : undefined;
+        return draft === undefined ? undefined : { type: "text", value: { value: draft } };
       case "number":
       case "integer": {
         // The same shared reading that admitted the draft produces the value
@@ -713,20 +696,20 @@ export class QuestionnaireOverlay implements PopupContent {
         return reading.kind === "answer" ? reading.answer : undefined;
       }
       case "boolean": {
-        const value = this.#boolean[index];
+        const value = this.answers.boolean[index];
         return value === undefined ? undefined : { type: "boolean", value: { value } };
       }
       default: {
         if (filled && allowsCustom(answer)) {
           return { type: "custom", value: { answer: draft } };
         }
-        const selected = [...this.#selected[index]!].sort((a, b) => a - b);
+        const selected = [...this.answers.selected[index]!].sort((a, b) => a - b);
         if (answer.type === "single_choice") {
           return selected.length === 0
             ? undefined
             : { type: "option", value: { option_index: selected[0]! } };
         }
-        if (selected.length === 0 && !(answer.min_selected === 0 && this.#touched[index])) {
+        if (selected.length === 0 && !(answer.min_selected === 0 && this.answers.touched[index])) {
           return undefined;
         }
         return { type: "options", value: { option_indices: selected } };
@@ -735,24 +718,22 @@ export class QuestionnaireOverlay implements PopupContent {
   }
 
   #handleDraftInput(data: string, custom: boolean): void {
-    const index = this.#tab;
-    const input = this.#inputs[index]!;
+    const index = this.answers.tab;
+    const input = this.answers.inputs[index]!;
     const before = input.getValue();
     input.handleInput(data);
     const value = input.getValue();
-    const next = value.length > 0 ? value : undefined;
-    if (next !== this.#draft[index]) {
-      this.#draft[index] = next;
-      this.#touched[index] = true;
-      this.#committed[index] = true;
-      if (next !== undefined && custom) this.#selected[index]!.clear();
+    if (value !== before) {
+      this.answers.draft[index] = custom && !value ? undefined : value;
+      this.answers.touched[index] = true;
+      if (custom && value) this.answers.selected[index]!.clear();
     }
-    if (before !== input.getValue() || data.length > 0) this.#changed();
+    if (before !== value || data.length > 0) this.#changed();
   }
 
   #clearDraft(index: number): void {
-    this.#draft[index] = undefined;
-    this.#inputs[index]!.setValue("");
+    this.answers.draft[index] = undefined;
+    this.answers.inputs[index]!.setValue("");
   }
 
   /**
@@ -761,28 +742,28 @@ export class QuestionnaireOverlay implements PopupContent {
    * runtime enforces the same bound authoritatively.
    */
   #toggleOption(optionIndex: number): void {
-    const question = this.questionnaire.questions[this.#tab]!;
-    const selected = this.#selected[this.#tab]!;
-    this.#touched[this.#tab] = true;
+    const question = this.questionnaire.questions[this.answers.tab]!;
+    const selected = this.answers.selected[this.answers.tab]!;
+    this.answers.touched[this.answers.tab] = true;
     if (selected.has(optionIndex)) {
       selected.delete(optionIndex);
     } else {
       const answer = question.answer;
       if (answer.type === "multi_choice" && selected.size >= answer.max_selected) {
-        this.#notice = selectionBoundsLabel(answer.min_selected, answer.max_selected);
+        this.answers.notice = selectionBoundsLabel(answer.min_selected, answer.max_selected);
         this.#changed();
         return;
       }
       selected.add(optionIndex);
     }
-    this.#clearDraft(this.#tab);
+    this.#clearDraft(this.answers.tab);
     this.#changed();
   }
 
   #moveTab(delta: number): void {
     const count = this.questionnaire.questions.length + 1;
-    this.#tab = (this.#tab + delta + count) % count;
-    this.#row = 0;
+    this.answers.tab = (this.answers.tab + delta + count) % count;
+    this.answers.row = 0;
     this.#previewOffset = 0;
     this.#previewLineCount = 0;
     this.#previewContentViewport = PREVIEW_CONTENT_LINES;
@@ -790,12 +771,12 @@ export class QuestionnaireOverlay implements PopupContent {
   }
 
   #moveRow(delta: number): void {
-    const max = this.#tab === this.questionnaire.questions.length
+    const max = this.answers.tab === this.questionnaire.questions.length
       ? 0
-      : Math.max(0, rowsOf(this.questionnaire.questions[this.#tab]!).length - 1);
-    const next = Math.max(0, Math.min(max, this.#row + delta));
-    if (next === this.#row) return;
-    this.#row = next;
+      : Math.max(0, rowsOf(this.questionnaire.questions[this.answers.tab]!).length - 1);
+    const next = Math.max(0, Math.min(max, this.answers.row + delta));
+    if (next === this.answers.row) return;
+    this.answers.row = next;
     this.#previewOffset = 0;
     this.#previewLineCount = 0;
     this.#previewContentViewport = PREVIEW_CONTENT_LINES;
@@ -803,7 +784,7 @@ export class QuestionnaireOverlay implements PopupContent {
   }
 
   #scrollPreview(direction: number): void {
-    if (this.#tab >= this.questionnaire.questions.length || this.#previewLineCount <= 0) {
+    if (this.answers.tab >= this.questionnaire.questions.length || this.#previewLineCount <= 0) {
       return;
     }
     const page = Math.max(1, this.#previewContentViewport);

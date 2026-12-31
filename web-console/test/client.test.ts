@@ -3,7 +3,7 @@ import {applicationReceipt} from './fixture';
 import {readCut} from './fixture';
 import { checkpoint } from "./fixture";
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { RuntimeClientSnapshot } from '../../protocol/app-server/v107';
+import type { RuntimeClientSnapshot } from '../../protocol/app-server/v108';
 import { interactionKey } from '../src/client/contracts';
 import { OutcomeUncertain, RequestNotDispatched, RpcFailure } from '../src/client/errors';
 import { conversation } from '../src/bindings/projection';
@@ -51,7 +51,7 @@ describe('native App Server connection', () => {
     const s = server(); await s.connect();
     expect(s.client.getSnapshot().connection).toBe('connected');
     expect(s.client.getSnapshot().capabilities).toEqual(s.capabilities);
-    expect(s.requests[0].request).toMatchObject({ method: 'initialize', params: { protocol_version: 107 } });
+    expect(s.requests[0].request).toMatchObject({ method: 'initialize', params: { protocol_version: 108 } });
     expect(JSON.stringify(s.client.getSnapshot())).not.toContain(TOKEN);
   });
   it.each([101, 102, 103])('rejects v%i before sending Fleet requests', async version => {
@@ -122,12 +122,12 @@ describe('native App Server connection', () => {
     expect(s.client.getSnapshot().views.A).toBe(current);
     expect(current.snapshot?.messages[0].id).toBe('fresh');
   });
-  it('repairs resyncRequired with snapshot then subscribe at the authoritative cursor', async () => {
+  it('a current view beyond Number precision installs with one subscription', async () => {
     const s = server(); await s.attached('A'); s.cursor = 9007199254740993n;
-    s.socket.deliver({ jsonrpc: '2.0', method: 'session/resyncRequired', params: { target: s.target('A'), after_cursor: '0', earliest_serviceable: '1' } });
-    await s.client.refresh('A');
-    const subscriptions = s.requests.filter(item => item.request.method === 'session/subscribe');
-    expect(subscriptions.at(-1)?.request.params).toMatchObject({ after_cursor: '9007199254740993' });
+    s.socket.view(s.target('A'), checkpoint(snapshot(), String(s.cursor)));
+    expect(s.client.getSnapshot().views.A.cursor).toBe('9007199254740993');
+    expect(s.requests.filter(item => item.request.method === 'session/subscribe')).toHaveLength(1);
+    expect(s.requests.filter(item => item.request.method === 'session/checkpoint')).toHaveLength(1);
     expect(s.client.getSnapshot().views.A.attachment).toBe('attached');
   });
   it.each(['approval', 'questionnaire'] as const)('%s survives disconnect, fresh page client, and publication while absent', async type => {
@@ -136,13 +136,16 @@ describe('native App Server connection', () => {
     expect(s.client.getSnapshot().views.A.snapshot?.pending_interactions).toEqual([item]);
     await s.connect(); await s.client.waitForAttachment('A', () => true); expect(s.client.getSnapshot().views.A.snapshot?.pending_interactions).toEqual([item]);
     s.client.disconnect();
-    const fresh = server(); fresh.snapshots = s.snapshots; fresh.client.restoreViews(['A']); await fresh.connect();
+    const fresh = server(); fresh.snapshots = s.snapshots; await fresh.connect(); await fresh.client.attach('A');
     await fresh.client.waitForAttachment('A', () => true);
     expect(fresh.client.getSnapshot().views.A.snapshot?.pending_interactions).toEqual([item]);
     fresh.client.disconnect();
     const absent = interaction(type, 'A', 'created-while-absent'); fresh.snapshots.get('A')!.pending_interactions = [absent];
     await fresh.connect(); await fresh.client.waitForAttachment('A', () => true); expect(fresh.client.getSnapshot().views.A.snapshot?.pending_interactions).toEqual([absent]);
     await fresh.client.answer('A', absent.interaction, type === 'approval' ? { type, decision: { type: 'allow' } } : { type, response: { type: 'declined' } });
+    expect(fresh.client.pendingInteractions('A')).toEqual([]);
+    expect(fresh.client.getSnapshot().views.A.snapshot?.pending_interactions).toEqual([absent]);
+    await fresh.client.refresh('A');
     expect(fresh.client.getSnapshot().views.A.snapshot?.pending_interactions).toEqual([]);
   });
   it.each([
@@ -166,6 +169,26 @@ describe('native App Server connection', () => {
     await s.connect(); await s.client.waitForAttachment('A', () => true); expect(s.requests.filter(item => item.request.method === 'turn/start')).toHaveLength(1);
     expect(s.client.getSnapshot().uncertain[0].method).toBe('turn/start');
   });
+  it('never resends a committed answer when the connection drops before resolution', async () => {
+    const s = server(), item = interaction('questionnaire');
+    s.snapshots.get('A')!.pending_interactions = [item];
+    await s.attached('A');
+    s.holdCallbackReplies = true;
+    const response = s.client.answer('A', item.interaction, { type: 'questionnaire', response: { type: 'declined' } });
+    await s.waitForReply();
+    s.snapshots.get('A')!.pending_interactions = [];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      s.socket.close();
+      await Promise.allSettled([response]);
+      await s.connect();
+      await s.client.waitForAttachment('A', () => true);
+      expect(s.client.pendingInteractions('A')).toHaveLength(0);
+      expect(s.client.getSnapshot().interactionOperations).toEqual({});
+      await expect(s.client.answer('A', item.interaction)).rejects.toThrow('no longer pending');
+    }
+    expect(s.replies).toHaveLength(1);
+  });
+
   it('a live callback replay permits an explicit new answer without replaying the lost decision or cross-talk', async () => {
     const s = server(); const a = interaction('approval'); const b = interaction('questionnaire', 'B');
     s.snapshots.get('A')!.pending_interactions = [a]; s.snapshots.get('B')!.pending_interactions = [b];
@@ -195,7 +218,7 @@ describe('native App Server connection', () => {
     expect(s.client.getSnapshot().views.A.attachment).toBe('attached');
     expect(s.coldLoads.get('A')).toBe(1);
   });
-  it('reattach to a resident runtime resumes its retained observation without a cold checkpoint read', async () => {
+  it('closing a display drops its snapshot and reopens from the resident runtime', async () => {
     const s = server(); await s.attached('A', 'B');
     await s.update('B', snapshot('B'));
     const before = s.client.getSnapshot().views.B;
@@ -203,11 +226,12 @@ describe('native App Server connection', () => {
     const checkpoints = () => s.requests.filter(row => row.request.method === 'session/checkpoint').length;
     const baseline = checkpoints();
     await s.client.release('B');
+    expect(s.client.getSnapshot().views.B.snapshot).toBeUndefined();
     await s.client.attach('B');
-    expect(checkpoints()).toBe(baseline);
+    expect(checkpoints()).toBe(baseline + 1);
     const after = s.client.getSnapshot().views.B;
     expect(after).toMatchObject({ attachment: 'attached', observationState: 'following' });
-    expect(after.snapshot).toBe(before.snapshot);
+    expect(after.snapshot).toEqual(before.snapshot);
     const subscribe = s.requests.filter(row => row.request.method === 'session/subscribe').at(-1)!;
     expect(subscribe.request).toMatchObject({ method: 'session/subscribe', params: { after_cursor: before.cursor } });
     await s.update('B', { ...snapshot('B'), shutting_down: true });
@@ -229,11 +253,11 @@ describe('native App Server connection', () => {
     s.reply(s.requests.at(-1)!.request); s.client.disconnect(); await rejected;
     expect(s.client.getSnapshot().uncertain).toEqual([]);
   });
-  it('repairs a notification interleaved before its attach response with a fresh snapshot and subscription', async () => {
+  it('ignores a retired view interleaved before its attach response with a fresh snapshot and subscription', async () => {
     const s = server(); await s.connect(); s.held.add('thread/resume');
     const work = s.client.attach('A'); const request = await s.waitFor('thread/resume', 1);
     const attached = s.commit(request); const target = s.target('A');
-    s.socket.deliver({ jsonrpc: '2.0', method: 'session/resyncRequired', params: { target, after_cursor: '0', earliest_serviceable: '1' } });
+    s.socket.view(target, checkpoint(snapshot(), '200'), 'retired');
     s.snapshots.set('A', { ...snapshot(), pending_interactions: [interaction('approval')] }); s.cursor = 1n;
     s.socket.deliver(attached); await work;
     expect(s.client.getSnapshot().views.A.snapshot?.pending_interactions).toHaveLength(1);
@@ -309,7 +333,7 @@ describe('native App Server connection', () => {
     expect(s.client.getSnapshot().views.A.snapshot?.pending_interactions).toHaveLength(1);
   });
   it('reconnect reads intent after each await instead of restoring a captured historical intent', async () => {
-    const s = server(); s.client.restoreViews(['A', 'B']); s.held.add('thread/resume');
+    const s = server(); await Promise.all([s.client.attach('A'), s.client.attach('B')]); s.held.add('thread/resume');
     const entered = deferred<void>(), gate = deferred<void>();
     s.client.setSessionAdmission(async id => {
       if (id === 'B') { entered.resolve(); await gate.promise; }
@@ -327,6 +351,9 @@ describe('native App Server connection', () => {
     const rejected = expect(s.client.release('A')).rejects.toThrow('Invalid state');
     const request = await s.waitFor('session/detach', 1);
     s.socket.deliver({ jsonrpc: '2.0', id: request.id, error: { code: -32000, message: 'Invalid state', data: { kind: 'invalid_state' } } });
+    const retry = await s.waitFor('session/detach', 2);
+    expect(retry.params).toEqual(request.params);
+    s.socket.deliver({ jsonrpc: '2.0', id: retry.id, error: { code: -32000, message: 'Invalid state', data: { kind: 'invalid_state' } } });
     await rejected; expect(s.client.getSnapshot().views.A).toMatchObject({ attachmentIntent: 'released', attachment: 'attached' });
     await s.connect(); expect(s.claims()).toEqual([]);
   });
@@ -385,7 +412,6 @@ describe('exact inbound mutation transport repair', () => {
   });
 });
 
-
 it.each(['not_found', 'committed_cleanup_pending', 'committed_durability_uncertain', 'preview'] as const)('lost delete response is read on reconnect without mutation replay: %s', async status => {
   const s = server(); await s.attached('A');
   s.held.add('session/delete');
@@ -409,7 +435,6 @@ it.each(['not_found', 'committed_cleanup_pending', 'committed_durability_uncerta
   if (status === 'committed_cleanup_pending' || status === 'committed_durability_uncertain') expect(s.client.getSnapshot().views.A.deletionRecovery).toBe(status);
   if (status === 'committed_durability_uncertain') expect(s.client.getSnapshot().views.A.deleting).toBe(true);
 });
-
 
 it('lost recovery reply removes recovery authority until fresh committed observation and never replays', async () => {
   const s = server(); await s.attached('A');
@@ -471,7 +496,6 @@ it('first-submit authority retirement drops a capacity-queued admission before d
   expect(s.client.getSnapshot().views.A.inboundRequests).toBe(0);
 });
 
-
 it('ACK observer exceptions cannot strand a mutation or block queued request dispatch', async () => {
   const s = server(); await s.connect();
   s.held.add('thread/start'); s.held.add('session/settings');
@@ -513,7 +537,6 @@ it('explicit catalog scope controls rereads even for a Session absent from local
   expect(s.requests.filter(row => row.request.method === 'session/list')).toHaveLength(lists + 1);
   expect(s.client.getSnapshot().connection).toBe('connected');
 });
-
 
 it('durable preview arrives while attachment is held and cannot overwrite the live snapshot', async () => {
   const s = server(); await s.connect();
@@ -571,7 +594,7 @@ it.each(['before attachment', 'after attachment', 'after release'] as const)('a 
   const state = s.client.getSnapshot(), view = state.views.A;
   expect(view.preview).toBeUndefined(); expect(view.error).toBeUndefined();
   expect(state.error).toBeUndefined(); expect(state.uncertain).toEqual([]);
-  expect(view.snapshot).toBe(live.snapshot);
+  expect(view.snapshot).toBe(timing === 'after release' ? undefined : live.snapshot);
   if (timing === 'after release') {
     expect(view).toMatchObject({ attachment: 'detached', attachmentIntent: 'released' });
     expect(view.target).toBeUndefined(); expect(s.claims()).toEqual([]);
@@ -637,7 +660,6 @@ it('native attach acknowledgement after Release and queued Open retains detach i
   expect(s.claims()).toEqual([admission?.target]); expect(s.maxClaims).toBe(1);
   expect(attachmentRequests(s).map(request => request.method)).toEqual(['thread/resume', 'session/detach', 'thread/resume']);
 });
-
 
 function deferred<T>() {
   let resolve!: (value: T) => void;

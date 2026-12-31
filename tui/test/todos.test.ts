@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import { COMMANDS } from "../src/commands/registry.ts";
 import {
   emptyPresentationState,
-  reduce,
+
   replaceFromSnapshot,
 } from "../src/presentation/projection.ts";
 import type { PresentationState } from "../src/presentation/state.ts";
@@ -36,8 +36,7 @@ import {
   snapshot as clientSnapshot,
   toolMessage,
   toolResult,
-  transcriptCursor,
-} from "./support/fixtures.ts";
+  } from "./support/fixtures.ts";
 
 function task(content: string, overrides: Partial<TodoTask> = {}): TodoTask {
   return { content, status: "pending", ...overrides };
@@ -89,14 +88,10 @@ function committed(
   message: MessageBlock,
   cursor: number,
 ): PresentationState {
-  return reduce(state, {
-    cursor: runtimeCursor(cursor),
-    event: {
-      type: "message_committed",
-      message,
-      transcript_cursor: transcriptCursor(cursor),
-    },
-  });
+  return replaceFromSnapshot(clientSnapshot({
+    messages:[message], todos:state.todos,
+    effective_plugins:state.effectivePlugins,
+  }),runtimeCursor(cursor),state);
 }
 
 describe("the native observed task list", () => {
@@ -137,13 +132,10 @@ describe("the native observed task list", () => {
       2,
     );
     assert.deepEqual(selectTodos(state), first, "canonical Tool content alone is not current Todo authority");
-    const native = clientSnapshot({ todos: latest });
-    state = reduce(state, { cursor: runtimeCursor(3), event: {
-      type: "read_domains_updated", transcript: native.transcript, trace: native.trace,
-      todos: latest, occupancy: native.context?.occupancy,
-    } });
+    const native = clientSnapshot({ todos: latest, effective_plugins: state.effectivePlugins });
+    state = replaceFromSnapshot(native,runtimeCursor(3),state);
     assert.deepEqual(selectTodos(state), latest);
-    assert.deepEqual(selectTodos(attached(latest)), selectTodos(state), "native checkpoint and event fold converge");
+    assert.deepEqual(selectTodos(attached(latest)), selectTodos(state), "a new view agrees with a fresh attachment");
   });
 
   it("ignores results of other tools and rejected todo calls", () => {
@@ -527,7 +519,6 @@ describe("/todos", () => {
     assert.match(plainText(renderTodoInspection(undefined)), /^No tasks yet/);
   });
 });
-
 
 it('T11 T15 empty loaded Todo prefix remains distinct from native empty and absent composition', () => {
   const empty = snapshotOf([]);

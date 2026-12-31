@@ -1,5 +1,5 @@
 import { createContext } from 'react';
-import type { RuntimeClientToolOccurrence } from '../../../protocol/app-server/v107';
+import type { RuntimeClientToolOccurrence } from '../../../protocol/app-server/v108';
 import type { FileReference } from '../presentation/markdown/FileLinks';
 import { toolFileReader } from '../client/tool-file';
 import type { AppServerClient } from '../client/app-server';
@@ -11,7 +11,6 @@ import type { WorkbenchTarget } from '../../shared/workspaces/workbench';
 import type { FileTabView } from './components/WorkbenchFiles';
 import type { PaneId, TabId } from '../presentation/dockkit/contract/types';
 import type { WorkbenchNavigatorState } from './components/WorkbenchNavigator';
-import { sameTarget } from '../../../protocol/app-server/attachment-identity';
 import { sameEndpoint } from '../../shared/workspaces/endpoint';
 export type ToolFileSource = { occurrence: RuntimeClientToolOccurrence; child_sequence?: number; agent_id?: string };
 export const ToolFileLinks = createContext<((file: FileReference, source: ToolFileSource) => void) | undefined>(undefined);
@@ -38,19 +37,26 @@ export class WorkbenchPreviewRetention {
     const observed = this.authority.capture();
     const observation = scope && observed?.scope.authorityId === scope.authorityId && sameEndpoint(observed.scope.endpoint, scope.endpoint) ? observed : undefined;
     const captured = target && structuredClone(target);
-    const attachment = captured && 'session_id' in captured ? state.views[captured.session_id]?.target : undefined;
+    const client = this.client;
     const current = () => {
       const now = this.client.getSnapshot();
       if (!observation?.current() || !captured || generation !== now.generation || revision !== now.authorityRevision || hostRevision !== this.authority.getRevision()) return false;
       if ('workspace_id' in captured) return !!this.authority.getCatalog()?.workspaces.some(row => row.id === captured.workspace_id);
       const view = now.views[captured.session_id];
-      return now.connection === 'connected' && !!attachment && sameTarget(view?.target, attachment) && !view?.deleting && view?.summary?.active_node === captured.active_node;
+      return now.connection === 'connected' && !view?.closed && !view?.deleting && view?.summary?.active_node === captured.active_node;
     };
     const key = JSON.stringify([generation, revision, hostRevision, scope?.authorityId, scope?.endpoint, captured]);
     const retained = this.records.get(key);
     if (retained) { this.records.delete(key); this.records.set(key, retained); return retained; }
     const record: RetainedWorkbench = { current,
-      toolFileReader: attachment && ((source, path) => toolFileReader(this.client.request.bind(this.client), { ...source, target: attachment, path }, current)),
+      get toolFileReader() {
+        if (!captured || !('session_id' in captured)) return undefined;
+        const id = captured.session_id;
+        const proof = client.getSnapshot().views[id]?.attachmentObservation;
+        if (!proof || !client.isAttachmentObservationCurrent(id, proof)) return undefined;
+        return (source: ToolFileSource, path: string) => toolFileReader(client.request.bind(client),
+          { ...source, target: proof.target, path }, () => current() && client.isAttachmentObservationCurrent(id, proof));
+      },
       views: new Map<TabId, FileTabView>(), navigators: new Map<PaneId, WorkbenchNavigatorState>() };
     if (!current()) return record;
     if (this.records.size >= PREVIEW_POLICY.retainedSessions) { const oldest = this.records.entries().next().value!; this.dispose(oldest[1]); this.records.delete(oldest[0]); }

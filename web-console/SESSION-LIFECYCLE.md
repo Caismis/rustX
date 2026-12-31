@@ -195,8 +195,8 @@ must ask the actor whether the same object still owns the same generation, Node,
 Conversation and native claim. Retained cleanup targets never satisfy this proof.
 Control additionally requires the `attached` phase. Observation remains valid
 through `resynchronizing` (and explicit repair of an unrevoked failed read), while
-controls stay disabled. Runtime event folding still requires a contiguous cursor
-and either attached observation or the current subscription replay window.
+controls stay disabled. Only a newer view on the accepted registration
+can advance the display. Versions may skip intermediate publications.
 
 Release, Switch, Delete, Route closure and authority retirement revoke the proof.
 Revocation also retires local read workers and their loading markers, preserving
@@ -214,12 +214,10 @@ Session/Node/Conversation/intent/generation scope before Attachment commitment.
 Correlated mutation acknowledgements continue settling their own transactions;
 only reconciliation against current Runtime observations requires this proof.
 
-Observation regression evidence is in `test/observation-authority.test.ts`:
-held detach/switch ACKs plus revoked Runtime events; held Snapshot and all three
-Trace read forms; held Turn outline, historical page and navigation across
-Release/Switch/Delete; Snapshot dispatch behind eight real RPC slots and an async
-validation barrier; resync Snapshot → contiguous replay → subscribe ACK; failed
-cleanup; and old-generation/old-proof completion after fresh Attachment admission.
+[Observation tests](test/observation-authority.test.ts) delay attachment
+and release replies, Trace reads, history and navigation across a switch
+or deletion. They exercise revocation while a read waits for capacity,
+subscription admission and late replies after a new generation starts.
 Assertions cover exact requests and targets, unchanged content/cursors, retired
 loading markers, and native claim counts. Six stale-publication regressions fail
 at their intended assertions on `71ba45c5` and pass with actor observation admission.
@@ -249,11 +247,9 @@ request's pending marker or draft, or start a current Snapshot refresh. Separate
 request owners keep wait and interrupt independent. This presentation ownership
 never cancels or reclassifies a transmitted native operation.
 
-Pending-inbound invalidation publishes its navigation/loading change once. The
-Runtime event continuation rechecks its original proof immediately afterwards,
-before History/Outline publication or event folding. Authorized subscription
-replay still advances the contiguous cursor while execution controls wait for
-the subscribe acknowledgement.
+Rechecking the current proof after navigation invalidation prevents a
+retired read from installing history or an outline for the new selection.
+The subscription receipt enables delivery for its own registration.
 
 `dispatch-linearization.test.ts` asserts socket invocation before diagnostic
 Release, proven-unsent capacity/validation revocation, single uncertain send
@@ -289,3 +285,67 @@ Session isolation and throwing dispatch observers. Upload carrier and Turn
 outline/navigation freshness also recheck the original actor proof after caller
 callbacks; they cannot publish or begin transfer under a revoked scope. Existing transmitted-response,
 synchronous transport failure and diagnostic-isolation tests remain unchanged.
+
+## Opening a saved Session
+
+The same Open transaction resolves `session/read` under Host admission.
+Native can report `idle_history` for an initialized, nonempty Conversation
+with an authenticated, current recovery frontier. It also checks for
+unsettled work and the manager's current activity. Unknown, active or
+interrupted work follows ordinary attachment and recovery.
+
+The native Goal and Todo controls depend on the configured Agent Extensions.
+The Store checks for their source records by index. The manager also checks
+for a resident Workflow, child Agent or Job. These views use the ordinary
+subscription. An Agent Status annotation alone can travel with the initial
+history window at its published cut. Only the issuing runtime owns that
+annotation. The browser discards it when the cut changes.
+
+When the Session is quiet, the actor publishes the selected Node and
+Conversation without a runtime claim. The editor stays on its current
+binding. The client requests a bounded history window, then reads older
+pages or Trace on demand. Connection generation, actor epoch, intent
+revision, Node and Conversation fence the results. A reconnect reads the
+active Node again, even if the connection failed during preparation for
+a command. If the Conversation changed, the editor switches to that
+branch's own text and local files. A refreshed history cut invalidates
+an older Trace head. The same cut can keep a selected record and its
+loaded details with fresh read authority.
+
+When returning to a known branch, the editor can show its last window
+from the existing 1 MiB history budget while the two reads finish. That
+copy carries no read cut. A different Node or Conversation discards it.
+The first confirmed page also starts a statistics read for local history.
+For inherited history, the Session statistics button requests the exact
+totals on demand. Both paths work without an attachment.
+Local Turn navigation uses the same read boundary. A jump keeps the native
+IDs from the tail directory so a scroll back to a recent Turn can select
+the right marker. Inherited outlines are requested on demand. Opening a
+delivered file acquires the live target and rechecks the file authority.
+
+The first active status, including a request for approval, can come from
+a list, summary, notification or resync. These sources share one check
+for joining execution. A capacity refusal still permits browsing, with
+an explicit retry after capacity becomes available.
+
+An execution gesture joins the current Open or asks the actor to attach.
+Before sending, Native records the submission intent for that Node.
+The client resolves the active Node again, verifies the Conversation,
+and waits for the exact attachment, checkpoint and subscription. A
+changed selection retires the gesture. A transition first resolves the
+original message boundary and requires the new branch's own attachment
+before submitting replacement content. Uncertain replies never authorize
+a repeated operation.
+
+Returning to an expanded file preview needs an attachment. A collapsed
+tab retains its position without reading file bytes. If Home becomes
+hidden or the tab collapses before dispatch, the same Session and Node
+can keep their prior observation. A waiting Send then makes its own
+admission check. Only an attachment to the same Conversation and
+runtime incarnation can restore the preview's [file leases](test/session-files.test.tsx).
+
+[Navigation tests](test/history-observation.test.ts) exercise reentry,
+ownership changes and approval notifications. The [composer](test/cold-session-navigation.test.tsx)
+and [command tests](test/commands.test.tsx) drive the actual controls
+and count native calls. The [capacity tests](test/passive-history-capacity.test.tsx)
+cover refusal, paging and Trace.

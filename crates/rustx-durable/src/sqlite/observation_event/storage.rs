@@ -76,6 +76,7 @@ pub fn decode(bytes: &[u8]) -> Result<ObservationEventWitness, ConversationStore
         deferred,
     ): Record = codec::decode(bytes)?;
     let witness = ObservationEventWitness {
+        entry_position: None,
         occupancy,
         trace_total,
         source_unavailable,

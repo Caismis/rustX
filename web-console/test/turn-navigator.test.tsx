@@ -5,9 +5,9 @@ import { turnRail, turnRailRange } from '../src/app/agent/turn-rail-items';
 import { TurnNavigator } from '../src/app/agent/TurnNavigator';
 import { Server } from './fixture';
 import { installTurnNavigatorObserver } from './turn-navigator-fixture';
-import type { ObservedTurn, RuntimeClientSnapshot } from '../../protocol/app-server/v107';
+import type { ObservedTurn, RuntimeClientSnapshot } from '../../protocol/app-server/v108';
 let server: Server;
-afterEach(() => { cleanup(); server?.client.disconnect(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); server?.client.disconnect(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 const turnsRequests = () => server.requests.filter(row => row.request.method === 'session/turns');
 const native = (n: number, prompt = `Prompt ${n}`): ObservedTurn => ({ id: { conversation_id: 'conversation-A', attempt_id: `native-${n}` }, ordinal: n, cursor: String(n), prompt, response: `Response ${n}` });
 const scroller = (ui: ReturnType<typeof render>) => ui.getByRole('navigation', { name: 'Turn navigation' }).firstElementChild as HTMLElement;
@@ -17,11 +17,11 @@ async function scrollRail(ui: ReturnType<typeof render>, top: number) {
 }
 
 function navigationIntent() {
-  server.handlers.set('session/transcript', request => {
-    if (request.method !== 'session/transcript' || request.params.at.type !== 'turn_ordinal') throw Error('expected direct Turn window');
+  server.handlers.set('session/history', request => {
+    if (request.method !== 'session/history' || request.params.at.type !== 'turn_ordinal') throw Error('expected direct Turn window');
     const at = request.params.at;
     const turn = server.client.getSnapshot().views.A.turnOutline!.page!.turns.find(turn => turn.ordinal === at.ordinal)!;
-    return {type:'transcript_window',window:{cut:at.cut,target:turn.id,target_cursor:turn.cursor,page:{entries:[{cursor:turn.cursor!,item:{type:'message',message:{role:'assistant',id:'read',content:[{type:'text',text:'window'}]}},turn_process:{ final_message_locator:null,final_message_id_deferred:false,final_message_id_source:null,...turn.id,control_cursor:turn.cursor!,message_count:1,tool_call_count:0,outcome:'completed'}}]}}};
+    return {type: 'session_history', conversation_id: 'conversation-A',window:{cut:at.cut,target:turn.id,target_cursor:turn.cursor,page:{entries:[{cursor:turn.cursor!,item:{type:'message',message:{role:'assistant',id:'read',content:[{type:'text',text:'window'}]}},turn_process:{ final_message_locator:null,final_message_id_deferred:false,final_message_id_source:null,...turn.id,control_cursor:turn.cursor!,message_count:1,tool_call_count:0,outcome:'completed'}}]}}};
   });
   return vi.fn((selection: TurnSelection) => { if (typeof selection === 'number') void server.client.navigateTurn('A', selection); });
 }
@@ -93,7 +93,7 @@ it('an unloaded mark reads its native page before navigating; the newest page re
   expect(read.params).toMatchObject({ offset: 896 });
   expect(ui.getByRole('button', { name: 'Load and jump to turn 960' }).getAttribute('aria-busy')).toBe('true');
   expect(navigate).toHaveBeenCalledExactlyOnceWith(960);
-  expect(server.requests.filter(row=>row.request.method==='session/transcript')).toHaveLength(0);
+  expect(server.windowRequests()).toHaveLength(0);
   await act(async () => server.reply(read));
   expect(server.client.getSnapshot().views.A.history?.window?.target).toEqual(native(960).id);
   expect(server.client.getSnapshot().views.A.turnOutline?.paging).toEqual({ type: 'page', offset: 896 });
@@ -189,11 +189,11 @@ it('a loaded rail mark outside the transcript window reads its native window whi
  await act(async()=>{server.durableUpdate('A',{...s,transcript:{entries:[row('600'),row('601')]}});});
  expect(mark.hasAttribute('aria-disabled')).toBe(false);expect(server.client.getSnapshot().views.A.snapshot?.attempt?.phase.type).toBe('running');
  expect(turnsRequests()).toHaveLength(1);
- server.held.add('session/transcript');
- fireEvent.click(mark);const request=await server.waitFor('session/transcript',1);
+ server.held.add('session/history');
+ fireEvent.click(mark);const request=await server.waitForWindow(1);
  expect(request.params).toMatchObject({limit:32});expect(request.params).toHaveProperty('at',{type:'turn_ordinal',ordinal:old.ordinal,cut});
  expect(mark.getAttribute('aria-busy')).toBe('true');
- await act(async()=>{server.socket.success(request,{type:'transcript_window',window: { cut, target:old.id, target_cursor:'1', page:{entries:[{...row('1'),turn_process:{ final_message_locator:null,final_message_id_deferred:false,final_message_id_source:null,...old.id,control_cursor:'1',message_count:1,tool_call_count:0,outcome:'completed'}}]}}});expect(await work).toEqual(old);});
+ await act(async()=>{server.socket.success(request,{type: 'session_history', conversation_id: 'conversation-A',window: { cut, target:old.id, target_cursor:'1', page:{entries:[{...row('1'),turn_process:{ final_message_locator:null,final_message_id_deferred:false,final_message_id_source:null,...old.id,control_cursor:'1',message_count:1,tool_call_count:0,outcome:'completed'}}]}}});expect(await work).toEqual(old);});
  expect(mark.hasAttribute('aria-busy')).toBe(false);
  expect(server.client.getSnapshot().views.A.history?.page.entries?.map(row=>row.cursor)).toEqual(['1']);
  await act(async()=>{server.durableUpdate('A',{...s,transcript:{entries:[row('600'),row('601'),row('602')]}});});
@@ -328,7 +328,7 @@ it('a million-Turn rail mounts bounded marks and navigates earliest, middle and 
  expect(navigate).toHaveBeenLastCalledWith(1_000_000);
  expect(server.client.getSnapshot().views.A.history?.window?.target).toEqual(native(1_000_000).id);
  expect(turnsRequests()).toHaveLength(4);
- expect(server.requests.filter(row=>row.request.method==='session/transcript')).toHaveLength(3);
+ expect(server.windowRequests()).toHaveLength(3);
 });
 it('overlapping unloaded clicks retain only the newest page demand and navigation',async()=>{
  const {ui}=await thousandTurns();server.held.add('session/turns');
@@ -336,9 +336,9 @@ it('overlapping unloaded clicks retain only the newest page demand and navigatio
  await scrollRail(ui,0);fireEvent.click(ui.getByRole('button',{name:'Load and jump to turn 1'}));
  expect(turnsRequests()).toHaveLength(2);
  await act(async()=>server.reply(old));const next=await server.waitFor('session/turns',3);expect(next.params).toMatchObject({offset:0});
- expect(server.requests.filter(row=>row.request.method==='session/transcript')).toHaveLength(0);
+ expect(server.windowRequests()).toHaveLength(0);
  await act(async()=>server.reply(next));
- const windows=server.requests.filter(row=>row.request.method==='session/transcript');expect(windows).toHaveLength(1);
+ const windows=server.windowRequests();expect(windows).toHaveLength(1);
  expect(windows[0].request.params).toMatchObject({at:{type:'turn_ordinal',ordinal:1}});
  expect(server.client.getSnapshot().views.A.history?.window?.target).toEqual(native(1).id);
 });
@@ -346,7 +346,7 @@ it('overlapping unloaded clicks retain only the newest page demand and navigatio
 it('queue updates refresh the current turn outline without a recovery alert',async()=>{
  const {ui}=await thousandTurns();
  expect(scroller(ui).scrollTop).toBeGreaterThan(9000);
- await act(async()=>{server.cursor++;server.socket.deliver({jsonrpc:'2.0',method:'session/event',params:{target:server.target('A'),cursor:String(server.cursor),event:{type:'pending_inbound_changed',pending:[]}}});});
+ await act(async()=>server.durableUpdate('A',server.snapshots.get('A')!));
  expect(ui.queryByRole('alert')).toBeNull();
  expect(scroller(ui).scrollTop).toBeGreaterThan(9000);
  expect(ui.getByRole('button',{name:'Jump to turn 1000'}).getAttribute('aria-current')).toBe('true');
@@ -386,4 +386,83 @@ it('pointer leave retires a dispatched preview without publishing its page or er
  expect(fixture.ui.queryByRole('tooltip')).toBeNull();
  expect(server.client.getSnapshot().views.A.turnOutline).toBe(committed);
  expect(fixture.navigate).not.toHaveBeenCalled();
+});
+
+it.each(['0', '875'])('observed turns with inherited frontier %s load automatically only for local history', async inherited_through => {
+  installTurnNavigatorObserver();
+  server = new Server();
+  await server.connect();
+  server.idleHistory.add('A');
+  const cut = { conversation_id: 'conversation-A', through: '1000', journal: '1000', transcript: '1000', mutation_revision: '0', ledger_through: '0', surface_revision: '0', transcript_total: '0', pending_through: '0', pending_total: '0' };
+  server.snapshots.get('A')!.transcript.source_cut = { read: cut, inherited_through, ledger_through: '0', surface_revision: '0', transcript_total: '0' };
+  server.handlers.set('session/turns', () => ({ type: 'conversation_turns', page: { cut, offset: 0, total: '2', turns: [native(1), native(2)] } }));
+  server.held.add('session/turns');
+  await server.client.browseHistory('A', () => true);
+  await vi.waitFor(() => expect(server.client.getSnapshot().views.A.preview?.history.loading).toBe(false));
+  const navigate = vi.fn();
+  const rail = (key: number) => <TurnNavigator key={key} client={server.client} sessionId="A" onNavigate={navigate}/>;
+  const ui = await act(async () => render(rail(0)));
+  if (inherited_through !== '0') {
+    const open = ui.getByRole('button', { name: 'Turn navigation' });
+    act(() => open.focus());
+    expect(turnsRequests()).toHaveLength(0);
+    await act(async () => fireEvent.click(open));
+    expect(ui.getByRole('button', { name: 'Loading turns…' }).hasAttribute('disabled')).toBe(true);
+  }
+  const request = await server.waitFor('session/turns', 1);
+  expect(request.params).toMatchObject({ node_id: 'node-A', limit: 64 });
+  await act(async () => ui.rerender(rail(1)));
+  await act(async () => server.reply(request));
+  await act(async () => ui.rerender(rail(2)));
+  fireEvent.click(await ui.findByRole('button', { name: 'Jump to turn 1' }));
+  expect(navigate).toHaveBeenCalledExactlyOnceWith({ turn: native(1), cut });
+  expect(turnsRequests()).toHaveLength(1);
+  if (inherited_through === '0') {
+    server.held.delete('session/turns');
+    server.handlers.set('session/turns', () => ({ type: 'conversation_turns', page: { cut: { ...cut, mutation_revision: '1' }, offset: 0, total: '2', turns: [native(1), native(2)] } }));
+    await act(async () => { await server.client.refreshTurns('A'); });
+    expect(turnsRequests()).toHaveLength(2);
+    await act(async () => ui.rerender(rail(3)));
+    expect(turnsRequests()).toHaveLength(3);
+  }
+  expect(server.requests.filter(row => row.request.method === 'thread/resume')).toEqual([]);
+});
+
+it('keeps the observed tail located across outline jumps only at its original cut', async () => {
+  installTurnNavigatorObserver();
+  server = new Server();
+  await server.connect();
+  server.idleHistory.add('A');
+  const cut = { conversation_id: 'conversation-A', through: '1000', journal: '1000', transcript: '1000', mutation_revision: '0', ledger_through: '0', surface_revision: '0', transcript_total: '0', pending_through: '0', pending_total: '0' };
+  server.snapshots.get('A')!.transcript.source_cut = { read: cut, inherited_through: '0', ledger_through: '0', surface_revision: '0', transcript_total: '0' };
+  server.snapshots.get('A')!.transcript.entries = [277, 300].map(n => ({
+    cursor: String(n), item: { type: 'message', message: { role: 'assistant', id: `m${n}`, content: [{ type: 'text', text: `answer ${n}` }] } },
+    turn_process: { ...native(n).id, final_message_id_deferred: false, control_cursor: String(n), message_count: 1, tool_call_count: 0, outcome: 'completed' },
+  }));
+  let revision = '0';
+  server.handlers.set('session/turns', request => {
+    if (request.method !== 'session/turns') throw Error('outline method');
+    const offset = request.params.offset ?? 256;
+    const turns = Array.from({ length: Math.min(64, 300 - offset) }, (_, i) => native(offset + i + 1));
+    return { type: 'conversation_turns', page: { cut: { ...cut, mutation_revision: revision }, offset, total: '300', turns } };
+  });
+  await server.client.browseHistory('A', () => true);
+  await vi.waitFor(() => expect(server.client.getSnapshot().views.A.preview?.history.loading).toBe(false));
+  const navigate = navigationIntent();
+  const rail = (n: number) => <TurnNavigator client={server.client} sessionId="A" active={`turn:["conversation-A","native-${n}"]`} onNavigate={navigate}/>;
+  const ui = await act(async () => render(rail(300)));
+  const current = () => [...ui.container.querySelectorAll('[aria-current="true"]')].map(mark => mark.getAttribute('data-turn-ordinal'));
+  await waitFor(() => expect(current()).toEqual(['300']));
+  for (const ordinal of [1, 90]) {
+    await act(async () => { await server.client.navigateTurn('A', ordinal); });
+    ui.rerender(rail(ordinal));
+    await waitFor(() => expect(current()).toEqual([String(ordinal)]));
+    ui.rerender(rail(277));
+    await waitFor(() => expect(current()).toEqual(['277']));
+  }
+  expect(turnsRequests()).toHaveLength(3);
+  revision = '1';
+  await act(async () => { await server.client.refreshTurns('A'); });
+  expect(current()).toEqual([]);
+  expect(server.requests.filter(row => row.request.method === 'thread/resume')).toEqual([]);
 });

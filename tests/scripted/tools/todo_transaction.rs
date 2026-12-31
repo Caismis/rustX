@@ -102,7 +102,7 @@ async fn run(
         crate::scripted_suites::support::default_execution_policy(),
         context_runtime(&model),
         &fixture.runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        rustx::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime")
     .run()
@@ -324,7 +324,7 @@ async fn the_projection_follows_a_committed_todo_result() {
         .attach(rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
     let subscription = attachment
-        .subscribe_events(rustx::runtime_client::RuntimeClientCursor::new(0))
+        .subscribe_view(rustx::runtime_client::RuntimeClientCursor::new(0))
         .expect("subscribe");
     let response = attachment
         .handle_request_async(rustx::runtime_client::RuntimeClientRequest::SubmitInbound {
@@ -345,14 +345,13 @@ async fn the_projection_follows_a_committed_todo_result() {
     );
     tokio::time::timeout(std::time::Duration::from_secs(20), async {
         loop {
-            let rustx::runtime_client::EventDelivery::Event(event) = subscription.next().await
-            else {
+            let rustx::runtime_client::ViewDelivery::View(event) = subscription.next().await else {
                 panic!("the subscription must stay open");
             };
-            if event.event.facts().iter().any(|fact| {
+            if event.snapshot.attempt.as_ref().is_some_and(|attempt| {
                 matches!(
-                    fact,
-                    rustx::runtime_client::RuntimeClientEvent::AttemptSettled { .. }
+                    attempt.phase,
+                    rustx::runtime_client::RuntimeClientAttemptPhase::Settled { .. }
                 )
             }) {
                 return;

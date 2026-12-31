@@ -1,6 +1,6 @@
 import { useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { RuntimeClientGoalSnapshot, RuntimeClientJob } from '../../../protocol/app-server/v107';
+import type { RuntimeClientGoalSnapshot, RuntimeClientJob } from '../../../protocol/app-server/v108';
 import { useComposerContent } from '../../src/app/agent/useComposerContent';
 import { useWorkflowContent } from '../../src/app/agent/useWorkflowContent';
 import { WorkflowRunPanel } from '../../src/app/agent/WorkflowRunPanel';
@@ -36,7 +36,7 @@ const job: RuntimeClientJob = { handle: '1000', job_id: 'refresh-job', tool_id: 
 const nextJob = { ...job, result: { ...job.result!, content: [{ type: 'text' as const, text: 'Updated job output\nThe complete result arrived.' }] } };
 const head = { ...projectionHead('Visible summary preview'), summary_preview: { text: 'Visible summary preview', truncated: true } };
 const original = interaction('approval');
-const approval = { ...interaction('approval'), body: null, body_complete: false, approval: { tool_id: 'tool-bash', tool_name: 'bash', reason: 'Developer approval required', mode: 'foreground' as const, approval_mode: 'plan' as const, deferred_fields: [['arguments']] } };
+const approval = { ...original, body: null, body_complete: false, approval: { tool_id: 'tool-bash', tool_name: 'bash', reason: 'Developer approval required', mode: 'foreground' as const, approval_mode: 'plan' as const, deferred_fields: [['kind', 'arguments']] } };
 server.snapshots.set('A', { ...snapshot(), goal: { current: goal }, workflows: { revision: '1', runs: [run], omitted_runs: 0 }, jobs: [job], pending_interactions: [controls ? { ...interaction('questionnaire'), body: null, body_complete: false } : approval] });
 server.handlers.set('session/checkpoint', () => {
   const value = checkpoint(server.snapshots.get('A')!); value.read_cut.domain_revisions.pending_interactions = '1';
@@ -45,16 +45,22 @@ server.handlers.set('session/checkpoint', () => {
 server.handlers.set('job/status', () => domainReceipt('jobs.refresh-job', [nextJob]));
 server.handlers.set('conversation/checkpointPage', request => {
   if (request.method !== 'conversation/checkpointPage') throw Error('Expected Workflow read');
-  return { type: 'checkpoint_page', page: { read_cut: request.params.cut, cursor: request.params.cut.revision, domain: 'workflows.runs', total: '1', next_offset: null, collections: [], items: [{ offset: '0', identity: 'run', value: nextRun as never, content: [], deferred: false }] } };
+  return { type: 'checkpoint_page', page: { read_cut: request.params.cut, domain: 'workflows.runs', total: '1', next_offset: null, collections: [], items: [{ offset: '0', identity: 'run', value: nextRun as never, content: [], deferred: false }] } };
 });
 server.handlers.set('conversation/checkpointValueRead', request => {
   if (request.method !== 'conversation/checkpointValueRead') throw Error('Expected content read');
   const text = request.params.domain === 'goal' ? 'New authoritative Goal objective'
-    : request.params.domain === 'jobs.refresh-job' ? JSON.stringify(nextJob) : JSON.stringify({ interaction: original.interaction, source: original.source, request: original.body });
+    : JSON.stringify(nextJob);
   return { type: 'checkpoint_value_chunk', chunk: { cut: request.params.cut, domain: request.params.domain, item_offset: 0, path: request.params.path, offset: 0, readable_end: text.length, next_offset: null, representation: request.params.domain === 'goal' ? 'utf8_text' : 'canonical_json_v1', bytes_base64: btoa(text) } };
 });
+server.handlers.set('item/interaction/valueRead', request => {
+  if (request.method !== 'item/interaction/valueRead' || original.body?.kind.type !== 'approval') throw Error('Expected approval read');
+  const { interaction, path, offset } = request.params;
+  const text = JSON.stringify(path.length ? original.body.kind.arguments : original.body);
+  return { type: 'interaction_value_chunk', interaction, path, offset, readable_end: text.length, bytes_base64: btoa(text), next_offset: null };
+});
+if (controls) server.held.add('item/interaction/valueRead');
 await server.attached('A');
-if (controls) server.held.add('conversation/checkpointPage');
 server.handlers.set('artifact/read', () => ({ type: 'artifact_bytes', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZ1sAAAAASUVORK5CYII=' }));
 let refreshStart = 0;
 Object.assign(window, { refreshAudit: {
@@ -66,7 +72,7 @@ Object.assign(window, { refreshAudit: {
     const check = checkpoint(next, '1');
     check.read_cut.domain_revisions.pending_interactions = '2';
     check.collections = [{ domain: 'workflows.runs', revision: '2', total: '1', loaded: '1', next_offset: null }, { domain: 'workflows.runs.@0.instances', revision: '2', total: String(nextRun.instances.length), loaded: '1', next_offset: '1' }];
-    server.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: server.target('A'), cursor: '1', event: { type: 'checkpoint_advanced', transition: 'refresh-audit', checkpoint: check } } });
+      server.socket.view(server.target('A'),check);
   },
   pending: () => server.requests.length - refreshStart,
   finish: () => {

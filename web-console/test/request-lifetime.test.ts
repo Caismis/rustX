@@ -1,7 +1,7 @@
 import { nativeTool } from './native-tool-cases';
 import { jobReceipt, compactReceipt, readingWindow } from './fixture';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { MethodResult, Request1 } from '../../protocol/app-server/v107';
+import type { MethodResult, Request1 } from '../../protocol/app-server/v108';
 import { ConnectionClosedError, OutcomeUncertain, RequestAdmissionDeferred, RequestNotDispatched } from '../src/client/errors';
 import { Server, snapshot } from './fixture';
 import { firstSubmitPort } from '../src/app/new-conversation/port';
@@ -155,6 +155,27 @@ it('the attachment lifecycle lane rejects its thirty-third waiter without starvi
   s.client.disconnect(); await Promise.allSettled(openings);
 });
 
+it.each(['thread/fork', 'session/branch'] as const)('%s stays connected during a long history copy and never replays a lost reply', async method => {
+  const server = new Server();
+  servers.push(server);
+  await server.connect();
+  server.held.add(method);
+  vi.useFakeTimers();
+  const operation = server.client.request({
+    method, params: {session_id: 'A', node_id: 'node-A', surface_revision: '7',
+      boundary: {type: 'by_message_id', message_id: 'answer'}, side: 'after'},
+  }, 'session_transition');
+  const rejected = expect(operation).rejects.toBeInstanceOf(OutcomeUncertain);
+  await server.waitFor(method, 1);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(server.client.getSnapshot().connection).toBe('connected');
+  expect(server.client.getSnapshot().uncertain).toEqual([]);
+  server.socket.close();
+  await rejected;
+  expect(server.client.getSnapshot().uncertain).toEqual([expect.objectContaining({method})]);
+  expect(server.requests.filter(row => row.request.method === method)).toHaveLength(1);
+});
+
 it('real attachment response loss remains one uncertain mutation after an unbounded initialization wait', async () => {
   const s = new Server(); servers.push(s); await s.connect();
   s.held.add('thread/resume'); vi.useFakeTimers();
@@ -190,7 +211,7 @@ it.each(['agent/wait', 'job/wait', 'context/compact'] as const)('%s at full capa
   expect(s.requests.filter(row => row.request.method === method)).toHaveLength(6);
   const queued=s.client.request(operation(s,method),response.type);void queued.catch(()=>{});
   expect(s.requests.filter(row=>row.request.method===method)).toHaveLength(6);
-  for(let i=0;i<4;i++){s.cursor++;s.socket.deliver({jsonrpc:'2.0',method:'session/event',params:{target:s.client.target('A'),cursor:String(s.cursor),event:{type:'goal_changed',view:{current:null}}}});await vi.advanceTimersByTimeAsync(30_001);}
+  for(let i=0;i<4;i++){s.durableUpdate('A',s.snapshots.get('A')!);await vi.advanceTimersByTimeAsync(30_001);}
   expect(settled).not.toHaveBeenCalled(); expect(s.client.getSnapshot().connection).toBe('connected');
   for (const control of ['turn/interrupt'] as const) {
     s.handlers.set(control, () => result(control));
@@ -226,8 +247,8 @@ it('T20 six ordinary waits leave both finite control slots independent',async()=
 });
 it.each(['conversation/changes', 'conversation/changeDiff'] as const)('%s shares native ordinary capacity with cold compaction history reads', async method => {
   const s = await connected();
-  for (const held of [method, 'session/projections', 'session/transcript'] as const) s.held.add(held);
-  s.handlers.set('session/transcript', () => ({ type: 'transcript_window', window: readingWindow({ entries: [] }) }));
+  for (const held of [method, 'session/projections', 'session/history'] as const) s.held.add(held);
+  s.handlers.set('session/history', () => ({ type: 'session_history', conversation_id: 'conversation-A', window: readingWindow({ entries: [] }) }));
   const target = s.client.target('A');
   const changes = Array.from({ length: 6 }, (_, index) => {
     const params = { target, attempt_id: `historical-attempt-${index}` };
@@ -238,10 +259,10 @@ it.each(['conversation/changes', 'conversation/changeDiff'] as const)('%s shares
   const settledChanges = Promise.all(changes); void settledChanges.catch(() => {});
   await s.waitFor(method, 6);
   const projections = s.client.projections('A'); void projections.catch(() => {});
-  const transcript = s.client.request({ method: 'session/transcript', params: { target, at: { type: 'latest' }, limit: 32 } }, 'transcript_window');
+  const transcript = s.client.request({ method: 'session/history', params: { session_id: target.session_id, node_id: null, at: { type: 'older', before: '15', cut: null }, limit: 32 } }, 'session_history');
   void transcript.catch(() => {});
   expect(s.requests.filter(row => row.request.method === 'session/projections')).toHaveLength(0);
-  expect(s.requests.filter(row => row.request.method === 'session/transcript')).toHaveLength(0);
+  expect(s.windowRequests()).toHaveLength(0);
   await expect(s.client.request({ method: 'session/settings', params: { session_id: 'A' } }, 'settings')).resolves.toMatchObject({ type: 'settings' });
   await expect(s.client.request(operation(s, 'turn/interrupt'), 'cancellation_accepted')).resolves.toEqual(result('turn/interrupt'));
   expect(s.requests.filter(row => row.request.method === 'session/projections')).toHaveLength(0);
@@ -249,14 +270,14 @@ it.each(['conversation/changes', 'conversation/changeDiff'] as const)('%s shares
   const historical = s.requests.filter(row => row.request.method === method);
   s.reply(historical[0].request);
   const projectionRead = await s.waitFor('session/projections', 1);
-  expect(s.requests.filter(row => row.request.method === 'session/transcript')).toHaveLength(0);
+  expect(s.windowRequests()).toHaveLength(0);
   s.reply(historical[1].request);
-  const transcriptRead = await s.waitFor('session/transcript', 1);
+  const transcriptRead = await s.waitForWindow(1);
   for (const { request } of historical.slice(2)) s.reply(request);
   s.reply(projectionRead); s.reply(transcriptRead);
   await settledChanges;
   await expect(projections).resolves.toEqual({ records: [], next_activation: null });
-  await expect(transcript).resolves.toMatchObject({ type: 'transcript_window', window: { page: { entries: [] } } });
+  await expect(transcript).resolves.toMatchObject({ type: 'session_history', conversation_id: 'conversation-A', window: { page: { entries: [] } } });
   expect(s.requests.filter(row => row.request.method === method)).toHaveLength(6);
   expect(s.client.getSnapshot().uncertain).toEqual([]);
   expect(s.client.getSnapshot().connection).toBe('connected');

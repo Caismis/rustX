@@ -303,13 +303,12 @@ share and prematurely release the same receipt. This releases the observation
 journal frontier; later canonical reports cannot be stranded behind an unpublished
 admission fact.
 
-App Server v35 exposes separate `jobs` and `agents` snapshots and `job_updated`
-and `agent_updated` events. Agent rows carry `agent_id`, `parent_agent_id`, child
-ConversationId, `current_activation`, latest `activation_id`, `activation_state`
-and explicit Admitting/Active/Stopping/Inactive/Unavailable state. Replay folds activations into the
-same durable Agent identity; reconnect uses the same native projection.
+A current view carries separate `jobs` and `agents` collections. Each
+Agent row identifies its parent, child Conversation, current and latest
+activation and lifecycle state. The registry owns each activation.
+Reconnect reads the same native projection.
 
-TUI and WebUI key Agent rows and child inspection by AgentId, not activation ID.
+TUI and Web key Agent rows and child inspection by AgentId.
 Active → Inactive → resumed updates one row and preserves selection. Web Jobs
 live in the fixed conversation header, outside the scrollable transcript. The
 menu separates active Jobs (including Cancelling and PublishingTerminal) from

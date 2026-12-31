@@ -1,4 +1,4 @@
-use super::{Arc, ConversationObservation, background_view};
+use super::{Arc, ConversationObservation};
 #[cfg(test)]
 use super::{ConversationStore, MessageId};
 
@@ -75,22 +75,10 @@ pub(super) fn native_actor_transition(observation: &ConversationObservation) -> 
         _ => false,
     }
 }
-pub(super) fn weighted_sources(
-    sources: Vec<(String, Arc<super::super::domain::DomainSource>)>,
-) -> Vec<(String, Arc<super::super::domain::DomainSource>, usize)> {
-    sources
-        .into_iter()
-        .map(|(key, source)| {
-            let weight = source.encoded_weight();
-            (key, source, weight)
-        })
-        .collect()
-}
 pub(super) fn observation_domain_sources(
     observation: &ConversationObservation,
-) -> Vec<(String, Arc<super::super::domain::DomainSource>)> {
+) -> Vec<Arc<super::super::domain::DomainSource>> {
     use super::super::domain::DomainSource;
-    let pair = |key: String, source| (key, Arc::new(source));
     match observation {
         ConversationObservation::Published { observation, .. }
         | ConversationObservation::CollectionProof { observation, .. }
@@ -102,52 +90,29 @@ pub(super) fn observation_domain_sources(
             .iter()
             .flat_map(observation_domain_sources)
             .collect(),
-        ConversationObservation::GoalChanged(view) => vec![pair(
-            "goal".into(),
-            DomainSource::Goal(source_value(view.clone())),
-        )],
-        ConversationObservation::AttemptAdmitted { model, .. } => vec![pair(
-            "attempt.model".into(),
+        ConversationObservation::GoalChanged(view) => {
+            vec![Arc::new(DomainSource::Goal(source_value(view.clone())))]
+        }
+        ConversationObservation::AttemptAdmitted { model, .. } => vec![Arc::new(
             DomainSource::AttemptModel(source_value(model.clone())),
         )],
-        ConversationObservation::SessionModelChanged { model } => vec![pair(
-            "model".into(),
-            DomainSource::Model(source_value(model.clone())),
-        )],
-        ConversationObservation::Capability { source } => vec![pair(
-            "capabilities".into(),
-            DomainSource::Capability(source_value(source.clone())),
-        )],
+        ConversationObservation::SessionModelChanged { model } => {
+            vec![Arc::new(DomainSource::Model(source_value(model.clone())))]
+        }
+        ConversationObservation::Capability { source } => vec![Arc::new(DomainSource::Capability(
+            source_value(source.clone()),
+        ))],
         ConversationObservation::Resources {
             model,
             capability,
             display,
             ..
         } => vec![
-            pair(
-                "resources".into(),
-                DomainSource::Resources(source_value(display.clone())),
-            ),
-            pair(
-                "model".into(),
-                DomainSource::Model(source_value(model.clone())),
-            ),
-            pair(
-                "capabilities".into(),
-                DomainSource::Capability(source_value(capability.clone())),
-            ),
-            pair(
-                "model_catalog".into(),
-                DomainSource::Catalog(source_value(model.catalog_source())),
-            ),
+            Arc::new(DomainSource::Resources(source_value(display.clone()))),
+            Arc::new(DomainSource::Model(source_value(model.clone()))),
+            Arc::new(DomainSource::Capability(source_value(capability.clone()))),
+            Arc::new(DomainSource::Catalog(source_value(model.catalog_source()))),
         ],
-        ConversationObservation::Background(job) => {
-            let view = background_view(job);
-            vec![pair(
-                format!("jobs.{}", view.job_id),
-                DomainSource::Job(source_value(view)),
-            )]
-        }
         _ => Vec::new(),
     }
 }

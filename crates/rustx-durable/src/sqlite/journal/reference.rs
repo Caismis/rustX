@@ -400,7 +400,7 @@ fn validate_agent_invocation(
     match origin.invocation_id() {
         None => Ok(()),
         Some(ToolInvocationId::Agent { call_id }) => {
-            validate_tool_dependency(transaction, call_id, envelope, None, true)
+            validate_tool_dependency(transaction, None, call_id, envelope, None, true)
         }
         Some(ToolInvocationId::Programmatic {
             attempt_id, parent, ..
@@ -506,6 +506,7 @@ pub fn validate_agent_admission_reference(
 #[allow(clippy::too_many_lines)]
 pub fn validate_event_reference_with_requests(
     requests: &mut configuration::Validation<'_, '_>,
+    history: Option<&crate::sqlite::history_cache::Owner>,
     envelope: &RuntimeEventEnvelope,
     pending: Option<&MessageBlock>,
 ) -> Result<(), ConversationStoreError> {
@@ -701,7 +702,14 @@ pub fn validate_event_reference_with_requests(
             tool_id,
             ..
         } => {
-            validate_tool_dependency(transaction, tool_call_id, envelope, Some(tool_id), false)?;
+            validate_tool_dependency(
+                transaction,
+                history,
+                tool_call_id,
+                envelope,
+                Some(tool_id),
+                false,
+            )?;
         }
         RuntimeEvent::BackgroundExecutionCommitted {
             invocation_id,
@@ -709,7 +717,14 @@ pub fn validate_event_reference_with_requests(
             ..
         } => {
             if let Some(call_id) = invocation_id.canonical_call_id() {
-                validate_tool_dependency(transaction, call_id, envelope, Some(tool_id), true)?;
+                validate_tool_dependency(
+                    transaction,
+                    history,
+                    call_id,
+                    envelope,
+                    Some(tool_id),
+                    true,
+                )?;
             }
         }
         RuntimeEvent::SubagentOwnershipCommitted {
@@ -1139,6 +1154,7 @@ pub fn validate_event_reference(
 ) -> Result<(), ConversationStoreError> {
     validate_event_reference_with_requests(
         &mut configuration::Validation::new(transaction),
+        None,
         envelope,
         None,
     )

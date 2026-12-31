@@ -1,8 +1,8 @@
 # TUI and App Server configuration
 
-The TUI is a projection/control client of App Server protocol v107. It does not parse
+The TUI is a projection/control client of App Server protocol v108. It does not parse
 TOML, resolve overlays or discover resources. Generated contracts live in
-[`protocol/app-server/v107.ts`](../protocol/app-server/v107.ts).
+[`protocol/app-server/v108.ts`](../protocol/app-server/v108.ts).
 
 Initial MCP preparation is native-owned. Early attachment remains asynchronous
 and the editor stays usable. On the first nonempty submission, the TUI sends
@@ -185,7 +185,7 @@ control submission until authoritative settlement. Success focuses an existing
 Session or opens the empty selector, without automatically creating a Session.
 Lost deletion responses are never replayed; reconnection inspects native state.
 
-`session/summaryInvalidated` is part of the mandatory v107 vocabulary and is
+`session/summaryInvalidated` is part of the mandatory v108 vocabulary and is
 decoded with its mandatory `catalog_changed` scope and routed by Session identity. The TUI
 holds no cached Session summary — `/resume` reads the catalog afresh every time
 it opens — so the notification is accepted and declined: it is never folded into
@@ -219,7 +219,7 @@ retains its 512 KiB budget and is never used by Save.
 Ctrl+Up/Down selects a Subagent, Enter opens its read-only transcript, `i` opens
 status details, and Esc returns to Main with the exact parent draft preserved.
 The popup shares transcript rendering and keeps a single 32-entry page; PageUp
-reads older and Home resumes observation from its locally Applied Child cursor.
+reads older history and Home requests the latest Child view.
 Native `agent/observe` supplies the exact live or DurableOnly source; explicit
 history pages use `agent/transcript` through the current parent AttachmentTarget.
 Parent attachment epochs and selected Child conversation/Activation/view
@@ -248,10 +248,10 @@ See the [protocol contract](app-server-protocol.md) and
 
 ## Job and Agent control
 
-The TUI folds `snapshot.jobs`/`job_updated` and `snapshot.agents`/`agent_updated`
-independently. Agent selection uses stable AgentId, never activation ID; Active →
-Inactive → resumed retains the same row and child transcript. Details show parent
-lineage, current/latest activation, frozen profile and child ConversationId.
+The TUI installs `snapshot.jobs` and `snapshot.agents` from each accepted
+view. Selection follows the AgentId across activation changes. A resumed
+Agent keeps its row and child transcript. Details show parent lineage,
+current and latest activation, frozen profile and child ConversationId.
 `/send-message`, `/wait-agent` and `/interrupt-agent` invoke native owner operations
 without status preflight. `/jobs`, `/job-status`, `/job-wait` and `/job-cancel`
 control finite Jobs. `/cancel` addresses only the primary attempt. Job completion
@@ -262,18 +262,15 @@ creation omits the override and the native default owner decides. Attachment rea
 that established state. TUI startup does not issue an initialization `setModel`;
 later explicit model changes remain supported. See [archived #419](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-419/ownership.md).
 
-## Incremental projection (App Server v35)
+## Current views
 
-The existing terminal presentation reducer consumes every native event and the new
-`read_domains_updated` cut (decorated transcript, statistics, Todo, occupancy).
-Ordinary settlement no longer rereads Session snapshots. Snapshot acquisition and
-subscription repair are coalesced by attachment epoch; a numeric cursor gap stops
-incremental continuation. Replay joins the new snapshot cursor, with at most three
-reacquisitions if the native replay ring moves during recovery. Read failures remain
-visible and never replay mutations. Exact Tool assembly uses native `arguments_json`.
-The terminal-specific normalized model and rendering remain unchanged; sharing the
-Web raw DTO fold would require a second state representation, so no speculative
-TUI rewrite or generic package was introduced.
+The terminal installs a bounded checkpoint and subscribes after its version.
+Each subsequent view replaces native state. The presentation layer preserves
+loaded history, the reading anchor and local drafts. It fetches missing
+transcript ranges by their native continuation. Live text loads by stream
+identity and byte range. When the corresponding message commits, the durable
+row replaces the live row. A failed observation can be reopened without
+repeating any command. Exact Tool assembly uses native `arguments_json`.
 
 ## Image Tool and Bash presentation (#412)
 
@@ -288,7 +285,7 @@ capacity/deletion blockers, committed Return data and a lossless next-page comma
 Workflow displays use native Tool/Scheduled origins; a Scheduled run has no outer
 canonical ToolCall or Human Attempt.
 
-The existing footer, working line and Session selector consume Native v107 Thread
+The existing footer, working line and Session selector consume Native v108 Thread
 status. Selector rows use their active-node Thread identity; the footer uses the
 exact focused attachment. Runtime waits come from Native activeFlags, with
 connection loss and incomplete repair shown as unavailable. Pure status reads and

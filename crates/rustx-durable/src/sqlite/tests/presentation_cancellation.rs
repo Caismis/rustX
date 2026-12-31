@@ -1,37 +1,13 @@
-use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, Condvar, Mutex};
-
-use rusqlite::Connection;
-
-use std::sync::atomic::AtomicBool;
-
-use rustx_types::runtime::identity::ConversationId;
-
 use crate::ConversationStore;
-use crate::sqlite::*;
+use crate::sqlite::SqliteConversationStore;
+use rustx_types::runtime::identity::ConversationId;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 #[test]
 fn presentation_cancellation_interrupts_running_sql_and_restores_writer_policy() {
-    let history_cache = history_cache::Owner::uninstalled();
-    let owner = Arc::new(ConnectionOwner {
-        held_publication: Mutex::default(),
-        request_read: Mutex::default(),
-        hook_clock: crate::sqlite::hooks::HookClock::default(),
-        history_cache,
-        append_validation: append_validation::Owner::uninstalled(),
-        response: observation_response::Owner::uninstalled(),
-        event_guard: event_insert::Guard::uninstalled(),
-        transaction_writes: Arc::new(AtomicBool::new(false)),
-        available: Mutex::new(ConnectionSlot::new(Connection::open_in_memory().unwrap())),
-        wake: Condvar::new(),
-        poisoned: AtomicBool::new(false),
-        lease_generation: AtomicU64::new(0),
-        active_interrupt: Mutex::new(None),
-    });
-    let mut reader = SqliteConversationStore::from_connection_owner(
-        ConversationId::new("conv_8307904d-d256-77de-8e8a-63789f0ed1a5"),
-        owner.clone(),
-    );
+    let mut reader = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+    let owner = reader.conn.clone();
     reader.read_cancel = Some(Arc::new(AtomicBool::new(false)));
     let (entered, receiving) = std::sync::mpsc::channel();
     *reader.read_progress_entered.lock().unwrap() = Some(entered);
@@ -65,27 +41,9 @@ fn presentation_cancellation_interrupts_running_sql_and_restores_writer_policy()
 
 #[test]
 fn presentation_cancellation_ends_connection_wait_without_releasing_writer() {
-    let history_cache = history_cache::Owner::uninstalled();
-    let owner = Arc::new(ConnectionOwner {
-        held_publication: Mutex::default(),
-        request_read: Mutex::default(),
-        hook_clock: crate::sqlite::hooks::HookClock::default(),
-        history_cache,
-        append_validation: append_validation::Owner::uninstalled(),
-        response: observation_response::Owner::uninstalled(),
-        event_guard: event_insert::Guard::uninstalled(),
-        transaction_writes: Arc::new(AtomicBool::new(false)),
-        available: Mutex::new(ConnectionSlot::new(Connection::open_in_memory().unwrap())),
-        wake: Condvar::new(),
-        poisoned: AtomicBool::new(false),
-        lease_generation: AtomicU64::new(0),
-        active_interrupt: Mutex::new(None),
-    });
+    let mut reader = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+    let owner = reader.conn.clone();
     let writer = owner.lock().unwrap();
-    let mut reader = SqliteConversationStore::from_connection_owner(
-        ConversationId::new("conv_8307904d-d256-77de-8e8a-63789f0ed1a5"),
-        owner.clone(),
-    );
     reader.read_cancel = Some(Arc::new(AtomicBool::new(false)));
     let reader = Arc::new(reader);
     let running = reader.clone();

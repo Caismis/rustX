@@ -140,7 +140,7 @@ pnpm --dir tui start --connect ws://127.0.0.1:8080 --token-file /private/user/so
 Every initialized trusted connection can use committed-delivery APIs (see `/files`).
 The same token file may contain an opaque capability or a host-issued HS256 JWT.
 
-Both modes use App Server protocol v83. `--config` and `--runtime-root` bind the owned
+Both modes use App Server protocol v108. `--config` and `--runtime-root` bind the owned
 local child process; they do not become Session settings. `--workspace` supplies
 the Session cwd and `--model` supplies explicit Session intent. Remote Workspace
 paths are absolute server paths. The TUI never parses authored configuration or
@@ -248,7 +248,7 @@ or adopts it.
 
 ```text
 bind stdio child or external WebSocket
-  -> initialize (App Server protocol v83)
+  -> initialize (App Server protocol v108)
   -> thread/start or choose a durable Session
   -> resolve the exact Session/node; begin thread/resume and editable connecting
        -> first explicit Send records session/submissionIntent
@@ -260,13 +260,13 @@ bind stdio child or external WebSocket
 ```
 
 `/new`, `/resume`, `/fork`, and `/tree` use App Server operations.
-Changing Sessions only changes client focus; other attachments and running
-Sessions remain live in the same server process. Returning to a Session reuses
-its projection when the attachment is still following the selected node. A
-broken observation is repaired from an authoritative checkpoint. The server supports one live
-node per Session: selecting another node uses **Switch to this branch**
-confirmation. Native retirement is internal to that switch. A/B Session focus
-changes never unload either runtime. Fork/branch editor
+The TUI releases the old display after a focus change and keeps each draft with
+its Conversation. Reopening establishes one observation of the selected node.
+The SDK can explicitly hold multiple displays. Calls for the same live branch
+share one attachment. A newer complete view may skip versions.
+The server supports one live node per Session. Selecting another node requires
+**Switch to this branch** confirmation. The server owns branch retirement,
+running work and idle unload. Fork/branch editor
 content remains transient until submitted. Tree and history pages have separate
 bounded continuations.
 
@@ -319,9 +319,8 @@ selection across resume. Details expose the current and latest activation,
 child conversation and frozen profile digests. The final report remains canonical
 conversation content; the activity panel does not maintain a result history.
 Jobs use their own `job_id` and irreversible active-to-terminal projection.
-Reconnect replaces both collections from the server snapshot, then follows
-`agent_updated` and `job_updated` events. No client-side lifecycle arbitration,
-terminal inference, or activation generation is performed.
+Reconnect reads both collections in a fresh checkpoint. Each subsequent
+view supplies current lifecycle state from the native owners.
 
 ## Owners
 
@@ -330,7 +329,7 @@ terminal inference, or activation generation is performed.
 | `app-server/child-process.ts` | spawn, stdio, bounded stderr tail, stdin close, wait, fallback termination | anything semantic; it never reads stdout |
 | `protocol/jsonl.ts` | LF framing, CRLF, the 1 MiB bound in encoded bytes | protocol meaning |
 | `app-server/client.ts` | request ids, the pending RPC map, correlation, event delivery, ordered writes, terminal settlement | conversation state |
-| `app-server/session.ts` | attach receipt, checkpoint install, subscribe, resync repair, detach, the Session epoch and control gate | agent/session semantics |
+| `app-server/session.ts` | attachment, checkpoint and view installation, subscription, detach, the Session epoch and control gate | agent/session semantics |
 | `app-server/session-readers.ts` | bounded epoch-fenced reads: inspection viewports, deferred fields, deliveries, child pages | the attachment or the fold |
 | `presentation/projection.ts` | the terminal transcript adaptation over the shared native fold (`protocol/app-server/projection.ts`, evaluated once per event or batch) | native-owned facts, canonical history, authority of any kind |
 | `presentation/tools.ts` | the `ToolCallId` correlation used for display | tool lifecycle, which it only reads |
@@ -383,10 +382,9 @@ The command-to-surface classification is:
 | `/quit` | quit |
 | invalid, unknown, or empty-result command feedback | transient |
 
-Inspection and transient state live outside `PresentationState`: an
-authoritative snapshot or event-stream resync reconstructs runtime-derived
-projection state and does not carry arbitrary client feedback. Every such
-replacement closes all focused overlays — inspection and every picker —
+Inspection and transient state live outside `PresentationState`. A new
+attachment checkpoint rebuilds the runtime projection. Replacing the
+attachment closes open inspections and pickers
 because their displayed facts or eventual selection action may have been
 derived from the superseded attachment. It also clears the transient item
 before the destination projection is shown.
@@ -401,10 +399,10 @@ and audit facts; client output never becomes a `MessageBlock`, a model request
 payload, or a App Server protocol event. User input is rendered as
 transcript content only after durable acceptance. The snapshot contains only
 the newest bounded transcript page; PageUp requests older pages with
-`session/transcript` and merges them by durable transcript cursor. Entry
+`session/history` and merges them by durable transcript cursor. Entry
 identity only detects the same durable fact; it never supplies ordering. The
-transcript cursor is separate from the live event cursor, so loading older
-history cannot disturb event resynchronization.
+transcript cursor is independent of the subscription version. Loading an
+older page leaves the live display registration in place.
 
 The wire validator and presentation reducer share one visibility contract:
 only a hidden Context-kind User message may omit `transcript_cursor`. Visible

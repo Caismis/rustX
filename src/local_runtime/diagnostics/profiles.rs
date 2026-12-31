@@ -26,7 +26,7 @@ pub(in crate::local_runtime) struct ProfileMetadata {
     plugins: McpServerBindings,
     python: ManagedPythonCatalog,
     pub(in crate::local_runtime) inputs: MetadataAdmission,
-    pub(in crate::local_runtime) skills: SkillSnapshot,
+    pub(in crate::local_runtime) skills: Arc<SkillSnapshot>,
 }
 
 impl ProfileMetadata {
@@ -41,7 +41,7 @@ impl ProfileMetadata {
         Self {
             captured: Some(capture.inspection),
             inputs,
-            skills: SkillSnapshot::from_discovery(capture.skill_discovery),
+            skills: capture.skills,
             agents: capture.subagents,
             workflows: capture.workflows,
             config: capture.config,
@@ -178,7 +178,7 @@ impl UserConfigManager {
         }
         let mut discovery = self.discover_skills(workspace)?;
         discovery.admit_plugin_packages(plugin_skill_packages(catalogs, bindings));
-        let skills = SkillSnapshot::from_discovery(discovery);
+        let skills = Arc::new(SkillSnapshot::from_discovery(discovery));
         agent_resources::selection::resolve_root_sources(&mut config, &plugins, &python).ok()?;
         let context = agent_resources::selection::ResourceContext {
             config: &config,

@@ -92,7 +92,7 @@ impl WakeLatch {
 
 struct WorkspaceWatchPlan {
     specs: Vec<ConfigWatchSpec>,
-    skill_paths: WatchPlan,
+    skill_paths: Arc<WatchPlan>,
     instruction_paths: WatchPlan,
     plugin_paths: WatchPlan,
     python_roots: BTreeSet<PathBuf>,
@@ -241,12 +241,8 @@ impl SessionRuntimeManager {
 
         let skill_paths = observed_skills
             .map(|observation| &observation.paths)
-            .or_else(|| latest_source.map(|source| &source.skill_discovery.observed_workspace))
-            .or_else(|| {
-                bindings
-                    .get(session)
-                    .map(|config| &config.skill_discovery.observed_workspace)
-            })
+            .or_else(|| latest_source.map(|source| &source.observed_skills))
+            .or_else(|| bindings.get(session).map(|config| &config.observed_skills))
             .cloned()
             .unwrap_or_default();
 
@@ -1378,7 +1374,7 @@ mod tests {
         let built = build_config_watch_specs(workspace, std::iter::empty());
         WorkspaceWatchPlan {
             specs: built.specs,
-            skill_paths: WatchPlan::new(),
+            skill_paths: Arc::default(),
             instruction_paths: WatchPlan::new(),
             plugin_paths: WatchPlan::new(),
             python_roots: BTreeSet::new(),
@@ -1457,8 +1453,7 @@ mod tests {
             workspace.join("docs"),
             [OsString::from("policy.md")],
         );
-        plan.skill_paths
-            .insert(workspace.join("physical-skill"), None);
+        Arc::make_mut(&mut plan.skill_paths).insert(workspace.join("physical-skill"), None);
 
         let paths_batch = |paths: &[&str]| ConfigWatchBatch {
             changed_paths: paths.iter().map(PathBuf::from).collect(),

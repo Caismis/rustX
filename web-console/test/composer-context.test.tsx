@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RuntimeClientGoalSnapshot, RuntimeClientSnapshot, TodoTask } from '../../protocol/app-server/v107';
+import type { RuntimeClientGoalSnapshot, RuntimeClientSnapshot, TodoTask } from '../../protocol/app-server/v108';
 import { App } from '../src/app/App';
 import { ComposerContextStack } from '../src/app/composer/ComposerContextStack';
 import { GoalDock } from '../src/app/composer/GoalDock';
@@ -503,9 +503,22 @@ describe('Goal dock binds GoalDomain state and native goal/control', () => {
     act(() => server.socket.close());
     expect((await within(dock('Goal')).findByRole('status')).textContent).toContain('uncertain');
     expect(goalButton('Pause goal')).toHaveProperty('disabled', true);
-    await act(()=>server.connect());
-    expect(within(dock('Goal')).getByRole('status').textContent).toContain('uncertain');
-    await act(()=>server.client.refresh('A'));
+    const reads = snapshotReads();
+    server.held.add('session/checkpoint');
+    let reconnect!: Promise<void>;
+    const request = await act(async () => {
+      reconnect = server.connect();
+      return server.waitFor('session/checkpoint', reads + 1);
+    });
+    expect(region('Goal')).toBeNull();
+    expect(server.client.getSnapshot().uncertain.map(item => item.method)).toEqual(['goal/control']);
+    expect(goalControls()).toHaveLength(1);
+    await act(async () => {
+      server.held.delete('session/checkpoint');
+      server.reply(request);
+      await reconnect;
+    });
+    expect(snapshotReads()).toBe(reads + 1);
     await waitFor(() => expect(within(dock('Goal')).queryByRole('status')).toBeNull());
     expect(goalButton('Pause goal')).toHaveProperty('disabled', false);
     expect(dock('Goal').textContent).toContain('Active Goal');
@@ -636,7 +649,7 @@ describe('Queue dock binds the native inbound mailbox', () => {
       if (request.method !== 'conversation/checkpointPage') throw Error('Unexpected read');
       const { domain, offset, cut } = request.params;
       expect([domain, offset]).toEqual(['inbound.followups', 32]);
-      return { type: 'checkpoint_page', page: { read_cut: cut, domain, total: '33', cursor: '1', next_offset: null, collections: [],
+      return { type: 'checkpoint_page', page: { read_cut: cut, domain, total: '33', next_offset: null, collections: [],
         items: [{ offset: '32', identity: last.message.id, deferred: false, value: last, content: [] }] } };
     });
     await update(state);
@@ -933,7 +946,7 @@ describe('Composer context stack lifecycle', () => {
     await mount(withTodos([task('1', 'pending')]), 'B');
     fireEvent.click(within(dock('To-dos')).getByRole('button', { expanded: false }));
     fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Only Session A' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Open Session B' }));
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session B' })));
     expect(screen.getByLabelText('Message')).toHaveProperty('value', '');
     expect(within(dock('To-dos')).getByRole('button', { expanded: false })).toBeTruthy();
   });

@@ -1,14 +1,14 @@
 use super::*;
 use crate::durable::{CanonicalStore, InboxStore, JournalStore, ObservationStore};
 use crate::observation::bounded::decode_domain_value;
-use crate::observation::cut::CheckpointReadCut;
+use crate::observation::cut::ViewSources;
 use crate::runtime_client::host::RuntimeClientHost;
 use base64::Engine as _;
 use std::sync::Arc;
 
 fn inspected(
     store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     sequence: u64,
 ) -> TraceInspectionHead {
     let domain = format!("trace.records.{sequence}.detail");
@@ -127,7 +127,7 @@ fn t08_t14_tool_schema_unavailable_preserves_own_lifecycle_and_original_fields()
 
 fn selected_value(
     store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     field: &TraceFieldSource,
 ) -> Vec<u8> {
     let TraceFieldSource::Value {
@@ -180,7 +180,7 @@ fn definition(head: &TraceInspectionHead) -> &TraceFieldSource {
 
 fn canonical_blocks(
     store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     message: &TraceInspectionMessage,
 ) {
     let frontier = message
@@ -255,7 +255,7 @@ fn selected_content(host: &RuntimeClientHost, field: &TraceFieldSource) -> serde
 fn original_result(
     store: &dyn ConversationStore,
     host: &RuntimeClientHost,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     head: &TraceInspectionHead,
     expected: &ToolExecutionResult,
 ) {
@@ -371,7 +371,7 @@ fn original_text_block(
 fn t08_t14_t19_tool_inspection_has_frozen_schema_and_bounded_original_ranges() {
     for giant in [false, true] {
         let (store, frozen, call, sequence) = tool_fixture(giant);
-        let host = RuntimeClientHost::new_durable(store.clone(), None).unwrap();
+        let host = RuntimeClientHost::new_durable(store.clone()).unwrap();
         let checkpoint = host.checkpoint().unwrap();
         let cut = &checkpoint.read_cut;
         let head = inspected(store.as_ref(), cut, sequence);
@@ -529,7 +529,7 @@ fn t08_t14_t19_tool_inspection_keeps_c_without_j_and_old_cut_after_terminal() {
             ..
         }
     )));
-    let host = RuntimeClientHost::new_durable(store.clone(), None).unwrap();
+    let host = RuntimeClientHost::new_durable(store.clone()).unwrap();
     original_result(store.as_ref(), &host, &after, &committed, &result);
     append(
         store.as_ref(),

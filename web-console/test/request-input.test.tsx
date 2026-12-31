@@ -1,18 +1,18 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { CheckpointPage, CheckpointReadCut, TraceRequestMessage } from '../../protocol/app-server/v107';
+import type { CheckpointPage, ViewSources, TraceRequestMessage } from '../../protocol/app-server/v108';
 import { RequestInput } from '../src/app/trajectory/RequestInput';
 import { Trajectory } from '../src/app/trajectory/Trajectory';
 import { replaceTrace, type TraceFieldReader } from '../src/client/trace';
 import { traceRecord } from './trace-fixture';
 
-const cut: CheckpointReadCut = { conversation_id: 'conversation', revision: '6', through: '6', domain_revisions: {}, collection_cuts: {} };
+const cut: ViewSources = { conversation_id: 'conversation', through: '6', domain_revisions: {}, collection_cuts: {} };
 const record = traceRecord(5);
-function pageAt(owner: CheckpointReadCut, domain: string, offset: number): CheckpointPage {
+function pageAt(owner: ViewSources, domain: string, offset: number): CheckpointPage {
   const message: TraceRequestMessage = { role: 'user', provenance: { type: 'request_only' }, message_id: 'repeated',
     request_occurrence: { request_id: 'request-5', item_index: offset }, compaction_summary: offset === 0,
     blocks: [{ type: 'text', text: { text: offset === 0 ? 'frozen summary' : 'same value', truncated: false } }], truncated: false };
-  return { read_cut: owner, cursor: owner.revision, domain, total: '3', items: [{ identity: `messages.${offset}`, offset: String(offset), value: message, content: [], deferred: false }], next_offset: offset < 2 ? String(offset + 1) : null };
+  return { read_cut: owner, domain, total: '3', items: [{ identity: `messages.${offset}`, offset: String(offset), value: message, content: [], deferred: false }], next_offset: offset < 2 ? String(offset + 1) : null };
 }
 afterEach(cleanup);
 
@@ -52,11 +52,11 @@ it('pins pages to the opened request cut, retries only the missing range and pre
   fail = false;
   fireEvent.click(screen.getByRole('button', { name: /retry/i }));
   expect(await screen.findByText('same value')).toBeTruthy();
-  view.rerender(<RequestInput {...props} cut={{ ...cut, revision: '9', through: '9' }} />);
+  view.rerender(<RequestInput {...props} cut={{ ...cut, through: '9' }} />);
   await act(async () => { fireEvent.click(screen.getByText('Load more')); });
   expect(screen.getAllByText('same value')).toHaveLength(2);
   expect([...view.container.querySelectorAll('[data-input-ordinal]')].map(el => el.getAttribute('data-input-ordinal'))).toEqual(['0','1','2']);
-  expect(page.mock.calls.map(([owner, domain, offset]) => [owner.revision, domain, offset])).toEqual([0,1,1,2].map(offset => ['6','trace.records.5.detail.request.messages',offset]));
+  expect(page.mock.calls.map(([owner, domain, offset]) => [owner.through, domain, offset])).toEqual([0,1,1,2].map(offset => ['6','trace.records.5.detail.request.messages',offset]));
   expect(reader.value).not.toHaveBeenCalled();
 });
 
@@ -71,7 +71,7 @@ it.each(['wrong occurrence', 'malformed block'])('keeps readable occurrences in 
     : { ...message(2, 'broken input'), blocks: [{ type: 'text', text: null }] };
   const rows = [message(0, 'repeated input'), undefined, invalid, message(3, 'repeated input')];
   const page = vi.fn<TraceFieldReader['page']>(async (owner, domain) => ({
-    read_cut: owner, cursor: owner.revision, domain, total: '4',
+    read_cut: owner, domain, total: '4',
     items: rows.map((value, i) => ({ identity: `messages.${i}`, offset: String(i), value, content: [], deferred: value === undefined })),
   }));
   const exact = message(1, 'full deferred text');
@@ -117,7 +117,7 @@ it('folds the full adopted prefix across pages and reads the fresh suffix withou
       };
       return { identity: 'messages.' + ordinal, offset: String(ordinal), value, content: [], deferred: false };
     });
-    return { read_cut: owner, domain, cursor: owner.revision, total: String(contents.length), items,
+    return { read_cut: owner, domain, total: String(contents.length), items,
       next_offset: offset + 2 < contents.length ? String(offset + 2) : null };
   });
   const view = render(<RequestInput record={{ ...record, request }} cut={cut} reader={{ page, value: vi.fn(), content: vi.fn() }} retry={vi.fn()} />);

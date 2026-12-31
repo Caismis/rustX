@@ -10,8 +10,8 @@ use super::ReadDomainCut;
 use super::prepared_attempt;
 use super::prepared_capture;
 use super::{
-    Arc, CheckpointSeed, InboundDrainView, InboundItemView, MessageBlock, RuntimeClientCursor,
-    RuntimeClientError, RuntimeClientEvent, RuntimeClientProjection,
+    Arc, CheckpointSeed, InboundDrainView, InboundItemView, RuntimeClientError,
+    RuntimeClientProjection,
 };
 
 impl RuntimeClientProjection {
@@ -29,7 +29,8 @@ impl RuntimeClientProjection {
     pub(super) fn capture_working_seed(&self) -> CheckpointSeed {
         let read_cut = self.working_read_cut();
         let mut seed = CheckpointSeed {
-            display: None,
+            frozen_head: std::sync::OnceLock::new(),
+            display: std::sync::OnceLock::new(),
             prepared: prepared_capture::PreparedCaptures::empty(),
             attempt_bindings: self
                 .published_seed
@@ -55,20 +56,12 @@ impl RuntimeClientProjection {
                     trace.through != read_cut.through || trace.source_cut != read_cut.source_cut
                 }))
             .then(|| ReadDomainCut {
-                revision: read_cut.revision,
+                revision: self.read_revision,
                 through: read_cut.through,
                 source_cut: read_cut.source_cut.clone(),
             }),
             snapshot: self.snapshot.clone(),
-            workflow_source: self
-                .domain_sources
-                .get("workflows")
-                .and_then(|(source, _, _)| match source.as_ref() {
-                    super::super::domain::DomainSource::Workflow(value) => {
-                        Some(value.value().clone())
-                    }
-                    _ => None,
-                }),
+            domain_sources: self.domain_sources.clone(),
             capability_head: self.capability_head.clone(),
             trace_head: self.trace_head.clone(),
             cursor: self.cursor,
@@ -80,13 +73,9 @@ impl RuntimeClientProjection {
                 && (self.native_source_pending()
                     || (self.source_state.source_unavailable && self.source_cut.is_some())),
             source_cut: self.source_cut.clone(),
-            head_bindings: self.head_bindings.clone(),
-            transcript_bindings: self.transcript_bindings.clone(),
             transcript_head: self.transcript_head.clone(),
             foreground_content: self.foreground_content.clone(),
             source_frontiers: self.source_frontiers.clone(),
-            collection_cuts: self.collection_cuts.clone(),
-            domain_revisions: self.domain_revisions.clone(),
             content_metadata: self.content_metadata.clone(),
             publication_start: self.publication_start.clone(),
             live_frontiers: self.live_frontiers.clone(),
@@ -106,18 +95,23 @@ impl RuntimeClientProjection {
         self.checkpoint_seed().checkpoint_candidate()
     }
 
-    pub(crate) fn checkpoint_read_cut(&self) -> crate::observation::cut::CheckpointReadCut {
+    pub(crate) fn checkpoint_read_cut(&self) -> crate::observation::cut::ViewSources {
         self.published_seed
             .as_ref()
             .map_or_else(|| self.working_read_cut(), |seed| seed.read_cut.clone())
     }
 
-    pub(super) fn working_read_cut(&self) -> crate::observation::cut::CheckpointReadCut {
-        crate::observation::cut::CheckpointReadCut {
+    pub(super) fn working_read_cut(&self) -> crate::observation::cut::ViewSources {
+        crate::observation::cut::ViewSources {
             canonical_foreground: self.canonical_foreground.clone(),
             conversation_id: self.snapshot.conversation_id.clone(),
             activation_id: self.activation_id.clone(),
-            revision: self.cursor.get(),
+            live: self.publication_start.as_ref().map(|start| {
+                crate::observation::cut::PublicationFrontier {
+                    stream_id: start.stream_id.clone(),
+                    revision: self.live_revision,
+                }
+            }),
             through: self.read_through,
             collection_cuts: self.collection_cuts.clone(),
             domain_revisions: self.domain_revisions.clone(),
@@ -201,18 +195,6 @@ impl RuntimeClientProjection {
             .map_err(|error| RuntimeClientError::ObservationUnavailable {
                 message: error.to_string(),
             })?;
-        self.head_bindings = messages
-            .headers
-            .iter()
-            .filter_map(|header| {
-                header.identity.as_ref().map(|identity| {
-                    (
-                        identity.clone(),
-                        prepared_capture::PreparedBindingHead::from(header.content.clone()),
-                    )
-                })
-            })
-            .collect();
         self.snapshot.message_descriptors = (messages
             .headers
             .iter()
@@ -228,7 +210,6 @@ impl RuntimeClientProjection {
         .into();
         self.snapshot.transcript =
             (crate::observation::transcript::transcript_header_view(transcript)).into();
-        self.transcript_bindings = self.snapshot.transcript.content.clone().into();
         self.transcript_head = crate::observation::transcript::PreparedTranscriptHead::from_entries(
             &self.snapshot.conversation_id,
             &self.snapshot.transcript.entries,
@@ -266,6 +247,7 @@ impl RuntimeClientProjection {
         {
             cut.transcript_total = cut.transcript_total.saturating_add(1);
             cut.read.transcript = position;
+            cut.read.through = cut.read.through.max(position);
         }
     }
 
@@ -339,38 +321,12 @@ impl RuntimeClientProjection {
                 }),
             },
         );
-        let mut events = vec![RuntimeClientEvent::PendingInboundChanged {
-            followups: self.snapshot.inbound.followups.clone(),
-            followup_total: self.snapshot.inbound.followup_total,
-            pending: self.snapshot.inbound.pending.clone(),
-        }];
-        if let Some(header) = &receipt.selected
-            && receipt
-                .head
-                .iter()
-                .any(|item| item.sequence == header.sequence)
-            && let Some(MessageBlock::User(message)) = &header.message.display
-        {
-            events.push(RuntimeClientEvent::InboundEnqueued {
-                sequence: crate::runtime::inbound::InboundSequence::new(header.sequence),
-                message: message.clone(),
-                transcript_cursor: None,
-            });
-        }
         if let (Some(watermark), Some(count)) = (receipt.adopted_through, receipt.adopted_count) {
             let watermark = crate::runtime::inbound::InboundSequence::new(watermark);
             let count = usize::try_from(count).expect("native adoption count fits usize");
             self.snapshot.inbound.last_drain = Some(InboundDrainView { watermark, count });
-            events.push(RuntimeClientEvent::InboundDrained {
-                watermark,
-                count,
-                message_ids: Vec::new(),
-            });
         }
-        self.publish(RuntimeClientEvent::ProjectionTransition {
-            events,
-            metadata: self.projection_metadata(),
-        });
+        self.publish();
     }
 
     pub(crate) fn mark_observation_unavailable(&mut self, mut message: String) {
@@ -383,10 +339,6 @@ impl RuntimeClientProjection {
         message.truncate(end);
         self.read_failure = Some(message);
         self.wake_subscribers();
-    }
-
-    pub(crate) fn publication_commit_scope(&mut self, active: bool, _complete: bool) {
-        self.publication_state.publication_commit = active;
     }
 
     #[cfg(test)]
@@ -537,29 +489,10 @@ impl RuntimeClientProjection {
 
     pub(crate) fn install_domain_sources(
         &mut self,
-        sources: Vec<(String, Arc<super::super::domain::DomainSource>, usize)>,
+        sources: impl IntoIterator<Item = Arc<super::super::domain::DomainSource>>,
     ) {
-        for (key, source, weight) in sources {
-            let revision = self.domain_revision(&key);
-            if let Some((_, old, _)) = self.domain_sources.insert(key, (source, weight, revision)) {
-                self.domain_source_bytes -= old;
-            }
-            self.domain_source_bytes += weight;
-        }
-        while self.domain_sources.len() > 4096 || self.domain_source_bytes > 16 * 1024 * 1024 {
-            let key = self
-                .domain_sources
-                .keys()
-                .find(|key| key.starts_with("jobs."))
-                .cloned()
-                .or_else(|| self.domain_sources.keys().next().cloned());
-            if let Some(key) = key {
-                if let Some((_, weight, _)) = self.domain_sources.remove(&key) {
-                    self.domain_source_bytes -= weight;
-                }
-            } else {
-                break;
-            }
+        for source in sources {
+            self.domain_sources.insert(source.key(), source);
         }
     }
 
@@ -581,7 +514,6 @@ impl RuntimeClientProjection {
                     "model"
                         | "attempt.model"
                         | "model_catalog.models"
-                        | "capabilities.configured_tools"
                         | "capabilities.tools"
                         | "capabilities.available_tools"
                         | "capabilities.skills"
@@ -608,11 +540,10 @@ impl RuntimeClientProjection {
 
     pub(crate) fn validate_domain_version(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         domain: &str,
     ) -> Result<(), RuntimeClientError> {
-        let owner = domain.split('.').next().unwrap_or(domain);
-        if cut.domain_revisions.get(owner).copied().unwrap_or(0)
+        if cut.domain_revision(domain)
             != self.published_seed.as_ref().map_or_else(
                 || self.domain_revision(domain),
                 |seed| seed.domain_revision(domain),
@@ -626,79 +557,26 @@ impl RuntimeClientProjection {
     pub(crate) fn domain_source(
         &self,
         domain: &str,
-        item_offset: u64,
     ) -> Option<Arc<super::super::domain::DomainSource>> {
-        let snapshot = self.snapshot_ref();
-        let key = match domain {
-            "pending_interactions" => snapshot
-                .pending_interactions
-                .get(usize::try_from(item_offset).ok()?)
-                .map(|interaction| format!("pending_interactions.{}", interaction.interaction)),
-            "jobs" => snapshot
-                .jobs
-                .get(usize::try_from(item_offset).ok()?)
-                .map(|job| format!("jobs.{}", job.job_id)),
-            domain if domain.starts_with("model_catalog.") => Some("model_catalog".to_owned()),
-            domain if domain.starts_with("capabilities.") => Some("capabilities".to_owned()),
-            domain if domain.starts_with("resources.") => Some("resources".to_owned()),
-            domain if domain.starts_with("resources.") => Some("resources".to_owned()),
-            domain if domain.starts_with("model.") => Some("model".to_owned()),
-            domain if domain.starts_with("attempt.model.") => Some("attempt.model".to_owned()),
-            domain if domain.starts_with("workflows.") => Some("workflows".to_owned()),
-            "todos.todos" => Some("todos".to_owned()),
-            _ => Some(domain.to_owned()),
-        }?;
-        self.published_sources
-            .as_ref()
-            .unwrap_or(&self.domain_sources)
-            .get(&key)
-            .and_then(|(source, _, revision)| {
-                (*revision
-                    == self.published_seed.as_ref().map_or_else(
-                        || self.domain_revision(domain),
-                        |seed| seed.domain_revision(domain),
-                    ))
-                .then(|| Arc::clone(source))
-            })
-    }
-
-    pub(crate) fn validate_checkpoint_cut(
-        &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
-    ) -> Result<(), RuntimeClientError> {
-        if self.checkpoint_read_cut() == *cut {
-            return Ok(());
-        }
-        if self
+        let sources = self
             .published_seed
             .as_ref()
-            .filter(|seed| {
-                !seed.snapshot.trace.records.is_empty() || !seed.snapshot.trace.updates.is_empty()
-            })
-            .and_then(|seed| seed.snapshot.trace.read_cut.as_ref())
-            == Some(cut)
+            .map_or(&self.domain_sources, |seed| &seed.domain_sources);
+        sources
+            .get(crate::observation::cut::ViewSources::domain_owner(domain))
+            .cloned()
+    }
+
+    pub(crate) fn validate_scope(
+        &self,
+        sources: &crate::observation::cut::ViewSources,
+    ) -> Result<(), RuntimeClientError> {
+        if self.snapshot.conversation_id != sources.conversation_id
+            || self.activation_id != sources.activation_id
         {
-            return Ok(());
+            return Err(RuntimeClientError::ReadCutExpired);
         }
-        if self.replay_cut_cursors.get(&cut.revision) == Some(&RuntimeClientCursor::new(0))
-            && self.earliest_serviceable().get() == 0
-            && self.initial_read_cut.as_ref() == Some(cut)
-        {
-            return Ok(());
-        }
-        if let Some(cursor) = self.replay_cut_cursors.get(&cut.revision)
-            && let Some((first, _)) = self.replay.front()
-            && let Some(position) = cursor
-                .get()
-                .checked_sub(first.get())
-                .and_then(|position| usize::try_from(position).ok())
-            && let Some((retained_cursor, event)) = self.replay.get(position)
-            && retained_cursor == cursor
-            && Self::retained_event_cut(event) == Some(cut)
-        {
-            return Ok(());
-        }
-        Err(RuntimeClientError::ReadCutExpired)
+        Ok(())
     }
 
     #[cfg(test)]
@@ -724,7 +602,7 @@ impl RuntimeClientProjection {
     #[cfg(test)]
     pub(crate) fn checkpoint_page(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         domain: &str,
         offset: u64,
         limit: usize,
@@ -735,19 +613,23 @@ impl RuntimeClientProjection {
 
     pub(crate) fn live_page_source(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
-    ) -> Option<(crate::observation::content::ContentSource, u64)> {
+        cut: &crate::observation::cut::ViewSources,
+    ) -> Result<Option<(crate::observation::content::ContentSource, u64)>, RuntimeClientError> {
         let seed = self.checkpoint_seed();
-        let start = seed.publication_start.as_ref()?;
-        let revision = if seed.read_cut == *cut {
-            seed.live_revision
-        } else {
-            let (stream, revision) = self.live_page_revisions.get(&cut.revision)?;
-            if *stream != start.stream_id {
-                return None;
-            }
-            *revision
+        let Some(live) = &cut.live else {
+            return if seed.publication_start.is_some() && cut.canonical_foreground.is_none() {
+                Err(RuntimeClientError::ContentSourceUnavailable)
+            } else {
+                Ok(None)
+            };
         };
+        let start = seed
+            .publication_start
+            .as_ref()
+            .filter(|start| {
+                start.stream_id == live.stream_id && live.revision <= seed.live_revision
+            })
+            .ok_or(RuntimeClientError::ContentSourceUnavailable)?;
         let source = crate::observation::content::ContentSource::LivePublicationPrefix {
             component: crate::observation::content::PublicationContentComponent::Payload,
             stream_id: start.stream_id.clone(),
@@ -757,7 +639,7 @@ impl RuntimeClientProjection {
             publication_request_id: start.request_id.clone(),
             block_index: super::ContentBlockIndex::new(0),
         };
-        Some((source, revision))
+        Ok(Some((source, live.revision)))
     }
 
     pub(crate) fn validate_live_content_ref(

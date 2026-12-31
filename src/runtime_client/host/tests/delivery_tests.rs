@@ -269,7 +269,7 @@ async fn t08_t12_t14_t19_cold_host_selects_tiny_delivery_from_giant_original_too
         );
     }
     let store = Arc::new(SqliteConversationStore::open_existing(conversation, &path).unwrap());
-    let host = RuntimeClientHost::new_durable(store.clone(), None).unwrap();
+    let host = RuntimeClientHost::new_durable(store.clone()).unwrap();
     let checkpoint = host.checkpoint().unwrap();
     let selected = store
         .observation_file_delivery(
@@ -372,7 +372,7 @@ async fn failed_outer_call_retains_only_its_own_nested_present_snapshot() {
         }
     }
     let store = Arc::new(SqliteConversationStore::open_existing(conversation, &path).unwrap());
-    let host = RuntimeClientHost::new_durable(store, None).unwrap();
+    let host = RuntimeClientHost::new_durable(store).unwrap();
     let locator = CanonicalContentLocator::ByLedgerPosition { position: 2 };
     assert_eq!(
         host.inner.session_file_reference(&locator, 0).unwrap(),
@@ -429,7 +429,7 @@ async fn t08_t14_t19_delivery_corruption_and_failed_tool_keep_native_authority()
         ];
     }
     let store = Arc::new(SqliteConversationStore::open_existing(conversation, &path).unwrap());
-    let host = RuntimeClientHost::new_durable(store.clone(), None).unwrap();
+    let host = RuntimeClientHost::new_durable(store.clone()).unwrap();
     let checkpoint = host.checkpoint().unwrap();
     let source = CanonicalContentLocator::ByLedgerPosition { position: 2 };
     assert!(host.inner.session_file_reference(&source, 0).is_ok());
@@ -497,7 +497,7 @@ async fn t08_t12_t14_t19_host_reads_escaped_delivery_metadata_above_sixteen_kib(
         );
     }
     let store = Arc::new(SqliteConversationStore::open_existing(conversation, &path).unwrap());
-    let host = RuntimeClientHost::new_durable(store.clone(), None).unwrap();
+    let host = RuntimeClientHost::new_durable(store.clone()).unwrap();
     let checkpoint = host.checkpoint().unwrap();
     assert_delivery_head(&host, &checkpoint, &file, 2, true);
     let selected = host

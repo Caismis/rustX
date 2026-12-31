@@ -65,28 +65,15 @@ pub(super) async fn next_status(
                 );
             }
         };
-        let NotificationMethod::Event { cursor, event, .. } = record else {
+        let NotificationMethod::View { view, .. } = record else {
             unreachable!()
         };
         let previous = driver
             .consumed_cursor
-            .swap(cursor.get(), std::sync::atomic::Ordering::SeqCst);
-        assert_eq!(
-            cursor.get(),
-            previous + 1,
-            "native notification cursor is contiguous"
-        );
-        for fact in event.facts() {
-            let context = match fact {
-                RuntimeClientEvent::ContextCompactionOperationUpdated { context } => context,
-                RuntimeClientEvent::CheckpointAdvanced { checkpoint, .. } => {
-                    &checkpoint.snapshot.context
-                }
-                _ => continue,
-            };
-            if let Some(status) = selected(context, phase, expected) {
-                return status;
-            }
+            .swap(view.cursor.get(), std::sync::atomic::Ordering::SeqCst);
+        assert!(view.cursor.get() > previous);
+        if let Some(status) = selected(&view.snapshot.context, phase, expected) {
+            return status;
         }
     }
 }
@@ -198,17 +185,16 @@ async fn detached_summary_outlives_two_attempts_and_installs_only_after_idle() {
         matches!(outcome, RuntimeClientOutcome::Cancelled { .. }),
         "{outcome:?}"
     );
-    let committed = second_events.iter().find_map(|event| match event {
-        RuntimeClientEvent::ContextCompactionOperationUpdated { context } => context
-            .compaction_operations
-            .iter()
-            .find(|item| {
-                item.status.phase == Phase::Committed
-                    && item.status.operation_id == ready.operation_id
-            })
-            .map(|item| item.status.clone()),
-        _ => None,
-    });
+    let committed = second_events
+        .view
+        .snapshot
+        .context
+        .compaction_operations
+        .iter()
+        .find(|item| {
+            item.status.phase == Phase::Committed && item.status.operation_id == ready.operation_id
+        })
+        .map(|item| item.status.clone());
     let committed = match committed {
         Some(status) => status,
         None => next_status(&driver, Phase::Committed, Some(&ready.operation_id)).await,

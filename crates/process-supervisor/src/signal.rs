@@ -58,9 +58,15 @@ impl ProcessSignal {
     #[must_use]
     pub fn child(&self) -> Self {
         Self {
-            token: self.token.child_token(),
+            token: self.child_token(),
             commit_gate: self.commit_gate.clone(),
         }
+    }
+
+    /// Passes cancellation to a token consumer without giving it authority to cancel the owner.
+    #[must_use]
+    pub fn child_token(&self) -> CancellationToken {
+        self.token.child_token()
     }
 
     /// Whether cancellation has been requested.
@@ -73,4 +79,19 @@ impl ProcessSignal {
     pub async fn cancelled(&self) {
         self.token.cancelled().await;
     }
+}
+
+#[test]
+fn token_consumers_cannot_cancel_the_operation_or_its_siblings() {
+    let owner = ProcessSignal::new();
+    let child = owner.child();
+    let consumer = child.child_token();
+    let sibling = child.child_token();
+    consumer.cancel();
+    assert!(!child.is_cancelled());
+    assert!(!owner.is_cancelled());
+    assert!(!sibling.is_cancelled());
+    owner.cancel();
+    assert!(sibling.is_cancelled());
+    assert!(child.child_token().is_cancelled());
 }

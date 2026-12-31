@@ -3,13 +3,13 @@ import { afterEach, expect, it } from 'vitest';
 import { Server, checkpoint } from './fixture';
 import { AgentTraceReader } from '../src/client/agent-trace';
 import { traceTool } from './trace-fixture';
-import type {CheckpointPage,TraceInspectionHead,TraceFieldSource} from '../../protocol/app-server/v107';
+import type {CheckpointPage,TraceInspectionHead,TraceFieldSource} from '../../protocol/app-server/v108';
 import {traceInspectionHead} from '../../protocol/app-server/trace-inspection';
 import {readTraceFieldWindow} from '../../protocol/app-server/trace-field';
 import { refreshTrace, replaceTrace, selectTrace } from '../src/client/trace';
 const locator = { occurrence: { locator: { type: 'by_message_id' as const, message_id: 'historical-assistant' }, block_index: 2 }, call_id: 'reused-call', tool_id: 'tool-bash' };
 const child = {agent_id:'child',child_conversation_id:'conversation-child',activation_id:'activation-child',state:'active' as const};
-const childCut = {conversation_id:child.child_conversation_id,activation_id:child.activation_id,revision:'1',through:'1',domain_revisions:{},collection_cuts:{}};
+const childCut = {conversation_id:child.child_conversation_id,activation_id:child.activation_id,through:'1',domain_revisions:{},collection_cuts:{}};
 let server: Server;
 const rootCut = () => checkpoint(server.client.getSnapshot().views.A.snapshot!).read_cut;
 afterEach(() => server?.client.disconnect());
@@ -23,7 +23,7 @@ it('native root location selects an unloaded record, retains its interval throug
   const cut={...rootCut(),revision:'7',through:'7'},original='{"name":"original-tool","opaque":18446744073709551615}';
   const field:Extract<TraceFieldSource,{type:'value'}>={type:'value',field:'definition',domain:'trace.records.2.detail.request.tools',item_offset:3,path:[],encoded_bytes:String(new TextEncoder().encode(original).length)};
   const head:TraceInspectionHead={id:'trace:7',kind:'tool',record:traceTool(7),content:{type:'tool',definition:{type:'available',field}}};
-  const page:CheckpointPage={domain:'trace.records.7.detail',cursor:cut.revision,read_cut:cut,total:'1',next_offset:null,collections:[],items:[{offset:'0',identity:'trace:7',key:null,value:JSON.parse(JSON.stringify(head)),content:[],deferred:true,body_complete:false}]};
+  const page:CheckpointPage={domain:'trace.records.7.detail',read_cut:cut,total:'1',next_offset:null,collections:[],items:[{offset:'0',identity:'trace:7',key:null,value:JSON.parse(JSON.stringify(head)),content:[],deferred:true,body_complete:false}]};
   server.handlers.set('session/traceHistoryDetail', request => {expect(request.params).toMatchObject({session_id:'A',record_id:'trace:7'});return {type:'session_trace_history_detail',conversation_id:cut.conversation_id,page};});
   server.handlers.set('session/traceValueRead',request=>{expect(request.params).toMatchObject({session_id:'A',cut,domain:field.domain,item_offset:field.item_offset,path:[],offset:0,max_bytes:65536});return {type:'checkpoint_value_chunk',chunk:{cut,domain:field.domain,item_offset:field.item_offset,path:[],offset:0,readable_end:new TextEncoder().encode(original).length,next_offset:null,representation:'canonical_json_v1',bytes_base64:btoa(original)}};});
   expect(await server.client.locateToolTrace('A', locator)).toBe(true);
@@ -106,7 +106,7 @@ it('a root tool landing resumes live updates when the latest page overlaps its i
   await server.client.locateToolTrace('A', locator);
   const epoch = server.client.getSnapshot().views.A.trace!.epoch;
   const publish = async () => {
-    server.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: server.target('A'), cursor: String(++server.cursor), event: { type: 'trace_changed' } } });
+    server.advanceJournal(String(server.cursor+1n));
     await server.client['traces']['traceReads'].get('A')!.work;
   };
   records = [traceTool(7), traceTool(8)];
@@ -139,4 +139,93 @@ it('lifecycle-only interest pages cannot resume or extend a historical landing',
   const next = refreshTrace(cache, { records: [traceTool(7), traceTool(8)] }, [{ ...record, state: 'completed' }], undefined, true);
   expect(next.page.records.map(row => row.id)).toEqual(['trace:7']);
   expect(next.selection?.state).toBe('completed'); expect(next.located).toBe(true);
+});
+
+async function browse() {
+  server = new Server();
+  await server.connect();
+  server.idleHistory.add('A');
+  expect(await server.client.browseHistory('A', () => true)).toBe(true);
+  const cut = checkpoint(server.snapshots.get('A')!).read_cut;
+  const preview = () => server.client.getSnapshot().views.A.tracePreview?.cache;
+  return { cut, preview };
+}
+
+it('locates an inherited Tool with its original cut, pages back and returns to latest without attachment', async () => {
+  const { cut, preview } = await browse();
+  const id = 'trace:18446744073709551623';
+  const source = { ...cut, through: '7' };
+  server.handlers.set('session/traceHistoryLocateTool', request => {
+    expect(request.params).toEqual({ session_id: 'A', node_id: 'node-A', locator });
+    return { type: 'trace_tool_location', location: { record_id: id, page: {
+      read_cut: cut, records: [traceTool(7, { id, position: id })], record_cuts: { [id]: source }, next_cursor: id,
+    } } };
+  });
+  server.handlers.set('session/traceHistory', request => {
+    if (request.method !== 'session/traceHistory') throw Error('history');
+    const older = request.params.before === id;
+    return { type: 'session_trace_history', conversation_id: 'conversation-A',
+      page: { read_cut: cut, records: [traceTool(older ? 6 : 999)], next_cursor: null } };
+  });
+  expect(await server.client.locateToolTrace('A', locator)).toBe(true);
+  await server.client.loadInitialTrace('A');
+  expect(preview()?.selection?.id).toBe(id);
+  expect(preview()?.readCuts?.[id]).toEqual(source);
+  expect(preview()?.fields).toBeTruthy();
+  expect(server.requests.filter(r => r.request.method === 'session/traceHistory')).toHaveLength(0);
+  await server.client.loadEarlierTrace('A');
+  expect(preview()?.page.records.map(row => row.id)).toEqual(['trace:6', id]);
+  expect(preview()?.selection?.id).toBe(id);
+  server.held.add('session/traceHistory');
+  const latest = server.client.returnToLatestTrace('A');
+  const request = await server.waitFor('session/traceHistory', 2);
+  expect(preview()?.selection?.id).toBe(id);
+  server.reply(request);
+  await latest;
+  expect(preview()?.located).toBeUndefined();
+  expect(preview()?.page.records.map(row => row.id)).toEqual(['trace:999']);
+  expect(server.requests.filter(r => ['thread/resume', 'session/trace', 'session/traceLocateTool'].includes(r.request.method))).toHaveLength(0);
+});
+
+it('rejects a cold Tool location with foreign evidence and drops a revoked reply', async () => {
+  const { cut, preview } = await browse();
+  await server.client.loadInitialTrace('A');
+  const before = preview();
+  server.handlers.set('session/traceHistoryLocateTool', () => ({ type: 'trace_tool_location', location: {
+    record_id: 'trace:7', page: { read_cut: { ...cut, conversation_id: 'foreign' }, records: [traceTool(7)] },
+  } }));
+  await expect(server.client.locateToolTrace('A', locator)).rejects.toThrow('cut');
+  expect(preview()).toBe(before);
+  let authorized = true;
+  server.client.setSessionAdmission(async (_id, current) => ({ current: () => authorized && current(), validate: async () => authorized }));
+  server.held.add('session/traceHistoryLocateTool');
+  const pending = server.client.locateToolTrace('A', locator);
+  const request = await server.waitFor('session/traceHistoryLocateTool', 2);
+  authorized = false;
+  server.reply(request);
+  expect(await pending).toBe(false);
+  expect(preview()).toBe(before);
+});
+
+it('fences a delayed cold Trace head and older Tool lookup after a newer landing', async () => {
+  const { cut, preview } = await browse();
+  server.held.add('session/traceHistory');
+  server.held.add('session/traceHistoryLocateTool');
+  const head = server.client.loadInitialTrace('A');
+  const oldHead = await server.waitFor('session/traceHistory', 1);
+  const first = server.client.locateToolTrace('A', locator);
+  const oldTool = await server.waitFor('session/traceHistoryLocateTool', 1);
+  const second = server.client.locateToolTrace('A', { ...locator, call_id: 'second' });
+  const freshTool = await server.waitFor('session/traceHistoryLocateTool', 2);
+  server.handlers.set('session/traceHistoryLocateTool', () => ({ type: 'trace_tool_location', location: {
+    record_id: 'trace:8', page: { read_cut: cut, records: [traceTool(8)] },
+  } }));
+  server.reply(freshTool);
+  expect(await second).toBe(true);
+  server.reply(oldTool);
+  expect(await first).toBe(false);
+  server.reply(oldHead);
+  await head;
+  expect(preview()?.selection?.id).toBe('trace:8');
+  expect(preview()?.located).toBe(true);
 });

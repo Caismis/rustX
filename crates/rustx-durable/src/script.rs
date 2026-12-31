@@ -24,6 +24,11 @@ pub struct Handover {
 }
 
 pub trait ScriptJournal: Send + Sync {
+    fn script_approval_requested(
+        &self,
+        child: &ToolInvocationId,
+    ) -> Result<bool, ConversationStoreError>;
+
     fn script_handover(&self) -> Result<Option<Handover>, ConversationStoreError>;
 
     /// Reads exactly one transition. A missing revision inside the head is corruption.
@@ -52,7 +57,6 @@ pub struct Admission {
     pub turn: u32,
     pub principal: rustx_types::runtime::identity::AgentId,
     pub invocation: rustx_types::tools::types::ToolInvocation,
-    pub approved: bool,
     pub binding: String,
     pub post: Option<Box<crate::hooks::HookOccurrence>>,
 }

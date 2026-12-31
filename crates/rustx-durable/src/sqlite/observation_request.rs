@@ -7,7 +7,7 @@ use crate::observation::{
 use crate::sqlite::statements::FixedStatements;
 use rustx_types::runtime::identity::RequestId;
 mod frozen_read;
-pub(super) use frozen_read::{RequestRead, RequestReadCache};
+pub(super) use frozen_read::{RequestPart, RequestRead, RequestReadCache};
 mod input;
 #[cfg(test)]
 mod input_tests;
@@ -65,16 +65,17 @@ pub fn legacy_request_source_bytes(
     messages: &rustx_types::model::selected_input::SelectedModelInput,
     snapshot: &crate::model::snapshot::RequestSnapshot,
 ) -> Result<Vec<u8>, ConversationStoreError> {
-    let capture = |_ordinal: u64, _bytes: &[u8]| Ok(());
     let value = crate::observation::trace::frozen_request_detail(
         snapshot,
         FrozenMessages {
+            first: 0,
+            retained_through: retained_through(connection, snapshot, sequence),
             connection,
             scope,
             messages,
             snapshot,
             sequence,
-            capture_header: &capture,
+            headers: None,
         },
     );
     let mut bytes = Vec::new();
@@ -93,19 +94,17 @@ pub fn legacy_field_headers_oracle(
     snapshot: &crate::model::snapshot::RequestSnapshot,
 ) -> Result<Vec<LegacyFieldHeader>, ConversationStoreError> {
     let headers = std::cell::RefCell::new(Vec::new());
-    let capture = |_ordinal: u64, bytes: &[u8]| {
-        headers.borrow_mut().push(bytes.to_vec());
-        Ok(())
-    };
     let value = crate::observation::trace::frozen_request_detail(
         snapshot,
         FrozenMessages {
+            first: 0,
+            retained_through: retained_through(connection, snapshot, sequence),
             connection,
             scope,
             messages,
             snapshot,
             sequence,
-            capture_header: &capture,
+            headers: Some(&headers),
         },
     );
     let source = crate::read_layout::SeekableObservationSource::new(&value).map_err(storage)?;
@@ -136,24 +135,26 @@ pub fn legacy_field_headers_oracle(
         .map_err(storage)?;
     Ok(fields)
 }
-type CaptureHeader<'a> = dyn Fn(u64, &[u8]) -> Result<(), ConversationStoreError> + 'a;
 struct FrozenMessages<'a> {
+    first: usize,
+    retained_through: Option<u64>,
     connection: &'a Connection,
     scope: &'a rustx_types::runtime::identity::ConversationId,
     messages: &'a rustx_types::model::selected_input::SelectedModelInput,
     snapshot: &'a crate::model::snapshot::RequestSnapshot,
     sequence: u64,
-    capture_header: &'a CaptureHeader<'a>,
+    headers: Option<&'a std::cell::RefCell<Vec<Vec<u8>>>>,
 }
 impl serde::Serialize for FrozenMessages<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::{Error as _, SerializeSeq as _};
         let mut sequence = serializer.serialize_seq(Some(self.messages.len()))?;
-        for (ordinal, message) in self.messages.iter().enumerate() {
+        for (local, message) in self.messages.iter().enumerate() {
+            let ordinal = self.first + local;
             let frozen = self
                 .snapshot
                 .input
-                .get(ordinal)
+                .get(local)
                 .ok_or_else(|| S::Error::custom("frozen request item absent"))?;
             let (mut view, header) = input_view(
                 self.connection,
@@ -174,16 +175,19 @@ impl serde::Serialize for FrozenMessages<'_> {
             if crate::observation::trace::identity_fits(occurrence.request_id.as_str()) {
                 view.request_occurrence = Some(occurrence.clone());
             }
-            let retained = if ordinal == 0 && view.compaction_summary {
-                retained_count(self.connection, self.snapshot, self.sequence)
-            } else {
-                None
-            };
-            let value = message_value_capture(header.as_ref(), &view, ordinal, retained)
-                .map_err(S::Error::custom)?;
-            let bytes = rustx_types::observation::bounded::bounded_bytes(&value, 16_384)
-                .ok_or_else(|| S::Error::custom("request item header exceeds bound"))?;
-            (self.capture_header)(ordinal as u64, &bytes).map_err(S::Error::custom)?;
+            if let Some(headers) = self.headers {
+                let retained = if ordinal == 0 && view.compaction_summary {
+                    self.retained_through
+                        .and_then(|through| retained_count(self.connection, self.snapshot, through))
+                } else {
+                    None
+                };
+                let value = message_value_capture(header.as_ref(), &view, ordinal, retained)
+                    .map_err(S::Error::custom)?;
+                let bytes = rustx_types::observation::bounded::bounded_bytes(&value, 16_384)
+                    .ok_or_else(|| S::Error::custom("request item header exceeds bound"))?;
+                headers.borrow_mut().push(bytes);
+            }
             sequence.serialize_element(&input::FrozenMessage {
                 request_occurrence: &occurrence,
                 provenance: provenance::Raw::frozen(frozen, &view.provenance),
@@ -232,7 +236,8 @@ pub fn validate_start(
 ) -> Result<(), ConversationStoreError> {
     let agent: bool = connection
         .query_row_cached(
-            "SELECT EXISTS(SELECT 1 FROM conversation_entries WHERE wire_sequence=?1 AND wire_sequence<=?2 AND event_owner_kind='agent' AND event_kind='model_request_started')",
+            "SELECT EXISTS(SELECT 1 FROM conversation_entries WHERE wire_sequence=?1 AND wire_sequence>0 AND wire_sequence<=?2
+             AND trace_anchor_total IS NOT NULL AND event_owner_kind='agent' AND event_kind='model_request_started')",
             params![sequence, through],
             |row| row.get(0),
         )
@@ -254,10 +259,15 @@ pub fn page_at(
     offset: u64,
     limit: usize,
 ) -> Result<RequestObservationPage, ConversationStoreError> {
-    RequestRead::load(connection, sequence, through)?.page(path, offset, limit)
+    RequestReadCache::default()
+        .get(
+            connection,
+            sequence,
+            through,
+            RequestPart::page(path, offset, limit)?,
+        )?
+        .page(path, offset, limit)
 }
-// The CASE branches must reject malformed cells before rusqlite allocates them.
-// NULL is legal only for an absent key; integer 0 deliberately fails BLOB decode.
 #[cfg(feature = "test-hooks")]
 pub fn read_at(
     connection: &Connection,
@@ -267,7 +277,9 @@ pub fn read_at(
     offset: u64,
     max_bytes: u32,
 ) -> Result<ObservationValueChunk, ConversationStoreError> {
-    RequestRead::load(connection, sequence, through)?.read(path, offset, max_bytes)
+    RequestReadCache::default()
+        .get(connection, sequence, through, RequestPart::field(path))?
+        .read(path, offset, max_bytes)
 }
 #[cfg(feature = "test-hooks")]
 pub fn field_header_at(
@@ -276,7 +288,9 @@ pub fn field_header_at(
     through: u64,
     path: &[String],
 ) -> Result<RequestObservationField, ConversationStoreError> {
-    RequestRead::load(connection, sequence, through)?.field(path)
+    RequestReadCache::default()
+        .get(connection, sequence, through, RequestPart::field(path))?
+        .field(path)
 }
 fn typed_value<T: serde::Serialize + schemars::JsonSchema>(
     value: &T,
@@ -290,140 +304,31 @@ fn typed_value<T: serde::Serialize + schemars::JsonSchema>(
     .map_err(|error| storage(error.to_string()))
 }
 
-fn outcome_header(
-    event: &rustx_types::events::types::RuntimeEventEnvelope,
-    source: &crate::observation::trace::frozen::RequestOutcomeSource<'_>,
-) -> Result<crate::observation::RequestObservationOutcome, ConversationStoreError> {
-    let encoded_bytes = super::content::structural_json(source)?.len() as u64;
-    let failure_deferred = source
-        .failure
-        .as_ref()
-        .is_some_and(|value| value.message().chars().nth(256).is_some());
-    let failure = source
-        .failure
-        .as_ref()
-        .map(crate::observation::trace::frozen::BorrowedFailure::header);
-    Ok(crate::observation::RequestObservationOutcome {
-        terminal_sequence: event.sequence,
-        event_id: (event.event_id.as_str().len() <= 512).then(|| event.event_id.clone()),
-        usage: source.usage.clone(),
-        failure,
-        generation: source.generation,
-        failure_deferred,
-        encoded_bytes,
-    })
-}
-
 fn terminal_at(
     connection: &Connection,
+    request: &RequestId,
     source_sequence: u64,
     through: u64,
 ) -> Result<Option<rustx_types::events::types::RuntimeEventEnvelope>, ConversationStoreError> {
-    validate_start(connection, source_sequence, through)?;
-    let terminal: Option<Option<u64>> = connection
+    let terminal: Option<u64> = connection
         .query_row_cached(
-            "SELECT min(wire_sequence) FROM (
-           SELECT min(e.wire_sequence) AS wire_sequence FROM conversation_entries e JOIN request_documents d
-             ON d.scope=e.conversation_id AND d.key=e.event_request_id
-             WHERE d.kind='request' AND d.wire_sequence=?1 AND e.event_kind='model_request_completed'
-           UNION ALL
-           SELECT min(e.wire_sequence) AS wire_sequence FROM conversation_entries e JOIN request_documents d
-             ON d.scope=e.conversation_id AND d.key=e.event_request_id
-             WHERE d.kind='request' AND d.wire_sequence=?1 AND e.event_kind='model_request_failed'
-         )",
-            [source_sequence],
+            "SELECT min(wire_sequence) FROM entries INDEXED BY entries_journal_request_id_kind_idx
+             WHERE conversation_id=rustx_conversation_row() AND event_request_id=?1
+               AND event_kind IN ('model_request_completed','model_request_failed')
+               AND wire_sequence<=?2",
+            params![request.as_str(), through],
             |row| row.get(0),
         )
-        .optional()
         .map_err(|error| sqlite_error(&error, error.to_string()))?;
-    let Some(terminal) = terminal.flatten().filter(|sequence| *sequence <= through) else {
+    let Some(terminal) = terminal else {
         return Ok(None);
     };
     if terminal <= source_sequence {
         return Err(storage("request terminal precedes the frozen request"));
     }
-    super::journal::find_event_at_sequence(connection, terminal)?
-        .map(Some)
-        .ok_or_else(|| storage("native request outcome unavailable"))
+    super::observation_trace::event_at(connection, terminal).map(Some)
 }
 
-pub fn outcome_at(
-    connection: &Connection,
-    source_sequence: u64,
-    through: u64,
-) -> Result<Option<crate::observation::RequestObservationOutcome>, ConversationStoreError> {
-    terminal_at(connection, source_sequence, through)?
-        .map(|event| {
-            let source = crate::observation::trace::frozen_request_outcome(&event.event)
-                .ok_or_else(|| storage("native request outcome unavailable"))?;
-            outcome_header(&event, &source)
-        })
-        .transpose()
-}
-pub fn outcome_read_at(
-    connection: &Connection,
-    source_sequence: u64,
-    through: u64,
-    path: &[String],
-    offset: u64,
-    max_bytes: u32,
-) -> Result<ObservationValueChunk, ConversationStoreError> {
-    let event = terminal_at(connection, source_sequence, through)?.ok_or_else(|| {
-        ConversationStoreError::InvalidReference(
-            "request terminal source is outside native cut".into(),
-        )
-    })?;
-    let source = crate::observation::trace::frozen_request_outcome(&event.event)
-        .ok_or_else(|| storage("native request outcome unavailable"))?;
-    let bytes = match path
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .as_slice()
-    {
-        [] => super::content::structural_json(&source)?,
-        ["failure"] => super::content::structural_json(&source.failure)?,
-        ["failure", "message", "text"] => super::content::structural_json(
-            &source
-                .failure
-                .as_ref()
-                .map(crate::observation::trace::frozen::BorrowedFailure::message),
-        )?,
-        ["usage"] => super::content::structural_json(&source.usage)?,
-        ["generation"] => super::content::structural_json(&source.generation)?,
-        _ => {
-            return Err(ConversationStoreError::InvalidReference(
-                "request terminal field is not allowlisted".into(),
-            ));
-        }
-    };
-    super::content::value_chunk(&bytes, offset, max_bytes)
-}
-
-pub fn outcome(
-    connection: &Connection,
-    request: &RequestId,
-    through: u64,
-) -> Result<Option<crate::observation::RequestObservationOutcome>, ConversationStoreError> {
-    outcome_at(connection, started(connection, request, through)?, through)
-}
-pub fn outcome_read(
-    connection: &Connection,
-    request: &RequestId,
-    through: u64,
-    path: &[String],
-    offset: u64,
-    max_bytes: u32,
-) -> Result<ObservationValueChunk, ConversationStoreError> {
-    outcome_read_at(
-        connection,
-        started(connection, request, through)?,
-        through,
-        path,
-        offset,
-        max_bytes,
-    )
-}
 fn bounded_message_descriptor(
     message: &crate::observation::trace::TraceRequestMessage,
     mut loaded: usize,
@@ -476,20 +381,16 @@ fn bounded_message_descriptor(
     };
     Ok(value)
 }
-fn retained_count(
+fn retained_through(
     connection: &Connection,
     snapshot: &crate::model::snapshot::RequestSnapshot,
     sequence: u64,
-) -> Option<u32> {
-    use rustx_types::model::projected::FrozenModelInput;
-    use rustx_types::runtime::identity::MessageId;
-
+) -> Option<u64> {
+    let checkpoint = snapshot.history_cut.checkpoint_id.as_ref()?;
     let activation =
         super::projection::eligibility_header(connection, snapshot.history_cut.activation.0)
             .ok()?;
-    if activation.checkpoint != snapshot.history_cut.checkpoint_id.as_ref()?.as_str()
-        || activation.journal >= sequence
-    {
+    if activation.checkpoint != checkpoint.as_str() || activation.journal >= sequence {
         return None;
     }
     let previous_start = connection.query_row_cached(
@@ -514,9 +415,19 @@ fn retained_count(
         )
         .optional()
         .ok()?;
-    let mut through = first_inbound.map_or(installed_through, |first| {
+    Some(first_inbound.map_or(installed_through, |first| {
         installed_through.min(first.saturating_sub(1))
-    });
+    }))
+}
+
+fn retained_count(
+    connection: &Connection,
+    snapshot: &crate::model::snapshot::RequestSnapshot,
+    mut through: u64,
+) -> Option<u32> {
+    use rustx_types::model::projected::FrozenModelInput;
+    use rustx_types::runtime::identity::MessageId;
+
     let position = |id: &MessageId| -> Option<u64> {
         connection
             .query_row_cached(

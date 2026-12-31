@@ -58,17 +58,17 @@ const test = base.extend<{ readingScenario: string; reading: { fixture: Awaited<
     following.stop();
     inFlight = undefined;
     phase = 'first turn page';
-    const firstPage = (await remote.client.call('session/turns', { target: attached.target, offset: 0, limit: 64 }, 'conversation_turns')).page;
+    const firstPage = (await remote.client.call('session/turns', { session_id: attached.target.session_id, node_id: null, offset: 0, limit: 64 }, 'conversation_turns')).page;
     const first=firstPage.turns[0];
     phase = 'latest transcript';
-    const latest = (await remote.client.call('session/transcript', { target: attached.target, at: { type: 'latest' }, limit: 32 }, 'transcript_window')).window;
+    const latest = (await remote.client.call('session/history', { session_id: attached.target.session_id, node_id: null, at: { type: 'latest' }, limit: 32 }, 'session_history')).window;
     expect(BigInt(latest.page.entries![0].cursor) - BigInt(first.cursor!)).toBeGreaterThan(512n);
     phase = 'first turn transcript';
-    const firstWindow = (await remote.client.call('session/transcript', { target: attached.target, at: { type: 'turn_ordinal', ordinal: first.ordinal, cut: firstPage.cut }, limit: 32 }, 'transcript_window')).window;
+    const firstWindow = (await remote.client.call('session/history', { session_id: attached.target.session_id, node_id: null, at: { type: 'turn_ordinal', ordinal: first.ordinal, cut: firstPage.cut }, limit: 32 }, 'session_history')).window;
     const sourceEntry = firstWindow.page.entries!.find(entry => entry.item.type === 'message' && entry.item.message.role === 'assistant')!;
     if (sourceEntry.item.type !== 'message') throw new Error('Missing canonical source message');
     phase = 'exact original message';
-    const exact = (await remote.client.call('session/transcript', { target: attached.target, at: { type: 'message', id: sourceEntry.item.message.id, cut: firstWindow.cut }, limit: 1 }, 'transcript_window')).window;
+    const exact = (await remote.client.call('session/history', { session_id: attached.target.session_id, node_id: null, at: { type: 'message', id: sourceEntry.item.message.id, cut: firstWindow.cut }, limit: 1 }, 'session_history')).window;
     expect(exact.target_cursor).toBe(sourceEntry.cursor);
     expect(exact.target ?? null).toBeNull();
     expect(exact.page.entries).toHaveLength(1);
@@ -113,9 +113,9 @@ test('native distant reading rail, detached/latest follow and measured width in 
         }
         send(data: Parameters<WebSocket['send']>[0]) {
           const request = JSON.parse(String(data));
-          if (request.method === 'session/transcript' && request.params.at.type === 'turn_ordinal') { this.methods.set(String(request.id), 'turn'); state.reads++; }
-          if (request.method === 'session/transcript') state.requests.push(request);
-          if (request.method === 'session/transcript' && request.params.at.type !== 'turn_ordinal') state.other++;
+          if (request.method === 'session/history' && request.params.at.type === 'turn_ordinal') { this.methods.set(String(request.id), 'turn'); state.reads++; }
+          if (request.method === 'session/history' && request.params.at.type !== 'latest') state.requests.push(request);
+          if (request.method === 'session/history' && !['turn_ordinal', 'latest'].includes(request.params.at.type)) state.other++;
           super.send(data);
         }
       }

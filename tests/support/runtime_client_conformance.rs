@@ -44,7 +44,6 @@
 
 #![allow(dead_code)]
 
-use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -57,13 +56,14 @@ use rustx::model::finish::ModelFinishReason;
 use rustx::observation::tool::ForegroundToolState;
 use rustx::runtime::identity::ToolExecutionId;
 use rustx::runtime::types::CancellationReason;
+use rustx::runtime_client::checkpoint::RuntimeClientCheckpoint;
 use rustx::runtime_client::transport::stdio::{
     StdioSessionEnd, StdioTransportError, serve_stdio_jsonl_with_io,
 };
 use rustx::runtime_client::{
-    EventDelivery, RequestId, RuntimeClientCursor, RuntimeClientEndpoint, RuntimeClientError,
-    RuntimeClientEvent, RuntimeClientHost, RuntimeClientOutcome, RuntimeClientProtocolEvent,
-    RuntimeClientRequest, RuntimeClientResponse, RuntimeClientResult, RuntimeClientSnapshot,
+    RequestId, RuntimeClientCursor, RuntimeClientEndpoint, RuntimeClientError, RuntimeClientHost,
+    RuntimeClientOutcome, RuntimeClientRequest, RuntimeClientResponse, RuntimeClientResult,
+    RuntimeClientSnapshot, ViewDelivery,
 };
 use rustx::tools::executor::ToolRegistry;
 use rustx::tools::types::{
@@ -80,7 +80,7 @@ const LIVENESS_GUARD: Duration = Duration::from_secs(45);
 pub trait RuntimeClientProtocolDriver: Send {
     fn request(&mut self, request: RuntimeClientRequest) -> BoxFuture<'_, RuntimeClientResponse>;
 
-    fn next_event(&mut self) -> BoxFuture<'_, RuntimeClientProtocolEvent>;
+    fn next_view(&mut self) -> BoxFuture<'_, Arc<RuntimeClientCheckpoint>>;
 }
 
 pub trait DriverFactory: Send + Sync {
@@ -107,11 +107,11 @@ impl RuntimeClientProtocolDriver for DirectEndpointDriver {
         Box::pin(async move { self.endpoint.handle_request_async(request).await })
     }
 
-    fn next_event(&mut self) -> BoxFuture<'_, RuntimeClientProtocolEvent> {
+    fn next_view(&mut self) -> BoxFuture<'_, Arc<RuntimeClientCheckpoint>> {
         Box::pin(async move {
-            match self.endpoint.next_event().await {
-                EventDelivery::Event(event) => event,
-                other => panic!("the subscription must stay open and contiguous, got {other:?}"),
+            match self.endpoint.next_view().await {
+                ViewDelivery::View(event) => event,
+                other => panic!("the subscription must stay open, got {other:?}"),
             }
         })
     }
@@ -133,7 +133,7 @@ pub struct StdioJsonlDriver {
     /// The client's request stream (closing it is EOF for the session).
     to_session: Option<tokio::io::DuplexStream>,
     from_session: BufReader<tokio::io::DuplexStream>,
-    buffered_events: VecDeque<RuntimeClientProtocolEvent>,
+    buffered_view: Option<Arc<RuntimeClientCheckpoint>>,
     has_subscription: bool,
     session: Option<tokio::task::JoinHandle<Result<StdioSessionEnd, StdioTransportError>>>,
 }
@@ -159,7 +159,7 @@ impl StdioJsonlDriver {
         Self {
             to_session: Some(to_session),
             from_session: BufReader::new(from_session),
-            buffered_events: VecDeque::new(),
+            buffered_view: None,
             has_subscription: false,
             session: Some(session),
         }
@@ -209,7 +209,7 @@ impl StdioJsonlDriver {
                 self.has_subscription,
                 "a notification requires an acknowledged active subscription"
             );
-            OutboundRecord::Event(
+            OutboundRecord::View(
                 serde_json::from_str(payload).expect("a notification decodes exactly"),
             )
         } else {
@@ -223,7 +223,7 @@ impl StdioJsonlDriver {
 #[allow(clippy::large_enum_variant)]
 enum OutboundRecord {
     Response(RuntimeClientResponse),
-    Event(RuntimeClientProtocolEvent),
+    View(Arc<RuntimeClientCheckpoint>),
 }
 
 impl RuntimeClientProtocolDriver for StdioJsonlDriver {
@@ -244,25 +244,25 @@ impl RuntimeClientProtocolDriver for StdioJsonlDriver {
                             _ => None,
                         };
                         if let Some(active) = subscription_state {
-                            self.buffered_events.clear();
+                            self.buffered_view = None;
                             self.has_subscription = active;
                         }
                         return response;
                     }
-                    OutboundRecord::Event(event) => self.buffered_events.push_back(event),
+                    OutboundRecord::View(event) => self.buffered_view = Some(event),
                 }
             }
         })
     }
 
-    fn next_event(&mut self) -> BoxFuture<'_, RuntimeClientProtocolEvent> {
+    fn next_view(&mut self) -> BoxFuture<'_, Arc<RuntimeClientCheckpoint>> {
         Box::pin(async move {
             assert!(self.has_subscription, "the subscription must be active");
-            if let Some(event) = self.buffered_events.pop_front() {
+            if let Some(event) = self.buffered_view.take() {
                 return event;
             }
             match self.receive().await {
-                OutboundRecord::Event(event) => event,
+                OutboundRecord::View(event) => event,
                 OutboundRecord::Response(response) => {
                     panic!("no request is outstanding, got response {response:?}")
                 }
@@ -306,7 +306,7 @@ pub async fn stdio_subscription_change_retires_buffered_notifications(detach: bo
         .await;
         let mut driver = StdioJsonlDriver::new(&fixture.host);
         let (_, cursor) = initialize(&mut driver, 1).await;
-        submit(&mut driver, 2, "complete before replay").await;
+        submit(&mut driver, 2, "complete before registration").await;
         fixture.runtime.attempt_settlement(0).await;
         fixture.host.projection_settled().await;
         let (_, settled) = snapshot(&mut driver, 3).await;
@@ -315,12 +315,11 @@ pub async fn stdio_subscription_change_retires_buffered_notifications(detach: bo
         assert_ne!(driver.from_session.fill_buf().await.unwrap(), [] as [u8; 0]);
         snapshot(&mut driver, 5).await;
         let buffered = driver
-            .buffered_events
-            .front()
+            .buffered_view
+            .as_ref()
             .expect("the request buffered an old-subscription notification")
             .cursor;
-        assert_eq!(buffered.get(), cursor.get() + 1);
-        assert!(settled > buffered, "the completed turn has a replay suffix");
+        assert_eq!(buffered, settled);
 
         let (_, through) = if detach {
             assert_eq!(
@@ -337,18 +336,17 @@ pub async fn stdio_subscription_change_retires_buffered_notifications(detach: bo
         } else {
             let unavailable = RuntimeClientCursor::new(u64::MAX);
             let rejected = driver
-                .request(RuntimeClientRequest::SubscribeEvents {
+                .request(RuntimeClientRequest::SubscribeView {
                     id: RequestId::new(6),
                     after_cursor: unavailable,
                 })
                 .await;
             assert!(matches!(
                 error(rejected),
-                RuntimeClientError::ResyncRequired { after_cursor, .. }
-                    if after_cursor == unavailable
+                RuntimeClientError::InvalidRequest { .. }
             ));
             assert_eq!(
-                driver.buffered_events.front().map(|event| event.cursor),
+                driver.buffered_view.as_ref().map(|event| event.cursor),
                 Some(buffered),
                 "a rejected subscription preserves the current notification queue"
             );
@@ -358,14 +356,14 @@ pub async fn stdio_subscription_change_retires_buffered_notifications(detach: bo
             );
             snapshot(&mut driver, 7).await
         };
-        subscribe(&mut driver, 8, buffered).await;
-        let replay = receive_until(&mut driver, buffered, |event| event.cursor == through).await;
-        assert_eq!(settlements(&replay), 1);
+        subscribe(&mut driver, 8, cursor).await;
+        let current = receive_until(&mut driver, cursor, |view| view.cursor >= through).await;
+        assert!(is_settled(&current));
         assert_eq!(driver.finish().await.unwrap(), StdioSessionEnd::InputEof);
         fixture.runtime.shutdown().await.unwrap();
     })
     .await
-    .expect("subscription replacement and replay must complete");
+    .expect("subscription replacement must deliver the current view");
 }
 
 pub use crate::scripted_suites::support::runtime_client_fixture::{
@@ -463,7 +461,7 @@ pub async fn subscribe(
     after_cursor: RuntimeClientCursor,
 ) {
     let response = driver
-        .request(RuntimeClientRequest::SubscribeEvents {
+        .request(RuntimeClientRequest::SubscribeView {
             id: RequestId::new(id),
             after_cursor,
         })
@@ -530,7 +528,7 @@ pub async fn transcript_page(
 async fn capability_field<T: serde::de::DeserializeOwned + schemars::JsonSchema>(
     driver: &mut dyn RuntimeClientProtocolDriver,
     id: u64,
-    cut: &rustx::observation::cut::CheckpointReadCut,
+    cut: &rustx::observation::cut::ViewSources,
     domain: &str,
     item_offset: u64,
     field: &str,
@@ -541,7 +539,7 @@ async fn capability_field<T: serde::de::DeserializeOwned + schemars::JsonSchema>
 async fn capability_value<T: serde::de::DeserializeOwned + schemars::JsonSchema>(
     driver: &mut dyn RuntimeClientProtocolDriver,
     id: u64,
-    cut: &rustx::observation::cut::CheckpointReadCut,
+    cut: &rustx::observation::cut::ViewSources,
     domain: &str,
     item_offset: u64,
     path: Vec<String>,
@@ -612,85 +610,49 @@ pub fn transcript_tool_slots(
     slots
 }
 
+fn is_settled(view: &RuntimeClientCheckpoint) -> bool {
+    matches!(
+        view.snapshot.attempt.as_ref().map(|attempt| &attempt.phase),
+        Some(rustx::runtime_client::RuntimeClientAttemptPhase::Settled { .. })
+    )
+}
+fn is_running(view: &RuntimeClientCheckpoint) -> bool {
+    matches!(
+        view.snapshot.attempt.as_ref().map(|attempt| &attempt.phase),
+        Some(rustx::runtime_client::RuntimeClientAttemptPhase::Running)
+    )
+}
 pub async fn receive_until(
     driver: &mut dyn RuntimeClientProtocolDriver,
-    after_cursor: RuntimeClientCursor,
-    mut predicate: impl FnMut(&RuntimeClientProtocolEvent) -> bool,
-) -> Vec<RuntimeClientProtocolEvent> {
+    mut after: RuntimeClientCursor,
+    mut predicate: impl FnMut(&RuntimeClientCheckpoint) -> bool,
+) -> Arc<RuntimeClientCheckpoint> {
     tokio::time::timeout(LIVENESS_GUARD, async {
-        let mut expected = after_cursor.get();
-        let mut seen = Vec::new();
         loop {
-            let event = driver.next_event().await;
-            expected += 1;
+            let view = driver.next_view().await;
+            assert!(view.cursor > after);
             assert_eq!(
-                event.cursor.get(),
-                expected,
-                "one subscription observes strictly contiguous cursors"
+                view.read_cut.conversation_id,
+                *view.snapshot.conversation_id()
             );
-            match event.event.as_ref() {
-                RuntimeClientEvent::ProjectionTransition { metadata, .. } => {
-                    assert_eq!(metadata.read_cut.revision, event.cursor.get());
-                }
-                RuntimeClientEvent::ProjectionDelta { metadata, .. } => {
-                    assert_eq!(metadata.read_cut.revision, event.cursor.get());
-                    assert_eq!(metadata.base_cursor.get() + 1, event.cursor.get());
-                }
-                RuntimeClientEvent::CheckpointAdvanced { checkpoint, .. } => {
-                    assert_eq!(checkpoint.cursor, event.cursor);
-                    assert_eq!(checkpoint.read_cut.revision, event.cursor.get());
-                    assert_eq!(
-                        checkpoint.read_cut.conversation_id,
-                        *checkpoint.snapshot.conversation_id()
-                    );
-                }
-                _ => panic!("one complete native transition"),
+            if predicate(&view) {
+                return view;
             }
-            let matched = predicate(&event);
-            seen.push(event);
-            if matched {
-                return seen;
-            }
+            after = view.cursor;
         }
     })
     .await
     .expect("the observation stream must not stall")
 }
-
-async fn receive_read_domain_suffix(
+async fn observe_through(
     driver: &mut dyn RuntimeClientProtocolDriver,
     after: RuntimeClientCursor,
     through: RuntimeClientCursor,
 ) {
     assert!(through >= after);
-    if through == after {
-        return;
+    if through > after {
+        receive_until(driver, after, |view| view.cursor >= through).await;
     }
-    let suffix = receive_until(driver, after, |event| event.cursor == through).await;
-    assert!(
-        suffix
-            .iter()
-            .all(|event| event.event.facts().iter().any(|fact| matches!(
-                fact,
-                RuntimeClientEvent::TraceChanged
-                    | RuntimeClientEvent::ReadDomainsUpdated { .. }
-                    | RuntimeClientEvent::ReadDomainsPatched { .. }
-            )))
-    );
-}
-
-#[must_use]
-pub fn settlements(events: &[RuntimeClientProtocolEvent]) -> usize {
-    events
-        .iter()
-        .filter(|event| {
-            event
-                .event
-                .facts()
-                .iter()
-                .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-        })
-        .count()
 }
 
 pub async fn await_model_parked(model: &FakeModel) {
@@ -864,20 +826,12 @@ pub async fn detach_then_reinitialize(factory: &dyn DriverFactory) {
     let (_, cursor) = initialize(&mut *driver, 1).await;
     subscribe(&mut *driver, 2, cursor).await;
     submit(&mut *driver, 3, "hello").await;
-    let events = receive_until(&mut *driver, cursor, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
-    let event_cursor = events.last().expect("at least one event").cursor;
+    let event_cursor = receive_until(&mut *driver, cursor, is_settled).await.cursor;
     let (settled_snapshot, settled_cursor) = snapshot_of(&mut *driver, 30).await;
     let reminder_id = assert_permission_reminder(&settled_snapshot.messages)
         .id
         .clone();
-    receive_read_domain_suffix(&mut *driver, event_cursor, settled_cursor).await;
+    observe_through(&mut *driver, event_cursor, settled_cursor).await;
 
     let response = driver
         .request(RuntimeClientRequest::Detach {
@@ -904,7 +858,7 @@ pub async fn detach_then_reinitialize(factory: &dyn DriverFactory) {
     };
     let (snapshot, reattached) = snapshot(&mut *driver, 6).await;
     subscribe(&mut *driver, 7, settled_cursor).await;
-    receive_read_domain_suffix(&mut *driver, settled_cursor, reattached).await;
+    observe_through(&mut *driver, settled_cursor, reattached).await;
     assert_eq!(
         snapshot.messages.len(),
         4,
@@ -932,23 +886,7 @@ pub async fn shutdown_is_not_detach(factory: &dyn DriverFactory) {
         .await;
     assert_eq!(result(response), RuntimeClientResult::ShutdownCompleted);
 
-    let events = receive_until(&mut *driver, cursor, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::RuntimeShutdown))
-    })
-    .await;
-    assert_eq!(
-        events
-            .iter()
-            .flat_map(|event| event.event.facts())
-            .filter(|fact| matches!(fact, RuntimeClientEvent::RuntimeShutdown))
-            .count(),
-        1,
-        "exactly one native shutdown fact, independent of ancillary publications"
-    );
+    receive_until(&mut *driver, cursor, |view| view.snapshot.shutting_down).await;
 
     let response = driver
         .request(RuntimeClientRequest::SubmitInbound {
@@ -1011,59 +949,27 @@ pub async fn submission_acceptance_is_not_settlement(factory: &dyn DriverFactory
         "the runtime owns the canonical message identity"
     );
 
-    let observed = receive_until(&mut *driver, cursor, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptStarted { .. }))
-    })
-    .await;
-    await_model_parked(&fixture.model).await;
-    assert_eq!(
-        settlements(&observed),
-        0,
-        "acceptance is not settlement: nothing terminal was published yet"
-    );
-    let last = observed.last().expect("at least the start").cursor;
+    let observed = receive_until(&mut *driver, cursor, is_running).await;
+    assert!(!is_settled(&observed));
+    let last = observed.cursor;
 
     release.send_replace(true);
-    let rest = receive_until(&mut *driver, last, |event| {
-        event
-            .event
-            .facts()
+    let rest = receive_until(&mut *driver, last, is_settled).await;
+    assert!(matches!(
+        rest.snapshot.attempt.as_ref().unwrap().phase,
+        rustx::runtime_client::RuntimeClientAttemptPhase::Settled {
+            outcome: RuntimeClientOutcome::Completed { .. }
+        }
+    ));
+    assert!(
+        rest.snapshot
+            .message_descriptors
             .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
-    assert_eq!(
-        settlements(&rest),
-        1,
-        "terminal settlement appears exactly once"
-    );
-    assert!(
-        rest.iter()
-            .any(|event| event.event.facts().iter().any(|fact| matches!(fact, RuntimeClientEvent::BlockContentAdvanced { kind, .. } if kind == "text"))),
-        "streaming assistant output is projected"
-    );
-    assert!(
-        rest.iter()
-            .any(|event| event.event.facts().iter().any(|fact| matches!(
-                fact,
-                RuntimeClientEvent::AttemptSettled {
-                    outcome: RuntimeClientOutcome::Completed { .. },
-                    ..
-                }
-            )))
+            .any(|message| message.identity.is_some())
     );
 
     let (snapshot, snapshot_cursor) = snapshot_of(&mut *driver, 4).await;
-    receive_read_domain_suffix(
-        &mut *driver,
-        rest.last().expect("settled").cursor,
-        snapshot_cursor,
-    )
-    .await;
+    observe_through(&mut *driver, rest.cursor, snapshot_cursor).await;
     assert_eq!(snapshot.messages.len(), 4);
     let reminder = assert_permission_reminder(&snapshot.messages);
     assert!(fixture.model.requests()[0].messages.iter().any(|message| {
@@ -1095,15 +1001,7 @@ pub async fn inbound_batches_and_drains(factory: &dyn DriverFactory) {
     subscribe(&mut *driver, 2, cursor).await;
 
     submit(&mut *driver, 3, "first").await;
-    let started = receive_until(&mut *driver, cursor, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptStarted { .. }))
-    })
-    .await;
-    let observed = started.last().expect("the attempt started").cursor;
+    let observed = receive_until(&mut *driver, cursor, is_running).await.cursor;
     await_model_parked(&fixture.model).await;
 
     let RuntimeClientResult::InboundAccepted {
@@ -1121,35 +1019,10 @@ pub async fn inbound_batches_and_drains(factory: &dyn DriverFactory) {
     assert_eq!(busy.inbound.pending[0].message.id, queued_id);
 
     release.send_replace(true);
-    let events = receive_until(&mut *driver, observed, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
-    let drains: Vec<_> = events
-        .iter()
-        .flat_map(|event| event.event.facts())
-        .filter_map(|event| match event {
-            RuntimeClientEvent::InboundDrained {
-                watermark,
-                count,
-                message_ids,
-            } => Some((*watermark, *count, message_ids.clone())),
-            _ => None,
-        })
-        .collect();
-    let drained = drains
-        .iter()
-        .find(|(watermark, _, _)| *watermark == inbound_sequence)
-        .expect("the queued message drains into the next turn");
-    assert_eq!(drained.1, 1);
-    assert!(
-        drained.2.is_empty(),
-        "the finite native drain carries its watermark/count, not copied message identities"
-    );
+    let view = receive_until(&mut *driver, observed, is_settled).await;
+    let drained = view.snapshot.inbound.last_drain.as_ref().unwrap();
+    assert_eq!(drained.watermark, inbound_sequence);
+    assert_eq!(drained.count, 1);
     let requests = fixture.model.requests();
     assert!(requests.iter().skip(1).any(|request| request.messages.iter().any(|message| matches!(
         message, rustx::model::ModelInputMessage::Canonical(MessageBlock::User(user)) if user.id == queued_id
@@ -1190,15 +1063,7 @@ pub async fn cancellation_is_acceptance_not_settlement(factory: &dyn DriverFacto
     assert_eq!(error(response), RuntimeClientError::NoCurrentAttempt);
 
     submit(&mut *driver, 4, "go").await;
-    let started = receive_until(&mut *driver, cursor, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptStarted { .. }))
-    })
-    .await;
-    let last = started.last().expect("started").cursor;
+    let last = receive_until(&mut *driver, cursor, is_running).await.cursor;
 
     let RuntimeClientResult::AttemptCancellationAccepted { attempt_id } = result(
         driver
@@ -1210,21 +1075,15 @@ pub async fn cancellation_is_acceptance_not_settlement(factory: &dyn DriverFacto
         panic!("cancellation is accepted");
     };
 
-    let events = receive_until(&mut *driver, last, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
-    assert_eq!(settlements(&events), 1);
-    assert!(events.iter().any(|event| event.event.facts().iter().any(
-        |fact| matches!(fact, RuntimeClientEvent::AttemptSettled {
-            attempt_id: settled,
-            outcome: RuntimeClientOutcome::Cancelled { .. },
-        } if *settled == attempt_id)
-    )));
+    let view = receive_until(&mut *driver, last, is_settled).await;
+    let attempt = view.snapshot.attempt.as_ref().unwrap();
+    assert_eq!(attempt.attempt_id.as_ref(), Some(&attempt_id));
+    assert!(matches!(
+        attempt.phase,
+        rustx::runtime_client::RuntimeClientAttemptPhase::Settled {
+            outcome: RuntimeClientOutcome::Cancelled { .. }
+        }
+    ));
 }
 
 struct BeforeStartPolicy {
@@ -1313,66 +1172,9 @@ pub async fn before_start_cancellation_repairs_runtime_client(factory: &dyn Driv
     };
     release.send_replace(true);
 
-    let events = receive_until(&mut *driver, cursor, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
-    assert_eq!(settlements(&events), 1);
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| event
-                .event
-                .facts()
-                .iter()
-                .any(|fact| matches!(fact, RuntimeClientEvent::ToolExecutionStarted { .. })))
-            .count(),
-        0,
-        "BeforeStart publishes no execution-start fact"
-    );
-    let settlements: Vec<_> = events
-        .iter()
-        .flat_map(|event| event.event.facts())
-        .filter_map(|event| match event {
-            RuntimeClientEvent::ToolResultCommitted {
-                occurrence, result, ..
-            } => Some((occurrence, result)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        settlements.len(),
-        1,
-        "one canonical result commits without inventing an execution settlement"
-    );
-    assert_eq!(
-        events
-            .iter()
-            .flat_map(|event| event.event.facts())
-            .filter(|fact| matches!(fact, RuntimeClientEvent::ToolExecutionSettled { .. }))
-            .count(),
-        0,
-        "BeforeStart has no native execution-terminal Journal fact"
-    );
-    assert!(matches!(
-        settlements[0].1.status,
-        ToolExecutionStatus::Cancelled {
-            reason: CancellationReason::UserRequested,
-            phase: ToolCancellationPhase::BeforeStart,
-        }
-    ));
-
+    let observed = receive_until(&mut *driver, cursor, is_settled).await;
     let (snapshot, snapshot_cursor) = snapshot_of(&mut *driver, 5).await;
-    receive_read_domain_suffix(
-        &mut *driver,
-        events.last().expect("settlement event").cursor,
-        snapshot_cursor,
-    )
-    .await;
+    observe_through(&mut *driver, observed.cursor, snapshot_cursor).await;
     let tool_message = snapshot
         .messages
         .iter()
@@ -1404,7 +1206,7 @@ pub async fn before_start_cancellation_repairs_runtime_client(factory: &dyn Driv
             .as_str(),
         "call-before-start"
     );
-    assert_eq!(&foreground[0].occurrence, settlements[0].0);
+    assert_eq!(observed.snapshot.messages.iter().filter(|message|matches!(message,MessageBlock::Tool(tool) if tool.tool_call_id==tool_message.tool_call_id)).count(),1);
     assert!(
         matches!(foreground[0].state, ForegroundToolState::Assembled { .. }),
         "canonical cancellation must not fabricate execution settlement"
@@ -1413,7 +1215,7 @@ pub async fn before_start_cancellation_repairs_runtime_client(factory: &dyn Driv
         foreground[0].committed_result.as_ref(),
         Some(tool_message.result.as_ref())
     );
-    assert_eq!(tool_message.result.as_ref(), settlements[0].1);
+
     assert_eq!(Some(&attempt_id), attempt.attempt_id.as_ref());
     assert!(calls.borrow().is_empty(), "the executor was never invoked");
 }
@@ -1445,62 +1247,21 @@ pub async fn foreground_tool_lifecycle(factory: &dyn DriverFactory) {
     subscribe(&mut *driver, 2, cursor).await;
     submit(&mut *driver, 3, "run the tool").await;
 
-    let events = receive_until(&mut *driver, cursor, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
-
-    let lifecycle: Vec<&str> = events
+    let observed = receive_until(&mut *driver, cursor, is_settled).await;
+    let committed = observed
+        .snapshot
+        .messages
         .iter()
-        .flat_map(|event| event.event.facts())
-        .filter_map(|event| match event {
-            RuntimeClientEvent::ToolCallStarted { .. } => Some("call_started"),
-            RuntimeClientEvent::ToolCallAssembled { .. } => Some("call_assembled"),
-            RuntimeClientEvent::ToolExecutionStarted { .. } => Some("execution_started"),
-            RuntimeClientEvent::ToolExecutionSettled { .. } => Some("execution_settled"),
-            _ => None,
+        .find_map(|message| {
+            if let MessageBlock::Tool(tool) = message {
+                Some(tool)
+            } else {
+                None
+            }
         })
-        .collect();
-    assert_eq!(
-        lifecycle,
-        vec![
-            "call_started",
-            "call_assembled",
-            "execution_started",
-            "execution_settled"
-        ]
-    );
-    for event in events.iter().flat_map(|event| event.event.facts()) {
-        match event {
-            RuntimeClientEvent::ToolExecutionStarted {
-                tool_call_id,
-                tool_id,
-                ..
-            }
-            | RuntimeClientEvent::ToolExecutionSettled {
-                tool_call_id,
-                tool_id,
-                ..
-            } => {
-                assert_eq!(
-                    tool_call_id
-                        .as_ref()
-                        .expect("small fixture call ID")
-                        .as_str(),
-                    "call-1"
-                );
-                assert_eq!(
-                    tool_id.as_ref().expect("small fixture tool ID").as_str(),
-                    "tool-alpha"
-                );
-            }
-            _ => {}
-        }
-    }
+        .unwrap();
+    assert_eq!(committed.tool_call_id.as_str(), "call-1");
+    assert_eq!(committed.tool_id.as_str(), "tool-alpha");
 
     let requests = fixture.model.requests();
     assert_eq!(requests.len(), 2, "the tool result continued the turn");
@@ -1584,49 +1345,20 @@ pub async fn parallel_tools_keep_independent_identities(factory: &dyn DriverFact
         release_a.send_replace(true);
     });
 
-    let events = receive_until(&mut *driver, cursor, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
+    let observed = receive_until(&mut *driver, cursor, is_settled).await;
     controller.await.expect("controller");
 
-    let mut started: Vec<&str> = events
+    let mut committed: Vec<_> = observed
+        .snapshot
+        .messages
         .iter()
-        .flat_map(|event| event.event.facts())
-        .filter_map(|event| match event {
-            RuntimeClientEvent::ToolExecutionStarted { tool_call_id, .. } => Some(
-                tool_call_id
-                    .as_ref()
-                    .expect("small fixture call ID")
-                    .as_str(),
-            ),
+        .filter_map(|message| match message {
+            MessageBlock::Tool(tool) => Some(tool.tool_call_id.as_str()),
             _ => None,
         })
         .collect();
-    let settled: Vec<&str> = events
-        .iter()
-        .flat_map(|event| event.event.facts())
-        .filter_map(|event| match event {
-            RuntimeClientEvent::ToolExecutionSettled { tool_call_id, .. } => Some(
-                tool_call_id
-                    .as_ref()
-                    .expect("small fixture call ID")
-                    .as_str(),
-            ),
-            _ => None,
-        })
-        .collect();
-    started.sort_unstable();
-    assert_eq!(started, vec!["call-a", "call-b"]);
-    assert_eq!(
-        settled,
-        vec!["call-b", "call-a"],
-        "the client sees each completion as it commits"
-    );
+    committed.sort_unstable();
+    assert_eq!(committed, ["call-a", "call-b"]);
 
     let (snapshot, _) = snapshot_of(&mut *driver, 4).await;
     assert!(
@@ -1684,25 +1416,9 @@ pub async fn background_execution_lifecycle(factory: &dyn DriverFactory) {
     subscribe(&mut *driver, 2, cursor).await;
     submit(&mut *driver, 3, "dispatch").await;
 
-    let events = receive_until(&mut *driver, cursor, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::JobUpdated { .. }))
-    })
-    .await;
-    let RuntimeClientEvent::JobUpdated { job: execution, .. } = events
-        .last()
-        .expect("a dispatch transition")
-        .event
-        .facts()
-        .iter()
-        .find(|fact| matches!(fact, RuntimeClientEvent::JobUpdated { .. }))
-        .expect("native job fact")
-    else {
-        panic!("background transition");
-    };
+    let dispatched =
+        receive_until(&mut *driver, cursor, |view| !view.snapshot.jobs.is_empty()).await;
+    let execution = &dispatched.snapshot.jobs[0];
     let execution_id = execution.job_id.clone();
     assert_eq!(
         execution
@@ -1712,19 +1428,19 @@ pub async fn background_execution_lifecycle(factory: &dyn DriverFactory) {
             .as_str(),
         "tool-bg"
     );
-    let mut last = events.last().expect("dispatch").cursor;
-
-    let running = |event: &RuntimeClientProtocolEvent| {
-        event.event.facts().iter().any(|fact| {
-            matches!(fact, RuntimeClientEvent::JobUpdated { job, .. }
-                if job.job_id == execution_id
-                    && job.state == rustx::tools::background::BackgroundLifecycle::Running)
+    let running = |view: &RuntimeClientCheckpoint| {
+        view.snapshot.jobs.iter().any(|job| {
+            job.job_id == execution_id
+                && job.state == rustx::tools::background::BackgroundLifecycle::Running
         })
     };
-    if !events.iter().any(running) {
-        let started = receive_until(&mut *driver, last, running).await;
-        last = started.last().expect("the same Job reached Running").cursor;
-    }
+    let last = if running(&dispatched) {
+        dispatched.cursor
+    } else {
+        receive_until(&mut *driver, dispatched.cursor, running)
+            .await
+            .cursor
+    };
 
     let RuntimeClientResult::DomainPage { page } = result(
         driver
@@ -1780,36 +1496,20 @@ pub async fn background_execution_lifecycle(factory: &dyn DriverFactory) {
     assert_eq!(job_id, execution_id);
     assert!(state.is_terminal());
 
-    loop {
-        let events = receive_until(&mut *driver, last, |event| {
-            event
-                .event
-                .facts()
-                .iter()
-                .any(|fact| matches!(fact, RuntimeClientEvent::JobUpdated { .. }))
-        })
-        .await;
-        last = events.last().expect("a transition").cursor;
-        let RuntimeClientEvent::JobUpdated { job: execution, .. } = events
-            .last()
-            .expect("a transition")
-            .event
-            .facts()
+    let terminal = receive_until(&mut *driver, last, |view| {
+        view.snapshot
+            .jobs
             .iter()
-            .find(|fact| matches!(fact, RuntimeClientEvent::JobUpdated { .. }))
-            .expect("native job fact")
-        else {
-            panic!("background transition");
-        };
-        if execution.state.is_terminal() {
-            assert_eq!(execution.job_id, execution_id);
-            assert!(
-                execution.result.is_some(),
-                "a terminal registry record carries its bounded result"
-            );
-            break;
-        }
-    }
+            .any(|job| job.job_id == execution_id && job.state.is_terminal())
+    })
+    .await;
+    let job = terminal
+        .snapshot
+        .jobs
+        .iter()
+        .find(|job| job.job_id == execution_id)
+        .unwrap();
+    assert!(job.result.is_some());
 }
 
 pub async fn agent_status_is_runtime_owned(factory: &dyn DriverFactory) {
@@ -1830,40 +1530,20 @@ pub async fn agent_status_is_runtime_owned(factory: &dyn DriverFactory) {
         panic!("accepted");
     };
 
-    let events = receive_until(&mut *driver, cursor, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
-    let composed: Vec<_> = events
-        .iter()
-        .flat_map(|event| event.event.facts())
-        .filter_map(|event| match event {
-            RuntimeClientEvent::AgentStatusComposed { turn, status, .. } => Some((
-                *turn,
-                status
-                    .status_message_id
-                    .clone()
-                    .expect("native inline status identity"),
-                status
-                    .opportunities
-                    .fresh_inbound
-                    .as_ref()
-                    .expect("FreshInbound is populated by the current producer")
-                    .target_message_id
-                    .clone()
-                    .expect("native inline FreshInbound identity"),
-                status.clone(),
-            )),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(composed.len(), 1, "one composition per fresh inbound turn");
-    let (turn, status_message_id, target, status) = &composed[0];
-    assert_eq!(*turn, 1);
+    let view = receive_until(&mut *driver, cursor, is_settled).await;
+    let [status] = view.snapshot.statuses.as_slice() else {
+        panic!("one status")
+    };
+    assert_eq!(status.turn, 1);
+    let status_message_id = status.status_message_id.as_ref().unwrap();
+    let target = status
+        .opportunities
+        .fresh_inbound
+        .as_ref()
+        .unwrap()
+        .target_message_id
+        .as_ref()
+        .unwrap();
     assert_eq!(target, &message_id);
     assert!(status.opportunities.fresh_inbound.is_some());
     assert!(
@@ -1889,10 +1569,7 @@ pub async fn agent_status_is_runtime_owned(factory: &dyn DriverFactory) {
     );
 
     let (snapshot, _) = snapshot_of(&mut *driver, 4).await;
-    assert_eq!(
-        snapshot.statuses.as_slice(),
-        std::slice::from_ref(status.as_ref())
-    );
+    assert_eq!(snapshot.statuses.as_slice(), std::slice::from_ref(status));
     assert!(snapshot.messages.iter().any(|message| {
         matches!(
             message,
@@ -2220,7 +1897,6 @@ async fn complete_capabilities(
     rustx::observation::capability_source::CapabilityView {
         revision,
         tools: rows!("capabilities.tools"),
-        configured_tools: rows!("capabilities.configured_tools"),
         available_tools: rows!("capabilities.available_tools"),
         skills: rows!("capabilities.skills"),
         sources: rows!("capabilities.sources"),
@@ -2337,26 +2013,10 @@ pub async fn snapshot_and_cursor_linearize(factory: &dyn DriverFactory) {
 
     subscribe(&mut *driver, 4, mid_cursor).await;
     release.send_replace(true);
-    let events = receive_until(&mut *driver, mid_cursor, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
-    assert_ne!(
-        events,
-        [] as [crate::runtime_client::types::RuntimeClientProtocolEvent; 0]
-    );
+    let view = receive_until(&mut *driver, mid_cursor, is_settled).await;
 
     let (settled, settled_cursor) = snapshot_of(&mut *driver, 5).await;
-    receive_read_domain_suffix(
-        &mut *driver,
-        events.last().expect("settled").cursor,
-        settled_cursor,
-    )
-    .await;
+    observe_through(&mut *driver, view.cursor, settled_cursor).await;
     assert_eq!(settled.messages.len(), 4);
     assert_eq!(
         assert_permission_reminder(&settled.messages).id,
@@ -2364,10 +2024,9 @@ pub async fn snapshot_and_cursor_linearize(factory: &dyn DriverFactory) {
     );
 }
 
-pub async fn resync_required_and_snapshot_repair(factory: &dyn DriverFactory) {
+pub async fn stale_subscription_converges_without_repair(factory: &dyn DriverFactory) {
     let (release, release_rx) = super::fake::model_release();
-    let fixture = ConformanceFixture::builder(&conversation(factory, "resync"))
-        .replay_limit(Some(2))
+    let fixture = ConformanceFixture::builder(&conversation(factory, "late"))
         .script(vec![
             FakeStep::ParkUntilReleased(release_rx),
             FakeStep::Emit(ModelEvent::Started),
@@ -2385,23 +2044,11 @@ pub async fn resync_required_and_snapshot_repair(factory: &dyn DriverFactory) {
     await_model_parked(&fixture.model).await;
     fixture.host.projection_settled().await;
 
-    let response = driver
-        .request(RuntimeClientRequest::SubscribeEvents {
-            id: RequestId::new(3),
-            after_cursor: stale,
-        })
-        .await;
-    let RuntimeClientError::ResyncRequired {
-        after_cursor,
-        earliest_serviceable,
-    } = error(response)
-    else {
-        panic!("an evicted cursor is unserviceable");
-    };
-    assert_eq!(after_cursor, stale);
-    assert!(earliest_serviceable > stale);
+    subscribe(&mut *driver, 3, stale).await;
+    let current = receive_until(&mut *driver, stale, is_running).await;
 
     let (repaired, repaired_cursor) = snapshot_of(&mut *driver, 4).await;
+    assert_eq!(current.snapshot.messages, repaired.messages);
     assert_eq!(
         repaired.messages.len(),
         3,
@@ -2420,26 +2067,15 @@ pub async fn resync_required_and_snapshot_repair(factory: &dyn DriverFactory) {
     else {
         panic!("accepted");
     };
-    let events = receive_until(&mut *driver, repaired_cursor, |event| {
-        event
-            .event
-            .facts()
+    let view = receive_until(&mut *driver, repaired_cursor, |view| {
+        view.snapshot
+            .inbound
+            .pending
             .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::InboundEnqueued { .. }))
+            .any(|item| item.sequence == inbound_sequence)
     })
     .await;
-    let RuntimeClientEvent::InboundEnqueued { sequence, .. } = events
-        .last()
-        .expect("the enqueue")
-        .event
-        .facts()
-        .iter()
-        .find(|fact| matches!(fact, RuntimeClientEvent::InboundEnqueued { .. }))
-        .expect("original enqueue within complete native transition")
-    else {
-        unreachable!()
-    };
-    assert_eq!(*sequence, inbound_sequence);
+    assert_eq!(view.snapshot.inbound.pending.len(), 1);
 
     release.send_replace(true);
 }

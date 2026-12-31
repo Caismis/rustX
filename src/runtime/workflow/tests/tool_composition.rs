@@ -34,7 +34,7 @@ async fn simultaneous_leaf_completion_outer_deadline_and_cancellation_have_one_t
         let mut context = context(
             &plane,
             probe.clone(),
-            crate::agent::AttemptLifecycle::default(),
+            crate::agent::AttemptLifecycle::full_access(),
         );
         let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
         Arc::make_mut(&mut context.native).clock = clock.clone();
@@ -115,7 +115,7 @@ async fn committed_completion_is_not_overwritten_by_later_cancel_or_deadline() {
     let plane = workflow_test_plane(1);
     let runtime = workflow_runtime(&plane);
     let probe = Probe::new(ToolExecutionStatus::Success);
-    let mut context = context(&plane, probe, crate::agent::AttemptLifecycle::default());
+    let mut context = context(&plane, probe, crate::agent::AttemptLifecycle::full_access());
     let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
     Arc::make_mut(&mut context.native).clock = clock.clone();
     let (trigger, cancellation) = workflow_cancellation();
@@ -198,7 +198,7 @@ async fn a_broken_composite_without_owned_children_still_has_a_finite_control_gu
     let mut context = context(
         &plane,
         probe.clone(),
-        crate::agent::AttemptLifecycle::default(),
+        crate::agent::AttemptLifecycle::full_access(),
     );
     let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
     Arc::make_mut(&mut context.native).clock = clock.clone();
@@ -256,7 +256,7 @@ async fn every_native_non_success_survives_the_actual_outer_adapter_once() {
         let plane = workflow_test_plane(1);
         let runtime = workflow_runtime(&plane);
         let probe = Probe::new(status.clone());
-        let context = context(&plane, probe, crate::agent::AttemptLifecycle::default());
+        let context = context(&plane, probe, crate::agent::AttemptLifecycle::full_access());
         let (_, cancellation) = workflow_cancellation();
         let (result, _) = run_outer(runtime, program(), context, cancellation).await;
         assert_eq!(result.status, status);
@@ -327,7 +327,7 @@ async fn fixed_admission_rejects_orchestration_background_and_composite_leaves()
         let context = context_with_registration(
             &plane,
             registration,
-            crate::agent::AttemptLifecycle::default(),
+            crate::agent::AttemptLifecycle::full_access(),
         );
         let selector = ExactToolSelector::Builtin { name: name.into() };
         let mut definition = program_definition();
@@ -402,7 +402,7 @@ async fn nested_control_guard_failure_preserves_unknown_instead_of_outer_timeout
     let mut context = context(
         &plane,
         probe.clone(),
-        crate::agent::AttemptLifecycle::default(),
+        crate::agent::AttemptLifecycle::full_access(),
     );
     let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
     Arc::make_mut(&mut context.native).clock = clock.clone();
@@ -447,7 +447,7 @@ async fn leaf_deadline_remains_independent_of_composite_total() {
     let mut context = context(
         &plane,
         probe.clone(),
-        crate::agent::AttemptLifecycle::default(),
+        crate::agent::AttemptLifecycle::full_access(),
     );
     let clock = Arc::new(crate::runtime::ManualMonotonicClock::new());
     let services = Arc::make_mut(&mut context.native);

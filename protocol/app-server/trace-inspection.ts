@@ -1,4 +1,4 @@
-import type {CheckpointPage,TraceInspectionCompactionCall,TraceInspectionHead,TraceInspectionMessage,TraceKind} from './v107.ts';
+import type {CheckpointPage,TraceInspectionCompactionCall,TraceInspectionHead,TraceInspectionMessage,TraceKind} from './v108.ts';
 
 const object=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const userSource=(value:unknown)=>value==='human'||value==='fleet'||value==='external_system'||value==='runtime'||object(value)&&(object(value.agent)&&typeof value.agent.agent_id==='string'||object(value.extension)&&typeof value.extension.contributor==='string');
@@ -18,7 +18,7 @@ export function traceInspectionHead(page:CheckpointPage,recordId:string):TraceIn
  if(!item?.deferred)return;
  if(object(value)&&value.kind==='request')return;
  const sequence=/^trace:([1-9][0-9]*)$/.exec(recordId)?.[1];
- if(!sequence||page.domain!==`trace.records.${sequence}.detail`||page.total!=='1'||page.cursor!==page.read_cut.revision||page.items.length!==1||page.next_offset!=null||item.offset!=='0'||item.identity!==recordId||item.body_complete!==false
+ if(!sequence||page.domain!==`trace.records.${sequence}.detail`||page.total!=='1'||page.items.length!==1||page.next_offset!=null||item.offset!=='0'||item.identity!==recordId||item.body_complete!==false
   ||!object(value)||value.id!==recordId||typeof value.kind!=='string'||!(value.kind in contentKinds)||value.kind==='request'||!object(value.record)||!object(value.content))throw Error('Original Trace inspection head changed.');
  const record=value.record,content=value.content;
  if(record.id!==recordId||record.kind!==value.kind||typeof record.position!=='string'||!object(record.location)||!object(record.timing)||typeof record.state!=='string'||typeof record.has_detail!=='boolean'||typeof record.truncated!=='boolean'

@@ -675,20 +675,53 @@ async fn shared_start_steer_sparse_queue_stale_controls_and_disconnect_use_one_n
         assert_eq!(a.runtime_incarnation, b.runtime_incarnation);
         assert_eq!(b.runtime_incarnation, c.runtime_incarnation);
         let text = |value: &str| vec![UserInputBlock::Text(TextBlock { text: value.into() })];
+        let start = |target, body| Method::TurnStart {
+            target,
+            input_id: "start-one".into(),
+            content: text(body),
+        };
+        let claims = tokio::join!(
+            first.response(start(a.clone(), "start-one")),
+            second.response(start(b.clone(), "start-one")),
+        );
+        let (winner, refusal) = match claims {
+            (Response::Failure(error), Response::Success(reply))
+            | (Response::Success(reply), Response::Failure(error)) => (reply.result, error),
+            other => panic!("one acceptance and one duplicate refusal: {other:?}"),
+        };
         let MethodResult::TurnInputAccepted {
             turn_id: first_turn,
             disposition: TurnInputDisposition::Started,
-            ..
-        } = first
-            .rpc(Method::TurnStart {
-                target: a.clone(),
-                input_id: "start-one".into(),
-                content: text("start-one"),
-            })
-            .await
+            message_id,
+            inbound_sequence,
+        } = winner
         else {
             panic!("Started")
         };
+        assert_eq!(refusal.error.data, Some(ErrorData::InvalidState));
+        let Response::Failure(conflict) = third.response(start(c.clone(), "conflict")).await else {
+            panic!("reused inputId changed the accepted payload");
+        };
+        assert_eq!(conflict.error.data, Some(ErrorData::InvalidState));
+        let lookup = || Method::InboundSubmissionLookup {
+            target: c.clone(),
+            input_id: "start-one".into(),
+        };
+        let mut outsider = Peer::connect(&f.endpoint).await;
+        let Response::Failure(stale) = outsider.response(lookup()).await else {
+            panic!("foreign attachment disclosed the receipt");
+        };
+        assert_eq!(stale.error.data, Some(ErrorData::StaleAttachment));
+        drop(outsider);
+        let MethodResult::InboundSubmission {
+            acceptance: Some(receipt),
+            ..
+        } = third.rpc(lookup()).await
+        else {
+            panic!("missing committed input")
+        };
+        assert_eq!(receipt.message_id, message_id);
+        assert_eq!(receipt.inbound_sequence, inbound_sequence);
         provider.await_gate("active-request").await;
         let MethodResult::TurnInputAccepted {
             turn_id,
@@ -791,7 +824,31 @@ async fn shared_start_steer_sparse_queue_stale_controls_and_disconnect_use_one_n
         drop(first);
         provider.release_gate("queued-request").await;
         second.settled(&next_turn).await;
-        assert_eq!(provider.requests().await.len(), 3);
+        let requests = provider.requests().await;
+        assert_eq!(requests.len(), 3);
+        for (index, request) in requests.iter().enumerate() {
+            let mut inputs = Vec::new();
+            for message in request["body"]["messages"].as_array().unwrap() {
+                if message["role"] != "user" {
+                    continue;
+                }
+                let content = &message["content"];
+                if let Some(text) = content.as_str() {
+                    inputs.push(text);
+                } else {
+                    inputs.extend(
+                        content
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .filter_map(|block| block["text"].as_str()),
+                    );
+                }
+            }
+            inputs.retain(|text| !text.starts_with("<system-reminder>"));
+            let accepted = ["start-one", "start-two", "steer-after-queue", "queued-next"];
+            assert_eq!(inputs, accepted[..[1, 3, 4][index]], "request {index}");
+        }
         for input_id in ["start-one", "start-two", "queued-next", "steer-after-queue"] {
             assert!(matches!(
                 third

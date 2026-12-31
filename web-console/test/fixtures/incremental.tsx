@@ -1,4 +1,4 @@
-import { contentAdvance, utf8Length } from '../fixture';
+import { previewCheckpoint } from '../fixture';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import type { ReactNode } from 'react';
@@ -9,7 +9,7 @@ const act = async (fn: () => void | Promise<void>) => { await fn(); flushSync(()
 import { Profiler } from 'react';
 import { Server, snapshot } from '../fixture';
 import { ConversationLive } from '../../src/app/agent/ConversationLive';
-import type { MessageBlock, RuntimeClientEvent, RuntimeClientSnapshot } from '../../../protocol/app-server/v107';
+import type { MessageBlock, RuntimeClientSnapshot } from '../../../protocol/app-server/v108';
 
 (window as any).run420 = async () => {
   const browserFrame = window.requestAnimationFrame.bind(window);
@@ -50,14 +50,7 @@ import type { MessageBlock, RuntimeClientEvent, RuntimeClientSnapshot } from '..
     scroll.set!.call(el, value);
   } });
   await act(async () => { resize(); flush(); });
-  const emit = async (event: RuntimeClientEvent, next: RuntimeClientSnapshot = s.snapshots.get('A')!) => {
-    if (next.attempt?.in_flight && (event.type === 'tool_call_started' || event.type === 'block_content_advanced' && event.kind === 'tool_call_arguments' || event.type === 'tool_call_assembled')) {
-      const blocks = [...next.attempt.in_flight.blocks ?? []];
-      if (event.type === 'tool_call_started') blocks.push({ type: 'tool_call', block_index: event.block_index, call_id: event.call.id, tool_id: event.call.tool_id, name: event.call.name, arguments: '' });
-      else { const index = blocks.findIndex(b => b.block_index === event.block_index); const block = blocks[index]; if (block?.type === 'tool_call') blocks[index] = { ...block, arguments: event.type === 'tool_call_assembled' ? event.arguments_json : event.type === 'block_content_advanced' ? block.arguments + (event.inline_delta ?? '') : block.arguments }; }
-      const foreground = blocks.flatMap(block => block.type === 'tool_call' ? [{committed_result_deferred:false,occurrence:{locator:{type:'by_message_id' as const,message_id:next.attempt!.in_flight!.message_id},block_index:block.block_index},assembly_complete:true, message_id: next.attempt!.in_flight!.message_id, block_index: block.block_index, call_id: block.call_id, tool_id: block.tool_id, name: block.name, state: { type: 'assembled' as const, arguments: block.arguments } }] : []);
-      next = { ...next, attempt: { ...next.attempt, foreground, in_flight: { ...next.attempt.in_flight, blocks } } };
-    }
+  const emit = async (next: RuntimeClientSnapshot) => {
     for (const block of next.attempt?.in_flight?.blocks ?? []) {
       if (block.type === 'text' || block.type === 'reasoning' || block.type === 'refusal') liveBodies.set(block.block_index, block.text);
       else if (block.type === 'tool_call') liveBodies.set(block.block_index, block.arguments);
@@ -67,17 +60,16 @@ import type { MessageBlock, RuntimeClientEvent, RuntimeClientSnapshot } from '..
       const observed = new Promise<void>(resolve => {
         const stop = s.client.subscribe(() => { if (BigInt(s.client.getSnapshot().views.A.cursor!) >= s.cursor) { stop(); resolve(); } });
       });
-      s.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: s.target('A'), cursor: String(s.cursor), event } });
+      s.socket.view(s.target('A'), previewCheckpoint(next,String(s.cursor)));
       await observed;
     });
   };
   const attempt_id = 'attempt-A', message_id = 'answer';
   let next: RuntimeClientSnapshot = { ...s.snapshots.get('A')!, attempt: { attempt_id, phase: { type: 'running' }, turn: 0, in_flight: { message_id, blocks: [] } } };
-  await emit({ type: 'attempt_started', attempt_id }, next);
-  await emit({ type: 'assistant_message_started', attempt_id, message_id, request_id: 'request' }, next);
+  await emit(next);
   const reasoning = { type: 'reasoning' as const, block_index: 1, text: 'Reasoning before the long response.' };
   next = { ...next, attempt: { ...next.attempt!, in_flight: { message_id, blocks: [reasoning] } } };
-  await emit(contentAdvance({attempt_id:attempt_id,message_id:message_id,block_index:1,kind:'reasoning',delta:reasoning.text}, 0, 1), next);
+    await emit(next);
   let text = '';
   let seat: Element | null = null, replacements = 0, historyBottomStart = 0, historyTop = 0;
   const startWrites = writes;
@@ -85,17 +77,21 @@ import type { MessageBlock, RuntimeClientEvent, RuntimeClientSnapshot } from '..
     const delta = `paragraph ${i}: ${'fixed deterministic long response. '.repeat(8)}\n`;
     text += delta;
     next = { ...next, attempt: { ...next.attempt!, in_flight: { message_id, blocks: [{ type: 'text', block_index: 0, text }, reasoning] } } };
-    await emit(contentAdvance({attempt_id:attempt_id,message_id:message_id,block_index:0,kind:'text',delta:delta}, utf8Length(text) - utf8Length(delta), i + 1), next);
+    await emit(next);
     await act(async () => { for (let n = 0; n < 10; n++) resize(); flush(); });
     const row = ui.container.querySelector('[data-chat-anchor-key="message:answer"]');
     if (seat && row !== seat) replacements++; seat = row;
     if (i % 25 === 0) await paint();
     if (i === 99) { if (el.scrollHeight - el.clientHeight <= 210) throw new Error('The bounded native history must provide real scrollable geometry.'); scroll.set!.call(el, 210); el.dispatchEvent(new Event('scroll')); historyBottomStart = bottomWrites; historyTop = el.scrollTop; }
   }
-  await emit({ type: 'tool_call_started', position: 2, foreground_position: 0, attempt_id, message_id, block_index: 2, call: { id: 'call', tool_id: 'bash', name: 'bash' } });
-  let rawPrefix = '';
-  for (const arguments_delta of ['{"command":', '"printf test"', '}']) { await emit(contentAdvance({attempt_id,message_id,block_index:2,kind:'tool_call_arguments',delta:arguments_delta}, utf8Length(rawPrefix), utf8Length(rawPrefix) + 1)); rawPrefix += arguments_delta; }
-  await emit({ type: 'tool_call_assembled', position: 2, foreground_position: 0, arguments_json: '{"command":"printf test"}', attempt_id, message_id, block_index: 2, call: { id: 'call', tool_id: 'bash', name: 'bash', arguments: { command: 'printf test' } } });
+  const flight=next.attempt!.in_flight!;
+  for (const raw of ['', '{"command":','{"command":"printf test"', '{"command":"printf test"}']) {
+    const block = {type:'tool_call' as const,block_index:2,call_id:'call',tool_id:'bash',name:'bash',arguments:raw};
+    const foreground = [{...block, message_id, committed_result_deferred:false,
+      occurrence:{locator:{type:'by_message_id' as const,message_id},block_index:2},assembly_complete:raw.endsWith('}'),
+      state:{type:'assembled' as const,arguments:raw}}];
+    await emit({...next,attempt:{...next.attempt!,foreground,in_flight:{...flight,blocks:[...flight.blocks!,block]}}});
+  }
   const historyBottomWrites = bottomWrites - historyBottomStart;
   const readingTopBeforeGrowth = el.scrollTop;
   const growth = document.createElement('div'); growth.style.height = '123px'; el.firstElementChild!.prepend(growth);
@@ -103,7 +99,7 @@ import type { MessageBlock, RuntimeClientEvent, RuntimeClientSnapshot } from '..
   const readingTopAfterGrowth = el.scrollTop;
   next = s.snapshots.get('A')!;
   const message = { role: 'assistant' as const, id: message_id, content: [{ type: 'text' as const, text: 'Canonical final content.' }, { type: 'reasoning' as const, text: reasoning.text }, { type: 'tool_call' as const, id: 'call', tool_id: 'bash', name: 'bash', arguments: { command: 'printf test' } }] };
-  await emit({ type: 'message_committed', attempt_id, message, transcript_cursor: '5' }, { ...next, messages: [...history, message], attempt: { ...next.attempt!, in_flight: null }, transcript: { entries: [...historicalEntries, { cursor: '5', item: { type: 'message', message }, tool_calls: next.attempt?.foreground }] } });
+  await emit({ ...next, messages: [...history, message], attempt: { ...next.attempt!, in_flight: null }, transcript: { entries: [...historicalEntries, { cursor: '5', item: { type: 'message', message }, tool_calls: next.attempt?.foreground }] } });
   if (ui.container.querySelector('[data-chat-anchor-key="message:answer"]') !== seat) replacements++;
   await act(async () => { flush(); });
   const measurement = { fixture: '200-long-reasoning-tool-v3', initialCheckpoints, snapshots: s.requests.filter(x => x.request.method === 'session/checkpoint').length - initialCheckpoints, commits, automaticWrites: writes - startWrites, bottomWrites, anchorWrites, rowReplacements: replacements, historyTop, historyBottomWrites, readingTopBeforeGrowth, readingTopAfterGrowth };

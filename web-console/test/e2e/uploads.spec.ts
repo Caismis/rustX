@@ -13,7 +13,7 @@ import { AppServerHost } from '../../../tui/src/app-server/host';
 import { readEditor } from '../../../protocol/app-server/editor';
 
 test('Session uploads compose with model Tool IO, fork, source deletion and reload', async ({ page }) => {
-  const fixture = await startDogfood('web_upload_conformance');
+  const fixture = await startDogfood('web_upload_conformance', undefined, { approvalMode: 'automatic' });
   const wire = await wireProbe(page);
   let passed = false;
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
@@ -63,7 +63,7 @@ test('Session uploads compose with model Tool IO, fork, source deletion and relo
     for (const path of sourcePaths) expect(projected).toContain(path);
 
     await page.reload(); await connect();
-    await selectedCheckpoint(page, wire);
+    await expect(page.locator(`button[data-session-id="${source}"]`)).toHaveAttribute('aria-current', 'page');
     await expect(message).toBeEnabled();
     await expect(canonical.getByText('acceptance.txt', { exact: true })).toBeVisible();
     await expect(canonical.getByText('pixel.png', { exact: true })).toBeVisible();
@@ -92,9 +92,12 @@ test('Session uploads compose with model Tool IO, fork, source deletion and relo
     expect(destinationPaths).toEqual(sourcePaths);
     expect(readFileSync(destinationPaths[0], 'utf8')).toBe('UPLOAD_NATIVE_SENTINEL');
     expect(readFileSync(destinationPaths[1])).toEqual(png);
-    const detached = wire.responses.filter(row => row.method === 'session/detach').length;
+    const detached = () => wire.requests.filter(row => row.method === 'session/detach' && row.params.target.session_id === source);
+    await expect.poll(() => detached().length).toBe(1);
+    const release = detached()[0];
+    await expect.poll(() => wire.responses.some(row => row.id === release.id && row.result.type === 'detached')).toBe(true);
     await closeSessionView(page, source);
-    await expect.poll(() => wire.responses.filter(row => row.method === 'session/detach').length).toBe(detached + 1);
+    expect(detached()).toEqual([release]);
     const observer = await AppServerHost.connectRemote({ endpoint: fixture.endpoint, token: fixture.token });
     try {
       const attached = await observer.client.call('thread/resume', {threadId:(await observer.readSession(source)).active_conversation_id}, 'attached');
@@ -120,10 +123,10 @@ test('Session uploads compose with model Tool IO, fork, source deletion and relo
     } finally { await submitter.shutdown(); }
     await approveAndSettle('Destination');
     const requests = (await fixture.control('requests')).requests;
-    expect(requests).toHaveLength(4);
-    const destinationRequest = JSON.stringify(requests[2].body);
+    expect(requests).toHaveLength(6);
+    const destinationRequest = JSON.stringify(requests[3].body);
     for (const path of destinationPaths) expect(destinationRequest).toContain(path);
-    expect(JSON.stringify(requests[3].body.messages.filter((entry: any) => entry.role === 'tool'))).toContain(destinationPaths[0]);
+    expect(JSON.stringify(requests[5].body.messages.filter((entry: any) => entry.role === 'tool'))).toContain(destinationPaths[0]);
     await page.reload(); await connect();
     await expect(canonical.getByText('Destination upload read through native Tool.', { exact: true })).toBeVisible();
     await expect(canonical.getByText('acceptance.txt', { exact: true })).toBeVisible();
@@ -140,7 +143,7 @@ test('Session uploads compose with model Tool IO, fork, source deletion and relo
 });
 
 test('24 files including a six MiB document use the binary lane without a model request', async ({ page }) => {
-  const fixture = await startDogfood('web_upload_conformance');
+  const fixture = await startDogfood('web_upload_conformance', undefined, { approvalMode: 'automatic' });
   const confirmed = new Set<string>();
   let confirmAll!: (failure?: string) => void;
   const nativeReady = new Promise<string | undefined>(resolve => { confirmAll = resolve; });
@@ -174,7 +177,7 @@ test('24 files including a six MiB document use the binary lane without a model 
 });
 
 test('32 receipts survive restart, Retry and fork with a missing physical file', async ({ page }) => {
-  const fixture = await startDogfood('web_upload_conformance');
+  const fixture = await startDogfood('web_upload_conformance', undefined, { approvalMode: 'automatic' });
   const wire = await wireProbe(page), errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });

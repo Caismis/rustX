@@ -1,15 +1,14 @@
-use super::{ForegroundToolState, RuntimeClientEvent, RuntimeClientProjection};
+use super::{ForegroundToolState, RuntimeClientProjection};
 use crate::durable::observation::MessageHeader;
-use crate::observation::content::{CanonicalContentLocator, ContentRepresentation, ContentSource};
+use crate::observation::content::CanonicalContentLocator;
 use crate::runtime::identity::AttemptId;
-use crate::runtime_client::snapshot::RuntimeClientToolCall;
 
 impl RuntimeClientProjection {
     pub(super) fn install_canonical_tool_proposals(
         &mut self,
         attempt_id: Option<&AttemptId>,
         header: &MessageHeader,
-        events: &mut Vec<RuntimeClientEvent>,
+        changed: &mut bool,
     ) {
         let Some(attempt_id) = attempt_id else { return };
         if header.kind != "assistant" {
@@ -23,7 +22,7 @@ impl RuntimeClientProjection {
         else {
             return;
         };
-        for (ordinal, source) in header.tool_calls.iter().take(32).enumerate() {
+        for source in header.tool_calls.iter().take(32) {
             let existing = attempt.foreground.iter().position(|slot| {
                 slot.occurrence == source.occurrence
                     || (slot.block_index == source.block_index
@@ -32,7 +31,6 @@ impl RuntimeClientProjection {
                             .as_ref()
                             .is_some_and(|identity| slot.message_id.as_ref() == Some(identity)))
             });
-            let started = existing.is_some();
             if existing.is_some_and(|index| attempt.foreground[index].assembly_complete) {
                 continue;
             }
@@ -64,46 +62,7 @@ impl RuntimeClientProjection {
                 self.native_tool_occurrences
                     .insert(call_id.clone(), source.occurrence.clone());
             }
-            let Some(message_id) = &header.identity else {
-                continue;
-            };
-            let mut call = RuntimeClientToolCall {
-                id: source.call_id.clone(),
-                tool_id: source.tool_id.clone(),
-                name: source.name.clone(),
-                arguments: None,
-                metadata_ref: source.metadata_ref.clone(),
-            };
-            let position = u64::from(source.block_index.get());
-            let foreground_position = ordinal as u64;
-            if !started {
-                events.push(RuntimeClientEvent::ToolCallStarted {
-                    position,
-                    foreground_position,
-                    attempt_id: attempt_id.clone(),
-                    message_id: message_id.clone(),
-                    block_index: source.block_index,
-                    call: call.clone(),
-                });
-            }
-            call.arguments = (arguments.len() <= 1024)
-                .then(|| serde_json::from_str(&arguments).ok())
-                .flatten();
-            let arguments_ref = header.content.iter().find_map(|binding| {
-                (binding.content_ref.representation == ContentRepresentation::RawJsonUtf8
-                    && matches!(&binding.content_ref.source, ContentSource::CanonicalMessageBlock { block_index, .. } if *block_index == source.block_index))
-                    .then(|| binding.content_ref.as_ref().clone())
-            });
-            events.push(RuntimeClientEvent::ToolCallAssembled {
-                position,
-                foreground_position,
-                arguments_json: arguments,
-                arguments_ref,
-                attempt_id: attempt_id.clone(),
-                message_id: message_id.clone(),
-                block_index: source.block_index,
-                call: Box::new(call),
-            });
+            *changed = true;
         }
     }
 }

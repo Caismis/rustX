@@ -3,7 +3,9 @@ use futures_util::{SinkExt, StreamExt};
 use rustx::{
     app_server::protocol::*,
     runtime::identity::AttemptId,
-    runtime_client::{RuntimeClientAttemptPhase, RuntimeClientEvent, RuntimeClientOutcome},
+    runtime_client::{
+        RuntimeClientAttemptPhase, RuntimeClientOutcome, checkpoint::RuntimeClientCheckpoint,
+    },
 };
 use std::collections::VecDeque;
 use tokio_tungstenite::{
@@ -151,21 +153,15 @@ impl Peer {
                 }
             };
             match notification.notification {
-                NotificationMethod::Event { event, .. } => {
-                    if event
-                        .facts()
-                        .iter()
-                        .any(|fact| settlement_outcome(fact, expected).is_some())
-                    {
+                NotificationMethod::View { view, .. } => {
+                    if settlement_outcome(&view, expected).is_some() {
                         return;
                     }
                 }
                 NotificationMethod::ObservationUnavailable { message, .. } => {
                     panic!("settlement source is unavailable: {message}");
                 }
-                NotificationMethod::ResyncRequired { reason, .. } => {
-                    panic!("settlement subscription requires recovery: {reason:?}");
-                }
+
                 _ => {}
             }
         }
@@ -173,25 +169,10 @@ impl Peer {
 }
 
 pub(crate) fn settlement_outcome<'a>(
-    event: &'a RuntimeClientEvent,
+    view: &'a RuntimeClientCheckpoint,
     expected: &AttemptId,
 ) -> Option<&'a RuntimeClientOutcome> {
-    let attempt = match event {
-        RuntimeClientEvent::AttemptSettled {
-            attempt_id,
-            outcome,
-            ..
-        } if attempt_id == expected => {
-            return Some(outcome);
-        }
-        RuntimeClientEvent::CheckpointAdvanced { checkpoint, .. } => {
-            checkpoint.snapshot.attempt.as_ref()
-        }
-        RuntimeClientEvent::CheckpointPatched { checkpoint, .. } => {
-            checkpoint.snapshot.attempt.as_ref()?.value.as_ref()
-        }
-        _ => None,
-    }?;
+    let attempt = view.snapshot.attempt.as_ref()?;
     if attempt.attempt_id.as_ref() == Some(expected)
         && let RuntimeClientAttemptPhase::Settled { outcome, .. } = &attempt.phase
     {

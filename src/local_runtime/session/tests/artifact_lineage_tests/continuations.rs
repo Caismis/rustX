@@ -34,7 +34,7 @@ fn nested_copy(
             .prepare_fork_session(
                 &state(),
                 &cut,
-                cut.messages.last().unwrap().id(),
+                cut.canonical.last().unwrap().id(),
                 LineageSide::Before,
             )
             .unwrap();
@@ -118,10 +118,18 @@ async fn nested_fork_owns_complete_child_reports_after_deletion() {
 }
 
 fn bash_history(source: &ArtifactStore, output: &[u8], complete: bool) -> Vec<MessageBlock> {
+    use sha2::Digest as _;
+
     let locator = std::path::PathBuf::from("/absent/rx-aaaaaaaaaaaaaaaa/e-bbbbbbbbbbbbbbbb.output");
     let mut publication = capture::Publication::start(source.clone()).unwrap();
     publication.append(output).unwrap();
-    publication.finish(&locator, None, complete).unwrap();
+    publication
+        .finish(
+            output.len() as u64,
+            sha2::Sha256::digest(output).into(),
+            Some((&locator, complete)),
+        )
+        .unwrap();
     let mut history = source_history();
     let MessageBlock::Assistant(assistant) = &mut history[1] else {
         panic!()

@@ -138,7 +138,7 @@ async fn run_request(
         support::default_execution_policy(),
         context,
         &tool_runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        rustx::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime");
     execution.observe(&publication);
@@ -1012,7 +1012,7 @@ async fn malformed_tool_arguments_survive_session_fork_with_valid_raw_text() {
         support::default_execution_policy(),
         runtime(&model),
         &tool_runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        rustx::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime")
     .run()
@@ -2724,7 +2724,7 @@ async fn run_with_mailbox_request(
         support::default_execution_policy(),
         context,
         tool_runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        rustx::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime")
     .run()
@@ -2746,7 +2746,7 @@ async fn conversation_mismatch_with_the_tool_runtime_is_rejected() {
         support::default_execution_policy(),
         runtime(&model),
         &tool_runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        rustx::agent::AttemptLifecycle::full_access(),
     )
     .err()
     .expect("a mismatched conversation must be rejected");

@@ -12,7 +12,7 @@
 //!  deterministic Runtime Client projection
 //!                 |
 //!                 v
-//!  RuntimeClientEvent / RuntimeClientSnapshot
+//!  RuntimeClientCheckpoint
 //!                 |
 //!                 v
 //!       App Server protocol (client-neutral generated schemas)
@@ -34,7 +34,7 @@
 //!
 //! The internal [`RuntimeEvent`](crate::events::types::RuntimeEvent)
 //! vocabulary is an execution-fact vocabulary, **not** the wire contract.
-//! [`RuntimeClientEvent`] and
+//! [`checkpoint::RuntimeClientCheckpoint`] and
 //! [`RuntimeClientSnapshot`] are
 //! explicit runtime-owned projection types with their own versioning,
 //! lifecycle semantics, and cursor domain. Issue #36 binds stdio JSONL and
@@ -52,14 +52,13 @@
 //!   never owns negotiation or attachment admission.
 //! - [`RuntimeClientHost`] is the projection +
 //!   control + attachment adapter over the conversation runtime: it owns
-//!   the projection (snapshot read model, cursor allocation, bounded
-//!   replay, subscribers), one control attachment plus read-only
+//!   the projection (current view, subscribers), one control attachment plus read-only
 //!   observation attachments, and
 //!   protocol adaptation. `AgentExecution` remains the attempt settlement
 //!   authority and the conversation runtime remains the admission owner.
 //! - `RuntimeClientProjection` is
 //!   the one linearization owner of the externally visible read model,
-//!   cursor allocation, event publication, bounded replay, and
+//!   view version, publication, and
 //!   subscribers.
 //! - The canonical mailbox, background registry, and capability
 //!   coordinator remain authoritative; the projection observes them
@@ -103,7 +102,6 @@ mod agent_trace;
 pub mod attachment;
 pub(crate) mod auxiliary;
 pub mod checkpoint;
-pub mod delta;
 pub(crate) mod domain;
 pub mod endpoint;
 pub mod event;
@@ -126,10 +124,10 @@ pub(crate) mod test_sync;
 pub use crate::runtime::request_history::{RequestHistory, RequestHistoryError};
 pub use attachment::RuntimeAttachment;
 pub use endpoint::RuntimeClientEndpoint;
-pub use event::{RuntimeClientEvent, RuntimeClientOutcome};
+pub use event::RuntimeClientOutcome;
 pub use host::{
-    EventDelivery, EventSubscription, HostConstructionError, RuntimeClientHost,
-    RuntimeClientHostConfig,
+    HostConstructionError, RuntimeClientHost, RuntimeClientHostConfig, ViewDelivery,
+    ViewSubscription,
 };
 pub use snapshot::{
     InFlightAssistantMessage, InFlightBlock, InboundDiagnostics, InboundDrainView, InboundItemView,
@@ -139,15 +137,10 @@ pub use snapshot::{
 };
 pub use types::{
     AttachmentId, RUNTIME_CLIENT_PROTOCOL_VERSION, RequestId, RuntimeClientCursor,
-    RuntimeClientError, RuntimeClientProtocolEvent, RuntimeClientRequest, RuntimeClientResponse,
-    RuntimeClientResult,
+    RuntimeClientError, RuntimeClientRequest, RuntimeClientResponse, RuntimeClientResult,
 };
 
 pub(crate) mod state_observation;
-
-pub(crate) use rustx_types::runtime_client::interaction_observation;
-
-mod pending_observation;
 
 pub(crate) mod attempt_identity;
 pub mod delivery;

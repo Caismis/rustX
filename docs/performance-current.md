@@ -16,22 +16,27 @@ Unless a section says otherwise, measurements used:
 
 ## Web incremental rendering counters
 
-Measurement: `cd web-console && RUSTX_PERFORMANCE_OUTPUT=<output> pnpm test:issue-420-performance` for fixture `200-long-reasoning-tool-v3`.
+Run `cd web-console && RUSTX_PERFORMANCE_OUTPUT=<output> pnpm test:issue-420-performance`
+to reproduce the structural counters for fixture `200-long-reasoning-tool-v3`.
+The fixture runs in one Vitest worker with jsdom and a local provider of native
+views. It measures React commits, DOM identity, scrolling and range traffic.
+It makes no timing assertion.
 
-- The concatenated contents of `test/incremental-performance.measurement.tsx`, `test/fixture.ts`, and `vite.performance.config.ts`, in that order, have SHA-256 `7c7c4ee59c667ab367338156a2d0a35d7ab1946a31f26d1ca13278397b52027a`.
-- Concurrency/load: one jsdom Vitest file, `maxWorkers: 1`, `fileParallelism: false`; in-process fixture runtime, no native App Server or browser.
-- Five alternating pairs of independent Vitest runs recorded 364 React commits on `bfb7f844e` and 366 on `a65f380dd` in every pair. Instrumenting the event phases located one additional commit during the initial reasoning and text updates and one when the tool call started. The subsequent paragraph appends had the same commit counts on both revisions.
-- Assertion kind: exact deterministic structural counters only; no wall-clock threshold assertion.
+| snapshots | commits | automaticWrites | bottomWrites | anchorWrites | rowReplacements | textReads | textBytes |
+|---|---|---|---|---|---|---|---|
+| 1 | 416 | 100 | 101 | 0 | 0 | 200 | 59,090 |
 
-Accepted counter vector:
+Three independent runs on Node `v24.22.0` produced the same counters. The SHA-256
+of the concatenation of `test/incremental-performance.measurement.tsx`,
+`test/fixture.ts` and `vite.performance.config.ts` in that order was
+`a2895f8e866011b71433cf095202603afd55d9668a9b632796ec86586c4d9d5a`.
 
-| fixture | snapshots | commits | automaticWrites | bottomWrites | anchorWrites | rowReplacements |
-|---|---:|---:|---:|---:|---:|---:|
-| `200-long-reasoning-tool-v3` | 1 | 363 | 100 | 101 | 0 | 0 |
-
-Three independent runs of `pnpm test:issue-420-performance` at `d30291d75` recorded 363 commits each, matching CI. The fixture, snapshot count, scroll writes and row identities stayed unchanged. This measures React commits only.
-
-The fixture serves `conversation/contentRead` from the emitted live prefix. An earlier version rejected six of these reads and recorded 412 commits. Those failed reads invalidate that historical result.
+The previous run at `d30291d75` recorded 363 commits. The smaller inline preview
+moves more appends into asynchronous reads, adding 53 commits in this fixture.
+Each of the 200 paragraphs now exceeds the 256-byte inline limit. Each suffix
+read starts at the preceding end and the sum of returned text bytes equals the
+complete answer. These counters exclude envelope and inline preview bytes.
+Snapshot count, scrolling and row identity stayed unchanged.
 
 ## Turn-growth smoke, schema 114
 

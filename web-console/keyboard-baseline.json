@@ -3,7 +3,6 @@
   "src/app/agent/UserMessageVersions.tsx MessageVersionPager lint/a11y/useKeyWithClickEvents 4462c086bf9c",
   "src/app/settings/models/ProviderIcon.tsx IconPicker lint/a11y/useFocusableInteractive 46ad24670195",
   "src/app/settings/primitives/aria.tsx Toggle lint/a11y/useKeyWithClickEvents 623967ceb055",
-  "src/app/trajectory/TrajectoryLedger.tsx TrajectoryLedger lint/a11y/useKeyWithClickEvents 4aaa6d117172",
   "src/app/workflows/ui/editor/note/NoteNode.tsx Tools lint/a11y/useKeyWithClickEvents bf60252018f0",
   "src/app/workflows/ui/library/Library.tsx WorkspaceChooser lint/a11y/useFocusableInteractive 2cb5edf2df84",
   "src/app/workflows/ui/library/Library.tsx WorkspaceChooser lint/a11y/useKeyWithClickEvents 2cb5edf2df84",

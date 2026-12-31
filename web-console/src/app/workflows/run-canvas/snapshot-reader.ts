@@ -1,10 +1,10 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import type {
   AttachmentTarget,
-  CheckpointReadCut,
+  ViewSources,
   WorkflowFileDocument,
   WorkflowRunId,
-} from '../../../../../protocol/app-server/v107';
+} from '../../../../../protocol/app-server/v108';
 import { workflowKey } from '../../../bindings/workflow-children';
 import { RequestNotDispatched, RpcFailure } from '../../../client/errors';
 import { organizeDocument } from '../ui/editor/layout';
@@ -39,7 +39,7 @@ export type SnapshotRequestInvoker = <TResponse>(
 
 export function createLiveSnapshotTransport(
   request: SnapshotRequestInvoker,
-  params: { target: AttachmentTarget; agentId?: string | null; cut?: CheckpointReadCut | null; runId: WorkflowRunId },
+  params: { target: AttachmentTarget; agentId?: string | null; cut?: ViewSources | null; runId: WorkflowRunId },
 ): WorkflowRunSnapshotTransport {
   const base: ConversationWorkflowRunSnapshotHeaderParams = {
     target: params.target,
@@ -71,7 +71,7 @@ export function createLiveSnapshotTransport(
 
 export function createHistorySnapshotTransport(
   request: SnapshotRequestInvoker,
-  params: { sessionId: string; nodeId?: string | null; cut: CheckpointReadCut; runId: WorkflowRunId },
+  params: { sessionId: string; nodeId?: string | null; cut: ViewSources; runId: WorkflowRunId },
 ): WorkflowRunSnapshotTransport {
   const base: SessionWorkflowRunSnapshotHeaderParams = {
     session_id: params.sessionId,

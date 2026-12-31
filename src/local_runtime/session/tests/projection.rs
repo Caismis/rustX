@@ -108,6 +108,11 @@ fn activity_orders_before_paging_and_survives_metadata_edits_and_reopen() {
     let before = invalidations.frontier();
     assert!(catalog.publish_activity(&oldest, time).unwrap());
     assert!(invalidations.frontier() > before);
+    let published = invalidations.frontier();
+    let generation = catalog.document_generation();
+    assert!(!catalog.publish_activity(&oldest, time).unwrap());
+    assert_eq!(catalog.document_generation(), generation);
+    assert_eq!(invalidations.frontier(), published);
     let page = catalog.list_page(None, 0, 32).unwrap();
     assert_eq!(page.sessions[0].id, oldest);
     assert_eq!(page.next_offset, Some(32));

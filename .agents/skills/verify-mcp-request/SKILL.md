@@ -7,7 +7,7 @@ description: Verify Streamable HTTP MCP request dispatch, local ownership releas
 
 After enqueue, cancellation can race a tool that already took effect on the server. A false report of failure could prompt an unsafe retry. Before reporting, the client must release the local request and preserve any matching result or JSON-RPC error that won arbitration.
 
-**syncCommit** `52ac0668eb50e257d946f9d79d4a7f05f11f5579`
+**syncCommit** `18edd468a5be7b003f4e82544a62b27693a56dce`
 
 ## Run
 
@@ -26,6 +26,8 @@ Add `--formal-only` to skip Rust. The runner applies [negative controls](model/m
 | NoLateDispatch | `streamable_http.rs` handles admission and outbound dispatch separately. If termination won before `begin_dispatch`, the sender must refuse. | `cancellation_before_dispatch_settles_only_when_the_seam_refuses` |
 | ReportAfterRelease, CancelSettles | `register`, `end_dispatch`, `release_http` and `no_further_dispatch` settle ownership via `settle_entry`. In `request.rs`, `settle_post_frontier_cancellation` waits for the proof. | `the_release_proof_resolves_only_after_every_local_owner_is_dropped` |
 | OnlyCorrelated, DecisionPreserved | `request.rs` arbitrates cancellation with the response. In `outcome.rs`, `is_correlated_remote_response` distinguishes a remote reply from local cancellation or channel closure. | `a_streamable_http_response_that_won_arbitration_survives_a_later_cancellation`, `cancellation_without_a_remote_response_is_exactly_one_outcome_unknown` |
+
+In `streamable_http.rs`, `post_message_with_response_limits` passes the whole POST future to `owned_post`. For a tool request this includes obtaining authorization and observing the response while local ownership is held. The model treats those steps as work within the request and makes no claim about the authorization policy.
 
 In a scratch copy, bypass the termination check in `begin_dispatch`. The first witness should fail when the stale sender proceeds. Restore the guard and rerun. Reproduce new traces in Rust before calling them product defects. If Rust excludes the trace, update the transition that admitted it.
 

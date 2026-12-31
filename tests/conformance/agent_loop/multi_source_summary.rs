@@ -9,7 +9,7 @@ use rustx::model::auxiliary::{
 };
 use rustx::runtime::identity::MessageId;
 
-fn user(index: usize, text: String) -> MessageBlock {
+pub(super) fn user(index: usize, text: String) -> MessageBlock {
     MessageBlock::User(UserMessageBlock {
         id: MessageId::new(format!("msg_018f0000-0000-7000-8000-{index:012x}")),
         content: vec![UserContentBlock::Text(TextBlock { text })],

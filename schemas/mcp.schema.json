@@ -251,7 +251,7 @@
         },
         {
           "const": "deny",
-          "description": "Hard-deny this invocation; elevation cannot override it.",
+          "description": "Deny this invocation in the selected mode.",
           "type": "string"
         }
       ]

@@ -4,7 +4,7 @@ use super::RuntimeEvent;
 use super::views::is_attempt_terminal;
 use super::{
     ConversationObservation, ForegroundToolState, RuntimeClientAttemptFailure, RuntimeClientError,
-    RuntimeClientEvent, RuntimeClientProjection, bounded_diagnostic,
+    RuntimeClientProjection, bounded_diagnostic,
 };
 use crate::runtime::identity::AttemptId;
 use std::sync::Arc;
@@ -29,7 +29,7 @@ pub(super) fn invalidates_read_domains(observation: &ConversationObservation) ->
         ConversationObservation::Committed { .. } => true,
         ConversationObservation::InteractionPending { audit, .. }
         | ConversationObservation::InteractionSettled { audit, .. } => audit.is_some(),
-        ConversationObservation::ConfigurationApplied { .. } => true,
+        ConversationObservation::ConfigurationApplied => true,
         #[cfg(test)]
         ConversationObservation::Event { event, .. } => invalidates_event(event),
         #[cfg(test)]
@@ -183,16 +183,8 @@ impl RuntimeClientProjection {
         let published = self.fold(observation);
         #[cfg(test)]
         self.probe_publish_enter();
-        match published.len() {
-            0 => {}
-            1 => self.publish(published.into_iter().next().expect("one transition")),
-            _ => {
-                let metadata = self.projection_metadata();
-                self.publish(RuntimeClientEvent::ProjectionTransition {
-                    events: published,
-                    metadata,
-                });
-            }
+        if published {
+            self.publish();
         }
     }
 
@@ -317,8 +309,6 @@ impl RuntimeClientProjection {
         ordinal: Option<u64>,
         observation: Box<ConversationObservation>,
     ) {
-        let before_cursor = self.cursor;
-        let before_count = self.batch_events.as_ref().map(|batch| batch.0.len());
         let current = self.collection_cuts.get(owner).copied();
         let changed = current.is_none_or(|current| cut.generation > current.generation);
         let observed = if changed {
@@ -331,48 +321,21 @@ impl RuntimeClientProjection {
             .and_then(|ordinal| ordinal.checked_add(observed.total.saturating_sub(cut.total)))
             .unwrap_or(u64::MAX);
         let previous = self.collection_ordinal.replace(adjusted);
+        self.batch.changed |= changed;
         self.apply(*observation);
         self.collection_ordinal = previous;
-        if changed
-            && self.cursor == before_cursor
-            && self.batch_events.as_ref().map(|batch| batch.0.len()) == before_count
-        {
-            self.publish(RuntimeClientEvent::CollectionChanged {
-                domain: owner.into(),
-                cut,
-            });
+        if !self.batch.staging && self.batch.changed {
+            self.finish_publication();
         }
     }
 
     pub(super) fn apply_observation_batch(&mut self, observations: Vec<ConversationObservation>) {
-        if self.batch_events.is_some() {
-            for observation in observations {
-                self.apply(observation);
-            }
-            return;
-        }
-        self.batch_events = Some((Vec::new(), 0, false));
+        let nested = std::mem::replace(&mut self.batch.staging, true);
         for observation in observations {
             self.apply(observation);
         }
-        let (events, _, overflow) = self.batch_events.take().expect("native transition buffer");
-        if overflow && let Some(staged) = &mut self.staged_publication {
-            staged.2 = true;
-        } else if overflow {
-            self.publish(RuntimeClientEvent::CheckpointAdvanced {
-                transition: "native_observation_batch".into(),
-                checkpoint: Box::new(if let Ok(checkpoint) = self.checkpoint_candidate() {
-                    checkpoint
-                } else {
-                    self.mark_observation_unavailable("native batch display unavailable".into());
-                    return;
-                }),
-            });
-        } else if !events.is_empty() {
-            self.publish(RuntimeClientEvent::ProjectionTransition {
-                events,
-                metadata: self.projection_metadata(),
-            });
+        if !nested {
+            self.finish_publication();
         }
     }
 
@@ -381,55 +344,28 @@ impl RuntimeClientProjection {
         through: Option<u64>,
         observations: Vec<ConversationObservation>,
     ) {
-        assert!(
-            self.batch_events.is_none(),
-            "native Journal batches cannot nest"
-        );
-        self.batch_events = Some((Vec::new(), 0, false));
+        let nested = std::mem::replace(&mut self.batch.staging, true);
         for observation in observations {
+            if let ConversationObservation::JournalFact(witness) = &observation
+                && let Some(position) = witness.entry_position
+                && let Some(cut) = &mut self.source_cut
+            {
+                cut.read.through = cut.read.through.max(position);
+            }
             self.apply(observation);
         }
         if let Some(through) = through {
-            let duplicate = self
-                .batch_events
-                .as_ref()
-                .is_some_and(|batch| batch.0.is_empty())
-                && through <= self.journal_through;
-            if duplicate {
-                self.batch_events = None;
-                return;
-            }
+            self.batch.changed |=
+                through > self.journal_through || self.source_state.journal_failure;
             self.journal_through = self.journal_through.max(through);
             self.read_through = self.read_through.max(through);
             self.source_state.source_unavailable = false;
             self.source_state.journal_failure = false;
-            self.publish(RuntimeClientEvent::TraceChanged);
-            let (events, _, overflow) = self.batch_events.take().expect("batch buffer");
-            if overflow && let Some(staged) = &mut self.staged_publication {
-                staged.2 = true;
-                return;
+            if !nested {
+                self.finish_publication();
             }
-            let event = if overflow {
-                RuntimeClientEvent::CheckpointAdvanced {
-                    transition: "native_journal_batch".into(),
-                    checkpoint: Box::new(if let Ok(checkpoint) = self.checkpoint_candidate() {
-                        checkpoint
-                    } else {
-                        self.mark_observation_unavailable(
-                            "native Journal display unavailable".into(),
-                        );
-                        return;
-                    }),
-                }
-            } else {
-                RuntimeClientEvent::ProjectionTransition {
-                    events,
-                    metadata: self.projection_metadata(),
-                }
-            };
-            self.publish(event);
         } else {
-            self.batch_events = None;
+            self.batch.staging = nested;
             self.source_state.source_unavailable = true;
             self.source_state.journal_failure = true;
             self.read_failure = Some("native Journal observation source unavailable".into());
@@ -757,12 +693,11 @@ impl RuntimeClientProjection {
             return;
         }
         self.snapshot.workflows.replace_from(&workflows);
-        self.publish(RuntimeClientEvent::WorkflowsUpdated { workflows });
+        self.publish();
     }
 
     pub(super) fn domain_revision(&self, domain: &str) -> u64 {
-        let owner = domain.split('.').next().unwrap_or(domain);
-        self.domain_revisions.get(owner).copied().unwrap_or(0)
+        self.domain_revisions.domain_revision(domain)
     }
 
     pub(super) fn advance_domain_revisions(&mut self, observation: &ConversationObservation) {
@@ -790,7 +725,7 @@ impl RuntimeClientProjection {
                 &["pending_interactions", "transcript"]
             }
             ConversationObservation::NativeToolResultCommit(_) => &["attempt.foreground"],
-            ConversationObservation::GoalChanged(_) => &[],
+            ConversationObservation::GoalChanged(_) => &["goal"],
             ConversationObservation::Background(_) => &["jobs"],
             ConversationObservation::SubagentLifecycle { .. }
             | ConversationObservation::SubagentActivity(_) => &["agents"],
@@ -806,8 +741,8 @@ impl RuntimeClientProjection {
             ConversationObservation::Status(_) => &["statuses"],
             #[cfg(test)]
             ConversationObservation::ManualCompactionEvent { .. } => &[],
-            ConversationObservation::ToolProgress { .. }
-            | ConversationObservation::AttemptAdmitted { .. } => &["attempt"],
+            ConversationObservation::ToolProgress { .. } => &["attempt"],
+            ConversationObservation::AttemptAdmitted { .. } => &["attempt", "attempt.model"],
             #[cfg(test)]
             ConversationObservation::Event {
                 event: RuntimeEvent::CompactionChunkAccepted { .. },
@@ -841,20 +776,9 @@ impl RuntimeClientProjection {
             _ => &["attempt", "trace"],
         };
         for owner in owners {
-            let Some(revision) = self.domain_revisions.advance_revision(owner) else {
+            if self.domain_revisions.advance_revision(owner).is_none() {
                 self.publication_failed(&RuntimeClientError::ProjectionExhausted);
                 return;
-            };
-            if *owner == "jobs" {
-                let keys: Vec<_> = self
-                    .domain_sources
-                    .range(owner.to_string()..format!("{owner}/"))
-                    .filter(|(key, _)| key.split('.').next() == Some(*owner))
-                    .map(|(key, _)| key.clone())
-                    .collect();
-                for key in keys {
-                    self.domain_sources.get_mut(&key).unwrap().2 = revision;
-                }
             }
         }
     }

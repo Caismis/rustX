@@ -517,7 +517,7 @@ declared paths from the arguments as the call, and `Delivered N files` plus each
 committed file, in canonical order, as the result. Malformed shapes fall back to the
 generic card. Status remains the card shell's runtime lifecycle.
 
-`/files` pages the focused Session's committed history through `session/transcript`
+`/files` reads committed deliveries through `session/tracePage`
 (one bounded native page per explicit request, newest result first). It keeps no
 index or cache. Each entry shows the filename, type, description, original relative
 path, original Conversation scope, canonical locator plus `i/n` address and action availability.

@@ -30,8 +30,8 @@ use rustx::model::session::{AuxiliaryModelPolicy, SessionModelConfig, SessionMod
 use rustx::model::{ModelAdapter, ModelEvent, ModelFinishReason, ModelProtocol};
 use rustx::runtime_client::types::{RequestId, RuntimeClientRequest};
 use rustx::runtime_client::{
-    EventDelivery, EventSubscription, RUNTIME_CLIENT_PROTOCOL_VERSION, RuntimeClientCursor,
-    RuntimeClientEvent, RuntimeClientHost, RuntimeClientProtocolEvent,
+    RUNTIME_CLIENT_PROTOCOL_VERSION, RuntimeClientCursor, RuntimeClientHost, ViewDelivery,
+    ViewSubscription,
 };
 use rustx::tools::executor::ToolRegistry;
 use support::fake::{
@@ -139,30 +139,7 @@ async fn await_parked(model: &Arc<FakeModel>) {
         .expect("the park watch stays open");
 }
 
-async fn receive_until(
-    host: &RuntimeClientHost,
-    subscription: &EventSubscription,
-    mut predicate: impl FnMut(&RuntimeClientProtocolEvent) -> bool,
-) -> Vec<RuntimeClientProtocolEvent> {
-    tokio::time::timeout(LIVENESS, async {
-        let mut seen = Vec::new();
-        loop {
-            let delivery = subscription.next().await;
-            let EventDelivery::Event(event) = delivery else {
-                let error = host.checkpoint().err();
-                let source = host.weak_inner().upgrade().expect("resident fixture").projection_source_debug();
-                panic!("the subscription must stay open and contiguous: {delivery:?}; checkpoint_error={error:?}; source={source}");
-            };
-            let matched = predicate(&event);
-            seen.push(event);
-            if matched {
-                return seen;
-            }
-        }
-    })
-    .await
-    .expect("the observation stream must not stall")
-}
+use super::{current_view, is_settled};
 
 fn text(value: &str) -> Vec<UserContentBlock> {
     vec![UserContentBlock::Text(TextBlock {
@@ -226,18 +203,28 @@ async fn runtime(model: SessionModelState) -> RuntimeClientHost {
 
 fn attach(
     host: &RuntimeClientHost,
-) -> (rustx::runtime_client::RuntimeAttachment, EventSubscription) {
+) -> (rustx::runtime_client::RuntimeAttachment, ViewSubscription) {
     let attachment = host
         .attach(RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach")
         .0;
     let subscription = attachment
-        .subscribe_events(RuntimeClientCursor::new(0))
+        .subscribe_view(RuntimeClientCursor::new(0))
         .expect("subscribe");
     (attachment, subscription)
 }
 
-async fn submit(attachment: &rustx::runtime_client::RuntimeAttachment, id: u64, value: &str) {
+async fn submit(
+    attachment: &rustx::runtime_client::RuntimeAttachment,
+    id: u64,
+    value: &str,
+) -> Option<rustx::runtime::identity::AttemptId> {
+    let previous = attachment
+        .checkpoint()
+        .unwrap()
+        .snapshot
+        .attempt
+        .and_then(|a| a.attempt_id);
     let response = attachment
         .handle_request_async(RuntimeClientRequest::SubmitInbound {
             id: RequestId::new(id),
@@ -248,6 +235,7 @@ async fn submit(attachment: &rustx::runtime_client::RuntimeAttachment, id: u64, 
         response.error.is_none(),
         "submit must be accepted: {response:?}"
     );
+    previous
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -271,7 +259,7 @@ async fn a_model_update_after_admission_affects_only_future_attempts() {
     .await;
     let (attachment, subscription) = attach(&host);
 
-    submit(&attachment, 1, "first").await;
+    let previous = submit(&attachment, 1, "first").await;
     await_parked(&alpha.handle).await;
 
     let response = attachment.handle_request(RuntimeClientRequest::ModelSet {
@@ -300,12 +288,8 @@ async fn a_model_update_after_admission_affects_only_future_attempts() {
     );
 
     release.send_replace(true);
-    receive_until(&host, &subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
+    current_view(&subscription, |view| {
+        is_settled(view) && view.snapshot.attempt.as_ref().unwrap().attempt_id != previous
     })
     .await;
 
@@ -332,13 +316,9 @@ async fn a_model_update_after_admission_affects_only_future_attempts() {
         "B's binding was never used by the already-admitted attempt"
     );
 
-    submit(&attachment, 3, "second").await;
-    receive_until(&host, &subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
+    let previous = submit(&attachment, 3, "second").await;
+    current_view(&subscription, |view| {
+        is_settled(view) && view.snapshot.attempt.as_ref().unwrap().attempt_id != previous
     })
     .await;
     let beta_requests = beta.handle.requests();
@@ -374,13 +354,9 @@ async fn a_model_update_before_admission_is_observed_by_that_attempt() {
     });
     assert!(response.error.is_none());
 
-    submit(&attachment, 2, "hello").await;
-    receive_until(&host, &subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
+    let previous = submit(&attachment, 2, "hello").await;
+    current_view(&subscription, |view| {
+        is_settled(view) && view.snapshot.attempt.as_ref().unwrap().attempt_id != previous
     })
     .await;
 
@@ -432,7 +408,7 @@ async fn a_transient_retry_after_live_selection_keeps_the_admitted_invocation() 
     ))
     .await;
     let (attachment, subscription) = attach(&host);
-    submit(&attachment, 1, "retry me").await;
+    let previous = submit(&attachment, 1, "retry me").await;
     await_parked(&alpha.handle).await;
     let response = attachment.handle_request(RuntimeClientRequest::ModelSet {
         id: RequestId::new(2),
@@ -440,12 +416,8 @@ async fn a_transient_retry_after_live_selection_keeps_the_admitted_invocation() 
     });
     assert!(response.error.is_none(), "{response:?}");
     release.send_replace(true);
-    receive_until(&host, &subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
+    current_view(&subscription, |view| {
+        is_settled(view) && view.snapshot.attempt.as_ref().unwrap().attempt_id != previous
     })
     .await;
     let requests = alpha.handle.requests();
@@ -462,13 +434,9 @@ async fn a_transient_retry_after_live_selection_keeps_the_admitted_invocation() 
         beta.handle.requests(),
         [] as [crate::model::types::ModelRequest; 0]
     );
-    submit(&attachment, 3, "new independent Attempt").await;
-    receive_until(&host, &subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
+    let previous = submit(&attachment, 3, "new independent Attempt").await;
+    current_view(&subscription, |view| {
+        is_settled(view) && view.snapshot.attempt.as_ref().unwrap().attempt_id != previous
     })
     .await;
     let requests = beta.handle.requests();
@@ -514,13 +482,9 @@ async fn an_attempt_plans_compaction_with_its_own_model_window() {
     let (attachment, subscription) = attach(&host);
 
     let long = "compaction pressure ".repeat(1_000);
-    submit(&attachment, 1, &long).await;
-    receive_until(&host, &subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
+    let previous = submit(&attachment, 1, &long).await;
+    current_view(&subscription, |view| {
+        is_settled(view) && view.snapshot.attempt.as_ref().unwrap().attempt_id != previous
     })
     .await;
     assert_eq!(
@@ -535,13 +499,9 @@ async fn an_attempt_plans_compaction_with_its_own_model_window() {
     });
     assert!(response.error.is_none(), "{response:?}");
 
-    submit(&attachment, 3, &long).await;
-    receive_until(&host, &subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
+    let previous = submit(&attachment, 3, &long).await;
+    current_view(&subscription, |view| {
+        is_settled(view) && view.snapshot.attempt.as_ref().unwrap().attempt_id != previous
     })
     .await;
 
@@ -608,24 +568,16 @@ async fn session_summary_mode_uses_the_admitted_primary_invocation() {
     .await;
     let (attachment, subscription) = attach(&host);
     let long = "compaction pressure ".repeat(1_000);
-    submit(&attachment, 1, &long).await;
-    receive_until(&host, &subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
+    let previous = submit(&attachment, 1, &long).await;
+    current_view(&subscription, |view| {
+        is_settled(view) && view.snapshot.attempt.as_ref().unwrap().attempt_id != previous
     })
     .await;
     assert_eq!(alpha.handle.requests().len(), 1, "the first attempt fits");
 
-    submit(&attachment, 2, &long).await;
-    receive_until(&host, &subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
+    let previous = submit(&attachment, 2, &long).await;
+    current_view(&subscription, |view| {
+        is_settled(view) && view.snapshot.attempt.as_ref().unwrap().attempt_id != previous
     })
     .await;
 
@@ -718,7 +670,7 @@ async fn explicit_summary_mode_is_resolved_once_and_frozen_at_admission() {
     let host = runtime(session_model(&[&alpha, &summary, &decoy], initial)).await;
     let (attachment, subscription) = attach(&host);
 
-    submit(&attachment, 1, &"retained original fact ".repeat(200)).await;
+    let previous = submit(&attachment, 1, &"retained original fact ".repeat(200)).await;
     await_parked(&alpha.handle).await;
 
     let response = attachment.handle_request(RuntimeClientRequest::ModelSet {
@@ -739,12 +691,8 @@ async fn explicit_summary_mode_is_resolved_once_and_frozen_at_admission() {
     );
 
     release.send_replace(true);
-    receive_until(&host, &subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
+    current_view(&subscription, |view| {
+        is_settled(view) && view.snapshot.attempt.as_ref().unwrap().attempt_id != previous
     })
     .await;
 
@@ -856,7 +804,7 @@ async fn profiles_freeze_at_admission_through_continuation_compaction_and_retry(
     .await;
     let (attachment, subscription) = attach(&host);
 
-    submit(&attachment, 1, &"retained original fact ".repeat(200)).await;
+    let previous = submit(&attachment, 1, &"retained original fact ".repeat(200)).await;
     await_parked(&alpha.handle).await;
     let response = attachment.handle_request(RuntimeClientRequest::ModelSet {
         id: RequestId::new(2),
@@ -877,12 +825,8 @@ async fn profiles_freeze_at_admission_through_continuation_compaction_and_retry(
     assert_eq!(frozen.primary.max_output_tokens, 300);
 
     release.send_replace(true);
-    receive_until(&host, &subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
+    current_view(&subscription, |view| {
+        is_settled(view) && view.snapshot.attempt.as_ref().unwrap().attempt_id != previous
     })
     .await;
 
@@ -903,13 +847,9 @@ async fn profiles_freeze_at_admission_through_continuation_compaction_and_retry(
         serde_json::json!({"summary_tag": "brief", "summary_seed": [null]})
     );
 
-    submit(&attachment, 4, "next").await;
-    receive_until(&host, &subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
+    let previous = submit(&attachment, 4, "next").await;
+    current_view(&subscription, |view| {
+        is_settled(view) && view.snapshot.attempt.as_ref().unwrap().attempt_id != previous
     })
     .await;
     let primary = alpha.handle.requests();
@@ -1222,7 +1162,7 @@ async fn a_rejected_model_update_changes_nothing() {
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
         .expect("snapshot");
     assert!(
-        matches!(subscription.try_next(), EventDelivery::Pending),
+        matches!(subscription.try_next(), ViewDelivery::Pending),
         "rejected selections publish no additional fact"
     );
     assert_eq!(

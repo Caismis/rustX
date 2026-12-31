@@ -3,12 +3,12 @@ use crate::observation::{preflight, structural_json};
 use rustx_types::runtime::identity::{ConversationId, ObservationCollectionCut};
 use std::collections::BTreeMap;
 
-fn cut() -> CheckpointReadCut {
-    CheckpointReadCut {
+fn cut() -> ViewSources {
+    ViewSources {
         canonical_foreground: None,
         conversation_id: ConversationId::new("conv_36524fd8-f674-7fc2-8125-06d01fee0e18"),
         activation_id: None,
-        revision: 1,
+        live: None,
         through: 2,
         source_cut: None,
         domain_revisions: super::super::MetadataFragment::default(),
@@ -21,19 +21,19 @@ struct PlainCut<'a> {
     canonical_foreground: &'a Option<crate::observation::cut::CanonicalForegroundReadCut>,
     conversation_id: &'a ConversationId,
     activation_id: &'a Option<rustx_types::runtime::identity::SubagentId>,
-    revision: u64,
+    live: &'a Option<crate::observation::cut::PublicationFrontier>,
     through: u64,
     /// Immutable durable descriptor frontier captured with this display cut.
     source_cut: &'a Option<crate::observation::ObservationReadCut>,
     domain_revisions: BTreeMap<String, u64>,
     collection_cuts: BTreeMap<String, ObservationCollectionCut>,
 }
-fn plain(cut: &CheckpointReadCut) -> PlainCut<'_> {
-    let CheckpointReadCut {
+fn plain(cut: &ViewSources) -> PlainCut<'_> {
+    let ViewSources {
         canonical_foreground,
         conversation_id,
         activation_id,
-        revision,
+        live,
         through,
         source_cut,
         domain_revisions,
@@ -43,7 +43,7 @@ fn plain(cut: &CheckpointReadCut) -> PlainCut<'_> {
         canonical_foreground,
         conversation_id,
         activation_id,
-        revision: *revision,
+        live,
         through: *through,
         source_cut,
         domain_revisions: domain_revisions
@@ -65,7 +65,7 @@ fn wire<T: Serialize + schemars::JsonSchema>(value: &T) -> Option<Vec<u8>> {
     })
     .ok()
 }
-fn check(cut: &CheckpointReadCut) {
+fn check(cut: &ViewSources) {
     let original = plain(cut);
     assert_eq!(
         serde_json::to_vec(cut).unwrap(),
@@ -84,7 +84,7 @@ fn check(cut: &CheckpointReadCut) {
         )
     );
     if let Some(bytes) = wire(cut).filter(|_| size.exact.is_some()) {
-        let decoded: CheckpointReadCut =
+        let decoded: ViewSources =
             structural_json::decode(serde_json::from_slice(&bytes).unwrap()).unwrap();
         assert_eq!(&decoded, cut);
     }
@@ -94,7 +94,10 @@ fn read_cut_shared_maps_preserve_plain_wire_schema_and_composed_size() {
     let mut value = cut();
     check(&value);
     for quantity in [0, 1, 127, 128, 9_007_199_254_740_991, u64::MAX] {
-        value.revision = quantity;
+        value.live = Some(crate::observation::cut::PublicationFrontier {
+            stream_id: rustx_types::runtime::identity::PublicationStreamId::new("stream"),
+            revision: quantity,
+        });
         value.through = quantity;
         value
             .domain_revisions
@@ -138,7 +141,7 @@ fn read_cut_shared_maps_preserve_plain_wire_schema_and_composed_size() {
         });
         check(&headed);
     }
-    let mut current = serde_json::to_value(schemars::schema_for!(CheckpointReadCut)).unwrap();
+    let mut current = serde_json::to_value(schemars::schema_for!(ViewSources)).unwrap();
     let mut previous = serde_json::to_value(schemars::schema_for!(PlainCut)).unwrap();
     current.as_object_mut().unwrap().remove("title");
     previous.as_object_mut().unwrap().remove("title");
@@ -154,7 +157,7 @@ fn read_cut_map_certificates_reuse_unchanged_roots_and_invalidate_mutation() {
     assert_eq!(take_work(), 2);
     let original = value.clone();
     let wire_before = wire(&original);
-    value.revision += 1;
+    value.through += 1;
     value.through += 1;
     let _ = value.size();
     assert_eq!(
@@ -234,11 +237,11 @@ fn read_cut_map_exact_size_keeps_original_large_key_and_encoded_budget_boundarie
         check(&value);
     }
     let json = serde_json::json!({"canonical_foreground":null,
-        "conversation_id":"conv_36524fd8-f674-7fc2-8125-06d01fee0e18","activation_id":null,"revision":0,"through":0,
+        "conversation_id":"conv_36524fd8-f674-7fc2-8125-06d01fee0e18","activation_id":null,"live":null,"through":0,
         "source_cut":null,"domain_revisions":{},"collection_cuts":{},"unknown":true});
-    assert!(serde_json::from_value::<CheckpointReadCut>(json).is_err());
-    let source = r#"{"canonical_foreground":null,"conversation_id":"conv_36524fd8-f674-7fc2-8125-06d01fee0e18","activation_id":null,"revision":0,"through":0,"source_cut":null,"domain_revisions":{"z":1,"a":2,"z":3},"collection_cuts":{}}"#;
-    let decoded: CheckpointReadCut = serde_json::from_str(source).unwrap();
+    assert!(serde_json::from_value::<ViewSources>(json).is_err());
+    let source = r#"{"canonical_foreground":null,"conversation_id":"conv_36524fd8-f674-7fc2-8125-06d01fee0e18","activation_id":null,"live":null,"through":0,"source_cut":null,"domain_revisions":{"z":1,"a":2,"z":3},"collection_cuts":{}}"#;
+    let decoded: ViewSources = serde_json::from_str(source).unwrap();
     assert_eq!(decoded.domain_revisions.get("z"), Some(&3));
     check(&decoded);
 }

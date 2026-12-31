@@ -192,7 +192,7 @@ Implemented in the M5 tool plane PR (Issue #8):
 - The canonical `ToolExecutor` contract and validating `ToolRegistry`
   (definition/executor ownership, registration validation, deterministic
   model-facing ordering, preflight boundary with JSON Schema validation)
-- Flat `ModelToolDefinition` inputs and root `elevation_reason` metadata.
+- Flat `ModelToolDefinition` inputs with Server-owned approval.
   Direct and [Code Mode](tool-source-selection.md) calls share the business
   validator, executor, and domain owner.
 - `ToolExecutionId` and the conversation-owned
@@ -509,8 +509,7 @@ Exit criteria:
 Implemented in the current architecture:
 
 - One required immutable `AttemptLifecycle` per attempt carrying exactly two
-  phase-specific typed seams. `AttemptLifecycle::inert()` is the identity
-  configuration, so no execution path branches on whether a seam is attached.
+  phase-specific typed seams and the effective permission policy.
 - `PreStepPolicy`: an awaited `Enter`/`Reject(reason)` boundary over the
   final immutable `AcceptedContext`, evaluated after Context Assembly and
   before the model-turn start arbitration. It is the single
@@ -577,12 +576,10 @@ Implemented in the current architecture:
   Runtime Client host at all (headless composition is the same
   `AgentExecution`/Context Assembly/ToolRuntime/Capability/provider path).
 - `RuntimeClientHost` is the projection + control + attachment adapter over
-  the coordinator: it owns the projection read model (snapshot/cursor/
-  bounded replay/subscribers), one control attachment plus explicitly
-  read-only observation attachments, and
-  protocol adaptation, and it forwards control (`model_set`, `shutdown`,
-  `cancel_current_attempt`, background queries) to the coordinator. It no
-  longer owns canonical conversation/session/admission state.
+  the coordinator. It owns the current view, cursor, subscribers and
+  protocol adaptation. It forwards controls such as `model_set`, `shutdown`,
+  `cancel_current_attempt` and background queries to the coordinator.
+  The runtime owns Conversation state and admission.
 - One admission authority: every ordinary inbound producer (human submit
   through the Runtime Client, runtime/agent inbound, background terminal
   notifications) publishes into the conversation inbound mailbox; the
@@ -598,11 +595,10 @@ Implemented in the current architecture:
   vocabulary; the runtime keeps no mirrored client read model and local
   observer queues are disposable, not history. The runtime never imports
   Runtime Client projection/snapshot types.
-- Observation handoff: the coordinator publishes semantic observations into
-  a shared leaf queue; every projection lock acquisition drains it first, so
-  `snapshot + cursor C` remains linearizable and `resume(after C)` observes
-  every later projected fact or fails explicitly with `resync_required`
-  (Issue #37 invariant preserved across the split).
+- The coordinator queues semantic observations before the projection
+  captures a checkpoint. Registration after version C can deliver a later
+  complete view without sending every intermediate version. Durable reads
+  resolve the original facts independently of display progress.
 - Runtime lifecycle: `ConversationRuntime::new` constructs the runtime
   **inactive** through one `ConversationToolRuntime -> ConversationRuntime`
   ownership transfer: under the background registry lock it requires a
@@ -1320,7 +1316,7 @@ the repeated terminal payload.
 
 Capabilities are deny-by-construction: the child registry contains exactly its
 admitted resolved profile, with explicit child-scope and nesting limits. Runtime
-Client Agent controls, `AgentUpdated` events and `snapshot.agents` carry stable
+Client Agent controls and `snapshot.agents` carry stable
 Agent identity, current activation and frozen definition/profile digests; the TUI
 renders the same projection.
 

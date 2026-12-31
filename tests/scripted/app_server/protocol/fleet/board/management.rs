@@ -185,27 +185,6 @@ async fn propose(mode: ApprovalMode, action: Action, decision: Decision) {
         json!({"operation_id":"change","expected_revision":fleet.revision,"action":change});
     f.gates[0].release();
     turn(&client, &target, &format!("fleet_manage {args}")).await;
-    let approve_script = || async {
-        if mode == ApprovalMode::Automatic {
-            owner.pending_published.notified().await;
-            let pending = owner.pending_snapshot().remove(0);
-            assert!(
-                matches!(pending.kind, InteractionKind::Approval { tool_name, .. } if tool_name == "codemode")
-            );
-            owner
-                .respond_async(
-                    &pending.id,
-                    InteractionResponse::Approval {
-                        decision: ApprovalDecision::Allow,
-                    },
-                )
-                .await
-                .unwrap();
-            return Some(pending.id);
-        }
-        None
-    };
-    let script_id = approve_script().await;
     tokio::select! {
         () = owner.pending_published.notified() => {}
         settlement = runtime.attempt_settlement(0) => panic!("{mode:?} {action:?} settled without approval: {settlement:?}"),
@@ -261,9 +240,6 @@ async fn propose(mode: ApprovalMode, action: Action, decision: Decision) {
         let ServerRequestMethod::Interaction { interaction, .. } = &request.call else {
             panic!("interaction")
         };
-        if Some(&interaction.request_id) == script_id.as_ref() {
-            continue;
-        }
         assert_eq!(interaction.request_id, pending.id);
         break request;
     };
@@ -372,7 +348,6 @@ async fn propose(mode: ApprovalMode, action: Action, decision: Decision) {
                     assert_eq!(current.edges, [edge]);
                     args.as_object_mut().unwrap().remove("review");
                     turn(&client, &target, &format!("fleet_manage {args}")).await;
-                    let _ = approve_script().await;
                     let retry = runtime.attempt_settlement(settlement.ordinal).await;
                     assert!(matches!(retry.outcome, NativeAttemptOutcome::Completed));
                     let replay: FleetOutcome = serde_json::from_str(

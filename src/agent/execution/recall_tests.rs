@@ -34,7 +34,7 @@ use crate::runtime::CancellationSignal;
 use crate::runtime::inbound::{FreshInboundTurn, InitialTurnTrigger};
 use crate::runtime::recall::{
     ConversationRecallExecutionContext, ConversationSearchBackend, ConversationSearchBackendError,
-    IndexRevision, LineageCoverage, PrecheckCandidateRow, PrecheckTermLookup, PrecheckTermMatch,
+    IndexRevision, PrecheckCandidateRow, PrecheckTermLookup, PrecheckTermMatch,
     PrecheckTermsRequest, ScopedConversationSearchPage, ScopedConversationSearchRequest,
     SearchCatchUpBudget, SearchCatchUpReport, SearchMessageRole,
 };
@@ -82,16 +82,6 @@ impl CountingSearchBackend {
 }
 
 impl ConversationSearchBackend for CountingSearchBackend {
-    fn is_lineage_covered(
-        &self,
-        _scope: &ConversationHistoryScope,
-    ) -> Result<LineageCoverage, ConversationSearchBackendError> {
-        Ok(LineageCoverage {
-            covered: true,
-            any_indexed: true,
-        })
-    }
-
     fn catch_up_lineage(
         &self,
         _scope: &ConversationHistoryScope,
@@ -434,7 +424,7 @@ async fn run_uncompacted_phase(
         crate::scripted_suites::support::default_execution_policy(),
         ctx_rt,
         &tr,
-        AttemptLifecycle::inert(),
+        AttemptLifecycle::full_access(),
     )
     .unwrap()
     .run()
@@ -504,7 +494,7 @@ async fn run_compacted_execution(
         crate::scripted_suites::support::default_execution_policy(),
         ctx_rt,
         &tr,
-        AttemptLifecycle::inert(),
+        AttemptLifecycle::full_access(),
     )
     .unwrap()
     .run()
@@ -646,7 +636,7 @@ async fn assert_exposure_recall_authority(
         crate::scripted_suites::support::default_execution_policy(),
         runtime(&adapter),
         &tr,
-        AttemptLifecycle::inert(),
+        AttemptLifecycle::full_access(),
     )
     .unwrap()
     .run()
@@ -781,7 +771,7 @@ async fn report_only_turn_skips_precheck_for_direct_and_code_mode() {
             crate::scripted_suites::support::default_execution_policy(),
             ctx_rt,
             &tr,
-            AttemptLifecycle::inert(),
+            AttemptLifecycle::full_access(),
         )
         .unwrap()
         .run()

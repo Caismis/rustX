@@ -5,7 +5,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock, Weak};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock, TryLockError, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -18,7 +19,7 @@ use crate::local_runtime::session::CatalogLiveIndex;
 use crate::runtime::conversation_runtime::ConversationRuntime;
 
 use super::extract::{excluded_recall_tool_occurrence, extract_documents};
-use super::store::{InterruptCondition, SearchIndexStore, rebuild_atomically};
+use super::store::{InterruptCondition, SearchIndexStore, rebuild_atomically, sleep_retry};
 use super::types::{
     BackfillBatchConfig, BackfillPassReport, BatchApplyOutcome, CatchUpBudget, CatchUpOutcome,
     CatchUpStatus, ConversationSearchScope, IndexBatch, IndexRevision, LineageCoverage,
@@ -30,43 +31,59 @@ const MAX_CONCURRENT_RETRY_ATTEMPTS: usize = 4;
 const MAX_SEARCH_FENCE_RETRIES: usize = 2;
 const BACKFILL_ERROR_RETRY_DELAY: Duration = Duration::from_millis(50);
 
+#[derive(Default)]
 struct WriterSlot {
     store: Option<SearchIndexStore>,
+    checking: Option<Receiver<Result<SearchIndexStore, SearchError>>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FileIdentity {
-    #[cfg(unix)]
-    dev: u64,
-    #[cfg(unix)]
-    ino: u64,
-    #[cfg(not(unix))]
-    len: u64,
-}
-
-impl FileIdentity {
-    fn stat(path: &Path) -> Option<Self> {
-        let metadata = fs::metadata(path).ok()?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt as _;
-            Some(Self {
-                dev: metadata.dev(),
-                ino: metadata.ino(),
+impl WriterSlot {
+    fn start_check(&mut self, path: &Path, busy_timeout: Duration) -> Result<(), SearchError> {
+        let path = path.to_owned();
+        let (sender, receiver) = mpsc::channel();
+        thread::Builder::new()
+            .name("search-index-check".into())
+            .spawn(move || {
+                let _ = sender.send(SearchIndexStore::open_or_create_with_timeout(
+                    &path,
+                    busy_timeout,
+                ));
             })
-        }
-        #[cfg(not(unix))]
-        {
-            Some(Self {
-                len: metadata.len(),
-            })
-        }
+            .map_err(|error| SearchError::Unavailable(format!("start index check: {error}")))?;
+        self.checking = Some(receiver);
+        Ok(())
     }
-}
 
-struct CachedReader {
-    file_id: FileIdentity,
-    store: SearchIndexStore,
+    fn finish_check(&mut self, interrupt: Option<&InterruptCondition>) -> Result<(), SearchError> {
+        let Some(receiver) = self.checking.as_ref() else {
+            return Ok(());
+        };
+        let checked = if let Some(condition) = interrupt
+            && let Some(deadline) = condition.deadline()
+        {
+            loop {
+                condition.check()?;
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                match receiver.recv_timeout(remaining.min(Duration::from_millis(10))) {
+                    Ok(result) => break Ok(result),
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => break Err(()),
+                }
+            }
+        } else {
+            receiver.recv().map_err(|_| ())
+        };
+        self.checking = None;
+        let checked =
+            checked.map_err(|()| SearchError::Unavailable("index check stopped".into()))?;
+        if checked.is_err()
+            && let Some(condition) = interrupt
+        {
+            condition.check()?;
+        }
+        self.store = Some(checked?);
+        Ok(())
+    }
 }
 
 struct SessionCancelEntry {
@@ -194,7 +211,7 @@ pub struct ConversationSearchIndex {
     index_path: PathBuf,
     live_catalog: Arc<RwLock<Arc<CatalogLiveIndex>>>,
     writer: Mutex<WriterSlot>,
-    reader: Mutex<Option<CachedReader>>,
+    reader: Mutex<Option<SearchIndexStore>>,
     fences: RwLock<DeleteFenceState>,
     backfill_complete: std::sync::atomic::AtomicBool,
     dirty: Mutex<BTreeSet<(SessionId, ConversationId)>>,
@@ -226,6 +243,37 @@ struct ConversationSyncParams<'a> {
     yield_between_batches: bool,
     outer_cancel: Option<&'a CancellationToken>,
     session_cancel: &'a CancellationToken,
+}
+
+impl ConversationSyncParams<'_> {
+    fn batch_limits(&self, result: &ConversationSyncResult) -> (usize, usize) {
+        let remaining = self
+            .max_entries
+            .map(|limit| limit.saturating_sub(result.entries_scanned));
+        let batch_limit = remaining
+            .map_or(self.batch_max_entries, |rem| {
+                rem.min(self.batch_max_entries)
+            })
+            .max(1);
+        let batch_max_bytes = self.max_bytes.map_or(self.batch_max_bytes, |limit| {
+            limit
+                .saturating_sub(result.bytes_scanned)
+                .min(self.batch_max_bytes)
+        });
+
+        (batch_limit, batch_max_bytes)
+    }
+
+    fn covers_target(&self, through: u64) -> bool {
+        self.target_frontier.is_some_and(|target| {
+            through == target
+                || through > target
+                    && self.lineages.iter().any(|lineage| {
+                        lineage.conversation_id == *self.conversation_id
+                            && through <= lineage.physical_entry_frontier
+                    })
+        })
+    }
 }
 
 enum SyncError {
@@ -297,7 +345,7 @@ impl ConversationSearchIndex {
         Self {
             index_path: runtime_root.join("search").join("index.sqlite"),
             live_catalog,
-            writer: Mutex::new(WriterSlot { store: None }),
+            writer: Mutex::default(),
             reader: Mutex::new(None),
             fences: RwLock::new(DeleteFenceState::default()),
             backfill_complete: std::sync::atomic::AtomicBool::new(false),
@@ -436,7 +484,7 @@ impl ConversationSearchIndex {
             }
         };
 
-        self.with_readonly_store(|store| match req.scope {
+        self.with_readonly_store(None, |store| match req.scope {
             SearchScope::Conversation(ref conv) => {
                 if !self.is_session_live(&conv.session_id) {
                     if let Some(expected) = req.expected_revision {
@@ -544,7 +592,7 @@ impl ConversationSearchIndex {
             });
         }
         let coverage =
-            self.with_readonly_store(|store| store.is_lineage_covered(session_id, scope))?;
+            self.with_readonly_store(None, |store| store.is_lineage_covered(session_id, scope))?;
         if !self.is_session_live(session_id) {
             return Ok(LineageCoverage {
                 covered: false,
@@ -579,9 +627,12 @@ impl ConversationSearchIndex {
                 terms,
             ));
         }
-        let lookup = self.with_readonly_store(|store| {
+        let lookup = self.with_readonly_store(deadline, |store| {
             store.precheck_terms(scope, terms, rare_max_messages, cancel, deadline)
         })?;
+        if cancel.is_cancelled() || deadline.is_some_and(|d| Instant::now() >= d) {
+            return Err(SearchError::Cancelled);
+        }
         if !self.is_session_live(&scope.session_id) {
             return Ok(empty_precheck_lookup(lookup.revision, false, terms));
         }
@@ -603,8 +654,9 @@ impl ConversationSearchIndex {
         if !self.index_path.exists() || !self.is_session_live(&scope.session_id) {
             return Ok(zero_term_report(uninitialized_revision(), terms));
         }
-        let report =
-            self.with_readonly_store(|store| store.count_term_message_frequencies(scope, terms))?;
+        let report = self.with_readonly_store(None, |store| {
+            store.count_term_message_frequencies(scope, terms)
+        })?;
         if !self.is_session_live(&scope.session_id) {
             return Ok(zero_term_report(report.revision, terms));
         }
@@ -632,7 +684,7 @@ impl ConversationSearchIndex {
         else {
             return Ok(None);
         };
-        let visibility = self.with_readonly_store(|store| {
+        let visibility = self.with_readonly_store(None, |store| {
             store.resolve_source_lineage(
                 session_id,
                 &active_node,
@@ -667,45 +719,7 @@ impl ConversationSearchIndex {
         conversation_id: &ConversationId,
         budget: CatchUpBudget,
     ) -> Result<CatchUpOutcome, SearchError> {
-        let Some(db_path) = self.live_session_db_path(session_id) else {
-            return Ok(deleted_catch_up_outcome());
-        };
-        let cancel_guard = self.acquire_session_cancel(session_id);
-        if cancel_guard.token().is_cancelled() {
-            return Ok(deleted_catch_up_outcome());
-        }
-        let Some(lineages) = self.read_lineages_for_live_session(session_id, &db_path)? else {
-            return Ok(deleted_catch_up_outcome());
-        };
-        if !self.sync_lineages_if_live(session_id, &lineages)? {
-            return Ok(deleted_catch_up_outcome());
-        }
-        let deadline = Instant::now().checked_add(budget.max_duration);
-        let res = self
-            .sync_conversation_batches(&ConversationSyncParams {
-                session_id,
-                conversation_id,
-                db_path: &db_path,
-                lineages: &lineages,
-                target_frontier: None,
-                max_entries: Some(budget.max_entries),
-                max_bytes: Some(budget.max_bytes),
-                allow_oversize_first: true,
-                batch_max_entries: budget.max_entries,
-                batch_max_bytes: budget.max_bytes,
-                deadline,
-                yield_between_batches: false,
-                outer_cancel: None,
-                session_cancel: cancel_guard.token(),
-            })
-            .map_err(SyncError::into_search_error)?;
-        Ok(CatchUpOutcome {
-            status: sync_stop_to_catch_up_status(res.stop),
-            rewound: res.rewound,
-            entries_scanned: res.entries_scanned,
-            documents_inserted: res.documents_inserted,
-            revision: res.revision,
-        })
+        self.catch_up(session_id, [(conversation_id, None)], budget, None)
     }
 
     /// Bounded synchronous catch-up across every segment of a lineage cut.
@@ -719,11 +733,11 @@ impl ConversationSearchIndex {
         scope: &ConversationHistoryScope,
         budget: CatchUpBudget,
     ) -> Result<CatchUpOutcome, SearchError> {
-        self.catch_up_lineage_inner(session_id, scope, budget, None)
+        self.catch_up(session_id, lineage_targets(scope), budget, None)
     }
 
     /// Bounded synchronous catch-up across every segment of a lineage cut,
-    /// observing `cancel` between batches and inside SQLite via `InterruptHandle`.
+    /// observing `cancel` between batches and during SQLite execution.
     ///
     /// # Errors
     ///
@@ -735,16 +749,17 @@ impl ConversationSearchIndex {
         budget: CatchUpBudget,
         cancel: &CancellationToken,
     ) -> Result<CatchUpOutcome, SearchError> {
-        self.catch_up_lineage_inner(session_id, scope, budget, Some(cancel))
+        self.catch_up(session_id, lineage_targets(scope), budget, Some(cancel))
     }
 
-    fn catch_up_lineage_inner(
+    fn catch_up<'a>(
         &self,
         session_id: &SessionId,
-        scope: &ConversationHistoryScope,
+        targets: impl IntoIterator<Item = (&'a ConversationId, Option<u64>)>,
         budget: CatchUpBudget,
         outer_cancel: Option<&CancellationToken>,
     ) -> Result<CatchUpOutcome, SearchError> {
+        let deadline = Instant::now().checked_add(budget.max_duration);
         if outer_cancel.is_some_and(CancellationToken::is_cancelled) {
             return Ok(cancelled_catch_up_outcome(false, 0, 0, None));
         }
@@ -755,56 +770,57 @@ impl ConversationSearchIndex {
         if cancel_guard.token().is_cancelled() {
             return Ok(deleted_catch_up_outcome());
         }
-        let Some(lineages) = self.read_lineages_for_live_session(session_id, &db_path)? else {
-            return Ok(deleted_catch_up_outcome());
-        };
-        let deadline = Instant::now().checked_add(budget.max_duration);
-        let lineage_interrupt = InterruptCondition::from_cancel_and_deadline(
+        let interrupt = InterruptCondition::from_cancel_and_deadline(
             outer_cancel,
             Some(cancel_guard.token()),
             deadline,
         );
-        match self.sync_lineages_if_live_with_cancel(
-            session_id,
-            &lineages,
-            lineage_interrupt.as_ref(),
-        ) {
-            Ok(true) => {}
-            Ok(false) => return Ok(deleted_catch_up_outcome()),
-            Err(SearchError::Cancelled) => {
-                return Ok(CatchUpOutcome {
-                    status: self.classify_sql_cancel(
-                        session_id,
-                        outer_cancel,
-                        cancel_guard.token(),
-                        deadline,
-                    ),
-                    rewound: false,
-                    entries_scanned: 0,
-                    documents_inserted: 0,
-                    revision: None,
-                });
-            }
-            Err(error) => return Err(error),
+        let prepared = self
+            .read_lineages_for_live_session(session_id, &db_path, deadline)
+            .and_then(|lineages| {
+                let Some(lineages) = lineages else {
+                    return Ok(None);
+                };
+                let live = self.sync_lineages_if_live_with_cancel(
+                    session_id,
+                    &lineages,
+                    interrupt.as_ref(),
+                )?;
+                Ok(live.then_some(lineages))
+            });
+        match prepared {
+            Ok(Some(lineages)) => self.catch_up_segments(
+                session_id,
+                targets,
+                budget,
+                &db_path,
+                &lineages,
+                deadline,
+                outer_cancel,
+                cancel_guard.token(),
+            ),
+            Ok(None) => Ok(deleted_catch_up_outcome()),
+            Err(error) if interrupted(&error, interrupt.as_ref()) => Ok(CatchUpOutcome {
+                status: self.classify_sql_cancel(
+                    session_id,
+                    outer_cancel,
+                    cancel_guard.token(),
+                    deadline,
+                ),
+                rewound: false,
+                entries_scanned: 0,
+                documents_inserted: 0,
+                revision: None,
+            }),
+            Err(error) => Err(error),
         }
-
-        self.catch_up_segments(
-            session_id,
-            scope,
-            budget,
-            &db_path,
-            &lineages,
-            deadline,
-            outer_cancel,
-            cancel_guard.token(),
-        )
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn catch_up_segments(
+    fn catch_up_segments<'a>(
         &self,
         session_id: &SessionId,
-        scope: &ConversationHistoryScope,
+        targets: impl IntoIterator<Item = (&'a ConversationId, Option<u64>)>,
         budget: CatchUpBudget,
         db_path: &Path,
         lineages: &[PhysicalConversationLineage],
@@ -820,10 +836,7 @@ impl ConversationSearchIndex {
         let mut documents_inserted = 0usize;
         let mut revision = None;
 
-        for segment in &scope.segments {
-            if segment.entry_through == 0 {
-                continue;
-            }
+        for (conversation_id, target_frontier) in targets {
             if outer_cancel.is_some_and(CancellationToken::is_cancelled) {
                 return Ok(cancelled_catch_up_outcome(
                     rewound,
@@ -844,10 +857,10 @@ impl ConversationSearchIndex {
             let res = self
                 .sync_conversation_batches(&ConversationSyncParams {
                     session_id,
-                    conversation_id: &segment.conversation_id,
+                    conversation_id,
                     db_path,
                     lineages,
-                    target_frontier: Some(segment.entry_through),
+                    target_frontier,
                     max_entries: Some(remaining_entries),
                     max_bytes: Some(remaining_bytes),
                     allow_oversize_first: entries_scanned == 0,
@@ -979,20 +992,21 @@ impl ConversationSearchIndex {
                 continue;
             }
             if !ctx.synced_lineages.contains_key(&session_id) {
-                let lineages = match self.read_lineages_for_live_session(&session_id, &db_path) {
-                    Ok(Some(lineages)) => lineages,
-                    Ok(None) => continue,
-                    Err(error) => {
-                        tracing::warn!(
-                            %session_id,
-                            %error,
-                            "Skipping unreadable session store during search backfill"
-                        );
-                        report.complete = false;
-                        ctx.failed_sessions.insert(session_id);
-                        continue;
-                    }
-                };
+                let lineages =
+                    match self.read_lineages_for_live_session(&session_id, &db_path, None) {
+                        Ok(Some(lineages)) => lineages,
+                        Ok(None) => continue,
+                        Err(error) => {
+                            tracing::warn!(
+                                %session_id,
+                                %error,
+                                "Skipping unreadable session store during search backfill"
+                            );
+                            report.complete = false;
+                            ctx.failed_sessions.insert(session_id);
+                            continue;
+                        }
+                    };
                 if !self.sync_lineages_if_live(&session_id, &lineages)? {
                     continue;
                 }
@@ -1073,7 +1087,7 @@ impl ConversationSearchIndex {
             if cancel_guard.token().is_cancelled() {
                 continue;
             }
-            let lineages = match self.read_lineages_for_live_session(&session_id, &db_path) {
+            let lineages = match self.read_lineages_for_live_session(&session_id, &db_path, None) {
                 Ok(Some(lineages)) => lineages,
                 Ok(None) => continue,
                 Err(error) => {
@@ -1227,6 +1241,8 @@ impl ConversationSearchIndex {
             .writer
             .lock()
             .map_err(|_| SearchError::Unavailable("search writer lock poisoned".to_owned()))?;
+        slot.finish_check(None)?;
+        SearchIndexStore::discard_replaced(&mut slot.store, &self.index_path);
         if slot.store.is_none() {
             match fs::symlink_metadata(&self.index_path) {
                 Ok(_) => {}
@@ -1238,15 +1254,10 @@ impl ConversationSearchIndex {
                     )));
                 }
             }
+            slot.store = Some(SearchIndexStore::open_or_create(&self.index_path)?);
         }
-        let store = if let Some(store) = slot.store.as_ref() {
-            store
-        } else {
-            let opened = SearchIndexStore::open_or_create(&self.index_path)?;
-            slot.store.insert(opened)
-        };
-        let rev = store.purge_session(session_id)?;
-        Ok(Some(rev))
+        self.use_store(&mut slot.store, |store| store.purge_session(session_id))
+            .map(Some)
     }
 
     /// Atomically rebuilds `index.sqlite` with a fresh `index_epoch` and marks all
@@ -1264,6 +1275,7 @@ impl ConversationSearchIndex {
                 .writer
                 .lock()
                 .map_err(|_| SearchError::Unavailable("search writer lock poisoned".to_owned()))?;
+            let _ = slot.finish_check(None);
             slot.store = None;
             if let Ok(mut cached) = self.reader.lock() {
                 *cached = None;
@@ -1307,12 +1319,9 @@ impl ConversationSearchIndex {
         &self,
         batch: &IndexBatch,
     ) -> Result<BatchApplyOutcome, SearchError> {
-        let mut slot = self
-            .writer
-            .lock()
-            .map_err(|_| SearchError::Unavailable("search writer lock poisoned".to_owned()))?;
-        let store = self.ensure_writer_open(&mut slot)?;
-        store.apply_batch(batch, |sid| self.is_session_live(sid))
+        self.with_writer(None, |store| {
+            store.apply_batch(batch, |sid| self.is_session_live(sid))
+        })
     }
 
     #[cfg(test)]
@@ -1327,47 +1336,92 @@ impl ConversationSearchIndex {
 
     fn with_readonly_store<T>(
         &self,
+        deadline: Option<Instant>,
         f: impl FnOnce(&SearchIndexStore) -> Result<T, SearchError>,
     ) -> Result<T, SearchError> {
-        let Ok(mut guard) = self.reader.try_lock() else {
-            let store = SearchIndexStore::open_readonly(&self.index_path)?;
-            return f(&store);
-        };
-        let current_id = FileIdentity::stat(&self.index_path);
-        let needs_reopen = match (guard.as_ref(), current_id) {
-            (Some(cached), Some(id)) => cached.file_id != id,
-            _ => true,
-        };
-        if needs_reopen {
-            *guard = None;
-            let store = SearchIndexStore::open_readonly(&self.index_path)?;
-            if let Some(file_id) = FileIdentity::stat(&self.index_path) {
-                *guard = Some(CachedReader { file_id, store });
-            } else {
-                return f(&store);
-            }
+        let mut guard = self.reader.try_lock().ok();
+        let mut temporary = None;
+        let slot = guard.as_deref_mut().unwrap_or(&mut temporary);
+        SearchIndexStore::discard_replaced(slot, &self.index_path);
+        if slot.is_none() {
+            *slot = Some(SearchIndexStore::open_readonly_until(
+                &self.index_path,
+                deadline,
+            )?);
         }
-        let result = f(&guard.as_ref().expect("cached reader initialized").store);
+        self.use_store(slot, f)
+    }
+
+    fn use_store<T>(
+        &self,
+        slot: &mut Option<SearchIndexStore>,
+        f: impl FnOnce(&SearchIndexStore) -> Result<T, SearchError>,
+    ) -> Result<T, SearchError> {
+        let result = f(slot.as_ref().expect("index opened"));
+        if SearchIndexStore::discard_replaced(slot, &self.index_path) {
+            return Err(SearchError::Unavailable(
+                "search index changed during use".into(),
+            ));
+        }
         if matches!(
             result,
             Err(SearchError::IndexCorrupt(_)
                 | SearchError::IncompatibleFormat(_)
                 | SearchError::Unavailable(_))
         ) {
-            *guard = None;
+            *slot = None;
         }
         result
     }
 
-    fn ensure_writer_open<'a>(
+    fn with_writer<T>(
         &self,
-        slot: &'a mut WriterSlot,
-    ) -> Result<&'a SearchIndexStore, SearchError> {
-        if slot.store.is_none() {
-            let store = SearchIndexStore::open_or_rebuild(&self.index_path)?;
-            slot.store = Some(store);
+        interrupt: Option<&InterruptCondition>,
+        work: impl FnOnce(&SearchIndexStore) -> Result<T, SearchError>,
+    ) -> Result<T, SearchError> {
+        let poisoned = || SearchError::Unavailable("search writer lock poisoned".to_owned());
+        let mut slot = if let Some(condition) = interrupt
+            && let Some(deadline) = condition.deadline()
+        {
+            let mut backoff = Duration::from_millis(2);
+            loop {
+                condition.check()?;
+                match self.writer.try_lock() {
+                    Ok(guard) => break guard,
+                    Err(TryLockError::WouldBlock) => sleep_retry(&mut backoff, deadline),
+                    Err(TryLockError::Poisoned(_)) => return Err(poisoned()),
+                }
+            }
+        } else {
+            self.writer.lock().map_err(|_| poisoned())?
+        };
+        let foreground = interrupt.filter(|condition| condition.deadline().is_some());
+        SearchIndexStore::discard_replaced(&mut slot.store, &self.index_path);
+        let opening = slot.store.is_none();
+        if opening
+            && slot.checking.is_none()
+            && let Some(condition) = foreground
+        {
+            slot.start_check(&self.index_path, condition.busy_timeout())?;
         }
-        Ok(slot.store.as_ref().expect("writer store initialized"))
+        match slot.finish_check(interrupt) {
+            Ok(()) => {}
+            Err(SearchError::IndexCorrupt(_) | SearchError::IncompatibleFormat(_))
+                if foreground.is_none() => {}
+            Err(error) => return Err(error),
+        }
+        if let Some(condition) = interrupt {
+            condition.check()?;
+        }
+        if slot.store.is_none() {
+            slot.store = Some(SearchIndexStore::open_or_rebuild(&self.index_path)?);
+        }
+        if opening && SearchIndexStore::discard_replaced(&mut slot.store, &self.index_path) {
+            return Err(SearchError::Unavailable(
+                "search index changed during validation".into(),
+            ));
+        }
+        self.use_store(&mut slot.store, work)
     }
 
     pub(crate) fn live_catalog_snapshot(&self) -> Arc<CatalogLiveIndex> {
@@ -1447,6 +1501,7 @@ impl ConversationSearchIndex {
         &self,
         session_id: &SessionId,
         db_path: &Path,
+        deadline: Option<Instant>,
     ) -> Result<Option<Vec<PhysicalConversationLineage>>, SearchError> {
         if !db_path.exists() {
             if !self.is_session_live(session_id) {
@@ -1454,7 +1509,7 @@ impl ConversationSearchIndex {
             }
             return Ok(Some(Vec::new()));
         }
-        match SqliteConversationStore::physical_conversation_lineages(db_path) {
+        match SqliteConversationStore::physical_conversation_lineages(db_path, deadline) {
             Ok(lineages) => Ok(Some(lineages)),
             Err(error) => {
                 if self.is_session_live(session_id) {
@@ -1498,18 +1553,15 @@ impl ConversationSearchIndex {
                 retired: lineage.retired,
             })
             .collect();
-        let mut slot = self
-            .writer
-            .lock()
-            .map_err(|_| SearchError::Unavailable("search writer lock poisoned".to_owned()))?;
-        let store = self.ensure_writer_open(&mut slot)?;
-        let _ = store.upsert_conversation_lineages_with_interrupt(
-            session_id,
-            &edges,
-            |sid| self.is_session_live(sid),
-            interrupt,
-        )?;
-        Ok(self.is_session_live(session_id))
+        self.with_writer(interrupt, |store| {
+            let _ = store.upsert_conversation_lineages_with_interrupt(
+                session_id,
+                &edges,
+                |sid| self.is_session_live(sid),
+                interrupt,
+            )?;
+            Ok(self.is_session_live(session_id))
+        })
     }
 
     fn read_cursor_snapshot(
@@ -1518,12 +1570,9 @@ impl ConversationSearchIndex {
         conversation_id: &ConversationId,
         interrupt: Option<&InterruptCondition>,
     ) -> Result<(String, u64, u64), SearchError> {
-        let mut slot = self
-            .writer
-            .lock()
-            .map_err(|_| SearchError::Unavailable("search writer lock poisoned".to_owned()))?;
-        let store = self.ensure_writer_open(&mut slot)?;
-        store.current_revision_and_cursor_with_interrupt(session_id, conversation_id, interrupt)
+        self.with_writer(interrupt, |store| {
+            store.current_revision_and_cursor_with_interrupt(session_id, conversation_id, interrupt)
+        })
     }
 
     fn commit_rewind(
@@ -1535,19 +1584,16 @@ impl ConversationSearchIndex {
         new_through: u64,
         interrupt: Option<&InterruptCondition>,
     ) -> Result<RewindOutcome, SearchError> {
-        let mut slot = self
-            .writer
-            .lock()
-            .map_err(|_| SearchError::Unavailable("search writer lock poisoned".to_owned()))?;
-        let store = self.ensure_writer_open(&mut slot)?;
-        store.rewind_conversation_with_interrupt(
-            session_id,
-            conversation_id,
-            expected_epoch,
-            expected_generation,
-            new_through,
-            interrupt,
-        )
+        self.with_writer(interrupt, |store| {
+            store.rewind_conversation_with_interrupt(
+                session_id,
+                conversation_id,
+                expected_epoch,
+                expected_generation,
+                new_through,
+                interrupt,
+            )
+        })
     }
 
     fn commit_batch(
@@ -1568,76 +1614,77 @@ impl ConversationSearchIndex {
         if let Some(gate) = gate {
             gate.enter();
         }
-        let mut slot = self
-            .writer
-            .lock()
-            .map_err(|_| SearchError::Unavailable("search writer lock poisoned".to_owned()))?;
-        let store = self.ensure_writer_open(&mut slot)?;
-        match store.apply_batch_with_interrupt(batch, |sid| self.is_session_live(sid), interrupt)? {
-            BatchApplyOutcome::Applied {
-                examined_through,
-                inserted_documents,
-                revision,
-            } => Ok(BatchCommitResult {
-                cursor_through: examined_through,
-                expected_generation: current_generation,
-                index_epoch: current_epoch.to_owned(),
-                session_deleted: false,
-                applied: true,
-                inserted_documents,
-                revision: Some(revision),
-            }),
-            BatchApplyOutcome::AlreadyCovered { current_through }
-            | BatchApplyOutcome::GapRejected { current_through } => Ok(BatchCommitResult {
-                cursor_through: current_through,
-                expected_generation: current_generation,
-                index_epoch: current_epoch.to_owned(),
-                session_deleted: false,
-                applied: false,
-                inserted_documents: 0,
-                revision: None,
-            }),
-            BatchApplyOutcome::StaleGeneration { current_generation } => {
-                let cursor = store.cursor_state(&batch.session_id, &batch.conversation_id)?;
-                Ok(BatchCommitResult {
-                    cursor_through: cursor.map_or(current_through, |c| c.examined_through),
+        self.with_writer(interrupt, |store| {
+            match store.apply_batch_with_interrupt(
+                batch,
+                |sid| self.is_session_live(sid),
+                interrupt,
+            )? {
+                BatchApplyOutcome::Applied {
+                    examined_through,
+                    inserted_documents,
+                    revision,
+                } => Ok(BatchCommitResult {
+                    cursor_through: examined_through,
+                    expected_generation: current_generation,
+                    index_epoch: current_epoch.to_owned(),
+                    session_deleted: false,
+                    applied: true,
+                    inserted_documents,
+                    revision: Some(revision),
+                }),
+                BatchApplyOutcome::AlreadyCovered { current_through }
+                | BatchApplyOutcome::GapRejected { current_through } => Ok(BatchCommitResult {
+                    cursor_through: current_through,
                     expected_generation: current_generation,
                     index_epoch: current_epoch.to_owned(),
                     session_deleted: false,
                     applied: false,
                     inserted_documents: 0,
                     revision: None,
-                })
-            }
-            BatchApplyOutcome::StaleEpoch => {
-                let rev = store.current_revision()?;
-                let cursor = store.cursor_state(&batch.session_id, &batch.conversation_id)?;
-                Ok(BatchCommitResult {
-                    cursor_through: cursor
-                        .as_ref()
-                        .filter(|c| c.index_epoch == rev.index_epoch)
-                        .map_or(0, |c| c.examined_through),
-                    expected_generation: cursor
-                        .as_ref()
-                        .filter(|c| c.index_epoch == rev.index_epoch)
-                        .map_or(0, |c| c.generation),
-                    index_epoch: rev.index_epoch,
-                    session_deleted: false,
+                }),
+                BatchApplyOutcome::StaleGeneration { current_generation } => {
+                    let cursor = store.cursor_state(&batch.session_id, &batch.conversation_id)?;
+                    Ok(BatchCommitResult {
+                        cursor_through: cursor.map_or(current_through, |c| c.examined_through),
+                        expected_generation: current_generation,
+                        index_epoch: current_epoch.to_owned(),
+                        session_deleted: false,
+                        applied: false,
+                        inserted_documents: 0,
+                        revision: None,
+                    })
+                }
+                BatchApplyOutcome::StaleEpoch => {
+                    let rev = store.current_revision()?;
+                    let cursor = store.cursor_state(&batch.session_id, &batch.conversation_id)?;
+                    Ok(BatchCommitResult {
+                        cursor_through: cursor
+                            .as_ref()
+                            .filter(|c| c.index_epoch == rev.index_epoch)
+                            .map_or(0, |c| c.examined_through),
+                        expected_generation: cursor
+                            .as_ref()
+                            .filter(|c| c.index_epoch == rev.index_epoch)
+                            .map_or(0, |c| c.generation),
+                        index_epoch: rev.index_epoch,
+                        session_deleted: false,
+                        applied: false,
+                        inserted_documents: 0,
+                        revision: None,
+                    })
+                }
+                BatchApplyOutcome::SessionDeleted => Ok(BatchCommitResult {
+                    cursor_through: current_through,
+                    expected_generation: current_generation,
+                    index_epoch: current_epoch.to_owned(),
+                    session_deleted: true,
                     applied: false,
                     inserted_documents: 0,
                     revision: None,
-                })
+                }),
             }
-            BatchApplyOutcome::SessionDeleted => Ok(BatchCommitResult {
-                cursor_through: current_through,
-                expected_generation: current_generation,
-                index_epoch: current_epoch.to_owned(),
-                session_deleted: true,
-                applied: false,
-                inserted_documents: 0,
-                revision: None,
-            }),
-        }
+        })
     }
 
     fn sync_conversation_batches(
@@ -1675,10 +1722,7 @@ impl ConversationSearchIndex {
                 result.stop = stop;
                 return Ok(result);
             }
-            if params
-                .target_frontier
-                .is_some_and(|tf| cursor.through >= tf)
-            {
+            if params.covers_target(cursor.through) {
                 result.stop = SyncStop::Complete;
                 return Ok(result);
             }
@@ -1686,27 +1730,20 @@ impl ConversationSearchIndex {
                 result.stop = stop;
                 return Ok(result);
             }
-            let remaining = params
-                .max_entries
-                .map(|limit| limit.saturating_sub(result.entries_scanned));
-            let batch_limit = remaining
-                .map_or(params.batch_max_entries, |rem| {
-                    rem.min(params.batch_max_entries)
-                })
-                .max(1);
-            let batch_max_bytes = params.max_bytes.map_or(params.batch_max_bytes, |limit| {
-                limit
-                    .saturating_sub(result.bytes_scanned)
-                    .min(params.batch_max_bytes)
-            });
-
-            let Some(page) = self
-                .scan_one_page(params, cursor.through, batch_limit, batch_max_bytes)
-                .map_err(SyncError::Source)?
-            else {
-                result.stop = SyncStop::SessionDeleted;
-                return Ok(result);
-            };
+            let (batch_limit, batch_max_bytes) = params.batch_limits(&result);
+            let page =
+                match self.scan_one_page(params, cursor.through, batch_limit, batch_max_bytes) {
+                    Ok(Some(page)) => page,
+                    Ok(None) => {
+                        result.stop = SyncStop::SessionDeleted;
+                        return Ok(result);
+                    }
+                    Err(error) if interrupted(&error, interrupt.as_ref()) => {
+                        result.stop = self.classify_sql_cancel_stop(params);
+                        return Ok(result);
+                    }
+                    Err(error) => return Err(SyncError::Source(error)),
+                };
             let effective_target = params
                 .target_frontier
                 .map_or(page.physical_frontier, |t| t.min(page.physical_frontier));
@@ -1771,6 +1808,7 @@ impl ConversationSearchIndex {
         let reader = match SqliteConversationStore::open_physical_reader(
             params.conversation_id.clone(),
             params.db_path,
+            params.deadline,
         ) {
             Ok(store) => store,
             Err(error) => {
@@ -2069,6 +2107,15 @@ pub fn purge_session_if_present(runtime_root: &Path, session_id: &SessionId) -> 
     Ok(())
 }
 
+fn lineage_targets(
+    scope: &ConversationHistoryScope,
+) -> impl Iterator<Item = (&ConversationId, Option<u64>)> {
+    scope
+        .segments
+        .iter()
+        .map(|segment| (&segment.conversation_id, Some(segment.entry_through)))
+}
+
 fn check_sync_budget(
     params: &ConversationSyncParams<'_>,
     result: &ConversationSyncResult,
@@ -2116,6 +2163,7 @@ fn uninitialized_revision() -> IndexRevision {
 
 fn empty_page(revision: IndexRevision) -> SearchPage {
     SearchPage {
+        incomplete: true,
         revision,
         total_unique_messages: 0,
         by_month: std::collections::BTreeMap::new(),
@@ -2197,6 +2245,12 @@ fn deleted_catch_up_outcome() -> CatchUpOutcome {
     }
 }
 
+fn interrupted(error: &SearchError, interrupt: Option<&InterruptCondition>) -> bool {
+    matches!(error, SearchError::Cancelled)
+        || matches!(error, SearchError::TransientStorage(_))
+            && interrupt.is_some_and(|condition| condition.check().is_err())
+}
+
 fn map_store_error(error: &ConversationStoreError, context: &str) -> SearchError {
     match error {
         ConversationStoreError::InvalidReference(_)
@@ -2205,5 +2259,229 @@ fn map_store_error(error: &ConversationStoreError, context: &str) -> SearchError
             SearchError::Unavailable(format!("{context}: {error}"))
         }
         _ => SearchError::TransientStorage(format!("{context}: {error}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::local_runtime::search::sync_tests::{append_to, settings, user_msg};
+    use crate::local_runtime::session_controller::SessionController;
+    use rustx_durable::CanonicalStore;
+    use tempfile::TempDir;
+
+    #[test]
+    fn timed_out_foreground_reuses_the_pending_integrity_check() {
+        let root = TempDir::new().unwrap();
+        let controller = SessionController::open(root.path()).unwrap();
+        let index = controller.search_index();
+        let store = SearchIndexStore::open_or_create(index.index_path()).unwrap();
+        let revision = store.current_revision().unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        index.writer.lock().unwrap().checking = Some(receive);
+        let deadline = InterruptCondition::from_cancel_and_deadline(
+            None,
+            None,
+            Some(Instant::now() + Duration::from_millis(20)),
+        );
+        let lookup = |interrupt| index.with_writer(interrupt, SearchIndexStore::current_revision);
+        assert!(matches!(
+            lookup(deadline.as_ref()),
+            Err(SearchError::Cancelled)
+        ));
+        send.send(Ok(store)).unwrap();
+        assert_eq!(lookup(None).unwrap(), revision);
+        assert!(index.writer.lock().unwrap().checking.is_none());
+    }
+
+    #[test]
+    fn a_replaced_index_cannot_pass_the_pending_writer_check() {
+        let root = TempDir::new().unwrap();
+        let controller = SessionController::open(root.path()).unwrap();
+        let index = controller.search_index();
+        let store = SearchIndexStore::open_or_create(index.index_path()).unwrap();
+        let old = store.current_revision().unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        index.writer.lock().unwrap().checking = Some(receive);
+        send.send(Ok(store)).unwrap();
+        rebuild_atomically(index.index_path()).unwrap();
+        assert!(matches!(
+            index.with_writer::<()>(None, |_| panic!("used the replaced index")),
+            Err(SearchError::Unavailable(_))
+        ));
+        let revision = index
+            .with_writer(None, SearchIndexStore::current_revision)
+            .unwrap();
+        assert_ne!(old, revision);
+        assert_eq!(
+            revision,
+            SearchIndexStore::open_readonly(index.index_path())
+                .unwrap()
+                .current_revision()
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn cold_foreground_writer_rejects_damage_until_rebuild() {
+        let root = TempDir::new().unwrap();
+        let controller = SessionController::open(root.path()).unwrap();
+        let index = controller.search_index();
+        let before = SearchIndexStore::open_or_create(index.index_path())
+            .unwrap()
+            .current_revision()
+            .unwrap();
+        rusqlite::Connection::open(index.index_path())
+            .unwrap()
+            .execute_batch(
+                "ALTER TABLE deleted_sessions ADD COLUMN marker INTEGER CHECK(marker=0);
+             PRAGMA ignore_check_constraints=ON;
+             INSERT INTO deleted_sessions VALUES ('invalid',1);",
+            )
+            .unwrap();
+        let deadline = InterruptCondition::from_cancel_and_deadline(
+            None,
+            None,
+            Some(Instant::now() + Duration::from_secs(2)),
+        );
+        assert!(matches!(
+            index.with_writer(deadline.as_ref(), SearchIndexStore::current_revision),
+            Err(SearchError::IndexCorrupt(_))
+        ));
+        assert!(matches!(
+            index.purge_session(&SessionId::generate()),
+            Err(SearchError::IndexCorrupt(_))
+        ));
+        let after = index
+            .with_writer(None, SearchIndexStore::current_revision)
+            .unwrap();
+        assert_ne!(before.index_epoch, after.index_epoch);
+        assert_eq!(
+            SearchIndexStore::open_readonly(index.index_path())
+                .unwrap()
+                .current_revision()
+                .unwrap(),
+            after
+        );
+    }
+
+    #[test]
+    fn a_replaced_index_does_not_acknowledge_purge_on_the_old_writer() {
+        let root = TempDir::new().unwrap();
+        let controller = SessionController::open(root.path()).unwrap();
+        let index = controller.search_index();
+        index
+            .with_writer(None, SearchIndexStore::current_revision)
+            .unwrap();
+        let session = SessionId::generate();
+        rebuild_atomically(index.index_path()).unwrap();
+        let revision = index.purge_session(&session).unwrap().unwrap();
+        let active = SearchIndexStore::open_readonly(index.index_path()).unwrap();
+        assert_eq!(revision, active.current_revision().unwrap());
+        assert!(
+            active
+                .lock_conn()
+                .unwrap()
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM deleted_sessions WHERE session_id=?1)",
+                    [session.as_str()],
+                    |row| row.get::<_, bool>(0)
+                )
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn foreground_catch_up_bounds_writer_and_sqlite_lock_waits() {
+        let root = TempDir::new().unwrap();
+        let controller = SessionController::open(root.path()).unwrap();
+        let session = controller
+            .create_session(settings(root.path()))
+            .await
+            .unwrap()
+            .session;
+        append_to(&controller, &session, user_msg("m1", "alpha")).await;
+        let path = controller.catalog.lock().await.database_path(&session.id);
+        let scope = SqliteConversationStore::open(session.active_conversation_id, &path)
+            .unwrap()
+            .capture_history_scope()
+            .unwrap();
+        let index = controller.search_index();
+        let sync = || {
+            index
+                .catch_up_lineage(
+                    &session.id,
+                    &scope,
+                    CatchUpBudget {
+                        max_duration: Duration::from_secs(5),
+                        ..CatchUpBudget::default()
+                    },
+                )
+                .unwrap()
+        };
+        assert!(sync().is_complete());
+        let bounded = || {
+            let start = Instant::now();
+            let outcome = index.catch_up_lineage(
+                &session.id,
+                &scope,
+                CatchUpBudget {
+                    max_duration: Duration::from_millis(50),
+                    ..CatchUpBudget::default()
+                },
+            );
+            assert!(start.elapsed() < Duration::from_secs(1), "{outcome:?}");
+            assert_eq!(outcome.unwrap().status, CatchUpStatus::TimedOut);
+        };
+        let db = rusqlite::Connection::open(index.index_path()).unwrap();
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        bounded();
+        db.execute_batch("ROLLBACK").unwrap();
+        let exclusive = rusqlite::Connection::open(&path).unwrap();
+        exclusive
+            .execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE")
+            .unwrap();
+        bounded();
+        drop(exclusive);
+        thread::scope(|scope| {
+            let writer = index.writer.lock().unwrap();
+            let (done, wait) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                bounded();
+                done.send(()).unwrap();
+            });
+            let result = wait.recv_timeout(Duration::from_secs(2));
+            drop(writer);
+            result.unwrap();
+        });
+        assert!(sync().is_complete());
+    }
+
+    #[test]
+    fn a_replaced_index_cannot_publish_a_stale_read_or_pin_the_old_epoch() {
+        for contended in [false, true] {
+            let root = TempDir::new().unwrap();
+            let controller = SessionController::open(root.path()).unwrap();
+            let index = controller.search_index();
+            let db = index.index_path();
+            let initial = SearchIndexStore::open_or_create(db)
+                .unwrap()
+                .current_revision()
+                .unwrap();
+            let read = || index.with_readonly_store(None, SearchIndexStore::current_revision);
+            assert_eq!(read().unwrap(), initial);
+            let held = contended.then(|| index.reader.lock().unwrap());
+            let stale = index.with_readonly_store(None, |store| {
+                let result = store.current_revision()?;
+                assert_eq!(result, initial);
+                rebuild_atomically(db)?;
+                Ok(result)
+            });
+            assert!(matches!(stale, Err(SearchError::Unavailable(_))));
+            drop(held);
+            let replaced = read().unwrap();
+            assert_ne!(replaced.index_epoch, initial.index_epoch);
+            assert_eq!(read().unwrap(), replaced);
+        }
     }
 }

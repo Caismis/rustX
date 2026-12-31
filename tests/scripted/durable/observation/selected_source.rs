@@ -331,7 +331,7 @@ pub(super) fn escaped_delivery_file(
 }
 pub(super) fn read_selected_delivery_bytes(
     store: &SqliteConversationStore,
-    cut: &crate::durable::observation::cut::CheckpointReadCut,
+    cut: &crate::durable::observation::cut::ViewSources,
     item: &crate::durable::observation::delivery::RuntimeClientDeliveryItem,
 ) -> Vec<u8> {
     use base64::Engine as _;
@@ -365,7 +365,7 @@ pub(super) fn read_selected_delivery_bytes(
 }
 pub(super) fn assert_delivery_metadata_coordinates(
     store: &SqliteConversationStore,
-    cut: &crate::durable::observation::cut::CheckpointReadCut,
+    cut: &crate::durable::observation::cut::ViewSources,
     item: &crate::durable::observation::delivery::RuntimeClientDeliveryItem,
 ) {
     assert!(

@@ -1,11 +1,11 @@
 import { McpApp } from './McpApp';
 import { appMime } from './mcp-app-bridge';
 import { createContext, useMemo, type ReactNode } from 'react';
-import type { CapabilityView, ToolExecutionResult, ToolProgress } from '../../../../protocol/app-server/v107';
+import type { CapabilityView, ToolExecutionResult, ToolProgress } from '../../../../protocol/app-server/v108';
 import { useTranslation } from '../../locale/react';
 import { blockCss } from '../../presentation/agent/blockCss';
 import { JsonTree } from '../../presentation/primitives/JsonTree';
-import { isJsonNumber, parseJson } from '../../presentation/primitives/json';
+import { parseJson } from '../../../../protocol/app-server/json';
 import { jsonLabels } from '../trajectory/json-labels';
 
 type McpIdentity = { server: string; name: string };
@@ -14,7 +14,7 @@ export const McpTools = createContext<ReadonlyMap<string, McpIdentity>>(new Map(
 export function McpToolsProvider({ capabilities, children }: { capabilities?: CapabilityView; children: ReactNode }) {
   const tools = useMemo(() => {
     const index = new Map<string, McpIdentity>();
-    for (const list of [capabilities?.available_tools, capabilities?.configured_tools, capabilities?.tools]) {
+    for (const list of [capabilities?.available_tools, capabilities?.tools]) {
       for (const { id, origin, name } of list ?? []) {
         if (typeof origin === 'object' && 'mcp' in origin) {
           index.set(id, { server: origin.mcp.server_id, name: origin.mcp.plugin?.raw_tool ?? name });
@@ -28,7 +28,7 @@ export function McpToolsProvider({ capabilities, children }: { capabilities?: Ca
 
 function Value({ value, label }: { value: unknown; label: string }) {
   const tx = useTranslation();
-  if (value !== null && typeof value === 'object' && !isJsonNumber(value)) {
+  if (value !== null && typeof value === 'object' && !JSON.isRawJSON(value)) {
     return <JsonTree data={value} label={label} labels={jsonLabels(tx)} className="[font:var(--type-markdown-code-block-small)]!"/>;
   }
   return <pre className={`${blockCss.code} m-0 whitespace-pre-wrap wrap-anywhere`}>{JSON.stringify(value)}</pre>;

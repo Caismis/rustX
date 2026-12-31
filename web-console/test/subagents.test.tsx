@@ -13,7 +13,7 @@ import { RuntimeFacts } from './runtime-facts';
 import { SubagentAside, SubagentScope, SubagentHeader, SubagentSurface } from '../src/app/agent/Subagents';
 import { cellKind } from '../src/app/trajectory/TrajectoryCell';
 import { Server, snapshot, checkpoint, domainReceipt, childConversation } from './fixture';
-import type { RuntimeClientAgent, MessageBlock } from '../../protocol/app-server/v107';
+import type { RuntimeClientAgent, MessageBlock } from '../../protocol/app-server/v108';
 const servers: Server[] = [];
 afterEach(() => { cleanup(); for (const server of servers.splice(0)) server.client.disconnect(); });
 const agent: RuntimeClientAgent = { title: 'Research', agent_id: 'child', agent: 'Research', parent_agent_id: 'root', child_conversation_id: 'child-conversation', activation_id: 'activation', state: 'inactive', activation_state: 'succeeded', definition_digest: 'd', profile_digest: 'p', started_at: '2026-10-08T00:00:00Z', observation: { attempt_id: null, revision: '1', activity: { type: 'awaiting_activity' }, counters: { model_requests: 1, model_retries: 0, tool_executions: 0 } }, workspace: '/workspace' };
@@ -350,6 +350,9 @@ it('failed detach retains T1 but Open and refresh cannot mint observation admiss
     const rejected = expect(server.client.release('A')).rejects.toThrow('detach refused');
     const opening = expect(server.client.attach('A')).rejects.toThrow('Release the retained attachment');
     server.socket.deliver({ jsonrpc: '2.0', id: (await server.waitFor('session/detach', 1)).id, error: { code: -32000, message: 'detach refused' } });
+    const retry = await server.waitFor('session/detach', 2);
+    expect(retry.params).toEqual({ target });
+    server.socket.deliver({ jsonrpc: '2.0', id: retry.id, error: { code: -32000, message: 'detach refused' } });
     await rejected; await opening;
     for (const row of reads()) server.reply(row.request);
   });
@@ -458,7 +461,7 @@ it('keeps a delegated task attributed and copyable without a human bubble', () =
 
 it('replays a deferred parent task with its original attribution and complete copy across pages', async () => {
   const server = new Server(); servers.push(server); await server.attached('A');
-  const base = snapshot(), cut = checkpoint(base).read_cut;
+  const base = snapshot(agent.child_conversation_id), cut = { ...checkpoint(base).read_cut, activation_id: agent.activation_id };
   const descriptor = {
     identity: 'delegated', locator: { type: 'by_ledger_position' as const, position: 17 }, role: 'user' as const, kind: 'queued_message' as const,
     agent_id: agent.parent_agent_id, source_label: 'agent', inbound: { trigger: 'continuation' as const, followup: true },
@@ -472,7 +475,7 @@ it('replays a deferred parent task with its original attribution and complete co
     const { domain, offset, agent_id } = request.params;
     expect([domain, agent_id]).toEqual(['messages.ledger:17.blocks', agent.agent_id]);
     const items = texts.slice(offset, offset + 32).map((text, i) => ({ offset: String(offset + i), identity: 'text', value: { type: 'text', text }, content: [], deferred: false }));
-    return { type: 'checkpoint_page', page: { read_cut: cut, cursor: cut.revision, domain, total: '33', items, next_offset: offset ? null : '32', collections: [] } };
+    return { type: 'checkpoint_page', page: { read_cut: cut, domain, total: '33', items, next_offset: offset ? null : '32', collections: [] } };
   });
   const copy = vi.fn();
   const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
@@ -568,7 +571,7 @@ it('T11/T18 off-head header reads fence a closed view and retain physical occupa
   await act(async()=>fireEvent.click(ui.getByText('Reopen view')));
   expect(server.requests.filter(row=>row.request.method==='agent/status')).toHaveLength(1);
   const cut=server.client.getSnapshot().views.A.checkpoint!.read_cut;
-  const page=(header:RuntimeClientAgent)=>({type:'domain_page' as const,page:{cursor:'0',read_cut:{...cut,domain_revisions:{...cut.domain_revisions,agents:'0'}},domain:'agents',total:'1',items:[{offset:'0',identity:'older',value:header,content:[],deferred:false}],next_offset:null}});
+  const page=(header:RuntimeClientAgent)=>({type:'domain_page' as const,page:{read_cut:{...cut,domain_revisions:{...cut.domain_revisions,agents:'0'}},domain:'agents',total:'1',items:[{offset:'0',identity:'older',value:header,content:[],deferred:false}],next_offset:null}});
   await act(async()=>server.socket.success(first,page({...initial,title:'Late obsolete title'})));
   expect(ui.getByTestId('header').textContent).toBe('Reopened view:activation-new');
   const second=await server.waitFor('agent/status',2);

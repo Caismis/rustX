@@ -1,6 +1,9 @@
+import type { AppServerClient } from '../../client/app-server';
 import type { ClientView } from '../../client/contracts';
 import { sameEndpoint } from '../../../shared/workspaces/endpoint';
-import type { ShellNavigationContext, ShellRoute } from './machine';
+import type { PreviewWorkspaceOwner } from '../preview-workspace';
+import { firstSubmissions } from '../new-conversation/first-submit';
+import type { ShellNavigationActor, ShellNavigationContext, ShellRoute } from './machine';
 
 export type SavedRoute = Exclude<ShellRoute, { kind: 'session-draft' | 'settings' }>;
 export const navigationPreferencesKey = 'rustx-console-view-v3';
@@ -30,7 +33,7 @@ export function readNavigationPreferences(): NavigationPreferences {
 }
 
 export function resumableViews(ids: readonly string[], state: Pick<ClientView, 'views'>) {
-  return ids.filter(id => state.views[id]?.attachmentIntent !== 'released' && !state.views[id]?.deleting);
+  return ids.filter(id => !state.views[id]?.closed && !state.views[id]?.deleting);
 }
 
 export function restoreRoute(preferences: NavigationPreferences, state: Pick<ClientView, 'endpoint' | 'views'>): SavedRoute | undefined {
@@ -55,4 +58,106 @@ export function saveRoute(context: Pick<ShellNavigationContext, 'route' | 'home'
   }
   return route.kind === 'session-draft' || route.kind === 'session' && !openViews.includes(route.sessionId)
     ? { kind: 'new-conversation' } : route;
+}
+
+export class SessionTabs {
+  private state: { openViews: string[]; preferencesApplied: boolean };
+  private authority?: number;
+  private notify?: () => void;
+  private visible?: string;
+  private preparing?: string;
+  private awaitingAdmission = false;
+
+  constructor(
+    private readonly shell: ShellNavigationActor,
+    private readonly client: AppServerClient,
+    private readonly preferences: NavigationPreferences,
+    private readonly previews: PreviewWorkspaceOwner,
+  ) {
+    const native = client.getSnapshot();
+    this.authority = native.authorityRevision;
+    this.state = {
+      openViews: sameEndpoint(preferences.endpoint, native.endpoint) ? resumableViews(preferences.openViews, native) : [],
+      preferencesApplied: false,
+    };
+  }
+
+  snapshot = () => this.state;
+  subscribe = (notify: () => void) => {
+    this.notify = notify;
+    const stop = this.client.subscribe(() => {
+      if (this.awaitingAdmission) this.follow();
+      this.restore();
+    });
+    const preview = this.previews.subscribe(() => this.follow());
+    const submissions = firstSubmissions(this.client).subscribe(() => this.follow());
+    const deleted = this.client.subscribeSessionDeletion(id => this.close(id));
+    const navigation = this.shell.subscribe(() => {
+      this.client.recheckAdmissions();
+      this.follow();
+      this.restore();
+    });
+    this.follow();
+    this.restore();
+    return () => { this.notify = undefined; stop(); deleted(); preview(); submissions(); navigation.unsubscribe(); };
+  };
+
+  private update(openViews: string[], preferencesApplied = this.state.preferencesApplied) {
+    this.state = { openViews, preferencesApplied };
+    this.notify?.();
+  }
+  close(id: string) {
+    if (this.state.openViews.includes(id)) this.update(this.state.openViews.filter(tab => tab !== id));
+  }
+  clear() { this.update([]); }
+
+  private follow() {
+    const { route, home, pending } = this.shell.getSnapshot().context;
+    const retained = 'sessionId' in home ? home.sessionId : undefined;
+    const { workspace, leases } = this.previews.getSnapshot();
+    const readingArtifact = leases.size > 0 && workspace?.scope.sessionId === retained;
+    const submission = retained && firstSubmissions(this.client).session(retained);
+    const sending = submission && ['attaching', 'uploading', 'admitting'].includes(submission.phase);
+    const native = this.client.getSnapshot();
+    this.awaitingAdmission = home.kind === 'session-draft' && !('sessionId' in route) && native.connection === 'connected'
+      && (this.client.isAttachmentPreparing(home.sessionId) || native.views[home.sessionId]?.attachment === 'resynchronizing');
+    const selected = 'sessionId' in route ? route.sessionId
+      : route.kind === 'settings' || this.awaitingAdmission || sending || readingArtifact ? retained : undefined;
+    const next = pending?.destination.kind === 'home' ? retained
+      : pending && 'sessionId' in pending.destination ? pending.destination.sessionId : undefined;
+    const other = next !== selected ? next : pending?.route.kind === 'session' ? pending.route.sessionId : undefined;
+    if (this.visible === selected && this.preparing === other) return;
+    this.visible = selected;
+    this.preparing = other;
+    if (selected) {
+      this.client.rememberSession(selected);
+      if (!this.state.openViews.includes(selected)) this.update([...this.state.openViews, selected]);
+    }
+    void this.client.focusSession(selected, other);
+  }
+
+  private restore = () => {
+    const native = this.client.getSnapshot();
+    if (native.authorityRevision !== this.authority) {
+      this.authority = native.authorityRevision;
+      this.update([], true);
+    }
+    if (this.state.preferencesApplied || native.connection !== 'connected' || !native.endpoint) return;
+    const owner = this.shell.getSnapshot().context;
+    if (owner.route.kind === 'settings') return;
+    const route = restoreRoute(this.preferences, native);
+    if (!route || owner.intentRevision !== 0 || owner.pending) {
+      this.update(this.state.openViews, true);
+      return;
+    }
+    this.update(resumableViews(this.preferences.openViews, native), true);
+    if (route.kind === 'session') this.shell.send({ type: 'OPEN', destination: { kind: 'restore-session', sessionId: route.sessionId, sidebar: false } });
+    else if (JSON.stringify(owner.route) !== JSON.stringify(route)) {
+      if (route.kind === 'workflows') this.shell.send({ type: 'WORKFLOWS' });
+      else if (route.kind === 'schedules') this.shell.send({ type: 'SCHEDULES' });
+      else if (route.kind === 'fleets') this.shell.send({ type: 'FLEETS' });
+      else if (route.kind === 'new-conversation') this.shell.send({ type: 'DRAFT' });
+      else this.shell.send({ type: 'RESOURCES', module: route.kind });
+    }
+  };
 }

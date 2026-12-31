@@ -326,7 +326,7 @@ def test_adaptive_workspace_substitution_preserves_flat_metadata(monkeypatch):
                 Expect(protocol=OPENAI_CHAT_COMPLETIONS),
                 Stream(ToolCall("dynamic-archive", "archive", json.dumps({
                     "path": "{workspace}/note.txt", "arguments": {"content": "fact"},
-                    "elevation_reason": "archive note",
+                    "elevation_reason": 8,
                 }))),
             ), True
         return AdaptiveScenario("adaptive-workspace", select, ("preserved-gate",))
@@ -340,7 +340,7 @@ def test_adaptive_workspace_substitution_preserves_flat_metadata(monkeypatch):
     assert final
     assert json.loads(step.respond.script[0].arguments) == {
         "path": "/tmp/rustx-ws/note.txt", "arguments": {"content": "fact"},
-        "elevation_reason": "archive note",
+        "elevation_reason": 8,
     }
     missing = build("adaptive-workspace")
     with pytest.raises(SystemExit, match="--workspace"):

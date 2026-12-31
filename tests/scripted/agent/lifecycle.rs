@@ -1,4 +1,6 @@
 use super::super::{common, support};
+#[path = "automatic.rs"]
+mod automatic;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -737,13 +739,13 @@ fn proposal(text: &str) -> UserMessageProposal {
 }
 
 fn native_lifecycle(observer: Arc<dyn ToolResultObserver>) -> AttemptLifecycle {
-    AttemptLifecycle::inert()
+    AttemptLifecycle::full_access()
         .with_native_tool_result_observer(observer)
         .expect("the native owner is unclaimed")
 }
 
 fn extension_lifecycle(key: &str, observer: Arc<dyn ToolResultObserver>) -> AttemptLifecycle {
-    AttemptLifecycle::inert()
+    AttemptLifecycle::full_access()
         .with_extension_tool_result_observer(
             CertifiedExtensionIdentity::new(key).expect("identity"),
             observer,
@@ -765,13 +767,13 @@ fn native_and_extension_lifecycle(
 ) -> AttemptLifecycle {
     let identity = CertifiedExtensionIdentity::new(key).expect("identity");
     if native_first {
-        AttemptLifecycle::inert()
+        AttemptLifecycle::full_access()
             .with_native_tool_result_observer(native)
             .expect("native owner")
             .with_extension_tool_result_observer(identity, extension)
             .expect("extension owner")
     } else {
-        AttemptLifecycle::inert()
+        AttemptLifecycle::full_access()
             .with_extension_tool_result_observer(identity, extension)
             .expect("extension owner")
             .with_native_tool_result_observer(native)
@@ -1025,7 +1027,7 @@ async fn run_cancelled_after_pending_pre_tool_policy(
         &model,
         tools,
         ContextAssembly::new(),
-        AttemptLifecycle::inert()
+        AttemptLifecycle::full_access()
             .with_pre_tool_policy(policy)
             .with_test_interaction_rendezvous(rendezvous),
         &cancellation,
@@ -1191,7 +1193,7 @@ async fn native_ask_cancellation_settles_through_the_real_coordinator() {
         &model,
         tools,
         ContextAssembly::new(),
-        AttemptLifecycle::inert()
+        AttemptLifecycle::full_access()
             .with_pre_tool_policy(policy)
             .with_native_interaction(coordinator.clone()),
         &cancellation,
@@ -1265,7 +1267,7 @@ async fn requested_route_loss_fails_the_attempt_after_publication() {
         &model,
         tools,
         ContextAssembly::new(),
-        AttemptLifecycle::inert()
+        AttemptLifecycle::full_access()
             .with_pre_tool_policy(policy)
             .with_native_interaction(coordinator.clone()),
         &cancellation,
@@ -1366,7 +1368,7 @@ async fn settled_route_loss_is_not_a_healthy_waiter_release() {
                 &model,
                 tools,
                 ContextAssembly::new(),
-                AttemptLifecycle::inert()
+                AttemptLifecycle::full_access()
                     .with_pre_tool_policy(policy)
                     .with_native_interaction(coordinator),
                 &cancellation,
@@ -1488,7 +1490,7 @@ async fn answered_allow_is_rechecked_against_cancellation_before_tool_start() {
             &model,
             tools,
             ContextAssembly::new(),
-            AttemptLifecycle::inert()
+            AttemptLifecycle::full_access()
                 .with_pre_tool_policy(Arc::new(ScriptedPreToolPolicy::new(vec![
                     PreToolDecision::Ask {
                         reason: "allow race".to_owned(),
@@ -1553,7 +1555,7 @@ async fn pre_step_reject_commits_no_context_and_starts_no_request() {
         &model,
         ToolRegistry::new(),
         assembly,
-        AttemptLifecycle::inert().with_pre_step_policy(policy),
+        AttemptLifecycle::full_access().with_pre_step_policy(policy),
         &cancellation,
     )
     .await;
@@ -1636,7 +1638,7 @@ async fn every_contributor_proposal_reaches_the_same_policy() {
         &model,
         ToolRegistry::new(),
         assembly,
-        AttemptLifecycle::inert().with_pre_step_policy(policy),
+        AttemptLifecycle::full_access().with_pre_step_policy(policy),
         &cancellation,
     )
     .await;
@@ -1679,7 +1681,7 @@ async fn pre_step_policy_failure_admits_nothing_and_settles_once() {
         &model,
         ToolRegistry::new(),
         assembly,
-        AttemptLifecycle::inert().with_pre_step_policy(policy),
+        AttemptLifecycle::full_access().with_pre_step_policy(policy),
         &cancellation,
     )
     .await;
@@ -1735,7 +1737,7 @@ async fn cancellation_during_pending_pre_step_policy_wins_admission() {
         &model,
         ToolRegistry::new(),
         assembly,
-        AttemptLifecycle::inert().with_pre_step_policy(policy),
+        AttemptLifecycle::full_access().with_pre_step_policy(policy),
         &cancellation,
     )
     .await;
@@ -1764,7 +1766,7 @@ async fn cancellation_during_pending_pre_step_policy_wins_admission() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn parallel_tool_results_commit_in_canonical_call_order() {
     let (result, physical) = run_inverted_parallel_batch(
-        AttemptLifecycle::inert(),
+        AttemptLifecycle::full_access(),
         CancellationReason::UserRequested,
         None,
     )
@@ -1969,34 +1971,26 @@ async fn native_mutation_defaults_gate_start_allow_deny_cancel_and_full_access()
                 probe.register(&mut tools);
                 (Some(handle), None)
             };
+            let path = ".env.local";
             let mut arguments = match name {
                 "write" => serde_json::json!({
-                    "path":"test.txt",
-                    "content":"new",
-                    "elevation_reason":"lifecycle approval fixture"
+                    "path":path,
+                    "content":"new"
                 }),
                 "edit" => serde_json::json!({
-                    "path":"test.txt",
-                    "edits":[{"oldText":"old","newText":"new"}],
-                    "elevation_reason":"lifecycle approval fixture"
+                    "path":path,
+                    "edits":[{"oldText":"old","newText":"new"}]
                 }),
                 "bash" => {
                     let port = business.as_ref().unwrap().local_addr().unwrap().port();
                     serde_json::json!({
-                        "command":format!("printf x >> bash-approval-marker; exec 3<>/dev/tcp/127.0.0.1/{port}; read -r -u 3"),
-                        "elevation_reason":"lifecycle approval fixture"
+                        "command":format!("printf x >> bash-approval-marker; exec 3<>/dev/tcp/127.0.0.1/{port}; read -r -u 3")
                     })
                 }
                 _ => unreachable!(),
             };
             if decision == "oversized_allow" {
                 arguments["content"] = "x".repeat(70 * 1024).into();
-            }
-            if matches!(decision, "automatic_deny" | "oversized_allow") {
-                arguments
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("elevation_reason");
             }
             let call = ScriptedCall {
                 id: "native-approval",
@@ -2016,16 +2010,19 @@ async fn native_mutation_defaults_gate_start_allow_deny_cancel_and_full_access()
             let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
             let mode = match decision {
                 "full_access" => ApprovalMode::FullAccess,
-                "automatic_deny" | "oversized_allow" => ApprovalMode::Automatic,
-                _ => ApprovalMode::Plan,
+                _ => ApprovalMode::Automatic,
             };
-            let policy = ConfiguredApprovalPolicy::new(mode).with_reviewer(Arc::new(
-                ScriptedPermissionReviewer {
-                    verdict: PermissionReviewVerdict::Deny {
-                        explanation: "automatic review denied".into(),
-                    },
-                },
-            ));
+            let verdict = if decision == "automatic_deny" {
+                PermissionReviewVerdict::Deny {
+                    explanation: "automatic review denied".into(),
+                }
+            } else {
+                PermissionReviewVerdict::Ask {
+                    explanation: "confirm this operation".into(),
+                }
+            };
+            let policy = ConfiguredApprovalPolicy::new(mode)
+                .with_reviewer(Arc::new(ScriptedPermissionReviewer { verdict }));
             let tool_runtime = Arc::new(common::tool_runtime_with_execution(
                 "conv_393d0148-e012-70f2-88f3-59c22ab51ae1",
             ));
@@ -2045,11 +2042,7 @@ async fn native_mutation_defaults_gate_start_allow_deny_cancel_and_full_access()
             }
             let bash_marker = tool_runtime.workspace().root().join("bash-approval-marker");
             if name == "edit" {
-                std::fs::write(
-                    tool_runtime.storage_root().join("workspace/test.txt"),
-                    "old",
-                )
-                .unwrap();
+                std::fs::write(tool_runtime.workspace().root().join(path), "old").unwrap();
             }
             let store = tool_runtime.durable_store();
             let capability = common::capability_lease(tools, &tool_runtime).await;
@@ -2065,8 +2058,7 @@ async fn native_mutation_defaults_gate_start_allow_deny_cancel_and_full_access()
                         support::default_execution_policy(),
                         context_runtime(&model, ContextAssembly::new()),
                         &tool_runtime,
-                        AttemptLifecycle::inert()
-                            .with_pre_tool_policy(Arc::new(policy))
+                        AttemptLifecycle::from_policy(policy)
                             .with_test_interaction_rendezvous(rendezvous),
                     )
                     .unwrap()
@@ -2105,9 +2097,7 @@ async fn native_mutation_defaults_gate_start_allow_deny_cancel_and_full_access()
                 let observed = facts.lock().unwrap()[0].clone();
                 assert_eq!(observed.tool_id, definition.id);
                 assert_eq!(observed.mode, ToolInvocationMode::Foreground);
-                let mut business = arguments.clone();
-                business.as_object_mut().unwrap().remove("elevation_reason");
-                assert_eq!(observed.arguments, business);
+                assert_eq!(observed.arguments, arguments);
                 if decision == "cancel" {
                     cancellation.cancel();
                 } else {
@@ -2265,7 +2255,7 @@ async fn approval_allow_executes_the_exact_prepared_invocation() {
     let task = {
         let model = Arc::clone(&model);
         let cancellation = cancellation.clone();
-        let lifecycle = AttemptLifecycle::inert()
+        let lifecycle = AttemptLifecycle::full_access()
             .with_pre_tool_policy(policy)
             .with_test_interaction_rendezvous(rendezvous);
         tokio::spawn(async move {
@@ -2388,7 +2378,7 @@ async fn approval_deny_emits_one_denied_result_without_starting_executor() {
         &model,
         tools,
         ContextAssembly::new(),
-        AttemptLifecycle::inert().with_pre_tool_policy(policy),
+        AttemptLifecycle::full_access().with_pre_tool_policy(policy),
         &cancellation,
     )
     .await;
@@ -2461,7 +2451,7 @@ async fn parallel_batch_allows_independent_work_while_sibling_awaits_ask() {
     let task = {
         let model = Arc::clone(&model);
         let cancellation = cancellation.clone();
-        let lifecycle = AttemptLifecycle::inert()
+        let lifecycle = AttemptLifecycle::full_access()
             .with_pre_tool_policy(policy)
             .with_test_interaction_rendezvous(rendezvous);
         tokio::spawn(async move {
@@ -2559,7 +2549,7 @@ async fn invalid_preflight_never_reaches_pre_tool_policy() {
         &model,
         tools,
         ContextAssembly::new(),
-        AttemptLifecycle::inert().with_pre_tool_policy(policy),
+        AttemptLifecycle::full_access().with_pre_tool_policy(policy),
         &cancellation,
     )
     .await;
@@ -3210,7 +3200,7 @@ async fn two_producers_keep_deterministic_identity_order() {
 
 #[test]
 fn a_semantic_owner_has_at_most_one_observer() {
-    let error = AttemptLifecycle::inert()
+    let error = AttemptLifecycle::full_access()
         .with_native_tool_result_observer(Arc::new(RecordingObserver::new(Vec::new())))
         .expect("native owner")
         .with_native_tool_result_observer(Arc::new(RecordingObserver::new(Vec::new())))
@@ -3218,7 +3208,7 @@ fn a_semantic_owner_has_at_most_one_observer() {
     assert!(error.message.contains("already has a tool-result observer"));
 
     let identity = CertifiedExtensionIdentity::new("example.extension").expect("identity");
-    let error = AttemptLifecycle::inert()
+    let error = AttemptLifecycle::full_access()
         .with_extension_tool_result_observer(
             identity.clone(),
             Arc::new(RecordingObserver::new(Vec::new())),

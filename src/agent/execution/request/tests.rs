@@ -183,7 +183,7 @@ async fn failed_summary_attempt_with_feedback(
         policy,
         runtime,
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .unwrap();
     execution.workflow_output_feedback = feedback;
@@ -300,7 +300,7 @@ async fn native_summary_case(count: usize, reject: Option<&str>) {
         crate::scripted_suites::support::default_execution_policy(),
         runtime,
         &tools,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .unwrap()
     .run()
@@ -504,7 +504,7 @@ async fn assert_large_provenance_compacts(mandatory: bool) {
         crate::scripted_suites::support::default_execution_policy(),
         runtime,
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .unwrap()
     .run()
@@ -861,7 +861,7 @@ async fn workflow_output_tool_is_priced_before_checkpoint_activation() {
         policy,
         runtime,
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .unwrap()
     .run()
@@ -948,7 +948,7 @@ async fn overflow_recovery_keeps_request_only_feedback_in_the_compaction_fit() {
         policy,
         runtime,
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .unwrap();
     execution.workflow_output_feedback = Some("x".repeat(600));
@@ -1093,7 +1093,7 @@ async fn complete_context_assembly_precedes_any_compaction_activation() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime,
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .unwrap();
     let store = tool_runtime.durable_store();
@@ -1233,7 +1233,7 @@ async fn accepted_chunk_is_published_live_before_later_cancellation() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime,
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .unwrap();
     execution.observe(&observer);
@@ -1339,7 +1339,7 @@ async fn cancellation_during_awaited_context_assembly_commits_nothing() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime,
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime")
     .run()
@@ -1417,7 +1417,7 @@ mod scale {
                 crate::scripted_suites::support::default_execution_policy(),
                 runtime(&adapter),
                 &tool_runtime,
-                crate::agent::AttemptLifecycle::inert(),
+                crate::agent::AttemptLifecycle::full_access(),
             )
             .unwrap()
             .run()
@@ -1447,7 +1447,7 @@ mod scale {
                 crate::scripted_suites::support::default_execution_policy(),
                 runtime(&adapter),
                 &tool_runtime,
-                crate::agent::AttemptLifecycle::inert(),
+                crate::agent::AttemptLifecycle::full_access(),
             )
             .unwrap();
             let result = execution.run().await;
@@ -1644,7 +1644,7 @@ async fn automatic_compaction_reminder_case(
         policy,
         reminder_compaction_runtime(hard_input_limit, invocations.clone()),
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .unwrap();
     let controller = if cancel_before_start {
@@ -1764,7 +1764,7 @@ async fn automatic_compaction_reminder_case(
             Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         ),
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .unwrap()
     .run()

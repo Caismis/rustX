@@ -15,15 +15,13 @@ async function connection(authority='fixture-app-server-authority') {
  return {transport,client,host:new AppServerHost({client,ownership:'external'})};
 }
 
-function readDomains(cursor: string, conversationId: string): import('../../protocol/app-server/v107.ts').RuntimeClientEvent {
- const cut=checkpoint(snapshot({conversation_id:conversationId}),cursor);
- return {type:'projection_transition',events:[{type:'read_domains_updated',trace:{records:[]},transcript:{entries:[]},occupancy:null,todos:null}],
-   metadata:{read_cut:cut.read_cut,collections:cut.collections,content:cut.content}};
+function readDomains(cursor:string,conversation_id:string) {
+ return checkpoint(snapshot({conversation_id}),cursor);
 }
 
-test('T17 reconnect subscribes from locally Applied with matching Runtime identity and joins replay',async t=>{
+test('T17 reconnect installs a fresh view before following the same Runtime',async t=>{
  const old=await harness();t.after(()=>old.client.close());
- old.transport.emit(old.target,'1',readDomains('1',old.target.conversation_id));
+ old.transport.emit(old.target,readDomains('1',old.target.conversation_id));
  assert.equal(old.session.state.cursor,'1');assert.equal(old.session.checkpoint?.cursor,'1');
  old.client.close();
  const current=await connection();t.after(()=>current.client.close());
@@ -31,16 +29,18 @@ test('T17 reconnect subscribes from locally Applied with matching Runtime identi
  const attach=await nextRequest(current,'thread/resume');
  const target={...old.target,attachment_id:'new-attachment'};
  current.transport.respond(attach.id,{type:'attached',target,attachment_kind:'writable',observation_source:'live',configuration_revision:'0'});
+ const read=await nextRequest(current,'session/checkpoint');
+ assert.equal(current.transport.transportCount('session/subscribe'),0);
+ current.transport.respond(read.id,{type:'checkpoint',checkpoint:readDomains('8',target.conversation_id)});
  const subscribe=await nextRequest(current,'session/subscribe');
- assert.equal(current.transport.transportCount('session/checkpoint'),0);
- assert.equal((subscribe.params as {after_cursor:string}).after_cursor,'1');
- current.transport.respond(subscribe.id,{type:'subscribed',target,registration_id:'new-registration',after_cursor:'1'});
- current.transport.emit(target,'2',readDomains('2',target.conversation_id));
+ assert.equal((subscribe.params as {after_cursor:string}).after_cursor,'8');
+ current.transport.respond(subscribe.id,{type:'subscribed',target,registration_id:'new-registration',after_cursor:'8'});
+ current.transport.emit(target,readDomains('82',target.conversation_id));
  const configuration=await nextRequest(current,'session/configuration');
  current.transport.respond(configuration.id,{type:'session_configuration',projection:null});
  const session=await attaching;
- assert.equal(session.state.cursor,'2');
- assert.equal(current.transport.transportCount('session/checkpoint'),0);
+ assert.equal(session.state.cursor,'82');
+ assert.equal(current.transport.transportCount('session/checkpoint'),1);
 });
 
 test('T18 changed Runtime incarnation requires a fresh checkpoint before following',async t=>{
@@ -61,10 +61,9 @@ test('T18 changed Runtime incarnation requires a fresh checkpoint before followi
  assert.equal((await attaching).state.cursor,'9');
 });
 
-
 test('T18 a restarted server cannot reuse a prior Applied cursor even when Runtime incarnation numbers coincide',async t=>{
  const old=await harness();t.after(()=>old.client.close());
- old.transport.emit(old.target,'1',readDomains('1',old.target.conversation_id));
+ old.transport.emit(old.target,readDomains('1',old.target.conversation_id));
  assert.equal(old.session.state.cursor,'1');old.client.close();
  const current=await connection('restarted-server-authority');t.after(()=>current.client.close());
  const attaching=current.host.attach(old.session.sessionId,old.session.nodeId,old.session);
@@ -111,4 +110,32 @@ for(const proof of ['accepted','rpc-unknown','absent','failed','other-authority'
  assert.equal(current.client.inputReceipts.records.size,(proof==='accepted'||proof==='rpc-unknown')?0:1);
  assert.equal(current.transport.transportCount('inbound/queue'),0);
  assert.equal(current.transport.transportCount('turn/steer'),0);
+});
+
+test('a tool provider reconnects independently and stops at a new authority or runtime', async t => {
+ const old = await harness();
+ t.after(() => old.client.close());
+ const enable = old.client.provideHostTools(old.target, true);
+ const first = await nextRequest(old, 'thread/tools/provide');
+ assert.deepEqual(first.params, { threadId: old.target.conversation_id, runtimeIncarnation: old.target.runtime_incarnation, enabled: true });
+ old.transport.respond(first.id, { type: 'thread_tools_provided' });
+ await enable;
+ old.client.close();
+ const restarted = await connection('different-process');
+ t.after(() => restarted.client.close());
+ await restarted.client.restoreProviders(old.client);
+ assert.equal(restarted.transport.transportCount('thread/tools/provide'), 0);
+ const same = await connection();
+ t.after(() => same.client.close());
+ const restoring = same.client.restoreProviders(old.client);
+ const restored = await nextRequest(same, 'thread/tools/provide');
+ assert.deepEqual(restored.params, first.params);
+ same.transport.respondError(restored.id, { code: -32000, message: 'retired', data: { kind: 'stale_attachment' } });
+ await restoring;
+ assert.equal(same.transport.transportCount('thread/resume'), 0);
+ same.client.close();
+ const next = await connection();
+ t.after(() => next.client.close());
+ await next.client.restoreProviders(same.client);
+ assert.equal(next.transport.transportCount('thread/tools/provide'), 0);
 });

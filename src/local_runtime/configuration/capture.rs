@@ -25,7 +25,7 @@ enum WorkspaceDocument<'a> {
         endpoint: &'a LocalExecutionEndpoint,
         path: PathBuf,
         captured: WorkspaceDocumentSnapshot,
-        plugin_pair_revision: uuid::Uuid,
+        pair_revision: uuid::Uuid,
     },
 }
 
@@ -252,7 +252,8 @@ impl UserConfigManager {
             &previous.plugin_catalogs,
             &previous.plugin_bindings,
         ));
-        if skills.revision() != previous.skill_discovery.revision() {
+        let root = crate::skills::AutomaticSkillRoot::workspace(&previous.locations.workspace);
+        if revisions.get(&root.root)? != &skills.revision() {
             return None;
         }
         self.capture_approval(previous, endpoint, revision, revision)
@@ -266,7 +267,7 @@ impl UserConfigManager {
         after: &str,
     ) -> Option<application::CapturedApplication> {
         let path = endpoint.workspace().join("rustx.toml");
-        if previous.workflow_client != Some(endpoint.plugin_pair_revision())
+        if previous.workflow_client != Some(endpoint.pair_revision())
             || previous.source_revisions.get(&path)? != before
         {
             return None;
@@ -559,13 +560,13 @@ impl UserConfigManager {
         let workspace_document = match endpoint {
             None => WorkspaceDocument::Authored(admit_source(&project_path)?),
             Some(endpoint) => {
-                let plugin_pair_revision = endpoint.plugin_pair_revision();
+                let pair_revision = endpoint.pair_revision();
                 let captured = read_bound_document(endpoint, &project_path, "rustx.toml")?;
                 WorkspaceDocument::Bound {
                     endpoint,
                     path: project_path.clone(),
                     captured,
-                    plugin_pair_revision,
+                    pair_revision,
                 }
             }
         };
@@ -681,10 +682,7 @@ impl UserConfigManager {
         }
         let incarnation = match &workspace_document {
             WorkspaceDocument::Authored(_) => "authored".to_owned(),
-            WorkspaceDocument::Bound {
-                plugin_pair_revision,
-                ..
-            } => plugin_pair_revision.to_string(),
+            WorkspaceDocument::Bound { pair_revision, .. } => pair_revision.to_string(),
         };
         let plugin_catalogs =
             self.capture_plugins(Some(&locations.workspace), endpoint, Some(&incarnation));
@@ -771,14 +769,14 @@ impl UserConfigManager {
         }
         if let WorkspaceDocument::Bound {
             endpoint,
-            plugin_pair_revision,
+            pair_revision,
             ..
         } = documents.workspace
             && (!checked_plugins.user.installations.is_empty()
                 || checked_plugins
                     .workspace
                     .is_some_and(|catalog| !catalog.installations.is_empty()))
-            && endpoint.plugin_pair_revision() != plugin_pair_revision
+            && endpoint.pair_revision() != pair_revision
         {
             return Err("plugin execution Client changed during capture; rescan to retry".into());
         }
@@ -1086,7 +1084,7 @@ impl UserConfigManager {
             ),
             ResourceSource::Bound(endpoint) => (Some(endpoint), None),
         };
-        let workflow_client = workspace_endpoint.map(|endpoint| endpoint.plugin_pair_revision());
+        let workflow_client = workspace_endpoint.map(|endpoint| endpoint.pair_revision());
         let authored_workspace = authored_identity.map(|_| locations.workspace.as_path());
         let bound_definitions = workspace_endpoint
             .map(|endpoint| BoundDefinitions::capture(endpoint))
@@ -1161,7 +1159,7 @@ impl UserConfigManager {
         };
         let (mut skill_discovery, captured_skills) = if let Some(endpoint) = workspace_endpoint {
             discovery
-                .discover_bound_observed(endpoint, &mut observed.skills)
+                .discover_bound_observed(endpoint, &mut observed.skills, Clone::clone)
                 .map_err(skill_error)?
         } else {
             let outcome = discovery.discover();
@@ -1178,7 +1176,12 @@ impl UserConfigManager {
         let decisions = apply_decisions(&mut skill_discovery);
         skill_discovery
             .admit_plugin_packages(plugin_skill_packages(&plugin_catalogs, &plugin_bindings));
-        let skills = crate::skills::SkillSnapshot::from_discovery(skill_discovery.clone());
+        let skill_revision = skill_discovery.revision();
+        let observed_skills = skill_discovery.observed_workspace.clone();
+        let invalid_skills = std::mem::take(&mut skill_discovery.invalid);
+        let skills = std::sync::Arc::new(crate::skills::SkillSnapshot::from_discovery(
+            skill_discovery,
+        ));
         let python_user = host.home_directory.join("rustx/.agents");
         let managed_python = if let Some(catalog) = prefetched_python {
             catalog
@@ -1359,7 +1362,7 @@ impl UserConfigManager {
                 .provenance()
                 .iter()
                 .map(|skill| (skill, true))
-                .chain(skill_discovery.invalid.iter().map(|skill| (skill, false)))
+                .chain(invalid_skills.iter().map(|skill| (skill, false)))
                 .map(|(skill, valid)| ResourceDefinition {
                     plugin: skill.plugin.clone(),
                     family: ResourceFamily::Skill,
@@ -1398,7 +1401,7 @@ impl UserConfigManager {
             revisions.extend(definitions.revisions());
         }
         if workspace_endpoint
-            .is_some_and(|endpoint| Some(endpoint.plugin_pair_revision()) != workflow_client)
+            .is_some_and(|endpoint| Some(endpoint.pair_revision()) != workflow_client)
         {
             return Err("Workflow execution Client changed during capture; rescan to retry".into());
         }
@@ -1523,7 +1526,7 @@ impl UserConfigManager {
             || crate::skills::AutomaticSkillRoot::user(&host.home_directory),
             crate::skills::AutomaticSkillRoot::workspace,
         );
-        revisions.insert(skill_scope.root, skill_discovery.revision());
+        revisions.insert(skill_scope.root, skill_revision);
         if let Some(identity) = authored_identity
             && authored_workspace_identity(&locations.workspace)? != identity
         {
@@ -1555,7 +1558,9 @@ impl UserConfigManager {
             plugin_catalogs,
             plugin_bindings,
             plugin_mcp_servers,
-            skill_discovery,
+            skills,
+            observed_skills,
+            invalid_skills: invalid_skills.into(),
             project_context_files,
             inspection,
             input: request.clone(),

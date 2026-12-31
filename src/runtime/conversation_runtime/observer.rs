@@ -344,13 +344,12 @@ impl crate::runtime::subagent::SubagentObserver for RuntimeObserver {
     fn on_interaction_settled(
         &self,
         interaction: &InteractionRef,
-        outcome: &InteractionOutcome,
+        _outcome: &InteractionOutcome,
         proof: &crate::runtime::subagent::ChildPendingHeadProof,
     ) {
         self.push(ConversationObservation::ObservationBatch(vec![
             ConversationObservation::InteractionSettled {
                 interaction: interaction.clone(),
-                outcome: outcome.clone(),
                 audit: None,
             },
             child_pending_head_observation(proof),
@@ -427,7 +426,7 @@ impl InteractionObserver for RuntimeObserver {
     fn on_settled(
         &self,
         interaction_id: &crate::runtime::identity::InteractionId,
-        outcome: &InteractionOutcome,
+        _outcome: &InteractionOutcome,
         audit: Option<&(
             crate::events::types::RuntimeEventEnvelope,
             crate::durable::TranscriptCursor,
@@ -443,7 +442,6 @@ impl InteractionObserver for RuntimeObserver {
                     inner.conversation_id.clone(),
                     interaction_id.clone(),
                 ),
-                outcome: outcome.clone(),
                 audit: audit.cloned(),
             },
             pending_head_observation(proof),

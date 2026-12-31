@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page } from '@playwright/test';
-import type { AttachmentTarget } from '../../../protocol/app-server/v107';
+import type { AttachmentTarget } from '../../../protocol/app-server/v108';
 import type { wireProbe } from './wire-probe';
 
 export function settledSave(scope: Page | Locator, title?: string) {
@@ -150,6 +150,18 @@ export async function sessionTree(page: Page) {
   await page.getByRole('menuitem', { name: 'Session tree', exact: true }).click();
 }
 
+export async function inspectSessionTree(page: Page) {
+  await sessionTree(page);
+  const tree = page.getByRole('dialog', { name: 'Session tree', exact: true });
+  await expect(tree.getByRole('option').first()).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(tree).toBeHidden();
+}
+
+export async function expectOpenedSession(page: Page, timeout?: number) {
+  await expect(page.locator('#session-view[data-shell-route="session"], #session-view[data-shell-route="session-draft"] :is([data-chat-anchor-key], [data-trajectory-scroll]):visible').first()).toBeVisible({ timeout });
+}
+
 export async function expectSettled(page: Page, wire: Awaited<ReturnType<typeof wireProbe>>) {
   await expect.poll(async () => (await selectedCheckpoint(page, wire)).snapshot.attempt?.phase.type).toBe('settled');
 }
@@ -182,7 +194,7 @@ export async function createBoundSession(fixture: Parameters<typeof createEmptyS
   return id;
 }
 
-export async function openExistingSession(page: Page, id: string) {
+export async function openExistingSession(page: Page, id: string, timeout?: number) {
   await returnHome(page);
   const expand = page.getByRole('button', { name: 'Home', exact: true, expanded: false });
   const wasCollapsed = await expand.isVisible();
@@ -196,7 +208,7 @@ export async function openExistingSession(page: Page, id: string) {
     await expect(page.locator('main')).not.toHaveAttribute('inert', '');
     await expand.click();
   }
-  await page.locator('#session-view[data-shell-route="session"]').waitFor({ state: 'visible' });
+  await expectOpenedSession(page, timeout);
   await expect(page.locator(`button[data-session-id="${id}"]`)).toHaveAttribute('aria-current', 'page');
   await expect(page.getByLabel('Message', { exact: true })).toBeEnabled();
   await expect(page.getByLabel('Session location', { exact: true })).toHaveCount(0);

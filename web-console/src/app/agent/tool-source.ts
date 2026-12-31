@@ -1,13 +1,13 @@
 import { useReadSnapshot } from '../useReadSnapshot';
 import { useRef, useState } from 'react';
-import type { CanonicalContentLocator, CheckpointPage, ContentBinding, ForegroundToolExecution, ToolResultContent } from '../../../../protocol/app-server/v107';
+import type { CanonicalContentLocator, CheckpointPage, ContentBinding, ForegroundToolExecution, ToolResultContent } from '../../../../protocol/app-server/v108';
 import { ContentCache } from '../../../../protocol/app-server/content-cache';
-import { canonicalLocatorKey, checkpointReadCutKey, entryReadCut, sameEntryReadCut } from '../../../../protocol/app-server/content-identity';
+import { canonicalLocatorKey } from '../../../../protocol/app-server/content-identity';
 import { PagedOriginal, readContentText } from '../../client/content-text';
 import { codeModeDomain } from '../../../../protocol/app-server/code-mode';
 import type { TraceFieldReader } from '../../client/trace';
 import { CollectionView, readTraceBlocks, readTraceJsonHeader } from '../../client/trace-content';
-import { childHistoryReadCut, observationSourceIdentity, useContentSource, useObservationSource } from './ObservationSource';
+import { committedSource, observationSourceIdentity, useObservationSource } from './ObservationSource';
 
 type Source = NonNullable<ReturnType<typeof useObservationSource>>;
 /** One native occurrence, including calls excluded by an inline header's byte budget. */
@@ -31,27 +31,9 @@ export function codeModeReader(source: Source, tool: ForegroundToolExecution) {
   const cut = source.cut();
   const fixed = { ...source, cut: () => cut };
   const frozen = source.historyFrozen === true;
-  const history = 'historyCut' in fixed ? fixed.historyCut : frozen ? fixed.history?.source_cut : undefined;
-  const historical = history && !('target' in fixed && fixed.agentId);
-  const value: TraceFieldReader['value'] = async (cut, field, offset, current) => {
-    const selection = { ...field, offset, max_bytes: 65536 };
-    if (historical) {
-      return (await fixed.client.request({ method: 'session/historyValueRead', params: {
-        session_id: 'target' in fixed ? fixed.target.session_id : fixed.sessionId, node_id: 'nodeId' in fixed ? fixed.nodeId : null,
-        cut: entryReadCut(history), ...selection } }, 'checkpoint_value_chunk', undefined, current)).chunk;
-    }
-    return 'target' in fixed
-      ? (await fixed.client.request({ method: 'conversation/checkpointValueRead', params: { target: fixed.target, agent_id: fixed.agentId ?? null, cut, ...selection } }, 'checkpoint_value_chunk', undefined, current)).chunk
-      : (await fixed.client.request({ method: 'session/traceValueRead', params: { session_id: fixed.sessionId, node_id: fixed.nodeId ?? null, cut, ...selection } }, 'checkpoint_value_chunk', undefined, current)).chunk;
-  };
-  const content: TraceFieldReader['content'] = async (cut, content_ref, offset, current) => {
-    if ('target' in fixed && !historical) return fixed.client.reads.readContent(fixed.target, fixed.agentId, content_ref, offset, current);
-    const params = { session_id: 'target' in fixed ? fixed.target.session_id : fixed.sessionId, node_id: 'nodeId' in fixed ? fixed.nodeId : null,
-      content_ref, offset, max_bytes: 65536 };
-    return historical
-      ? (await fixed.client.request({ method: 'session/historyContentRead', params: { ...params, cut: entryReadCut(history) } }, 'content_chunk', undefined, current)).chunk
-      : (await fixed.client.request({ method: 'session/traceContentRead', params: { ...params, cut } }, 'content_chunk', undefined, current)).chunk;
-  };
+  const originalFields = () => committedSource(fixed, frozen ? fixed.history?.source_cut ?? undefined : undefined).reader;
+  const value: TraceFieldReader['value'] = (...args) => originalFields().value(...args);
+  const content: TraceFieldReader['content'] = (...args) => originalFields().content(...args);
   const occurrence = async (open: boolean, current: () => boolean, view: CollectionView) => {
     const { tool: original, page } = await readToolOccurrence(fixed, tool.occurrence.locator, tool.block_index, current, frozen);
     if (!original.committed_result_deferred || !original.committed_result) return original;
@@ -79,19 +61,8 @@ async function readMessageObservation(source: Source, domain: string, offset: nu
   const history = 'historyCut' in source ? source.historyCut : frozen ? source.history?.source_cut : undefined;
   if (!current() || !source.owned()) throw Error('Tool source is unavailable.');
   if (frozen && !history) throw Error('Original Tool history cut is unavailable.');
-  const childHistory = history && 'target' in source && source.agentId;
-  const cut = childHistory ? childHistoryReadCut(source, history) : source.cut();
-  const result = history && !('target' in source && source.agentId)
-    ? await source.client.request({ method: 'session/historyPage', params: { session_id: 'target' in source ? source.target.session_id : source.sessionId, node_id: 'nodeId' in source ? source.nodeId : null, cut: entryReadCut(history), domain, offset, limit } }, 'checkpoint_page', undefined, current)
-    : 'target' in source && cut
-      ? await source.client.request({ method: 'conversation/checkpointPage', params: { target: source.target, agent_id: source.agentId ?? null, cut, domain, offset, limit } }, 'checkpoint_page', undefined, current)
-      : !('target' in source) && cut
-        ? await source.client.request({ method: 'session/tracePage', params: { session_id: source.sessionId, node_id: source.nodeId ?? null, cut, domain, offset, limit } }, 'checkpoint_page', undefined, current)
-        : undefined;
-  if (!current()) throw Error('Tool view changed.');
-  const page = result?.page;
-  if (!page || page.domain !== domain || (history && !childHistory ? !sameEntryReadCut(page.read_cut.source_cut, history) : !cut || checkpointReadCutKey(page.read_cut) !== checkpointReadCutKey(cut))) throw Error('Original Tool occurrence is unavailable.');
-  return page;
+  const { cut, reader } = committedSource(source, history ?? undefined);
+  return reader.page(cut, domain, offset, current, limit);
 }
 
 /** Input bytes are immutable; reading them never replaces execution settlement. */
@@ -99,7 +70,7 @@ export function useToolInput(tool: ForegroundToolExecution, { initiallyExpanded 
   initiallyExpanded?: boolean;
   automaticallyExpanded?: boolean;
 } = {}) {
-  const { source, read } = useContentSource();
+  const source = useObservationSource();
   const identity = JSON.stringify([observationSourceIdentity(source), canonicalLocatorKey(tool.occurrence.locator), tool.block_index]);
   const latest = useRef({ identity, source }); latest.current = { identity, source };
   const [requestedManually, request] = useState(initiallyExpanded), [retry, setRetry] = useState(0);
@@ -108,9 +79,10 @@ export function useToolInput(tool: ForegroundToolExecution, { initiallyExpanded 
   const loaded = useReadSnapshot<{ arguments: string; original?: PagedOriginal; error?: string }>((signal, publish, previous) => {
     if (!source || previous && !previous.error) return;
     const current = () => !signal.aborted && latest.current.identity === identity && !!latest.current.source?.owned();
-    const cache = new ContentCache((ref, offset, _max, owned) => read(ref, offset, owned));
     void (async () => {
-      const original = await readToolOccurrence(source, tool.occurrence.locator, tool.block_index, current);
+      const original = await readToolOccurrence(source, tool.occurrence.locator, tool.block_index, current, source.historyFrozen);
+      const { reader } = committedSource(source, source.historyFrozen ? source.history?.source_cut ?? undefined : undefined, original.page.read_cut);
+      const cache = new ContentCache((ref, offset, _max, owned) => reader.content(original.page.read_cut, ref, offset, owned));
       let args = original.tool.state.arguments;
       if (args === '') {
         const binding = original.content.find((binding: ContentBinding) => binding.path.join('.') === 'state.arguments');
@@ -119,7 +91,7 @@ export function useToolInput(tool: ForegroundToolExecution, { initiallyExpanded 
       }
       if (current()) publish({ arguments: args });
     })().catch(error => { if (current()) publish({ arguments: '', ...(error instanceof PagedOriginal ? { original: error } : { error: String(error) }) }); });
-  }, [identity, retry, read, source?.client], requested && deferred && active);
+  }, [identity, retry, source?.client], requested && deferred && active);
   return { original: loaded?.original, owned: () => latest.current.identity === identity && !!latest.current.source?.owned(),
     tool: loaded && !loaded.error ? { ...tool, state: { ...tool.state, arguments: loaded.arguments } } : tool,
     pending: requested && deferred && active && !loaded, error: loaded?.error ?? (requested && deferred && !active ? 'Tool source is unavailable.' : undefined),

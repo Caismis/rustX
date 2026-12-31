@@ -1,5 +1,6 @@
 import {hasInteractionBody, type DisplayInteraction} from '../src/presentation/interaction-display.ts';
 
+import { parseInteractionBody } from "../../protocol/app-server/interaction.ts";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
@@ -24,6 +25,7 @@ import {
 import { plainText } from "../src/ui/theme.ts";
 import {
   approvalInteraction,
+  reviewInteraction,
   childApprovalInteraction,
   childQuestionnaireInteraction,
   questionnaireInteraction,
@@ -48,10 +50,12 @@ interface Recorded {
   dismissals: InteractionRef[];
   navigations: InteractionRef[];
   expansions: InteractionRef[];
+  fields: string[];
   interrupts: number;
 }
 
 function surface(initial?: {
+  range?: string;
   interactions?: DisplayInteraction[];
   focused?: InteractionRef;
   preferences?: PresentationPreferences;
@@ -64,9 +68,12 @@ function surface(initial?: {
     dismissals: [],
     navigations: [],
     expansions: [],
+    fields: [],
     interrupts: 0,
   };
   const overlay = new HumanInteractionOverlay({
+    argumentRange: () => initial?.range ? { label: "arguments", text: initial.range } : undefined,
+    onArguments: (_interaction, _next, field) => recorded.fields.push(field ?? "arguments"),
     onReview: (interaction, response) => recorded.reviews.push({ interaction, response }),
     onDecision: (interaction, decision) =>
       recorded.decisions.push({ interaction, decision }),
@@ -151,21 +158,20 @@ describe("human-input surface", () => {
     assert.ok(text.includes("conv_01900000-0000-7000-8000-000000000001::attempt-1-interaction-approval-1"));
   });
 
-  it('reviews the entire script and options under the captured child permission mode', () => {
+  it('shows the exact command and its Code Mode parent under the frozen mode', () => {
     const approval = childApprovalInteraction();
     const kind = approval.request.kind;
     if (kind.type !== 'approval') throw new Error('fixture');
     kind.approval_mode = 'plan';
     kind.cwd = '/bound/client';
-    kind.elevation_reason = 'Review generated report';
-    kind.tool_name = 'codemode';
-    kind.arguments = { code: 'const result = await tools.read({ path: "report" });', timeout_seconds: 12.345 };
+    kind.invocation_id = { caller: 'programmatic', attempt_id: 'attempt-1', parent: { assistant_message_id: 'reply-3', block_index: 1 }, child_sequence: 7 };
+    kind.arguments = { command: 'mkdir reports', timeout_seconds: 12.345 };
     const { overlay, recorded } = surface({ interactions: [approval],
       preferences: withExpandedInteractions(defaultPreferences(), [approval.interaction]) });
     const view = rendered(overlay, 160);
     assert.ok(view.includes('plan · foreground'));
     assert.ok(view.includes(`Target · ${approval.interaction.conversation_id}`));
-    for (const field of ['/bound/client', 'Review generated report', 'await tools.read', 'timeout_seconds', '12.345']) assert.ok(view.includes(field));
+    for (const field of ['/bound/client', 'Code Mode child 7', 'reply-3/1', 'mkdir reports', 'timeout_seconds', '12.345']) assert.ok(view.includes(field));
     assert.equal(recorded.decisions.length, 0);
   });
 
@@ -828,12 +834,6 @@ describe("human-input surface", () => {
 
 
 describe("Workflow Human Input in the unified queue", () => {
-  function reviewInteraction(id = "review"): RoutedInteraction {
-    const base = approvalInteraction();
-    const instance = { block: { run: { conversation_id: base.request.conversation_id, origin: {type:'tool' as const,attempt_id:base.request.execution.type==="attempt"?base.request.execution.attempt_id:"unexpected-scheduled"}, invocation: "1" }, definition: { workflow_id: "review-plan", blocks: [] }, invocations: [0] }, node: "review", visit: 0 };
-    const questionnaire = { questions: [{ question: "Ship the bounded plan?", header: "review", answer: { type: "single_choice" as const, options: [{ label: "Approve", description: "" }, { label: "Revise", description: "" }], allow_custom: false } }] };
-    return { ...base, interaction: { ...base.interaction, interaction_id: id }, request: { ...base.request, id, kind: { type: "review", subject_digest: "a".repeat(64), review: { instance, questionnaire } } } };
-  }
   it("asks the content and actions on the questionnaire surface", () => {
     const review = reviewInteraction();
     const { overlay } = surface({ interactions: [review], focused: review.interaction });
@@ -867,22 +867,67 @@ describe("Workflow Human Input in the unified queue", () => {
   });
 });
 
-it("T15 partial interaction viewport eviction cannot settle an in-flight identity", () => {
-  const first=approvalInteraction("first"), second=approvalInteraction("second");
-  const {overlay,recorded}=surface({interactions:[first]});
-  overlay.handleInput(ENTER); assert.equal(recorded.decisions.length,1);
-  overlay.update([second],second.interaction,defaultPreferences(),false);
-  overlay.update([first],first.interaction,defaultPreferences(),false);
-  overlay.handleInput(ENTER); assert.equal(recorded.decisions.length,1,"omission from a partial page is not settlement");
+it("reloading an evicted body keeps its draft only for the same callback", () => {
+  const item = questionnaireInteraction();
+  const { overlay, recorded } = surface({ interactions: [item] });
+  overlay.handleInput(DOWN);
+  overlay.handleInput(ENTER);
+  const other = approvalInteraction("other");
+  const deferred = { ...nativeInteraction(item), body: null, body_complete: false };
+  overlay.update([other, deferred], other.interaction, defaultPreferences());
+  const reloaded = { ...item, request: structuredClone(item.request) };
+  overlay.update([reloaded, other], item.interaction, defaultPreferences());
+  overlay.handleInput("\t");
+  overlay.handleInput(ENTER);
+  assert.equal(recorded.submissions.length, 1);
+  const replacement = structuredClone(item);
+  overlay.update([replacement], replacement.interaction, defaultPreferences());
+  overlay.handleInput("\t");
+  overlay.handleInput(ENTER);
+  assert.deepEqual(recorded.submissions.map(row => row.response), [
+    { type: "submitted", value: { answers: [{ question_index: 0, answer: { type: "option", value: { option_index: 1 } } }] } },
+    { type: "submitted", value: { answers: [] } },
+  ]);
+});
+
+it("a reissued callback cannot inherit consent or an outstanding response", () => {
+  const first = approvalInteraction("first");
+  const { overlay, recorded } = surface({ interactions: [first] });
+  overlay.handleInput(DOWN);
+  overlay.handleInput(ENTER);
+  const replacement = structuredClone(first);
+  overlay.update([replacement], first.interaction, defaultPreferences());
+  overlay.handleInput(ENTER);
   overlay.submissionFailed(first.interaction);
-  overlay.handleInput(ENTER); assert.equal(recorded.decisions.length,2,"exact failed response reopens only its own authority");
+  overlay.handleInput(ENTER);
+  assert.deepEqual(recorded.decisions.map(row => row.decision.type), ["allow", "deny"]);
+});
+
+it("pages every deferred approval row within the remaining height of a crowded queue", () => {
+  const header = { ...nativeInteraction(approvalInteraction('deferred')), body: null, body_complete: false,
+    approval: { tool_id: 'tool-bash', tool_name: 'bash', reason: 'Native permission', mode: 'foreground' as const,
+      approval_mode: 'plan' as const, deferred_fields: [['kind', 'arguments']] } };
+  const rows = Array.from({ length: 37 }, (_, i) => 'arg' + String(i).padStart(2, '0'));
+  const { overlay } = surface({ interactions: [header, ...['b','c','d'].map(id => approvalInteraction(id))],
+    focused: header.interaction, range: rows.map(row => row.padEnd(80, '_')).join('') });
+  overlay.setBodyHeight(16);
+  for (const key of [PAGE_DOWN, PAGE_UP]) {
+    const seen = new Set<string>();
+    for (let i = 0; i < 6; i++) {
+      for (const row of plainText(overlay.render(80).join('\n')).match(/arg\d+/g) ?? []) seen.add(row);
+      overlay.handleInput(key);
+    }
+    assert.deepEqual(seen, new Set(rows));
+  }
 });
 
 it("T15 finite approval metadata remains actionable while arguments stay deferred",()=>{
  const approval=approvalInteraction('deferred-approval');
- const header={...nativeInteraction(approval),body:null,body_complete:false,approval:{tool_id:'tool-bash',tool_name:'bash',reason:'Native prepared permission',mode:'foreground' as const,approval_mode:'plan' as const,deferred_fields:[['request','kind','arguments']]}};
+ const header={...nativeInteraction(approval),body:null,body_complete:false,approval:{tool_id:'tool-bash',tool_name:'bash',reason:'Native prepared permission',mode:'foreground' as const,approval_mode:'plan' as const,deferred_fields:[['kind','arguments']]}};
  const denied=surface({interactions:[header]});
  assert.match(rendered(denied.overlay),/Arguments deferred/);
+ for (const key of ['a', 'r', 'e', 't', 'w']) denied.overlay.handleInput(key);
+ assert.deepEqual(denied.recorded.fields, ['arguments', 'reason', 'tool_name', 'cwd']);
  denied.overlay.handleInput(ENTER);
  assert.deepEqual(denied.recorded.decisions,[{interaction:approval.interaction,decision:{type:'deny',reason:'denied by the user'}}]);
  denied.overlay.handleInput(ENTER);assert.equal(denied.recorded.decisions.length,1);
@@ -890,4 +935,26 @@ it("T15 finite approval metadata remains actionable while arguments stay deferre
  allowed.overlay.handleInput(DOWN);allowed.overlay.handleInput(ENTER);
  assert.deepEqual(allowed.recorded.decisions,[{interaction:approval.interaction,decision:{type:'allow'}}]);
  assert.equal(allowed.recorded.submissions.length,0,'deferred metadata does not fabricate a Questionnaire');
+});
+
+it("shows the exact MCP input together with provenance for integers beyond binary64 precision", () => {
+  const approval = childApprovalInteraction();
+  const kind = approval.request.kind;
+  assert.equal(kind.type, "approval");
+  kind.tool_id = "mcp-search";
+  kind.tool_name = "search";
+  kind.origin = { mcp: { server_id: "example" } };
+  kind.arguments = { elevation_reason: "wide", nested: { elevation_reason: false } };
+  const raw = JSON.stringify(approval.request).replace('"wide"', "18446744073709551615");
+  const header = { ...nativeInteraction(approval), body_complete: false, body: null };
+  const body = parseInteractionBody(header, raw);
+  const { overlay } = surface({
+    interactions: [body],
+    preferences: withExpandedInteractions(defaultPreferences(), [body.interaction]),
+  });
+  const text = rendered(overlay, 160);
+  assert.match(text, /mcp:example/);
+  assert.match(text, /call call-1/);
+  assert.match(text, /"elevation_reason": 18446744073709551615/);
+  assert.match(text, /"elevation_reason": false/);
 });

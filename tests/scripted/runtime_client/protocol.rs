@@ -2,17 +2,16 @@ use super::super::support;
 
 use rustx::runtime::identity::{AttemptId, ConversationId, InteractionId};
 use rustx::runtime::interaction::{
-    AnswerSpecification, FiniteNumber, InteractionKind, InteractionOutcome, InteractionRef,
-    InteractionRequest, InteractionRequester, InteractionResponse, InteractionSource,
-    NumberAnswerSpecification, OptionAnswer, OptionSpecification, QuestionSpecification,
-    QuestionnaireAnswer, QuestionnaireAnswerEntry, QuestionnaireResponse,
-    QuestionnaireSpecification, QuestionnaireSubmission, RoutedInteraction,
-    SingleChoiceSpecification,
+    AnswerSpecification, FiniteNumber, InteractionKind, InteractionRef, InteractionRequest,
+    InteractionRequester, InteractionResponse, InteractionSource, NumberAnswerSpecification,
+    OptionAnswer, OptionSpecification, QuestionSpecification, QuestionnaireAnswer,
+    QuestionnaireAnswerEntry, QuestionnaireResponse, QuestionnaireSpecification,
+    QuestionnaireSubmission, RoutedInteraction, SingleChoiceSpecification,
 };
 use rustx::runtime_client::RuntimeClientHost;
 use rustx::runtime_client::{
-    RUNTIME_CLIENT_PROTOCOL_VERSION, RuntimeClientCursor, RuntimeClientError, RuntimeClientEvent,
-    RuntimeClientProtocolEvent, RuntimeClientRequest, RuntimeClientResponse, RuntimeClientResult,
+    RUNTIME_CLIENT_PROTOCOL_VERSION, RuntimeClientError, RuntimeClientRequest,
+    RuntimeClientResponse, RuntimeClientResult,
 };
 
 fn request_id(value: u64) -> rustx::runtime_client::RequestId {
@@ -58,29 +57,6 @@ fn protocol_envelopes_round_trip_deterministically() {
     assert_eq!(decoded, response);
     let value: serde_json::Value = serde_json::from_str(&json).expect("json");
     assert_eq!(value["id"], 5);
-
-    let event = RuntimeClientProtocolEvent {
-        cursor: RuntimeClientCursor::new(9),
-        event: RuntimeClientEvent::AttemptStarted {
-            attempt_id: rustx::runtime::identity::AttemptId::new("attempt-1"),
-            model: Some(Box::new(support::attempt_model_view("fixture/model-a"))),
-            execution_settings: None,
-        }
-        .into(),
-    };
-    let json = serde_json::to_string(&event).expect("serialize event");
-    let value: serde_json::Value = serde_json::from_str(&json).expect("json");
-    assert!(
-        value.get("id").is_none(),
-        "notifications never fabricate request ids"
-    );
-    assert_eq!(value["cursor"], 9);
-    assert_eq!(
-        value["event"]["model"]["primary"]["model"],
-        "fixture/model-a"
-    );
-    let decoded: RuntimeClientProtocolEvent = serde_json::from_str(&json).expect("deserialize");
-    assert_eq!(decoded, event);
 }
 
 #[test]
@@ -100,9 +76,8 @@ fn protocol_errors_round_trip_with_stable_categories() {
                 "exec_215a03ee-2332-70b6-8e2d-634da8066f98",
             ),
         },
-        RuntimeClientError::ResyncRequired {
-            after_cursor: RuntimeClientCursor::new(1),
-            earliest_serviceable: RuntimeClientCursor::new(5),
+        RuntimeClientError::ObservationUnavailable {
+            message: "storage failure".into(),
         },
         RuntimeClientError::RuntimeShutdown,
         RuntimeClientError::InvalidState {
@@ -203,67 +178,18 @@ fn v3_questionnaire_pending_response_decline_and_settlement_round_trip() {
             response: QuestionnaireResponse::Declined,
         },
     };
-    let pending = RuntimeClientProtocolEvent {
-        cursor: RuntimeClientCursor::new(20),
-        event: RuntimeClientEvent::InteractionPending {
-            interaction: Box::new(crate::observation::interaction::interaction_header(
-                &RoutedInteraction {
-                    interaction: InteractionRef::new(
-                        request.conversation_id.clone(),
-                        request.id.clone(),
-                    ),
-                    source: InteractionSource::Primary,
-                    request: request.clone().into(),
-                },
-            )),
-        }
-        .into(),
-    };
-    let submitted_settled = RuntimeClientProtocolEvent {
-        cursor: RuntimeClientCursor::new(21),
-        event: RuntimeClientEvent::InteractionSettled {
-            interaction: InteractionRef::new(
-                ConversationId::new("conv_6261dea0-82cb-7ad5-8559-9b2de4dcbfe6"),
-                interaction_id.clone(),
-            ),
-            outcome: InteractionOutcome::Responded {
-                response: InteractionResponse::Questionnaire {
-                    response: submitted,
-                },
-            },
-        }
-        .into(),
-    };
-    let declined_settled = RuntimeClientProtocolEvent {
-        cursor: RuntimeClientCursor::new(22),
-        event: RuntimeClientEvent::InteractionSettled {
-            interaction: InteractionRef::new(
-                ConversationId::new("conv_6261dea0-82cb-7ad5-8559-9b2de4dcbfe6"),
-                interaction_id,
-            ),
-            outcome: InteractionOutcome::Responded {
-                response: InteractionResponse::Questionnaire {
-                    response: QuestionnaireResponse::Declined,
-                },
-            },
-        }
-        .into(),
-    };
-
-    let pending_json = serde_json::to_value(&pending).expect("pending questionnaire JSON");
-    assert_eq!(pending_json["event"]["type"], "interaction_pending");
+    let pending = crate::observation::interaction::interaction_header(&RoutedInteraction {
+        interaction: InteractionRef::new(request.conversation_id.clone(), request.id.clone()),
+        source: InteractionSource::Primary,
+        request: request.clone().into(),
+    });
+    let pending_json = serde_json::to_value(&pending).unwrap();
+    assert_eq!(pending_json["kind"], "questionnaire");
+    assert_eq!(pending_json["body_complete"], true);
+    assert_eq!(pending_json["body"], serde_json::json!(request));
+    assert_eq!(pending_json["request_id"], serde_json::json!(request.id));
     assert_eq!(
-        pending_json["event"]["interaction"]["kind"],
-        "questionnaire"
-    );
-    assert_eq!(pending_json["event"]["interaction"]["body_complete"], false);
-    assert!(pending_json["event"]["interaction"]["body"].is_null());
-    assert_eq!(
-        pending_json["event"]["interaction"]["request_id"],
-        serde_json::json!(request.id)
-    );
-    assert_eq!(
-        pending_json["event"]["interaction"]["conversation_id"],
+        pending_json["conversation_id"],
         serde_json::json!(request.conversation_id)
     );
     let original_json = serde_json::to_value(&request).expect("canonical native request JSON");
@@ -283,13 +209,12 @@ fn v3_questionnaire_pending_response_decline_and_settlement_round_trip() {
             .expect("canonical request round trip"),
         request
     );
+    assert_eq!(pending_json["source"]["type"], "primary");
     assert_eq!(
-        pending_json["event"]["interaction"]["source"]["type"],
-        "primary"
-    );
-    assert_eq!(
-        serde_json::from_value::<RuntimeClientProtocolEvent>(pending_json)
-            .expect("pending round trip"),
+        serde_json::from_value::<crate::observation::interaction::RuntimeClientInteractionHeader>(
+            pending_json
+        )
+        .expect("pending round trip"),
         pending
     );
 
@@ -300,14 +225,6 @@ fn v3_questionnaire_pending_response_decline_and_settlement_round_trip() {
         let decoded: RuntimeClientRequest =
             serde_json::from_value(json).expect("questionnaire response round trip");
         assert_eq!(decoded, request);
-    }
-    for event in [submitted_settled, declined_settled] {
-        let json = serde_json::to_value(&event).expect("settled questionnaire JSON");
-        assert_eq!(json["event"]["type"], "interaction_settled");
-        assert_eq!(
-            serde_json::from_value::<RuntimeClientProtocolEvent>(json).expect("settled round trip"),
-            event
-        );
     }
 
     let old_question_response = serde_json::json!({
@@ -333,7 +250,14 @@ async fn snapshot_dto_round_trips() {
         panic!("initialized");
     };
     let checkpoint = attachment.checkpoint().unwrap();
-    assert_eq!(checkpoint.read_cut.revision, checkpoint.cursor.get());
+    let frame = serde_json::to_value(&checkpoint).unwrap();
+    assert!(frame.get("id").is_none());
+    assert!(frame.get("event").is_none());
+    assert_eq!(
+        serde_json::from_value::<rustx::runtime_client::checkpoint::RuntimeClientCheckpoint>(frame)
+            .unwrap(),
+        checkpoint
+    );
     assert_eq!(
         &checkpoint.read_cut.conversation_id,
         checkpoint.snapshot.conversation_id()
@@ -357,7 +281,7 @@ async fn snapshot_dto_round_trips() {
         panic!("snapshot result");
     };
     assert_eq!(checkpoint.cursor, cursor);
-    assert_eq!(checkpoint.read_cut.revision, cursor.get());
+
     assert_eq!(
         checkpoint.snapshot.conversation_id().as_str(),
         "conv_ab537f72-9ee5-7ccf-989d-90fbe352ca87"
@@ -467,12 +391,10 @@ fn review_v21_shared_fixture_pins_complete_subject_and_response_identity() {
 }
 
 #[test]
-fn workflow_v22_fixture_pins_native_tree_and_revision_contract() {
-    let source: serde_json::Value = serde_json::from_str(include_str!(
-        "../../fixtures/runtime-client/workflow-v22.json"
-    ))
-    .unwrap();
-    let event: rustx::runtime_client::RuntimeClientEvent =
+fn workflow_fixture_pins_native_tree_and_revision_contract() {
+    let source: serde_json::Value =
+        serde_json::from_str(include_str!("../../fixtures/runtime-client/workflow.json")).unwrap();
+    let event: rustx::runtime::workflow::read_model::WorkflowSnapshot =
         serde_json::from_value(source.clone()).unwrap();
     assert_eq!(serde_json::to_value(event).unwrap(), source);
 }

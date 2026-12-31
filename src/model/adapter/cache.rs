@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use rustx_types::model::request_params::append_input_modalities;
+
 use crate::model::SelectedModelInput;
 use crate::model::catalog::Modality;
 pub(crate) use rustx_types::model::adapter::correlation::Prefix;
@@ -37,7 +39,7 @@ impl RequestCache {
         {
             #[cfg(feature = "issue-387-profile")]
             let _phase = super::profile::phase(super::profile::Phase::Modalities);
-            rustx_types::model::request_params::append_content_modalities(
+            cache.images += append_input_modalities(
                 input
                     .iter()
                     .enumerate()
@@ -53,11 +55,6 @@ impl RequestCache {
                     }),
                 &mut cache.modalities,
             );
-        }
-        {
-            #[cfg(feature = "issue-387-profile")]
-            let _phase = super::profile::phase(super::profile::Phase::ImageCount);
-            cache.images += crate::model::images::image_count(input.iter().skip(start));
         }
         cache.prefix = Prefix::capture(input);
         (cache.modalities.clone(), cache.images)

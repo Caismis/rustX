@@ -23,8 +23,7 @@ use rustx::model::session::{
 use rustx::model::{ModelAdapter, ModelEvent, ModelFinishReason, ModelProtocol};
 use rustx::runtime_client::types::{RequestId, RuntimeClientRequest, RuntimeClientResult};
 use rustx::runtime_client::{
-    EventDelivery, EventSubscription, RUNTIME_CLIENT_PROTOCOL_VERSION, RuntimeClientCursor,
-    RuntimeClientError, RuntimeClientEvent, RuntimeClientHost, RuntimeClientProtocolEvent,
+    RUNTIME_CLIENT_PROTOCOL_VERSION, RuntimeClientCursor, RuntimeClientError, RuntimeClientHost,
 };
 use support::fake::{FakeModel, FakeStep};
 use support::model::{FixtureModel, MappedAdapterFactory, fixture_catalog_document};
@@ -116,7 +115,7 @@ struct CatalogHeader {
 
 fn catalog_profiles(
     attachment: &rustx::runtime_client::RuntimeAttachment,
-    cut: &rustx::observation::cut::CheckpointReadCut,
+    cut: &rustx::observation::cut::ViewSources,
     model_offset: u64,
     total: u64,
 ) -> Vec<rustx::model::catalog::ModelProfileView> {
@@ -208,8 +207,6 @@ fn catalog_value(
         .collect();
     rustx::model::catalog::ModelCatalogView { models }
 }
-
-const LIVENESS: std::time::Duration = std::time::Duration::from_secs(45);
 
 const FIXTURE_SECRET: &str = "fixture-key-alpha";
 
@@ -314,27 +311,7 @@ async fn standalone_model_selection_remains_writable_through_host_attachment_and
     host.shutdown().await.unwrap();
 }
 
-async fn receive_until(
-    subscription: &EventSubscription,
-    mut predicate: impl FnMut(&RuntimeClientProtocolEvent) -> bool,
-) -> Vec<RuntimeClientProtocolEvent> {
-    tokio::time::timeout(LIVENESS, async {
-        let mut seen = Vec::new();
-        loop {
-            let EventDelivery::Event(event) = subscription.next().await else {
-                panic!("the subscription must stay open and contiguous");
-            };
-            let matched = predicate(&event);
-            seen.push(event);
-            if matched {
-                return seen;
-            }
-        }
-    })
-    .await
-    .expect("the observation stream must not stall")
-}
-
+use super::{current_view, is_settled};
 fn text(value: &str) -> Vec<UserContentBlock> {
     vec![UserContentBlock::Text(TextBlock {
         text: value.to_owned(),
@@ -485,7 +462,7 @@ async fn a_valid_update_publishes_exactly_one_coherent_change() {
         .attach(RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
     let subscription = attachment
-        .subscribe_events(RuntimeClientCursor::new(0))
+        .subscribe_view(RuntimeClientCursor::new(0))
         .expect("subscribe");
 
     let desired = SessionModelConfig {
@@ -520,51 +497,18 @@ async fn a_valid_update_publishes_exactly_one_coherent_change() {
         "the selected profile is a complete preset under the session overlay"
     );
 
-    let events = receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::SessionModelChanged { .. }))
+    let changed = current_view(&subscription, |view| {
+        view.snapshot.model.as_ref() == Some(&model)
     })
     .await;
-    let changes = events
-        .iter()
-        .filter(|event| {
-            event
-                .event
-                .facts()
-                .iter()
-                .any(|fact| matches!(fact, RuntimeClientEvent::SessionModelChanged { .. }))
-        })
-        .count();
-    assert_eq!(changes, 1, "exactly one model-configuration change");
-    let published = events
-        .last()
-        .expect("an event")
-        .event
-        .facts()
-        .iter()
-        .find_map(|fact| {
-            if let RuntimeClientEvent::SessionModelChanged { model, .. } = fact {
-                Some(model)
-            } else {
-                None
-            }
-        })
-        .expect("the terminal transition contains the model change");
-    assert_eq!(
-        published.as_deref().expect("finite fixture model"),
-        &model,
-        "the event carries the same state"
-    );
+    assert_eq!(changed.snapshot.model.as_ref(), Some(&model));
 
     let (snapshot, _) = host
         .checkpoint()
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
         .expect("snapshot");
     assert_eq!(snapshot.model, Some(model));
-    let serialized = serde_json::to_string(&events).expect("events serialize");
+    let serialized = serde_json::to_string(&changed).expect("view serializes");
     assert!(!serialized.contains(FIXTURE_SECRET));
 }
 
@@ -775,7 +719,7 @@ async fn the_attempt_view_reports_the_model_it_was_admitted_with() {
         .attach(RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
     let subscription = attachment
-        .subscribe_events(RuntimeClientCursor::new(0))
+        .subscribe_view(RuntimeClientCursor::new(0))
         .expect("subscribe");
 
     assert!(
@@ -788,14 +732,7 @@ async fn the_attempt_view_reports_the_model_it_was_admitted_with() {
             .error
             .is_none()
     );
-    receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
+    current_view(&subscription, is_settled).await;
 
     assert!(
         attachment
@@ -862,7 +799,7 @@ async fn attempt_started_freezes_the_model_across_a_mid_attempt_switch() {
         .attach(RUNTIME_CLIENT_PROTOCOL_VERSION)
         .expect("attach");
     let subscription = attachment
-        .subscribe_events(RuntimeClientCursor::new(0))
+        .subscribe_view(RuntimeClientCursor::new(0))
         .expect("subscribe");
 
     assert!(
@@ -875,29 +812,16 @@ async fn attempt_started_freezes_the_model_across_a_mid_attempt_switch() {
             .error
             .is_none()
     );
-    let observed = receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptStarted { .. }))
+    let observed = current_view(&subscription, |view| {
+        view.snapshot
+            .attempt
+            .as_ref()
+            .is_some_and(|a| a.model.is_some())
     })
     .await;
-    let Some(RuntimeClientEvent::AttemptStarted {
-        attempt_id: first_attempt,
-        model: Some(first_model),
-        ..
-    }) = observed.last().and_then(|event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .find(|fact| matches!(fact, RuntimeClientEvent::AttemptStarted { .. }))
-            .cloned()
-    })
-    else {
-        panic!("the first attempt started");
-    };
+    let first = observed.snapshot.attempt.as_ref().unwrap();
+    let first_attempt = first.attempt_id.clone().unwrap();
+    let first_model = first.model.as_ref().unwrap();
     assert_eq!(
         first_model.primary.model,
         model_ref("alpha/model-a"),
@@ -914,21 +838,19 @@ async fn attempt_started_freezes_the_model_across_a_mid_attempt_switch() {
         response.error.is_none(),
         "live selection commits: {response:?}"
     );
-    let changed = receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::SessionModelChanged { .. }))
+    let changed = current_view(&subscription, |view| {
+        view.snapshot.model.as_ref().unwrap().configured.model == model_ref("beta/model-b")
     })
     .await;
-    assert!(
-        !changed.iter().any(|event| event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptStarted { .. }))),
-        "selection does not readmit or rewrite the running Attempt"
+    assert_eq!(
+        changed
+            .snapshot
+            .attempt
+            .as_ref()
+            .unwrap()
+            .attempt_id
+            .as_ref(),
+        Some(&first_attempt)
     );
 
     let (during, _) = host
@@ -948,23 +870,7 @@ async fn attempt_started_freezes_the_model_across_a_mid_attempt_switch() {
     );
 
     release.send_replace(true);
-    let settled = receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    })
-    .await;
-    assert!(
-        settled
-            .last()
-            .expect("settlement")
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-    );
+    current_view(&subscription, is_settled).await;
 
     assert!(
         attachment
@@ -976,29 +882,16 @@ async fn attempt_started_freezes_the_model_across_a_mid_attempt_switch() {
             .error
             .is_none()
     );
-    let next = receive_until(&subscription, |event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .any(|fact| matches!(fact, RuntimeClientEvent::AttemptStarted { .. }))
+    let next = current_view(&subscription, |view| {
+        view.snapshot
+            .attempt
+            .as_ref()
+            .is_some_and(|a| a.attempt_id.as_ref() != Some(&first_attempt) && a.model.is_some())
     })
     .await;
-    let Some(RuntimeClientEvent::AttemptStarted {
-        attempt_id: second_attempt,
-        model: Some(second_model),
-        ..
-    }) = next.last().and_then(|event| {
-        event
-            .event
-            .facts()
-            .iter()
-            .find(|fact| matches!(fact, RuntimeClientEvent::AttemptStarted { .. }))
-            .cloned()
-    })
-    else {
-        panic!("the second attempt started");
-    };
+    let second = next.snapshot.attempt.as_ref().unwrap();
+    let second_attempt = second.attempt_id.clone().unwrap();
+    let second_model = second.model.as_ref().unwrap();
     assert_ne!(second_attempt, first_attempt);
     assert_eq!(
         second_model.primary.model,

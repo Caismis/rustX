@@ -1,13 +1,27 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { App } from '../src/app/App';
-import { Server, endpoint } from './fixture';
+import { Server, endpoint, snapshot } from './fixture';
 
 let server: Server;
 beforeEach(() => { localStorage.clear(); server = new Server(); });
 afterEach(() => { cleanup(); server.client.disconnect(); });
 const refreshTitles = () => act(async () => { await server.client.listSessions(); });
 const open = (title: string) => act(async () => { fireEvent.click(screen.getByRole('button', { name: `Open ${title}` })); });
+
+it('restores the title of an idle conversation outside the first catalog page without mounting it', async () => {
+  for (let i = 0; i < 32; i++) server.snapshots.set(String(i), snapshot(String(i)));
+  server.idleHistory.add('A');
+  server.summaries.set('A', { name: 'Native report' });
+  await server.connect();
+  expect(server.client.getSnapshot().sessions.some(row => row.id === 'A')).toBe(false);
+  localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint, openViews: ['A'], route: { kind: 'session', sessionId: 'A' } }));
+  await act(async () => { render(<App client={server.client} workspaceHost={server.workspaceHost}/>); });
+  expect(screen.getByLabelText('Session title').textContent).toBe('Native report');
+  expect(document.title).toBe('Native report — rustX');
+  expect(server.requests.filter(row => row.request.method === 'session/summary')).toHaveLength(1);
+  expect(server.requests.some(row => row.request.method === 'thread/resume')).toBe(false);
+});
 
 it('follows native naming and committed conversation focus without exposing previews or identities', async () => {
   server.summaries.set('A', { name: null, preview: 'Opening question' });

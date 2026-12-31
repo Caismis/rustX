@@ -1,4 +1,4 @@
-import { registrationId, inputIdOf } from "./support/app-server-peer.ts";
+import { inputIdOf } from "./support/app-server-peer.ts";
 import { checkpoint } from "./support/fixtures.ts";
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
@@ -10,15 +10,15 @@ import { ComposerDraft } from "../src/ui/composer-draft.ts";
 import { PopupFrame } from "../src/ui/components/popup-frame.ts";
 import { TransientFeedbackSurface } from "../src/ui/components/transient-feedback.ts";
 import { harness, nextRequest } from "./support/app-server-harness.ts";
-import { snapshot, sessionView, attemptView, subagent, userMessage, nativeInteraction, questionnaireInteraction, approvalInteraction, assistantBlocks, foreground, toolCallBlock } from "./support/fixtures.ts";
+import { snapshot, sessionView, attemptView, subagent, userMessage, nativeInteraction, questionnaireInteraction, approvalInteraction, reviewInteraction, assistantBlocks, foreground, toolCallBlock } from "./support/fixtures.ts";
 import { CODE_MODE_PAGE_SIZE, CODE_MODE_TOOL_ID, codeModeDomain } from "../../protocol/app-server/code-mode.ts";
-import type { CheckpointReadCut, CodeModeChild, MethodResult } from "../../protocol/app-server/v107.ts";
+import type { ViewSources, CodeModeChild, MethodResult } from "../../protocol/app-server/v108.ts";
 import { ConversationView } from "../src/ui/conversation-view.ts";
 import { plainText } from "../src/ui/theme.ts";
 import { TempFixture } from "./support/temp-fixture.ts";
 import type { RuntimeClientSnapshot, UserInputBlock } from "../src/protocol/app-server.ts";
 
-function childObservation(child: ReturnType<typeof subagent>, text?: string): Extract<import('../../protocol/app-server/v107.ts').MethodResult,{type:'agent_observe'}> {
+function childObservation(child: ReturnType<typeof subagent>, text?: string): Extract<import('../../protocol/app-server/v108.ts').MethodResult,{type:'agent_observe'}> {
  const value=snapshot({conversation_id:child.child_conversation_id,transcript:{entries:text?[{cursor:'1',item:{type:'message',message:userMessage('child-message',text)}}]:[]}});
  const bounded=checkpoint(value);bounded.read_cut.activation_id=child.activation_id;
  return {type:'agent_observe',observation:{type:'checkpoint',agent_id:child.agent_id,conversation_id:child.child_conversation_id,activation_id:child.activation_id,source:'durable_only',cursor:null,checkpoint:bounded}};
@@ -27,7 +27,7 @@ const continuation = () => new Promise<void>(resolve => setImmediate(resolve));
 
 test("T11 a late bounded content read cannot replace its successor view or Applied cursor", async t => {
   const h = await appHarness(t);
-  const ref: import("../../protocol/app-server/v107.ts").ContentRef = {
+  const ref: import("../../protocol/app-server/v108.ts").ContentRef = {
     conversation_id: h.session.state.conversationId,
     source: { type: "canonical_message_block", component: "payload", locator:{type:"by_message_id",message_id:"range-source"}, block_index: 0 },
     representation: "utf8_text", content_revision: 1, readable_end: 5,
@@ -35,8 +35,8 @@ test("T11 a late bounded content read cannot replace its successor view or Appli
   Object.defineProperty(h.session, "deferredContent", { get: () => [{ path: ["range"], content_ref: ref, deferred: true }] });
   let entered!: () => void;
   const called = new Promise<void>(resolve => { entered = resolve; });
-  let release!: (value: import("../../protocol/app-server/v107.ts").ContentChunk) => void;
-  const pending = new Promise<import("../../protocol/app-server/v107.ts").ContentChunk>(resolve => { release = resolve; });
+  let release!: (value: import("../../protocol/app-server/v108.ts").ContentChunk) => void;
+  const pending = new Promise<import("../../protocol/app-server/v108.ts").ContentChunk>(resolve => { release = resolve; });
   t.mock.method(h.session, "readContent", () => { entered(); return pending; });
   const applied = h.session.state.cursor;
   h.editor.setText("/content 1"); h.input("\r");
@@ -108,10 +108,10 @@ function codeModeSnapshot(children: CodeModeChild[]): RuntimeClientSnapshot {
   return snapshot({ transcript: { entries: [{ cursor: '1', item: { type: 'message', message }, tool_calls: [tool] }] } });
 }
 
-function codeModeReply(cut: CheckpointReadCut, children: CodeModeChild[], offset: number, limit: number): MethodResult {
+function codeModeReply(cut: ViewSources, children: CodeModeChild[], offset: number, limit: number): MethodResult {
   const rows = [{ identity: 'code-mode', value: null }, ...children.map(child => ({ identity: String(child.sequence), value: child }))];
   const items = rows.slice(offset, offset + limit).map((row, index) => ({ ...row, offset: String(offset + index), deferred: false, content: [] }));
-  return { type: 'checkpoint_page', page: { domain: codeModeCollection, cursor: cut.revision, read_cut: cut,
+  return { type: 'checkpoint_page', page: { domain: codeModeCollection, read_cut: cut,
     total: String(rows.length), items, next_offset: offset + items.length < rows.length ? String(offset + items.length) : null } };
 }
 
@@ -144,9 +144,9 @@ test('actual /expand more refreshes a settled child at the same total and loads 
   const cuts = new Map([...rows.keys()].map(revision => [revision, checkpoint(codeModeSnapshot(running), revision)]));
   const requestStart = h.transport.log.requests.length;
   h.transport.scriptedReply = request => {
-    if (request.method !== 'conversation/checkpointPage') return;
+    if (request.method !== 'session/tracePage') return;
     const { cut, offset, limit } = request.params;
-    const children = rows.get(cut.revision);
+    const children = rows.get(cut.through);
     assert.ok(children);
     return codeModeReply(cut, children, offset, limit);
   };
@@ -158,10 +158,7 @@ test('actual /expand more refreshes a settled child at the same total and loads 
   for (const revision of ['1', '2']) {
     const next = cuts.get(revision);
     assert.ok(next);
-    h.transport.emit(h.target, revision, { type: 'projection_transition',
-      metadata: { read_cut: next.read_cut, collections: next.collections, content: next.content },
-      events: [{ type: 'read_domains_updated', trace: next.snapshot.trace, transcript: next.snapshot.transcript, occupancy: null, todos: null }],
-    });
+    h.transport.emit(h.target, next);
     await continuation();
     assert.match(transcript(), /1\. lookup-1 · ok/);
     assert.match(transcript(), /21\. lookup-21 · ok/);
@@ -175,8 +172,8 @@ test('actual /expand more refreshes a settled child at the same total and loads 
   const reads = h.transport.log.requests.slice(requestStart);
   assert.ok(reads.length > 0);
   for (const read of reads) {
-    assert.equal(read.method, 'conversation/checkpointPage');
-    assert.deepEqual(read.params.cut, cuts.get(read.params.cut.revision)?.read_cut);
+    assert.equal(read.method, 'session/tracePage');
+    assert.deepEqual(read.params.cut, cuts.get(read.params.cut.through)?.read_cut);
   }
 });
 
@@ -186,8 +183,8 @@ test('Code Mode paging drops late replies across an observation advance and a hi
   const initial = codeModeSnapshot(running);
   const transcript = captureCodeModeTranscript(t);
   const h = await appHarness(t, initial);
-  const answer = async (request: Awaited<ReturnType<typeof nextRequest>>, cut: CheckpointReadCut, children: CodeModeChild[], offset: number) => {
-    assert.equal(request.method, 'conversation/checkpointPage');
+  const answer = async (request: Awaited<ReturnType<typeof nextRequest>>, cut: ViewSources, children: CodeModeChild[], offset: number) => {
+    assert.equal(request.method, 'session/tracePage');
     assert.deepEqual(request.params.cut, cut);
     assert.equal(request.params.offset, offset);
     h.transport.respond(request.id, codeModeReply(cut, children, offset, request.params.limit));
@@ -196,17 +193,17 @@ test('Code Mode paging drops late replies across an observation advance and a hi
 
   await codeModeCommand(h, 'all');
   await codeModeCommand(h, `more ${codeModeCollection}`);
-  const first = await nextRequest(h, 'conversation/checkpointPage');
+  const first = await nextRequest(h, 'session/tracePage');
   await answer(first, checkpoint(initial).read_cut, running, 0);
-  const oldContinuation = await nextRequest(h, 'conversation/checkpointPage');
+  const oldContinuation = await nextRequest(h, 'session/tracePage');
   const advanced = checkpoint(initial, '1');
-  h.transport.emit(h.target, '1', { type: 'checkpoint_advanced', checkpoint: advanced, transition: 'Code Mode child observation' });
+  h.transport.emit(h.target, advanced);
   await answer(oldContinuation, checkpoint(initial).read_cut, running, 21);
   assert.doesNotMatch(transcript(), /21\. lookup-21/);
 
-  const refresh = await nextRequest(h, 'conversation/checkpointPage');
+  const refresh = await nextRequest(h, 'session/tracePage');
   await answer(refresh, advanced.read_cut, settled, 0);
-  const preResyncContinuation = await nextRequest(h, 'conversation/checkpointPage');
+  const preResyncContinuation = await nextRequest(h, 'session/tracePage');
   const repairing = h.session.resync();
   const repair = await nextRequest(h, 'session/checkpoint');
   const resynced = checkpoint(initial, '2');
@@ -215,9 +212,9 @@ test('Code Mode paging drops late replies across an observation advance and a hi
   h.transport.respond(subscribe.id, { type: 'subscribed', registration_id: 'code-mode-resync', after_cursor: '2', target: h.target });
   await repairing;
 
-  const fresh = await nextRequest(h, 'conversation/checkpointPage', 4);
+  const fresh = await nextRequest(h, 'session/tracePage', 4);
   await answer(fresh, resynced.read_cut, settled, 0);
-  const freshContinuation = await nextRequest(h, 'conversation/checkpointPage', 4);
+  const freshContinuation = await nextRequest(h, 'session/tracePage', 4);
   await answer(freshContinuation, resynced.read_cut, settled, 21);
   assert.match(transcript(), /21\. lookup-21 · ok/);
   await answer(preResyncContinuation, advanced.read_cut, running, 21);
@@ -323,7 +320,7 @@ test("actual app uses Send/Steer/Queue and never clears a newly typed draft afte
   h.editor.setText("typed during transport");
   h.transport.respond(first.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: "m1", inbound_sequence: "1" });
   await continuation(); assert.equal(h.editor.getExpandedText(), "typed during transport");
-  h.session.applyNotification({ jsonrpc: "2.0", method: "session/event", params: { registration_id: registrationId(h.target), target: h.target, cursor: "1", event: { type: "attempt_started", attempt_id: "a", model: null, execution_settings: null } } });
+  h.transport.emit(h.target, checkpoint(snapshot({attempt:attemptView({attempt_id:"a"})}), "1"));
   h.input("\r"); const steer = await nextRequest(h, "turn/steer", 0);
   h.transport.respond(steer.id, { type: "turn_input_accepted",turnId:"a1",disposition:"steered", message_id: "m2", inbound_sequence: "2" }); await continuation();
   h.editor.setText("queue"); h.input("\t"); const queue = await nextRequest(h, "inbound/queue", 0);
@@ -442,20 +439,25 @@ test("queue and capability overlays keep the draft intact and command history st
   assert.equal(h.transport.transportCount("turn/start"), 0);
 });
 
-test("settlement keeps the actual history overlay; resyncRequired invalidates it and preserves the draft", async t => {
+test("settlement and skipped versions preserve the history overlay, repair preserves the draft", async t => {
   const h = await appHarness(t);
   h.editor.setText("unsubmitted 中文"); h.input("\x12"); h.input("query");
   const overlay = h.focus; assert.ok(overlay instanceof PopupFrame);
   const before = overlay.render(80);
-  h.session.applyNotification({ jsonrpc: "2.0", method: "session/event", params: {registration_id:registrationId(h.target), target: h.target, cursor: "1", event: { type: "attempt_settled", attempt_id: "a1", outcome: { type: "completed", finish_reason: { type: "stop" } } } } });
+  const attempt = attemptView({phase:{type:"settled",outcome:{type:"completed",finish_reason:{type:"stop"}}}});
+  h.transport.emit(h.target, checkpoint(snapshot({attempt}), "1"));
   assert.equal(h.transport.transportCount("session/checkpoint"), 1);
   assert.equal(h.focus, overlay); assert.deepEqual(overlay.render(80), before);
   assert.equal(h.transport.transportCount("session/subscribe"), 1);
-  h.session.applyNotification({ jsonrpc: "2.0", method: "session/resyncRequired", params: {registration_id:registrationId(h.target),reason:'replay_unavailable',checkpoint_required:true, target: h.target, after_cursor: "1", earliest_serviceable: "2" } });
+  h.transport.emit(h.target,checkpoint(snapshot({attempt}),"42"));
+  assert.equal(h.focus, overlay);
+  assert.deepEqual(overlay.render(80),before);
+  const work=h.session.resync();
   const repair = await nextRequest(h, "session/checkpoint", 0);
-  h.transport.respond(repair.id, {type:'checkpoint', checkpoint:checkpoint(snapshot(),"3")});
+  h.transport.respond(repair.id, {type:'checkpoint', checkpoint:checkpoint(snapshot(),"43")});
   const subscribe = await nextRequest(h, "session/subscribe", 0);
-  h.transport.respond(subscribe.id, { type: "subscribed", target:h.target,registration_id:"00000000-0000-4000-8000-000000000099", after_cursor: "3" });
+  h.transport.respond(subscribe.id, { type: "subscribed", target:h.target,registration_id:"00000000-0000-4000-8000-000000000099", after_cursor: "43" });
+  await work;
   assert.equal(h.focus, h.editor); assert.equal(h.session.resyncCount, 1);
   assert.equal(h.editor.getExpandedText(), "unsubmitted 中文");
 });
@@ -543,7 +545,6 @@ test("pasted token extensions and a pasted leading slash remain literal Agent in
   assert.equal(h.transport.transportCount("session/uploadPrepare"), 0);
 });
 
-
 test("child inspection preserves exact parent draft and cursor; Esc sends no request", async t => {
   const child = subagent("researcher", "sha256:child");
   const h = await appHarness(t, snapshot({ agents: [child] }));
@@ -564,7 +565,6 @@ test("child inspection preserves exact parent draft and cursor; Esc sends no req
   for (const method of ["turn/start", "turn/steer", "agent/interrupt", "interaction/respond"]) assert.equal(h.transport.transportCount(method), 0);
 });
 
-
 test("actual child A to B navigation rejects late A without Session or control requests", async t => {
   const children = [subagent("researcher", "sha256:a", "active", { agent_id: "A" }), subagent("planner", "sha256:b", "inactive", { agent_id: "B" })];
   const h = await appHarness(t, snapshot({ agents: children }));
@@ -583,7 +583,7 @@ test("actual child A to B navigation rejects late A without Session or control r
   assert.ok(h.focus instanceof PopupFrame);
   const rendered = h.focus.render(100).join("\n");
   assert.match(rendered, /ONLY-B/); assert.doesNotMatch(rendered, /STALE-A/);
-  assert.deepEqual(h.transport.log.requests.map(request => request.method), ["initialize", "session/read", "thread/resume", "session/checkpoint", "session/subscribe", "session/configuration", "thread/read", "agent/observe", "agent/observeCancel", "agent/observe"]);
+  assert.deepEqual(h.transport.log.requests.map(request => request.method), ["initialize", "session/read", "thread/resume", "session/checkpoint", "session/subscribe", "session/configuration", "thread/status/read", "agent/observe", "agent/observeCancel", "agent/observe"]);
 });
 
 for (const kind of ["agent_delivery_unknown", "agent_not_delivered"] as const) {
@@ -636,42 +636,113 @@ test("pending Agent message leaves explicit interruption admissible", async t =>
   assert.equal(h.transport.transportCount("agent/sendMessage"), 1);
 });
 
+test("Esc dismisses a workflow review without submitting or locking the saved action", async t => {
+  const h = await appHarness(t, snapshot({ pending_interactions: [reviewInteraction()] }));
+  for (const key of ['\x1b[B', '\r', '\x1b', '\x07']) h.input(key);
+  assert.equal(h.transport.replies.length, 0);
+  h.input('\t');
+  h.input('\r');
+  await continuation();
+  assert.equal(h.transport.replies.length, 1);
+  const reply = h.transport.replies[0]!;
+  assert.ok('result' in reply);
+  assert.partialDeepStrictEqual(reply.result, { type: 'review', response: {
+    submission: { answers: [{ question_index: 0, answer: { type: 'option', value: { option_index: 1 } } }] },
+  } });
+});
+
+test("an unresolved approval remains disabled after dismissing its sibling", async t => {
+  const h = await appHarness(t, snapshot({ pending_interactions: [approvalInteraction('alpha'), approvalInteraction('beta')] }));
+  for (const key of ['\x1b[B', '\r', '\x1b[1;5B', '\x1b', '\x07', '\x1b[1;5A']) h.input(key);
+  await continuation();
+  assert.ok(h.focus instanceof PopupFrame);
+  assert.match(h.focus.render(100).join('\n'), /Submitting response/);
+  h.input('\r');
+  await continuation();
+  assert.equal(h.transport.replies.length, 1);
+  assert.deepEqual(h.notices, []);
+});
+
+test("dismissing a sibling approval and reopening retains the pending answer", async t => {
+  const h = await appHarness(t, snapshot({ pending_interactions: [questionnaireInteraction('q'), approvalInteraction('a')] }));
+  for (const key of ['\x1b[B', '\r', '\x1b[1;5B', '\x1b', '\x07', '\x1b[1;5A', '\t', '\r']) h.input(key);
+  await continuation();
+  assert.equal(h.transport.replies.length, 1);
+  const reply = h.transport.replies[0]!;
+  assert.ok('result' in reply);
+  assert.deepEqual(reply.result, { type: "questionnaire", response: {
+    type: "submitted", value: { answers: [{ question_index: 0, answer: { type: "option", value: { option_index: 1 } } }] },
+  } });
+});
+
+test("full approval input above the cache budget can be read one UTF-8 range at a time", async t => {
+  const header = { ...nativeInteraction(approvalInteraction('large')), body: null, body_complete: false,
+    approval: { tool_id: 'tool-bash', tool_name: 'bash', reason: 'Native permission', mode: 'foreground' as const,
+      approval_mode: 'plan' as const, deferred_fields: [['kind', 'arguments']] } };
+  const h = await appHarness(t, snapshot({ pending_interactions: [header] }));
+  const bytes = Buffer.from('first🙂next');
+  const read = async (key: string, offset: number, end: number) => {
+    h.input(key);
+    const request = await nextRequest(h, 'item/interaction/valueRead');
+    assert.deepEqual(request.params, { target: h.session.target, interaction: header.interaction, path: [], offset, max_bytes: 65_536 });
+    h.transport.respond(request.id, { type: 'interaction_value_chunk', interaction: header.interaction, path: [], offset,
+      bytes_base64: bytes.subarray(offset, end).toString('base64'), next_offset: end, readable_end: 18_000_631 });
+    if (offset === 0) {
+      for (const [path, value] of [
+        [['execution'], header.execution],
+        [['kind', 'mode'], header.approval.mode],
+        [['kind', 'approval_mode'], header.approval.approval_mode],
+        [['kind', 'tool_id'], header.approval.tool_id],
+      ] as const) {
+        const identity = await nextRequest(h, 'item/interaction/valueRead');
+        assert.partialDeepStrictEqual(identity.params, { path });
+        const source = Buffer.from(JSON.stringify(value));
+        h.transport.respond(identity.id, { type: 'interaction_value_chunk', interaction: header.interaction, path: [...path], offset: 0,
+          bytes_base64: source.toString('base64'), next_offset: null, readable_end: source.length });
+      }
+    }
+    await continuation();
+    assert.ok(h.focus instanceof PopupFrame);
+    return h.focus.render(110).join('\n');
+  };
+  assert.match(await read('b', 0, 6), /first/);
+  assert.match(await read('n', 6, bytes.length), /🙂next/);
+  assert.equal(h.transport.replies.length, 0);
+  assert.equal(h.transport.transportCount('item/interaction/valueRead'), 6);
+});
+
 test("T15 selected deferred questionnaire loads its exact body without changing Applied or answering", async t => {
   const routed=questionnaireInteraction('selected-body');
   const header={...nativeInteraction(routed),body:null,body_complete:false};
   const h=await appHarness(t,snapshot({pending_interactions:[header]}));
   assert.ok(h.focus instanceof PopupFrame);
   assert.match(h.focus.render(100).join('\n'),/deferred/);
-  const applied=h.session.state.cursor, original=h.session.state.pendingInteractions[0];
+  const applied=h.session.state.cursor, original=h.session.checkpoint!.snapshot.pending_interactions![0];
   h.input('\r');
-  const read=await nextRequest(h,'conversation/checkpointValueRead');
-  const params=read.params as import('../src/protocol/app-server.ts').MethodParams<'conversation/checkpointValueRead'>;
-  const bytes=Buffer.from(JSON.stringify(routed));
-  h.transport.respond(read.id,{type:'checkpoint_value_chunk',chunk:{representation:'canonical_json_v1',cut:params.cut,domain:params.domain,item_offset:0,path:[],offset:0,bytes_base64:bytes.toString('base64'),next_offset:null,readable_end:bytes.length}});
+  const read=await nextRequest(h,'item/interaction/valueRead');
+  const params=read.params as import('../src/protocol/app-server.ts').MethodParams<'item/interaction/valueRead'>;
+  const bytes=Buffer.from(JSON.stringify(routed.request));
+  h.transport.respond(read.id,{type:'interaction_value_chunk',interaction:params.interaction,path:[],offset:0,bytes_base64:bytes.toString('base64'),next_offset:null,readable_end:bytes.length});
   await continuation();
   assert.ok(h.focus instanceof PopupFrame);
   assert.doesNotMatch(h.focus.render(100).join('\n'),/body is deferred/);
   assert.equal(h.session.state.cursor,applied);
-  assert.equal(h.session.state.pendingInteractions[0],original,'native display header remains authoritative');
+  assert.equal(h.session.checkpoint!.snapshot.pending_interactions![0],original,'native display header remains authoritative');
   assert.equal(h.transport.transportCount('interaction/respond'),0);
 });
 
 test("T15 interaction viewport advances 32 items without changing authoritative state or Applied", async t => {
   const rows=Array.from({length:40},(_,index)=>approvalInteraction('page-'+index));
   const h=await appHarness(t,snapshot({pending_interactions:rows.slice(0,32)}));
-  const cut=h.session.checkpoint!;
-  cut.collections.push({domain:'pending_interactions',revision:'0',total:'40',loaded:'32',next_offset:'32'});
+  for (const row of rows.slice(32)) h.transport.publishInteraction(h.session.target.conversation_id, nativeInteraction(row));
   h.input('\x1b[5;5~');
   h.input('\x1b[6;5~');
-  const request=await nextRequest(h,'conversation/checkpointPage');
-  assert.equal((request.params as {offset:number}).offset,32);
-  const headers=rows.slice(32).map(nativeInteraction);
-  for(const header of headers)h.transport.publishInteraction(h.session.target.conversation_id,header);
-  h.transport.respond(request.id,{type:'checkpoint_page',page:{domain:'pending_interactions',cursor:'0',read_cut:cut.read_cut,total:'40',items:headers.map((value,index)=>({offset:String(32+index),identity:value.interaction.interaction_id,value,content:[],deferred:false})),next_offset:null}});
+  assert.equal(h.transport.transportCount('conversation/checkpointPage'), 0);
   await continuation();
   assert.ok(h.focus instanceof PopupFrame);
   assert.match(h.focus.render(100).join('\n'),/page-32/);
-  assert.equal(h.session.state.pendingInteractions.length,32);
+  assert.equal(h.session.state.pendingInteractions.length,40);
+  assert.equal(h.session.checkpoint!.snapshot.pending_interactions?.length,32);
   assert.equal(h.session.state.cursor,'0');
   assert.equal(h.transport.transportCount('interaction/respond'),0);
   const selected=rows[32]!.interaction;
@@ -686,11 +757,11 @@ test("T15 interaction viewport advances 32 items without changing authoritative 
 test("T11 late selected interaction body cannot reopen a hidden view", async t => {
  const routed=questionnaireInteraction('late-body');
  const h=await appHarness(t,snapshot({pending_interactions:[{...nativeInteraction(routed),body:null,body_complete:false}]}));
- h.input('\r');const read=await nextRequest(h,'conversation/checkpointValueRead');
- const params=read.params as import('../src/protocol/app-server.ts').MethodParams<'conversation/checkpointValueRead'>;
+ h.input('\r');const read=await nextRequest(h,'item/interaction/valueRead');
+ const params=read.params as import('../src/protocol/app-server.ts').MethodParams<'item/interaction/valueRead'>;
  h.input('\x1b');assert.equal(h.focus,h.editor);
- const bytes=Buffer.from(JSON.stringify(routed));
- h.transport.respond(read.id,{type:'checkpoint_value_chunk',chunk:{representation:'canonical_json_v1',cut:params.cut,domain:params.domain,item_offset:0,path:[],offset:0,bytes_base64:bytes.toString('base64'),next_offset:null,readable_end:bytes.length}});
+ const bytes=Buffer.from(JSON.stringify(routed.request));
+ h.transport.respond(read.id,{type:'interaction_value_chunk',interaction:params.interaction,path:[],offset:0,bytes_base64:bytes.toString('base64'),next_offset:null,readable_end:bytes.length});
  await continuation();assert.equal(h.focus,h.editor);
  assert.equal(h.session.state.cursor,'0');assert.equal(h.transport.transportCount('interaction/respond'),0);
 });

@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { CheckpointPage, CheckpointReadCut } from '../../protocol/app-server/v107';
+import type { CheckpointPage, ViewSources } from '../../protocol/app-server/v108';
 import { Trajectory } from '../src/app/trajectory/Trajectory';
 import { refreshTrace } from '../src/client/trace';
 import { workflowTraceFixture } from './workflow-trace-fixture';
@@ -12,18 +12,18 @@ function controlledRefresh() {
   const fresh = { ...fixture.cut, revision: '501', through: '501' };
   const nativePage = fixture.reader.page, nativeValue = fixture.reader.value;
   const pending: { offset: number; page: CheckpointPage; settled: boolean; resolve: (page: CheckpointPage) => void; reject: (error: Error) => void }[] = [];
-  const valueReads: { cut: CheckpointReadCut; domain: string }[] = [];
+  const valueReads: { cut: ViewSources; domain: string }[] = [];
   fixture.reader.page = async (cut, domain, offset, current) => {
     const page = await nativePage(fixture.cut, domain, offset, current);
-    if (cut.revision === fixture.cut.revision) return page;
+    if (cut.through === fixture.cut.through) return page;
     return new Promise<CheckpointPage>((resolve, reject) => {
-      pending.push({ offset, page: { ...page, cursor: cut.revision, read_cut: cut }, settled: false, resolve, reject });
+      pending.push({ offset, page: { ...page, read_cut: cut }, settled: false, resolve, reject });
     });
   };
   fixture.reader.value = async (cut, field, offset, current) => {
     valueReads.push({ cut, domain: field.domain });
     const chunk = await nativeValue(fixture.cut, field, offset, current);
-    if (cut.revision === fixture.cut.revision) return chunk;
+    if (cut.through === fixture.cut.through) return chunk;
     const body = atob(chunk.bytes_base64).replaceAll('output-', 'latest-').replaceAll('input-', 'fresh-');
     return { ...chunk, cut, bytes_base64: btoa(body) };
   };
@@ -82,7 +82,7 @@ it('refreshes a complete paged workflow atomically without changing the selected
   expect(ui.container.querySelectorAll('[data-workflow-node]')).toHaveLength(73);
   selectedVisit(ui.container);
   expect(screen.getByRole('tabpanel').textContent).toContain('output-60');
-  expect(fixture.valueReads.some(read => read.cut.revision === fixture.fresh.revision)).toBe(false);
+  expect(fixture.valueReads.some(read => read.cut.through === fixture.fresh.revision)).toBe(false);
   fireEvent.click(screen.getByRole('tab', { name: 'Payload' }));
   await waitFor(() => expect(screen.getByRole('tabpanel').textContent).toContain('input-60'));
   expect(fixture.valueReads.at(-1)).toEqual({ cut: fixture.cut, domain: 'journal.input-node-0-60' });
@@ -120,7 +120,7 @@ it('retains the selected complete snapshot and original body source when a repla
   fireEvent.click(screen.getByRole('tab', { name: 'Payload' }));
   await waitFor(() => expect(screen.getByRole('tabpanel').textContent).toContain('input-60'));
   expect(fixture.valueReads.at(-1)).toEqual({ cut: fixture.cut, domain: 'journal.input-node-0-60' });
-  expect(fixture.valueReads.some(read => read.cut.revision === fixture.fresh.revision)).toBe(false);
+  expect(fixture.valueReads.some(read => read.cut.through === fixture.fresh.revision)).toBe(false);
 });
 
 it('retries a failed same-reader refresh from the top error without replacing its selected complete snapshot early', async () => {
@@ -145,7 +145,7 @@ it('retries a failed same-reader refresh from the top error without replacing it
   expect(ui.container.querySelectorAll('[data-workflow-node]')).toHaveLength(73);
   selectedVisit(ui.container);
   expect(screen.getByRole('tabpanel').textContent).toContain('output-60');
-  expect(fixture.valueReads.some(read => read.cut.revision === fixture.fresh.revision)).toBe(false);
+  expect(fixture.valueReads.some(read => read.cut.through === fixture.fresh.revision)).toBe(false);
   await fixture.page(64);
   await waitFor(() => expect(screen.getByRole('tabpanel').textContent).toContain('latest-60'));
   selectedVisit(ui.container);

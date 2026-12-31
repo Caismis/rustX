@@ -540,7 +540,7 @@ fn validate_cut(
     cut: &crate::reading::ConversationReadCut,
 ) -> Result<(), ConversationStoreError> {
     let actual = super::reading::cut(connection, conversation)?;
-    if !cut.reconstructible_from(&actual) {
+    if !cut.reconstructible_immutable_from(&actual) {
         return Err(ConversationStoreError::ObservationCutExpired);
     }
     check_holes(connection, cut)
@@ -582,6 +582,16 @@ fn selected_with_fork(
             "turn ordinal beyond captured outline".into(),
         ));
     }
+    local_header(
+        connection,
+        cut,
+        displayed,
+        ordinal,
+        inherited_base(connection)?,
+    )
+}
+
+fn inherited_base(connection: &Connection) -> Result<u64, ConversationStoreError> {
     let (initialized,base):(bool,Option<u64>)=connection.query_row("SELECT (record->>'$.initialized'),(record->>'$.seed.turns') FROM conversations WHERE rowid=rustx_conversation_row()",[],|row|Ok((row.get(0)?,row.get(1)?))).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
     let base = base
         .or((!initialized).then_some(0))
@@ -594,10 +604,20 @@ fn selected_with_fork(
             "inherited turn count differs from native bootstrap",
         ));
     }
+    Ok(base)
+}
+
+fn local_header(
+    connection: &Connection,
+    cut: &crate::reading::ConversationReadCut,
+    displayed: u64,
+    ordinal: u64,
+    base: u64,
+) -> Result<ObservedTurn, ConversationStoreError> {
     let mut header = if ordinal <= base {
         inherited(connection, ordinal - 1)?
     } else {
-        let start:u64=connection.query_row("SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_turn_ordinal_idx WHERE conversation_id=rustx_conversation_row() AND observation_turn_ordinal=?1 AND observation_turn_ordinal IS NOT NULL AND observation_kind='attempt_started' AND wire_sequence<=?2",params![ordinal,cut.journal],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,"native turn ordinal source unavailable"))?;
+        let start:u64=connection.query_row_cached("SELECT wire_sequence FROM entries INDEXED BY entries_journal_observation_turn_ordinal_idx WHERE conversation_id=rustx_conversation_row() AND observation_turn_ordinal=?1 AND observation_turn_ordinal IS NOT NULL AND observation_kind='attempt_started' AND wire_sequence<=?2",params![ordinal,cut.journal],|row|row.get(0)).map_err(|error|crate::sqlite::sqlite_error(&error,"native turn ordinal source unavailable"))?;
         layout(connection, start, cut.journal)?.turn
     };
     header.ordinal = displayed;
@@ -613,6 +633,7 @@ fn selected_with_fork(
 pub fn page(
     connection: &Connection,
     conversation: &ConversationId,
+    upper: Option<&crate::reading::ConversationReadCut>,
     offset: Option<u64>,
     limit: usize,
 ) -> Result<ObservedTurnPage, ConversationStoreError> {
@@ -622,13 +643,14 @@ pub fn page(
     if limit == 0 || limit > 64 {
         return Err(ConversationStoreError::InvalidContentRange);
     }
-    let cut = super::reading::cut(connection, conversation)?;
+    let (cut, _) = super::reading::committed_prefix(connection, conversation, upper)?;
     check_holes(connection, &cut)?;
     let fork = super::forks::history(connection)?;
     let fork_turns = fork
         .as_ref()
         .map_or(&[][..], |parent| parent.turns.as_slice());
-    let total = turn_total(connection, cut.journal)? + fork_turns.len() as u64;
+    let inherited = fork_turns.len() as u64;
+    let total = turn_total(connection, cut.journal)? + inherited;
     let last = total.saturating_sub(1) / limit as u64 * limit as u64;
     let offset = offset.unwrap_or(last).min(last);
     if offset > SAFE {
@@ -638,9 +660,31 @@ pub fn page(
         .checked_add(limit as u64)
         .ok_or(ConversationStoreError::InvalidContentRange)?
         .min(total);
+    if end > SAFE {
+        return Err(ConversationStoreError::InvalidContentRange);
+    }
     let mut turns = Vec::with_capacity(limit);
-    for rank in offset..end {
-        turns.push(selected_with_fork(connection, &cut, rank + 1, fork_turns)?);
+    for rank in offset..end.min(inherited) {
+        let index =
+            usize::try_from(rank).map_err(|_| ConversationStoreError::InvalidContentRange)?;
+        turns.push(fork_header(
+            connection,
+            &cut,
+            &fork_turns[index],
+            index + 1,
+        )?);
+    }
+    if end > inherited {
+        let base = inherited_base(connection)?;
+        for rank in offset.max(inherited)..end {
+            turns.push(local_header(
+                connection,
+                &cut,
+                rank + 1,
+                rank + 1 - inherited,
+                base,
+            )?);
+        }
     }
     let page = ObservedTurnPage {
         cut,

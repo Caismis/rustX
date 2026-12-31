@@ -173,6 +173,8 @@ impl SnapshotInput {
         request: &ModelRequest,
         selected: &rustx_types::model::selected_input::SelectedInputManifest,
     ) -> Result<Self, String> {
+        #[cfg(any(test, feature = "test-hooks"))]
+        let _stage = crate::sqlite::query_work::time_stage("freeze");
         #[cfg(test)]
         let _reads = rustx_types::model::selected_input::PreparationReads::new();
         if !selected.messages().same_input(&request.messages) {
@@ -408,6 +410,35 @@ impl RequestSnapshot {
         Ok(())
     }
 
+    pub(crate) fn resolve_input(
+        item: &rustx_types::model::projected::FrozenModelInput,
+        mut load: impl FnMut(
+            &rustx_types::model::projected::CanonicalMessageRef,
+        ) -> Result<
+            rustx_types::message::types::MessageBlock,
+            RequestReconstructionError,
+        >,
+    ) -> Result<ModelInputMessage, RequestReconstructionError> {
+        use rustx_types::model::projected::FrozenModelInput;
+        match item {
+            FrozenModelInput::Original(source) => {
+                let message = load(source)?;
+                if !source.matches(&message) {
+                    return Err(RequestReconstructionError::Conversation(
+                        "frozen Original identity or content integrity mismatch".into(),
+                    ));
+                }
+                Ok(ModelInputMessage::Canonical(message))
+            }
+            FrozenModelInput::Derived(message) => {
+                Ok(ModelInputMessage::Derived(message.as_ref().clone()))
+            }
+            FrozenModelInput::RequestOnly(message) => {
+                Ok(ModelInputMessage::RequestOnly(message.clone()))
+            }
+        }
+    }
+
     /// Resolve exactly the frozen immutable references. No current-state reads.
     /// # Errors
     /// Missing, corrupted, or incorrectly scoped input is explicitly non-reconstructible.
@@ -420,27 +451,10 @@ impl RequestSnapshot {
             RequestReconstructionError,
         >,
     ) -> Result<ModelRequest, RequestReconstructionError> {
-        use rustx_types::model::projected::FrozenModelInput;
         let messages = self
             .input
             .iter()
-            .map(|item| match item {
-                FrozenModelInput::Original(source) => {
-                    let message = load(source)?;
-                    if !source.matches(&message) {
-                        return Err(RequestReconstructionError::Conversation(
-                            "frozen Original identity or content integrity mismatch".into(),
-                        ));
-                    }
-                    Ok(ModelInputMessage::Canonical(message))
-                }
-                FrozenModelInput::Derived(message) => {
-                    Ok(ModelInputMessage::Derived(message.as_ref().clone()))
-                }
-                FrozenModelInput::RequestOnly(message) => {
-                    Ok(ModelInputMessage::RequestOnly(message.clone()))
-                }
-            })
+            .map(|item| Self::resolve_input(item, &mut load))
             .collect::<Result<Vec<_>, RequestReconstructionError>>()?;
         let request = ModelRequest {
             prompt_fallback_authorization:

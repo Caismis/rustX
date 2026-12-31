@@ -1,7 +1,7 @@
 use crate::observation::capability_source::CapabilityReadSource;
 use crate::observation::capability_source::{CapabilityView, RuntimeClientTool};
-use crate::runtime_client::checkpoint;
 use crate::observation::preflight;
+use crate::runtime_client::checkpoint;
 use crate::tools::types::{ToolExecutionPolicy, ToolOrigin, ToolReplayPolicy};
 
 fn tool(index: usize) -> RuntimeClientTool {
@@ -9,7 +9,9 @@ fn tool(index: usize) -> RuntimeClientTool {
         id: ToolId::new(format!("tool-{index}")),
         name: format!("tool_{index}"),
         description: "unchanged 水🙂\\\"\n".repeat(64),
-        input_schema: serde_json::json!({"type":"object","properties":{"n":{"minimum":-0.0}}}).into(),
+        input_schema: Some(
+            serde_json::json!({"type":"object","properties":{"n":{"minimum":-0.0}}}).into(),
+        ),
         output_schema: None,
         execution_policy: ToolExecutionPolicy::ForegroundOnly,
         replay_policy: ToolReplayPolicy::Never,
@@ -20,7 +22,6 @@ fn tool(index: usize) -> RuntimeClientTool {
 fn header(tools: Vec<RuntimeClientTool>) -> CapabilityView {
     CapabilityView {
         revision: crate::runtime::identity::CapabilityRevision::new(7),
-        configured_tools: tools.clone(),
         available_tools: tools.clone(),
         tools,
         skills: Vec::new(),
@@ -34,7 +35,6 @@ fn initialized(header: CapabilityView) -> RuntimeClientProjection {
         Vec::new(),
         header,
         Some(model_view()),
-        64,
     );
     let store = crate::durable::SqliteConversationStore::in_memory(
         projection.snapshot.conversation_id.clone(),
@@ -75,6 +75,28 @@ fn source(conversation: ConversationId) -> CapabilityReadSource {
     source
 }
 
+#[test]
+fn display_omits_tool_schemas_while_the_catalog_serves_original_definitions() {
+    let source = source(ConversationId::new(
+        "conv_2c7c0275-c7f3-7cc1-8357-9e493eae087a",
+    ));
+    let view = source.header();
+    for summary in view.tools.iter().chain(&view.available_tools) {
+        assert!(summary.input_schema.is_none() && summary.output_schema.is_none());
+    }
+    let definition = tool(99);
+    let expected = serde_json::to_value(&definition).unwrap();
+    let catalog = serde_json::to_value(&source).unwrap();
+    for field in ["tools", "available_tools"] {
+        assert_eq!(catalog[field][0], expected);
+        let item = source.row_at(field, 0).unwrap();
+        assert_eq!(serde_json::to_value(item).unwrap(), expected);
+    }
+    assert_eq!(view.tools.len(), 1);
+    assert_eq!(view.available_tools.len(), 1);
+    assert_eq!(view.tools[0].id, definition.id);
+}
+
 fn compare_original(seed: &super::super::CheckpointSeed) {
     let (mut original, original_evicted) = seed.checkpoint_unfitted().unwrap();
     let (mut actual, evicted, budget) = seed.checkpoint_prepared().unwrap();
@@ -84,8 +106,11 @@ fn compare_original(seed: &super::super::CheckpointSeed) {
     assert_eq!(actual.read_cut, original.read_cut);
     if let Some(budget) = budget {
         assert!(
-            preflight::required_safe_integer_budget(&actual, crate::observation::bounded::CHECKPOINT_TARGET_BYTES)
-                .is_some_and(|direct| direct <= budget)
+            preflight::required_safe_integer_budget(
+                &actual,
+                crate::observation::bounded::CHECKPOINT_TARGET_BYTES
+            )
+            .is_some_and(|direct| direct <= budget)
         );
     }
     assert_eq!(
@@ -135,7 +160,7 @@ fn immutable_capability_owner_is_shared_across_unrelated_publications() {
     for _ in 0..32 {
         crate::observation::capture::take_capture_work();
         publish_source_fact(&mut projection, |projection| {
-            projection.publish(RuntimeClientEvent::TraceChanged);
+            projection.publish();
         });
         let current = projection.checkpoint_seed();
         assert!(Arc::ptr_eq(
@@ -151,10 +176,7 @@ fn immutable_capability_owner_is_shared_across_unrelated_publications() {
             work[0], 0,
             "unchanged capability rows are never normalized: {work:?}"
         );
-        assert_eq!(
-            work[4], 0,
-            "ordinary delta does not copy a complete checkpoint"
-        );
+        assert_eq!(work[4], 0, "publishing a view shares the prepared catalog");
         retained.push(current);
     }
     let owners = retained
@@ -176,21 +198,17 @@ fn immutable_capability_owner_is_shared_across_unrelated_publications() {
 fn compare_raw_capability_pages(retained: &super::super::CheckpointSeed, raw: &CapabilityView) {
     for (domain, rows) in [
         ("capabilities.tools", &raw.tools),
-        ("capabilities.configured_tools", &raw.configured_tools),
         ("capabilities.available_tools", &raw.available_tools),
     ] {
         for offset in 0..=rows.len() as u64 {
-            let expected = checkpoint::page(
-                domain,
-                retained.read_cut.clone(),
-                RuntimeClientCursor::new(retained.read_cut.revision),
-                rows,
-                offset,
-                1,
-                |tool| tool.id.to_string(),
-            )
-            .unwrap();
-            let actual = retained.checkpoint_page(&retained.read_cut, domain, offset, 1).unwrap();
+            let expected =
+                checkpoint::page(domain, retained.read_cut.clone(), rows, offset, 1, |tool| {
+                    tool.id.to_string()
+                })
+                .unwrap();
+            let actual = retained
+                .checkpoint_page(&retained.read_cut, domain, offset, 1)
+                .unwrap();
             assert_eq!(
                 serde_json::to_vec(&actual).unwrap(),
                 serde_json::to_vec(&expected).unwrap()
@@ -204,9 +222,9 @@ fn immutable_capability_owner_preserves_raw_pages_and_historical_cut_on_replacem
     let mut oversized = tool(1);
     oversized.description = "x".repeat(crate::observation::bounded::CHECKPOINT_ITEM_BYTES);
     let mut overwide = tool(2);
-    overwide.input_schema = serde_json::json!({"enum": vec![0; 33]}).into();
+    overwide.input_schema = Some(serde_json::json!({"enum": vec![0; 33]}).into());
     let mut opaque_integer = tool(3);
-    opaque_integer.input_schema = serde_json::json!({"integer": u64::MAX}).into();
+    opaque_integer.input_schema = Some(serde_json::json!({"integer": u64::MAX}).into());
     let raw = header(vec![tool(0), oversized, overwide, opaque_integer, tool(4)]);
     let raw_bytes = serde_json::to_vec(&raw).unwrap();
     let mut projection = initialized(raw.clone());
@@ -227,7 +245,7 @@ fn immutable_capability_owner_preserves_raw_pages_and_historical_cut_on_replacem
     assert!(!pages.items[3].deferred);
     assert_eq!(
         pages.items[3].value.as_ref().unwrap()["input_schema"],
-        *raw.tools[3].input_schema
+        **raw.tools[3].input_schema.as_ref().unwrap()
     );
     assert!(
         !pages.items[4].deferred,
@@ -236,7 +254,6 @@ fn immutable_capability_owner_preserves_raw_pages_and_historical_cut_on_replacem
     let whole = checkpoint::page(
         "capabilities",
         cut.clone(),
-        RuntimeClientCursor::new(cut.revision),
         std::slice::from_ref(&raw),
         0,
         1,

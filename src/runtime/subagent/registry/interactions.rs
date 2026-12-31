@@ -348,42 +348,34 @@ impl SubagentRegistry {
         Ok(Self::pending_interaction_page_locked(&state, after, limit))
     }
 
-    pub(crate) fn pending_interaction_source_at(
-        &self,
-        cut: crate::runtime::identity::ObservationCollectionCut,
-        sequence: u64,
-    ) -> Result<
-        crate::observation::interaction::RuntimeClientInteractionHeader,
-        crate::runtime::identity::ObservationCollectionReadError,
-    > {
-        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        cut.validate_current(Self::pending_interaction_cut_locked(&state))?;
-        let reference = state.routed_order.get(&sequence).ok_or(
-            crate::runtime::identity::ObservationCollectionReadError::Unavailable(
-                "Child pending source unavailable",
-            ),
-        )?;
-        Ok(state.routed_interactions[reference].clone())
-    }
-
     pub(crate) fn apply_child_interaction_requested(
         &self,
         subagent_id: &SubagentId,
         mut request: crate::observation::interaction::RuntimeClientInteractionHeader,
     ) -> Option<crate::observation::interaction::RuntimeClientInteractionHeader> {
+        if request.interaction
+            != InteractionRef::new(request.conversation_id.clone(), request.request_id.clone())
+            || request.body_complete != request.body.is_some()
+            || request.conversation_id == self.config.conversation_id
+        {
+            return None;
+        }
+        if let Some(body) = &request.body {
+            let mut expected = crate::observation::interaction::interaction_request_header(
+                body,
+                request.source.clone(),
+            );
+            expected.source_offset = request.source_offset;
+            if expected != request {
+                return None;
+            }
+        }
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let &index = state.index.get(subagent_id)?;
         let record = &state.records[index];
         if !record.lifecycle.is_active()
             || record.publication_abandoned
-            || request.conversation_id == self.config.conversation_id
-        {
-            return None;
-        }
-        if request.interaction
-            != InteractionRef::new(request.conversation_id.clone(), request.request_id.clone())
-            || request.body.is_some()
-            || request.body_complete
+            || state.routed_interactions.contains_key(&request.interaction)
         {
             return None;
         }
@@ -407,9 +399,6 @@ impl SubagentRegistry {
         state
             .routed_direct
             .insert(request.interaction.clone(), subagent_id.clone());
-        if state.routed_interactions.contains_key(&request.interaction) {
-            return None;
-        }
         if state.next_routed_sequence < 4_503_599_627_370_495 {
             let sequence = state.next_routed_sequence;
             state.next_routed_sequence = sequence + 1;

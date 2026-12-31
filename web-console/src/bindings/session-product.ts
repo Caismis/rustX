@@ -1,6 +1,6 @@
 import type { Translate } from '../locale/translation';
 import type { ClientView, SessionView } from '../client/contracts';
-import type { ThreadActiveFlag } from '../../../protocol/app-server/v107';
+import type { ThreadActiveFlag } from '../../../protocol/app-server/v108';
 
 export type SessionRecovery = 'connect' | 'connection-settings' | 'open' | 'refresh';
 /** `edit` is an edited-message send: a lineage handoff that must read as quiet
@@ -42,7 +42,7 @@ export function deriveSessionProductState(tx: Translate, state: Pick<ClientView,
   const recovery: SessionProductState['recovery'] = connecting ? undefined
     : state.connection === 'incompatible' ? { action: 'connection-settings', label: tx('common:session-product.connection-settings') }
     : state.connection !== 'connected' ? { action: 'connect', label: tx('common:app.reconnect') }
-    : !view || view.attachment === 'attaching' || view.attachment === 'resynchronizing' ? undefined
+    : !view || view.background || view.attachment === 'attaching' || view.attachment === 'resynchronizing' ? undefined
     : view.attachmentIntent !== 'wanted' || !view.target ? { action: 'open', label: tx('common:session-product.open-session') }
     : view.attachment !== 'attached' ? { action: 'refresh', label: tx('common:session-product.refresh-observation') } : undefined;
   const uncertain = state.uncertain.some(item => sessionId !== undefined && item.sessionId === sessionId)
@@ -54,6 +54,7 @@ export function deriveSessionProductState(tx: Translate, state: Pick<ClientView,
   if (view?.snapshot?.durability_failure) return { status: 'failure', label: tx('common:session-product.changes-may-not-be-saved'), severity: 'error', recovery,
     detail: tx('common:copy.storage-reported-a-failure-resolve-the-storage-problem-before-continuing-inspect-the-recor') };
   if (view?.passiveHistory && !view.target && !view.error && state.connection === 'connected') {
+    if (view.passiveHistory === 'observing') return { status: 'idle', severity: 'quiet' };
     return { status: 'idle', severity: 'quiet', label: tx('common:session-product.history-only'),
       recovery: { action: 'open', label: tx('common:session-product.resume-chat') } };
   }
@@ -90,7 +91,7 @@ export function deriveSessionProductState(tx: Translate, state: Pick<ClientView,
     }
   }
   if (view && !view.error && (view.observationState === 'attached' || view.observationState === 'checkpointLoading' || view.observationState === 'subscribePending')) return { status: 'connecting', severity: 'quiet' };
-  if (view?.error || view?.observationState === 'unavailable' || view?.observationState === 'resyncRequired') return { status: 'unavailable', severity: 'warning', label: tx('common:session-product.observation-unavailable') };
+  if (view?.error || view?.observationState === 'unavailable') return { status: 'unavailable', severity: 'warning', label: tx('common:session-product.observation-unavailable') };
   return { status: 'unavailable', severity: 'quiet' };
 
 }

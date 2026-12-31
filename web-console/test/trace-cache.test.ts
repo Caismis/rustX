@@ -3,12 +3,12 @@ import{traceReceipt}from'./fixture';
 import { afterEach, expect, it } from 'vitest';
 import { RpcFailure } from '../src/client/errors';
 import { Server, snapshot,checkpoint } from './fixture';
-import { beginTraceDetail, completeTraceDetail, fillTraceGap, prependTrace, refreshTrace, replaceTrace, selectTrace,traceInterestBatches, traceInterests, TRACE_DETAIL_LIMIT, TRACE_DETAIL_MAX_BYTES } from '../src/client/trace';
+import { beginTraceDetail, completeTraceDetail, fillTraceGap, prependTrace, readTraceWindow, refreshTrace, replaceTrace, selectTrace,traceInterestBatches, traceInterests, TRACE_DETAIL_LIMIT, TRACE_DETAIL_MAX_BYTES } from '../src/client/trace';
 import { requestDetail as detail, traceRecord as entry } from './trace-fixture';
 const rootCut=()=>checkpoint(snapshot()).read_cut;
 let server: Server;
 afterEach(() => server?.client.disconnect());
-it('automatic lifecycle batches retain loaded history beyond the former window bound', async () => {
+it('lifecycle updates preserve a bounded history and the continuation to the evicted row', async () => {
   server=new Server();let tail=512;
   const record=(n:number)=>entry(n,{state:n>=504&&n<=512?'running':'completed'});
   server.snapshots.set('A',{...snapshot(),trace:{read_cut:rootCut(),records:Array.from({length:32},(_,i)=>record(481+i)),next_cursor:'trace:481'}});
@@ -16,15 +16,27 @@ it('automatic lifecycle batches retain loaded history beyond the former window b
     if(request.method!=='session/trace')throw Error('Trace fixture method');
     const end=request.params.before==null?tail+1:Number(request.params.before.slice(6));
     const start=Math.max(1,end-request.params.limit);
-    return {refreshed:traceRefreshed(request),type:'trace',page:{read_cut:{...rootCut(),revision:tail===512?'0':'1',through:tail===512?'0':'1'},records:Array.from({length:end-start},(_,i)=>record(start+i)),next_cursor:start>1?`trace:${start}`:null}};
+    return {refreshed:traceRefreshed(request),type:'trace',page:{read_cut:{...rootCut(),through:tail===512?'0':'1'},records:Array.from({length:end-start},(_,i)=>record(start+i)),next_cursor:start>1?`trace:${start}`:null}};
   });
   await server.attached('A');
-  for(let i=0;i<15;i++)await server.client.loadEarlierTrace('A');
+  await server.client.loadEarlierTrace('A');
+  const older = server.requests.filter(row => row.request.method === 'session/trace' && row.request.params.before);
+  expect(older).toHaveLength(4);
+  expect(server.client.getSnapshot().views.A.trace?.page.records).toHaveLength(160);
+  for (let i = 0; i < 3; i++) await server.client.loadEarlierTrace('A');
   expect(server.client.getSnapshot().views.A.trace?.page.records).toHaveLength(512);
-  tail=513;const published=checkpoint(snapshot(),'1');
-  server.socket.deliver({jsonrpc:'2.0',method:'session/event',params:{target:server.target('A'),cursor:'1',event:{type:'projection_transition',events:[{type:'trace_changed'}],metadata:{read_cut:published.read_cut,content:published.content,collections:published.collections}}}});
+  tail=513;
+  server.advanceJournal('1');
   await server.client['traces']['traceReads'].get('A')!.work;
-  expect(server.client.getSnapshot().views.A.trace?.page.records.map(row=>row.id)).toEqual(Array.from({length:513},(_,i)=>`trace:${1+i}`));
+  const latest = server.client.getSnapshot().views.A.trace!;
+  expect(latest.page.records.map(row => row.id)).toEqual(Array.from({ length: 512 }, (_, i) => 'trace:' + (2 + i)));
+  expect(latest.page.next_cursor).toBe('trace:2');
+  expect(Object.keys(latest.readCuts ?? {})).toHaveLength(512);
+  await server.client.loadEarlierTrace('A');
+  const earlier = server.client.getSnapshot().views.A.trace!;
+  expect(earlier.page.records[0]!.id).toBe('trace:1');
+  expect(earlier.page.records.at(-1)!.id).toBe('trace:513');
+  expect(earlier.gaps).toHaveLength(1);
   expect(server.client.getSnapshot().views.A.trace?.error).toBeUndefined();
 });
 it('a later automatic overlapping Trace repair clears its failure and retains pending old-cut detail', async () => {
@@ -35,10 +47,7 @@ it('a later automatic overlapping Trace repair clears its failure and retains pe
   const pending=server.client.loadTraceDetail('A','trace:9');
   const detailRequest=await server.waitFor('session/traceHistoryDetail',1);
   const before=server.client.getSnapshot().views.A.trace!;
-  const emit=(cursor:string)=>{
-    const published=checkpoint(snapshot(),cursor);
-    server.socket.deliver({jsonrpc:'2.0',method:'session/event',params:{target:server.target('A'),cursor,event:{type:'projection_transition',events:[{type:'trace_changed'}],metadata:{read_cut:published.read_cut,content:published.content,collections:published.collections}}}});
-  };
+  const emit = (cursor:string) => server.advanceJournal(cursor);
   emit('1');
   const failed=await server.waitFor('session/trace',1);
   const failedWork=server.client['traces']['traceReads'].get('A')!.work.catch(()=>{});
@@ -48,7 +57,7 @@ it('a later automatic overlapping Trace repair clears its failure and retains pe
   emit('2');
   const repair=await server.waitFor('session/trace',2);
   const work=server.client['traces']['traceReads'].get('A')!.work;
-  server.socket.success(repair,{refreshed:traceRefreshed(repair),type:'trace',page:{read_cut:{...rootCut(),revision:'2',through:'2'},records:[entry(10),entry(11)]}});
+  server.socket.success(repair,{refreshed:traceRefreshed(repair),type:'trace',page:{read_cut:{...rootCut(),through:'2'},records:[entry(10),entry(11)]}});
   await work;
   const repaired=server.client.getSnapshot().views.A.trace!;
   expect(repaired.error).toBeUndefined();
@@ -63,15 +72,14 @@ it('a later automatic overlapping Trace repair clears its failure and retains pe
   expect(server.requests.filter(row=>row.request.method==='session/checkpoint')).toHaveLength(1);
   expect(server.requests.filter(row=>row.request.method==='session/traceHistoryDetail')).toHaveLength(1);
 });
-it('resumed Session replay repairs its independent Trace head without a new checkpoint', async () => {
+it('same-incarnation reattachment reads a fresh view and repairs the opened Trace head', async () => {
   server = new Server();
   await server.attached('A');
   server.held.add('session/trace');
-  const published = checkpoint(snapshot(), '1');
-  server.socket.deliver({jsonrpc:'2.0',method:'session/event',params:{target:server.target('A'),cursor:'1',event:{type:'projection_transition',events:[{type:'trace_changed'}],metadata:{read_cut:published.read_cut,content:published.content,collections:published.collections}}}});
+  server.advanceJournal('1');
   const firstWork = server.client.loadInitialTrace('A');
   const first=await server.waitFor('session/trace',1);
-  const page={read_cut:{...rootCut(),revision:'1',through:'1'},records:[entry(10),entry(11,{state:'running'})]};
+  const page={read_cut:{...rootCut(),through:'1'},records:[entry(10),entry(11,{state:'running'})]};
   server.socket.success(first,{refreshed:traceRefreshed(first),type:'trace',page});await firstWork;
   expect(server.client.getSnapshot().views.A.snapshot?.trace.records).toEqual([]);
   expect(server.client.getSnapshot().views.A.trace?.page.records.at(-1)?.state).toBe('running');
@@ -82,12 +90,12 @@ it('resumed Session replay repairs its independent Trace head without a new chec
   expect(server.target('A').attachment_id).not.toBe(originalTarget.attachment_id);
   expect(server.client.getSnapshot().views.A.observationState).toBe('following');
   expect(server.client.getSnapshot().views.A.cursor).toBe('1');
-  expect(server.requests.filter(row=>row.request.method==='session/checkpoint')).toHaveLength(1);
+  expect(server.requests.filter(row=>row.request.method==='session/checkpoint')).toHaveLength(2);
   expect(server.requests.filter(row=>row.request.method==='session/trace')).toHaveLength(2);
   const repair=await server.waitFor('session/trace',2);
   const work=server.client['traces']['traceReads'].get('A')!.work;
   server.socket.success(repair,{refreshed:traceRefreshed(repair),type:'trace',page});await work;
-  expect(server.requests.filter(row=>row.request.method==='session/checkpoint')).toHaveLength(1);
+  expect(server.requests.filter(row=>row.request.method==='session/checkpoint')).toHaveLength(2);
   expect(server.requests.filter(row=>row.request.method==='session/subscribe').at(-1)?.request.params).toMatchObject({after_cursor:'1'});
   expect(server.client.getSnapshot().views.A.cursor).toBe('1');
   expect(server.client.getSnapshot().views.A.trace?.page.records).toEqual(page.records);
@@ -97,7 +105,7 @@ it('a failed native Trace repair stays visible while Session follows and a later
   server.snapshots.set('A', {...snapshot(), trace:{records:[entry(10)], read_cut:rootCut()}});
   await server.attached('A');
   server.held.add('session/trace');
-  server.socket.deliver({jsonrpc:'2.0',method:'session/event',params:{target:server.target('A'),cursor:'1',event:{type:'trace_changed'}}});
+  server.advanceJournal('1');
   const failed = await server.waitFor('session/trace',1);
   const work = server.client['traces']['traceReads'].get('A')!.work.catch(()=>{});
   server.socket.deliver({jsonrpc:'2.0',id:failed.id,error:{code:-32000,message:'Trace read unavailable',data:{kind:'operation_failed'}}});
@@ -111,7 +119,7 @@ it('a failed native Trace repair stays visible while Session follows and a later
   expect(server.client.getSnapshot().views.A.trace?.error).toContain('Trace repair still unavailable');
   const laterRetry = server.client.returnToLatestTrace('A');
   const repaired = await server.waitFor('session/trace',3);
-  const cut={...rootCut(),revision:'1',through:'1'};
+  const cut={...rootCut(),through:'1'};
   server.socket.success(repaired,{refreshed:traceRefreshed(repaired),type:'trace',page:{read_cut:cut,records:[entry(10),entry(11)]}});
   await laterRetry;
   expect(server.client.getSnapshot().views.A.trace?.error).toBeUndefined();
@@ -146,12 +154,33 @@ it('a fuller head carries its own older boundary beyond a short checkpoint tail'
   expect(refreshed.epoch).toBe(retained.epoch);
   expect(refreshed.page.records[2]).toBe(retained.page.records[0]);
 });
-it('retains previously loaded history beyond one transport window', () => {
-  const full = replaceTrace({ records: Array.from({ length: 1024 }, (_, i) => entry(i + 1)), next_cursor: 'trace:1' });
-  const next = prependTrace(full, { records: [entry(0)] });
-  expect(next.page.records).toHaveLength(1025);
-  expect(next.epoch).toBe(full.epoch);
-  expect(refreshTrace(next, { records: [entry(1024), entry(1025)] }).page.records).toHaveLength(1026);
+it('keeps both ends of a full window and fills the gap from the native cursor', () => {
+  const full = replaceTrace({ records: Array.from({ length: 512 }, (_, i) => entry(i + 1)), next_cursor: 'trace:1' });
+  const earlier = prependTrace(full, { records: [entry(0)] });
+  expect(earlier.page.records).toHaveLength(512);
+  expect(earlier.epoch).toBe(full.epoch);
+  const gap = earlier.gaps![0]!;
+  expect(gap).toEqual({ after: 'trace:479', before: 'trace:481', cursor: 'trace:481' });
+  const filled = fillTraceGap(earlier, gap, { records: [entry(479), entry(480)], next_cursor: 'trace:479' });
+  expect(filled.page.records.map(record => record.id)).toEqual(full.page.records.map(record => record.id));
+  expect(filled.page.next_cursor).toBe('trace:1');
+  expect(filled.gaps).toEqual([]);
+});
+
+it('charges UTF-8 summary bytes independently from the Trace row limit', () => {
+  const record = (n: number) => entry(n, { preview: { text: '🌞'.repeat(5500), truncated: true } });
+  let trace = replaceTrace({ records: [record(0)] });
+  for (let first = 1; first < 448; first += 32) {
+    const records = Array.from({ length: 32 }, (_, i) => record(first + i));
+    trace = refreshTrace(trace, { records, next_cursor: records[0]!.position });
+  }
+  expect(new TextEncoder().encode(JSON.stringify(trace.page)).length).toBeLessThan(8 * 1024 * 1024);
+  expect(trace.page.next_cursor).toBe(trace.page.records[0]!.position);
+  expect(trace.page.records.at(-1)?.id).toBe('trace:448');
+  const ids = new Set(trace.page.records.map(record => record.id));
+  for (const gap of trace.gaps ?? []) {
+    expect(ids.has(gap.before) && ids.has(gap.after)).toBe(true);
+  }
 });
 it('rejects an opaque native continuation cycle without discarding the loaded ledger', async () => {
   server = new Server();
@@ -172,7 +201,7 @@ it('a live message arriving during older read survives and advances only the liv
   const initialCursor = server.client.getSnapshot().views.A.cursor;
   const older = server.client.loadEarlierTrace('A'); const request = await server.waitFor('session/trace', 1);
   expect(request.params).toMatchObject({ before: 'trace:10' });
-  server.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: server.target('A'), cursor: '1', event: { type: 'message_committed', attempt_id: 'attempt', message: { id: 'live-message', role: 'user', source: 'human', content: [] }, transcript_cursor: '1' } } });
+  server.durableUpdate('A', {...server.snapshots.get('A')!, messages: [{id:'live-message',role:'user',source:'human',content:[]}]});
   const live = server.client.getSnapshot().views.A.cursor;
   server.socket.success(request, {refreshed:traceRefreshed(request), type: 'trace', page: {read_cut:rootCut(), records: [entry(8), entry(9)] } });
   const repair = await server.waitFor('session/trace', 2);
@@ -185,11 +214,10 @@ it('a live message arriving during older read survives and advances only the liv
   await server.client.loadEarlierTrace('A');
   expect(server.requests.filter(item => item.request.method === 'session/trace')).toHaveLength(2);
 });
-it('resync fences an older read even when snapshot refresh installs the same content', async () => {
+it('explicit refresh fences an older read even when snapshot refresh installs the same content', async () => {
   server = new Server(); server.snapshots.set('A', { ...snapshot(), trace: { records: [entry(10)], next_cursor: 'trace:10' } });
   await server.attached('A'); server.held.add('session/trace');
   const older = server.client.loadEarlierTrace('A'); const request = await server.waitFor('session/trace', 1);
-  server.socket.deliver({ jsonrpc: '2.0', method: 'session/resyncRequired', params: { target: server.target('A'), after_cursor: '0', earliest_serviceable: '1' } });
   await server.client.refresh('A');
   server.socket.success(request, {refreshed:traceRefreshed(request), type: 'trace', page: {read_cut:rootCut(), records: [entry(9)] } }); await older;
   expect(server.client.getSnapshot().views.A.trace?.page.records).toEqual([entry(10)]);
@@ -264,7 +292,7 @@ it('paging completion repairs newly loaded interests after a terminal notificati
   const older = server.client.loadEarlierTrace('A');
   const request = await server.waitFor('session/trace', 1);
   const old = entry(1, { state: 'running' });
-  server.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: server.target('A'), cursor: '1', event: { type: 'trace_changed' } } });
+  server.advanceJournal('1');
   const live = await server.waitFor('session/trace', 2);
   const liveWork = server.client['traces']['traceReads'].get('A')!.work;
   server.socket.success(live, {refreshed:traceRefreshed(live), type: 'trace', page: {read_cut:rootCut(), records: [entry(100), entry(101)], next_cursor: 'trace:100', updates: [{
@@ -402,7 +430,7 @@ it('a lifecycle-only repair preserves cached detail and its pending original rea
 it('a body update retains readable detail and coalesces changes while the replacement is in flight', () => {
   const original = entry(1), first = { ...original, preview: { text: 'New content', truncated: false } };
   const cached = completeTraceDetail(replaceTrace({ records: [original], read_cut: rootCut() }), original.id, 1, detail(1));
-  const updated = refreshTrace(cached, { records: [first], read_cut: { ...rootCut(), revision: '2' } });
+  const updated = refreshTrace(cached, { records: [first], read_cut: { ...rootCut(), through: '2' } });
   expect(updated.details[original.id]).toMatchObject({ stale: true, detail: detail(1) });
   const reading = beginTraceDetail(updated, original.id);
   expect(reading.details[original.id]).toMatchObject({ loading: true, stale: false, detail: detail(1) });
@@ -417,9 +445,9 @@ it('a body update retains readable detail and coalesces changes while the replac
 it('an advanced Journal cut refreshes a Compaction Call page with an unchanged record', () => {
   const record = entry(1, { kind: 'compaction', request: null, state: 'running',
     compaction: { mode: 'proactive', status: null, outcome: null } });
-  const before = { ...rootCut(), revision: '10', through: '10' };
-  const after = { ...before, revision: '11', through: '11' };
-  const page = { ...traceReceipt(detail(1)).page, cursor: before.revision, read_cut: before };
+  const before = { ...rootCut(), through: '10' };
+  const after = { ...before, through: '11' };
+  const page = { ...traceReceipt(detail(1)).page, read_cut: before };
   const cache = completeTraceDetail(replaceTrace({ records: [record], read_cut: before }), record.id, 1,
     undefined, undefined, undefined, undefined, page);
   const updated = refreshTrace(cache, { records: [record], read_cut: after });
@@ -427,9 +455,9 @@ it('an advanced Journal cut refreshes a Compaction Call page with an unchanged r
   expect(updated.details[record.id]).toMatchObject({ stale: true, page });
   const loading = beginTraceDetail(updated, record.id);
   expect(loading.details[record.id]).toMatchObject({ loading: true, stale: false, page });
-  const newer = { ...after, revision: '12', through: '12' };
+  const newer = { ...after, through: '12' };
   const advanced = refreshTrace(loading, { records: [record], read_cut: newer });
-  const late = completeTraceDetail(advanced, record.id, advanced.epoch, undefined, undefined, undefined, undefined, { ...page, cursor: after.revision, read_cut: after });
+  const late = completeTraceDetail(advanced, record.id, advanced.epoch, undefined, undefined, undefined, undefined, { ...page, read_cut: after });
   expect(late.details[record.id]).toMatchObject({ stale: true, page: { read_cut: after } });
   expect(late.readCuts?.[record.id]).toEqual(newer);
 });
@@ -444,14 +472,11 @@ it('Session-only enrichment preserves pending Trace page and detail reads and th
   const pendingDetail = server.client.loadTraceDetail('A', 'trace:10');
   const selected = await server.waitFor('session/traceHistoryDetail', 1);
   const before = server.client.getSnapshot().views.A;
-  server.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: {
-    target: server.target('A'), cursor: '1', event: { type: 'read_domains_updated',
-      projection_head: before.snapshot!.context?.projection_head,
-      transcript: before.snapshot!.transcript, occupancy: before.snapshot!.context?.occupancy,
-      todos: before.snapshot!.todos, trace: null },
-  } });
+  const published = checkpoint(before.snapshot!, '1');
+  published.read_cut = before.checkpoint!.read_cut;
+  server.socket.view(server.target('A'), published);
   const after = server.client.getSnapshot().views.A;
-  expect(after.snapshot!.trace).toBe(before.snapshot!.trace);
+  expect(after.snapshot!.trace).toEqual(before.snapshot!.trace);
   expect(after.trace).toBe(before.trace);
   expect(after.cursor).toBe('1');
   server.socket.success(selected, { type: 'session_trace_history_detail', conversation_id: 'conversation-A', page: traceReceipt(detail(10)).page });
@@ -478,23 +503,22 @@ it('a replacement carrying an older Trace cut repairs it without cancelling pend
   const work=server.client['traces']['traceReads'].get('A')!.work;
   expect(server.client.getSnapshot().views.A.trace).toBe(before.trace);
   server.socket.success(detailRequest,{type:'session_trace_history_detail',conversation_id:'conversation-A',page:traceReceipt(detail(10)).page});await pending;
-  server.socket.success(repair,{refreshed:traceRefreshed(repair),type:'trace',page:{read_cut:{...rootCut(),revision:'1'},records:[entry(10),entry(11)]}});
+  server.socket.success(repair,{refreshed:traceRefreshed(repair),type:'trace',page:{read_cut:{...rootCut(),through: '1'},records:[entry(10),entry(11)]}});
   await work;
   expect(server.client.getSnapshot().views.A.trace?.details['trace:10']?.detail).toEqual(detail(10));
   expect(server.client.getSnapshot().views.A.trace?.page.records.map(row=>row.id)).toEqual(['trace:10','trace:11']);
   expect(server.requests.filter(row=>row.request.method==='session/checkpoint')).toHaveLength(1);
 });
 
-it('native TraceChanged coalesces burst reads independently of Session enrichment', async () => {
+it('coalesces 100 journal advances during a Trace read without fetching on Session enrichment', async () => {
   server = new Server(); await server.attached('A');
   server.held.add('session/trace');
   let cursor = 0;
-  const emit = (event: import('../../protocol/app-server/v107').RuntimeClientEvent) => server.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: server.target('A'), cursor: String(++cursor), event } });
-  emit({ type: 'read_domains_updated', transcript: { entries: [] }, trace: {records:[],next_cursor:null} });
+  server.durableUpdate('A', snapshot());
   expect(server.requests.filter(row => row.request.method === 'session/trace')).toHaveLength(0);
   const initial = server.client.loadInitialTrace('A');
   const first = await server.waitFor('session/trace', 1);
-  for (let i = 0; i < 100; i++) emit({ type: 'trace_changed' });
+  for (let i = 0; i < 100; i++) server.advanceJournal(String(++cursor+1));
   expect(server.requests.filter(row => row.request.method === 'session/trace')).toHaveLength(1);
   server.socket.success(first, {refreshed:traceRefreshed(first), type: 'trace', page: {read_cut:rootCut(), records: [entry(1)] } });
   const second = await server.waitFor('session/trace', 2);
@@ -516,7 +540,7 @@ it('a delayed summary cannot roll back a newer native head while retained detail
   const running = entry(1, { kind: 'compaction', request: null, state: 'running', compaction: generating });
   server.snapshots.set('A', { ...snapshot(), trace: { records: [running], next_cursor: null } });
   await server.attached('A'); server.held.add('session/trace');
-  server.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: server.target('A'), cursor: String(++server.cursor), event: { type: 'trace_changed' } } });
+  server.advanceJournal('1');
   const stale = await server.waitFor('session/trace', 1);
   await server.update('A', { ...snapshot(), trace: { records: [entry(1, { kind: 'compaction', request: null, compaction: committed })], next_cursor: null } });
   server.socket.success(stale, {refreshed:traceRefreshed(stale), type: 'trace', page: { read_cut: rootCut(), records: [running], next_cursor: null } });
@@ -675,26 +699,26 @@ it('loadLineageTrace retires pending reads across reattachment and skips leading
   const nextSlotCursor = `trace:${(2n << 64n) + 1n}`;
   server.socket.success(staleRequest, {
     type: 'session_trace_history', conversation_id: 'conversation-A',
-    page: { read_cut: { ...rootCut(), revision: '0' }, records: [entry(99, { id: staleComposedId, position: staleComposedId })], next_cursor: null },
+    page: { read_cut: { ...rootCut(), through: '0' }, records: [entry(99, { id: staleComposedId, position: staleComposedId })], next_cursor: null },
   });
   await staleLoad;
   expect(server.client.getSnapshot().views.A.trace?.lineageRecords).toBeUndefined();
   server.socket.success(localPageRequest, {
     type: 'session_trace_history', conversation_id: 'conversation-A',
-    page: { read_cut: { ...rootCut(), revision: '0' }, records: [entry(1)], next_cursor: nextSlotCursor },
+    page: { read_cut: { ...rootCut(), through: '0' }, records: [entry(1)], next_cursor: nextSlotCursor },
   });
   const ancestorPageRequest = await server.waitFor('session/traceHistory', freshCount + 2);
   expect(ancestorPageRequest.params).toMatchObject({ before: nextSlotCursor });
   const emptyBoundary = `trace:${2n << 64n}`;
   server.socket.success(ancestorPageRequest, {
     type: 'session_trace_history', conversation_id: 'conversation-A',
-    page: { read_cut: { ...rootCut(), revision: '0' }, records: [], next_cursor: emptyBoundary },
+    page: { read_cut: { ...rootCut(), through: '0' }, records: [], next_cursor: emptyBoundary },
   });
   const deepPage = await server.waitFor('session/traceHistory', freshCount + 3);
   expect(deepPage.params).toMatchObject({ before: emptyBoundary });
   server.socket.success(deepPage, {
     type: 'session_trace_history', conversation_id: 'conversation-A',
-    page: { read_cut: { ...rootCut(), revision: '0' }, records: [entry(1, { id: freshComposedId, position: freshComposedId })], next_cursor: null },
+    page: { read_cut: { ...rootCut(), through: '0' }, records: [entry(1, { id: freshComposedId, position: freshComposedId })], next_cursor: null },
   });
   await freshLoad;
   const trace = server.client.getSnapshot().views.A.trace!;
@@ -717,7 +741,7 @@ it('loadLineageDetail releases its pending loading marker when admission decline
   server.handlers.set('session/traceHistoryDetail', () => ({
     type: 'session_trace_history_detail', conversation_id: 'conversation-A',
     page: {
-      read_cut: { ...rootCut(), revision: '0' }, cursor: '0', domain: 'trace.records.4.detail',
+      read_cut: { ...rootCut(), revision: '0' }, domain: 'trace.records.4.detail',
       total: '1', next_offset: null, collections: [],
       items: [{ offset: '0', identity: 'trace:4', key: null, value: detail(4), deferred: false, body_complete: true, content: [] }],
     },
@@ -727,7 +751,7 @@ it('loadLineageDetail releases its pending loading marker when admission decline
   expect(server.requests.filter(row => row.request.method === 'session/traceHistoryDetail')).toHaveLength(1);
 });
 
-it('retries a lineage detail once when its source cut expired', async () => {
+it('preserves the lineage and surfaces an expired detail without reloading ancestors', async () => {
   server = new Server();
   const composedId = `trace:${(1n << 64n) + 4n}`;
   server.snapshots.set('A', { ...snapshot(), trace: { records: [], next_cursor: null } });
@@ -741,7 +765,7 @@ it('retries a lineage detail once when its source cut expired', async () => {
     return {
       type: 'session_trace_history_detail', conversation_id: 'conversation-A',
       page: {
-        read_cut: { ...rootCut(), revision: '0' }, cursor: '0', domain: 'trace.records.4.detail',
+        read_cut: { ...rootCut(), revision: '0' }, domain: 'trace.records.4.detail',
         total: '1', next_offset: null, collections: [],
         items: [{ offset: '0', identity: 'trace:4', key: null, value: detail(4), deferred: false, body_complete: true, content: [] }],
       },
@@ -750,30 +774,29 @@ it('retries a lineage detail once when its source cut expired', async () => {
   await server.attached('A');
   const before = server.requests.filter(row => row.request.method === 'session/traceHistory').length;
   await server.client.loadTraceDetail('A', composedId);
+  expect(attempts).toBe(1);
+  expect(server.client.getSnapshot().views.A.trace?.details[composedId]?.errorKind).toBe('read_cut_expired');
+  await server.client.loadTraceDetail('A', composedId, { force: true });
   expect(attempts).toBe(2);
-  expect(server.requests.filter(row => row.request.method === 'session/traceHistory').length - before).toBe(1);
+  expect(server.requests.filter(row => row.request.method === 'session/traceHistory').length).toBe(before);
   expect(server.client.getSnapshot().views.A.trace?.details[composedId]?.detail).toEqual(detail(4));
 });
 
-it.each([false, true])('keeps a concurrently published live head while lineage recovers (native history available: %s)', async nativeHistory => {
+it.each([false, true])('keeps a concurrently published live head when a lineage detail expires (native history available: %s)', async nativeHistory => {
   server = new Server();
   const composedId = `trace:${(1n << 64n) + 4n}`;
   const cut = checkpoint(snapshot()).read_cut;
   const ancestor = entry(4, { id: composedId, position: composedId });
   const lineagePage = { type: 'session_trace_history' as const, conversation_id: 'conversation-A', page: { read_cut: cut, records: [ancestor], next_cursor: null } };
   server.snapshots.set('A', { ...snapshot(), trace: { read_cut: cut, records: [entry(5)], next_cursor: null } });
-  let ancestorsDuringRecovery: string[] | undefined;
-  server.handlers.set('session/traceHistory', () => {
-    ancestorsDuringRecovery = server.client.getSnapshot().views.A.trace?.lineageRecords?.map(row => row.id);
-    return lineagePage;
-  });
+  server.handlers.set('session/traceHistory', () => lineagePage);
   let attempts = 0;
   server.handlers.set('session/traceHistoryDetail', () => {
     if (++attempts === 1) throw new RpcFailure({ code: -32000, message: 'Read cut expired', data: { kind: 'read_cut_expired' } });
     return {
       type: 'session_trace_history_detail', conversation_id: 'conversation-A',
       page: {
-        read_cut: cut, cursor: '0', domain: 'trace.records.4.detail',
+        read_cut: cut, domain: 'trace.records.4.detail',
         total: '1', next_offset: null, collections: [],
         items: [{ offset: '0', identity: 'trace:4', key: null, value: detail(4), deferred: false, body_complete: true, content: [] }],
       },
@@ -794,8 +817,7 @@ it.each([false, true])('keeps a concurrently published live head while lineage r
   server.socket.deliver(expired);
   server.held.add('session/trace');
   const traceCount = server.requests.filter(row => row.request.method === 'session/trace').length;
-  const publication = checkpoint(snapshot(), '1');
-  server.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: server.target('A'), cursor: '1', event: { type: 'projection_transition', events: [{ type: 'trace_changed' }], metadata: { read_cut: publication.read_cut, content: publication.content, collections: publication.collections } } } });
+  server.advanceJournal('1');
   const repair = await server.waitFor('session/trace', traceCount + 1);
   const records = nativeHistory ? [entry(3), entry(5), entry(6)] : [entry(5), entry(6)];
   const next_cursor = nativeHistory ? 'trace:3' : null;
@@ -810,13 +832,17 @@ it.each([false, true])('keeps a concurrently published live head while lineage r
   expect(trace.page.next_cursor).toBe(next_cursor);
   expect(trace.loading).toBe(false);
   expect(trace.lineageRecords?.map(record => record.id)).toEqual([composedId]);
-  expect(ancestorsDuringRecovery).toEqual([composedId]);
-  expect(trace.details[composedId]?.detail).toEqual(detail(4));
+  expect(trace.details[composedId]?.errorKind).toBe('read_cut_expired');
+  expect(attempts).toBe(1);
+  await server.client.loadTraceDetail('A', composedId, { force: true });
+  expect(server.client.getSnapshot().views.A.trace?.details[composedId]?.detail).toEqual(detail(4));
+  expect(head()).toEqual(records.map(row => row.id));
+  expect(server.requests.filter(row => row.request.method === 'session/traceHistory').length).toBe(lineageCount + 1);
   expect(attempts).toBe(2);
 });
 
 it('classifies and formats typed trace errors without regex matching on strings', async () => {
-  const { classifyTraceError, formatTraceError, isOfflineTraceError, isReadCutExpiredError, isReplacedScopeError } = await import('../src/client/trace-errors');
+  const { classifyTraceError, formatTraceError, isOfflineTraceError, isReadCutExpiredError } = await import('../src/client/trace-errors');
   const { ConnectionClosedError, OutcomeUncertain, RequestAdmissionDeferred, RequestNotDispatched, TraceOfflineError, TraceScopeReplacedError } = await import('../src/client/errors');
   const { translator } = await import('../src/locale/translation');
   const en = translator('en');
@@ -835,9 +861,9 @@ it('classifies and formats typed trace errors without regex matching on strings'
   expect(isOfflineTraceError(new RequestNotDispatched('offline', 'offline'))).toBe(true);
   expect(isOfflineTraceError(new RpcFailure({ code: -32000, message: 'closed', data: { kind: 'connection_closed' } }))).toBe(true);
 
-  expect(isReplacedScopeError(new TraceScopeReplacedError())).toBe(true);
-  expect(isReplacedScopeError(new RequestNotDispatched('revoked', 'stale_scope'))).toBe(true);
-  expect(isReplacedScopeError(new RpcFailure({ code: -32000, message: 'cancelled', data: { kind: 'observation_cancelled' } }))).toBe(true);
+  expect(classifyTraceError(new TraceScopeReplacedError())).toBe('stale_scope');
+  expect(classifyTraceError(new RequestNotDispatched('revoked', 'stale_scope'))).toBe('stale_scope');
+  expect(classifyTraceError(new RpcFailure({ code: -32000, message: 'cancelled', data: { kind: 'observation_cancelled' } }))).toBe('stale_scope');
 
   expect(classifyTraceError(new RequestAdmissionDeferred(1))).toBe('capacity');
   expect(classifyTraceError(new RpcFailure({ code: -32000, message: 'missing', data: { kind: 'unknown_session', session_id: 'S' } }))).toBe('not_found');
@@ -873,4 +899,22 @@ it('loadTraceDetail with force: true invalidates a cached detail and fetches a f
   expect(server.requests.filter(r => r.request.method === 'session/traceHistoryDetail')).toHaveLength(1);
   await server.client.loadTraceDetail('A', 'trace:10', { force: true });
   expect(server.requests.filter(r => r.request.method === 'session/traceHistoryDetail')).toHaveLength(2);
+});
+
+it('marks the evicted boundary if a live append overtakes an earlier page', async () => {
+  const records = Array.from({ length: 512 }, (_, index) => entry(index + 1));
+  const cache = replaceTrace({ records, next_cursor: 'trace:1' });
+  const loading = readTraceWindow(cache, false, async before => {
+    expect(before).toBe('trace:1');
+    return { records: [entry(0)], next_cursor: null };
+  });
+  const live = refreshTrace(cache, { records: [entry(512), entry(513)], next_cursor: 'trace:512' });
+  const install = await loading;
+  const merged = install(live);
+  const boundary = merged.gaps?.find(gap => gap.before === 'trace:2');
+  expect(boundary).toEqual({ after: 'trace:0', before: 'trace:2', cursor: 'trace:2' });
+  const filled = fillTraceGap(merged, boundary!, { records: [entry(0), entry(1)], next_cursor: null });
+  expect(filled.page.records[0]?.id).toBe('trace:1');
+  expect(filled.page.next_cursor).toBe('trace:1');
+  expect(filled.gaps?.some(gap => gap.before === 'trace:2')).toBe(false);
 });

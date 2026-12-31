@@ -1,6 +1,8 @@
 //! One native lineage linearization point, never a destination execution replay.
 use super::{Connection, ConversationStoreError, decode, seq_to_i64, storage};
-use crate::reading::{LineageReadCut, whole_adoption_prefix};
+use crate::reading::{
+    InheritedTurnOutcome, LineageReadCut, TurnReadingProvenance, whole_adoption_prefix,
+};
 use crate::response::{AttemptEvidence, CompletedResponseProvenance, ResponseOrigin, add_usage};
 use rustx_conversation::{SurfaceOp, SurfaceRevision};
 use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
@@ -81,21 +83,20 @@ fn read_at_cut(
     } else {
         revision
     };
-    let (ids, surface_history) =
-        super::canonical::ledger::replay_surface_history(connection, revision)?;
-    let referenced: BTreeSet<_> = surface_history
-        .iter()
-        .flat_map(SurfaceOp::message_ids)
-        .cloned()
-        .collect();
+    super::canonical::ledger::validate_surface_revision(connection, revision)?;
     let canonical = super::canonical::transcript::load_canonical_through(
         connection,
         seq_to_i64(revision.get())?,
     )?;
-    if !canonical.iter().map(MessageBlock::id).eq(&ids) {
-        return Err(storage("Surface and canonical lineage disagree"));
-    }
-    let messages = canonical.clone();
+    #[cfg(feature = "issue-387-profile")]
+    super::session_profile::LINEAGE_MESSAGES
+        .fetch_add(canonical.len() as u64, std::sync::atomic::Ordering::Relaxed);
+    let surface_history = canonical
+        .iter()
+        .map(|message| SurfaceOp::Append {
+            message_id: message.id().clone(),
+        })
+        .collect();
     let mut turns = inherited
         .as_ref()
         .map_or_else(Vec::new, |parent| parent.turns.clone());
@@ -104,7 +105,10 @@ fn read_at_cut(
         conversation,
         read_cut.journal,
     )?);
-    retain_turns(&mut turns, |id| referenced.contains(id));
+    if frozen.is_none() && !turns.is_empty() {
+        let referenced: BTreeSet<_> = canonical.iter().map(MessageBlock::id).collect();
+        retain_turns(&mut turns, |id| referenced.contains(id));
+    }
     let completed_responses = responses(
         connection,
         conversation,
@@ -129,22 +133,13 @@ fn read_at_cut(
         &adopted_batches,
         projection_len,
     ) as u64);
-    let mut projections = crate::projection::LineageProjections::default();
-    if let Some(parent) = inherited {
-        for checkpoint in parent.projections.iter() {
-            let checkpoint = checkpoint?;
-            if checkpoint.activation.ledger <= ledger {
-                projections.push(&checkpoint)?;
-            }
-        }
-    }
-    selected_projections(
+    let projections = selected_projections(
         connection,
         conversation,
         ledger,
         read_cut.journal,
         activation,
-        &mut projections,
+        inherited.as_ref().map(|parent| &parent.projections),
     )?;
     let source_journal_through = if ledger.0 == read_cut.ledger_through {
         read_cut.journal
@@ -182,7 +177,6 @@ fn read_at_cut(
         read_cut,
         conversation_id: conversation.clone(),
         surface_revision: revision,
-        messages,
         canonical,
         surface_history,
         completed_responses,
@@ -341,8 +335,8 @@ fn selected_projections(
     ledger: rustx_types::context::resources::LedgerFrontier,
     journal: u64,
     activation: Option<rustx_types::context::checkpoint::ProjectionActivationId>,
-    projections: &mut crate::projection::LineageProjections,
-) -> Result<(), ConversationStoreError> {
+    inherited: Option<&crate::projection::LineageProjections>,
+) -> Result<crate::projection::LineageProjections, ConversationStoreError> {
     let through = activation.unwrap_or(rustx_types::context::checkpoint::ProjectionActivationId(
         i64::MAX as u64,
     ));
@@ -354,6 +348,8 @@ fn selected_projections(
             rustx_types::context::resources::JournalFrontier(journal),
         )?;
     }
+    let mut projections = crate::projection::LineageProjections::default();
+    let mut parent = inherited;
     let mut after = rustx_types::context::checkpoint::ProjectionActivationId(0);
     loop {
         let page = crate::sqlite::projection::timeline_page(
@@ -370,10 +366,17 @@ fn selected_projections(
         if page.is_empty() {
             break;
         }
+        if let Some(parent) = parent.take() {
+            for checkpoint in parent.iter() {
+                let checkpoint = checkpoint?;
+                if checkpoint.activation.ledger <= ledger {
+                    projections.push(&checkpoint)?;
+                }
+            }
+        }
         after = page.last().unwrap().activation.activation;
         for record in page {
-            let checkpoint =
-                super::projection::activated(connection, record.activation.activation.0)?;
+            let checkpoint = super::projection::load_checkpoint(connection, record.activation)?;
             crate::sqlite::projection::validate_current_dependencies(
                 connection,
                 conversation,
@@ -392,10 +395,12 @@ fn selected_projections(
             "missing selected historical checkpoint".into(),
         ));
     }
-    Ok(())
+    match parent {
+        Some(parent) => parent.through(ledger.0, u64::MAX),
+        None => Ok(projections),
+    }
 }
 
-#[allow(clippy::too_many_lines)] // One native response evidence fold under the same SQLite snapshot.
 fn responses(
     connection: &Connection,
     conversation: &ConversationId,
@@ -406,7 +411,7 @@ fn responses(
     let wanted: BTreeSet<_> = canonical
         .iter()
         .filter_map(|message| match message {
-            MessageBlock::Assistant(assistant) => Some(assistant.id.clone()),
+            MessageBlock::Assistant(assistant) => Some(&assistant.id),
             _ => None,
         })
         .collect();
@@ -430,93 +435,258 @@ fn responses(
         if event.event.auxiliary_call_id().is_some() {
             continue;
         }
-        let Some(id) = event.attempt_id else {
+        let Some(id) = event.attempt_id.clone() else {
             continue;
         };
-        let evidence = attempts.entry(id.clone()).or_default();
-        match event.event {
-            RuntimeEvent::AttemptStarted { .. } => evidence.started_at = Some(event.timestamp),
-            RuntimeEvent::AssistantMessageCommitted { message_id, .. } => {
-                evidence.members.insert(message_id.clone());
-                evidence.closing = Some(message_id);
-            }
-            RuntimeEvent::ModelRequestStarted {
-                request_id, model, ..
-            } => {
-                evidence.request_started(request_id, model);
-            }
-            RuntimeEvent::ModelRequestCompleted {
-                request_id,
-                usage,
-                generation,
-                ..
-            }
-            | RuntimeEvent::ModelRequestFailed {
-                request_id,
-                usage,
-                generation,
-                ..
-            } => {
-                evidence
-                    .timing
-                    .terminal(&request_id, generation, usage.as_ref());
-                if let Some(usage) = usage {
-                    evidence.reports += 1;
-                    add_usage(&mut evidence.usage, &usage);
-                }
-            }
-            RuntimeEvent::AttemptCompleted {
-                finish_reason: ModelFinishReason::Stop | ModelFinishReason::Refusal,
-                ..
-            } => {
-                if let Some(closing) = evidence
-                    .closing
-                    .take()
-                    .filter(|closing| wanted.contains(closing))
-                {
-                    let retry_message_id =
-                        super::reading::attempt_prompt(connection, &id, through)?;
-                    completed.insert(
-                        closing.clone(),
-                        CompletedResponseProvenance {
-                            process_message_ids: evidence
-                                .members
-                                .iter()
-                                .filter(|id| wanted.contains(*id))
-                                .cloned()
-                                .collect(),
-                            closing_message_id: closing.clone(),
-                            origin: ResponseOrigin {
-                                conversation_id: conversation.clone(),
-                                attempt_id: id.clone(),
-                                closing_message_id: closing,
-                            },
-                            completed_at: event.timestamp,
-                            retry_message_id,
-                            timing: evidence
-                                .timing
-                                .summary(evidence.started_at, event.timestamp),
-                            usage: (evidence.requests > 0 && evidence.requests == evidence.reports)
-                                .then(|| evidence.usage.take())
-                                .flatten(),
-                            models: std::mem::take(&mut evidence.models),
-                        },
-                    );
-                }
-                attempts.remove(&id);
-            }
-            RuntimeEvent::AttemptCompleted { .. }
-            | RuntimeEvent::AttemptCancelled { .. }
-            | RuntimeEvent::AttemptFailed { .. }
-            | RuntimeEvent::AttemptTimedOut { .. }
-            | RuntimeEvent::AttemptLimitExceeded { .. } => {
-                attempts.remove(&id);
-            }
-            _ => {}
+        let (terminal, response) = response_fact(
+            connection,
+            conversation,
+            through,
+            attempts.entry(id.clone()).or_default(),
+            event,
+            |message| Ok(wanted.contains(message)),
+        )?;
+        if terminal.is_some() {
+            attempts.remove(&id);
+        }
+        if let Some(response) = response {
+            completed.insert(response.closing_message_id.clone(), response);
         }
     }
     Ok(canonical
         .iter()
-        .filter_map(|message| completed.remove(&rustx_conversation::message_id_of(message)))
+        .filter_map(|message| completed.remove(message.id()))
         .collect())
 }
+
+fn response_fact(
+    connection: &Connection,
+    conversation: &ConversationId,
+    through: u64,
+    evidence: &mut AttemptEvidence,
+    event: RuntimeEventEnvelope,
+    retained: impl FnOnce(&MessageId) -> Result<bool, ConversationStoreError>,
+) -> Result<
+    (
+        Option<InheritedTurnOutcome>,
+        Option<CompletedResponseProvenance>,
+    ),
+    ConversationStoreError,
+> {
+    use InheritedTurnOutcome as Outcome;
+    let mut response = None;
+    let terminal = match event.event {
+        RuntimeEvent::AttemptStarted { .. } => {
+            evidence.started_at = Some(event.timestamp);
+            None
+        }
+        RuntimeEvent::AssistantMessageCommitted { message_id, .. } => {
+            if retained(&message_id)? {
+                evidence.members.insert(message_id.clone());
+            }
+            evidence.closing = Some(message_id);
+            None
+        }
+        RuntimeEvent::ModelRequestStarted {
+            request_id, model, ..
+        } => {
+            evidence.request_started(request_id, model);
+            None
+        }
+        RuntimeEvent::ModelRequestCompleted {
+            request_id,
+            usage,
+            generation,
+            ..
+        }
+        | RuntimeEvent::ModelRequestFailed {
+            request_id,
+            usage,
+            generation,
+            ..
+        } => {
+            evidence
+                .timing
+                .terminal(&request_id, generation, usage.as_ref());
+            if let Some(usage) = usage {
+                evidence.reports += 1;
+                add_usage(&mut evidence.usage, &usage);
+            }
+            None
+        }
+        RuntimeEvent::AttemptCompleted { finish_reason, .. } => {
+            if matches!(
+                finish_reason,
+                ModelFinishReason::Stop | ModelFinishReason::Refusal
+            ) && let Some(closing) = evidence
+                .closing
+                .take()
+                .filter(|id| evidence.members.contains(id))
+            {
+                let id = event
+                    .attempt_id
+                    .ok_or_else(|| storage("response attempt missing"))?;
+                let retry_message_id = super::reading::attempt_prompt(connection, &id, through)?;
+                response = Some(CompletedResponseProvenance {
+                    process_message_ids: std::mem::take(&mut evidence.members)
+                        .into_iter()
+                        .collect(),
+                    closing_message_id: closing.clone(),
+                    origin: ResponseOrigin {
+                        conversation_id: conversation.clone(),
+                        attempt_id: id,
+                        closing_message_id: closing,
+                    },
+                    completed_at: event.timestamp,
+                    retry_message_id,
+                    timing: evidence
+                        .timing
+                        .summary(evidence.started_at, event.timestamp),
+                    usage: (evidence.requests > 0 && evidence.requests == evidence.reports)
+                        .then(|| evidence.usage.take())
+                        .flatten(),
+                    models: std::mem::take(&mut evidence.models),
+                });
+            }
+            Some(Outcome::Completed)
+        }
+        RuntimeEvent::AttemptCancelled { .. } => Some(Outcome::Cancelled),
+        RuntimeEvent::AttemptFailed { .. } => Some(Outcome::Failed),
+        RuntimeEvent::AttemptTimedOut { .. } => Some(Outcome::TimedOut),
+        RuntimeEvent::AttemptLimitExceeded { .. } => Some(Outcome::LimitExceeded),
+        _ => None,
+    };
+    Ok((terminal, response))
+}
+
+pub(super) type SelectedAttempt = (
+    Option<TurnReadingProvenance>,
+    Option<CompletedResponseProvenance>,
+);
+
+pub(super) fn retained_message(
+    connection: &Connection,
+    id: &MessageId,
+    ledger: u64,
+) -> Result<bool, ConversationStoreError> {
+    use super::statements::FixedStatements;
+    connection
+        .query_row_cached(
+            "SELECT message_ordinal<=?2 FROM conversation_entries WHERE message_id=?1",
+            rusqlite::params![id.as_str(), ledger],
+            |row| row.get(0),
+        )
+        .map_err(|error| super::sqlite_error(&error, "read retained message position"))
+}
+
+pub(super) fn selected_attempt(
+    connection: &Connection,
+    conversation: &ConversationId,
+    attempt: &AttemptId,
+    through: u64,
+    retained: u64,
+) -> Result<SelectedAttempt, ConversationStoreError> {
+    use super::statements::FixedStatements;
+    use rusqlite::{OptionalExtension, params};
+    let sql_error = |err: rusqlite::Error| super::sqlite_error(&err, err.to_string());
+    let mut statement = connection
+        .prepare_cached(&super::observation_execution::EXECUTION_FACTS)
+        .map_err(sql_error)?;
+    let mut rows = statement
+        .query(params![attempt.as_str(), through])
+        .map_err(sql_error)?;
+    let mut evidence = AttemptEvidence::default();
+    let mut members = Vec::new();
+    let mut end = None;
+    let mut response = None;
+
+    while let Some(row) = rows.next().map_err(sql_error)? {
+        let json: String = row.get(0).map_err(sql_error)?;
+        let sequence: u64 = row.get(1).map_err(sql_error)?;
+        let event: RuntimeEventEnvelope = decode(&json, "selected fork attempt")?;
+        if event.conversation_id != *conversation
+            || event.sequence != sequence
+            || event.attempt_id.as_ref() != Some(attempt)
+        {
+            return Err(storage(
+                "selected fork attempt disagrees with journal owner",
+            ));
+        }
+        if !super::observation_execution::required(&event) {
+            continue;
+        }
+        let timestamp = event.timestamp;
+        let (terminal, completed) = response_fact(
+            connection,
+            conversation,
+            through,
+            &mut evidence,
+            event,
+            |id| {
+                let kept = retained_message(connection, id, retained)?;
+                if kept {
+                    members.push(id.clone());
+                }
+                Ok(kept)
+            },
+        )?;
+        if let Some(terminal) = terminal {
+            end = Some((terminal, timestamp, sequence));
+            response = completed;
+        }
+    }
+    let Some(started_at) = evidence.started_at else {
+        return Ok((None, response));
+    };
+    let (outcome, ended_at, preceding_message_id) = if let Some((outcome, time, sequence)) = end {
+        let preceding = connection.query_row_cached(
+            "SELECT CASE WHEN message_ordinal<=?2 THEN message_id END FROM main.entries INDEXED BY entries_visible_transcript
+             WHERE conversation_id=rustx_conversation_row() AND transcript_kind IS NOT NULL AND transcript_kind='message'
+               AND id<(SELECT position FROM conversation_entries WHERE wire_sequence=?1)
+             ORDER BY id DESC LIMIT 1",
+            params![sequence, retained],
+            |row| row.get::<_, Option<String>>(0),
+        ).optional().map_err(sql_error)?.flatten().map(MessageId::new);
+        (outcome, Some(time), preceding)
+    } else {
+        (InheritedTurnOutcome::IncompleteAtCut, None, None)
+    };
+    if members.is_empty()
+        && (evidence.closing.is_some()
+            || preceding_message_id.is_none()
+            || matches!(outcome, InheritedTurnOutcome::Completed))
+    {
+        return Ok((None, response));
+    }
+    let mut prompt_message_id = match &response {
+        Some(response) => response.retry_message_id.clone(),
+        None => super::reading::attempt_prompt(connection, attempt, through)?,
+    };
+    if let Some(id) = &prompt_message_id
+        && !retained_message(connection, id, retained)?
+    {
+        prompt_message_id = None;
+        if let Some(response) = &mut response {
+            response.retry_message_id = None;
+        }
+    }
+    Ok((
+        Some(TurnReadingProvenance {
+            id: crate::reading::ConversationTurnId {
+                conversation_id: conversation.clone(),
+                attempt_id: attempt.clone(),
+            },
+            process_message_ids: members,
+            preceding_message_id,
+            prompt_message_id,
+            outcome,
+            started_at: Some(started_at),
+            ended_at,
+            execution: None,
+        }),
+        response,
+    ))
+}
+
+#[cfg(test)]
+mod tests;

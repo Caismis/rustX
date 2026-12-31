@@ -11,18 +11,12 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 #[derive(schemars::JsonSchema)]
 pub enum ExecutionPermissionMode {
-    /// Native reads and approved bookkeeping are allowed; Write/Edit may
-    /// automatically change only workspace-root `PLAN.md`; Bash requires a
-    /// proven read-only classification. Other defaults refuse without a
-    /// nonblank `elevation_reason`.
+    /// Default writes target only workspace-root `PLAN.md`. Bash must be read-only.
     #[default]
     Plan,
-    /// Retain Plan's deterministic fast paths. Remaining defaults go through
-    /// the shared Auxiliary permission reviewer. Denied calls may escalate
-    /// with `elevation_reason`.
+    /// Ordinary workspace operations run directly. Other operations may require review.
     Automatic,
-    /// Default calls are allowed without Auxiliary or ordinary human review.
-    /// Effective explicit `deny` and `ask` resource settings still apply.
+    /// Allow default operations subject to explicit resource rules and domain checks.
     FullAccess,
 }
 

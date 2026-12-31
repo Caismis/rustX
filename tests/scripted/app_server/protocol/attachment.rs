@@ -5,6 +5,53 @@ use crate::durable::JournalStore;
 use crate::durable::ObservationStore;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tool_provider_never_loads_or_keeps_an_incarnation_resident() {
+    bounded(async {
+        let f = Fixture::with_session_count(None, 1).await;
+        let connection = AppServerConnection::new(f.host.clone());
+        initialize(&connection).await;
+        let old = attach(&connection, &f, 0).await;
+        let provider = |enabled| Method::ThreadToolsProvide {
+            thread_id: old.conversation_id.clone(),
+            runtime_incarnation: old.runtime_incarnation,
+            enabled,
+        };
+        assert_eq!(
+            call(&connection, 1, provider(true)).await,
+            MethodResult::ThreadToolsProvided {}
+        );
+        call(
+            &connection,
+            2,
+            Method::SessionDetach {
+                target: old.clone(),
+            },
+        )
+        .await;
+        assert_eq!(connection.attachment_counts(), (0, 0));
+        f.manager.unload(&old.conversation_id).await.unwrap();
+        assert_eq!(
+            rejected(&connection, provider(true)).await,
+            ErrorData::StaleAttachment
+        );
+        assert_eq!(
+            f.manager.residency(&old.conversation_id),
+            super::super::ResidencyState::Unloaded
+        );
+        let fresh = attach(&connection, &f, 0).await;
+        assert_ne!(fresh.runtime_incarnation, old.runtime_incarnation);
+        assert_eq!(
+            rejected(&connection, provider(true)).await,
+            ErrorData::StaleAttachment
+        );
+        call(&connection, 3, provider(false)).await;
+        call(&connection, 4, Method::SessionDetach { target: fresh }).await;
+        f.close().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn detach_during_unloading_needs_no_operation_lease() {
     bounded(async {
         let f = Fixture::with_session_count(None, 1).await;
@@ -625,7 +672,10 @@ async fn one_connection_pipelines_sessions_without_cross_routing_and_detach_keep
         assert_eq!(before, after, "catalog summary changes no Session field");
         assert!(after_cursor >= before_cursor);
         frozen.inner.unpark_projection_worker();
-        let mut checked_cursor = before_cursor;
+        let mut checked_cursor = connection
+            .registration_for_test(&a)
+            .accepted_cursor()
+            .unwrap();
         let mut seen = std::collections::BTreeSet::new();
         while seen.len() != 2 || checked_cursor < after_cursor {
             let notification = connection.next_notification().await.notification;
@@ -638,43 +688,26 @@ async fn one_connection_pipelines_sessions_without_cross_routing_and_detach_keep
             ) {
                 continue;
             }
-            let NotificationMethod::Event {
+            let NotificationMethod::View {
                 target,
-                event,
-                cursor,
+                view: checkpoint,
                 ..
             } = notification
             else {
                 panic!("event")
             };
             assert!(target == a || target == b);
-            if target == a && cursor > before_cursor && cursor <= after_cursor {
-                assert_eq!(cursor.get(), checked_cursor.get() + 1);
-                assert!(event.facts().iter().all(|fact| matches!(
-                    fact,
-                    RuntimeClientEvent::ReadDomainsUpdated { .. }
-                        | RuntimeClientEvent::TraceChanged
-                )));
-
-                checked_cursor = cursor;
+            if target == a {
+                assert!(checkpoint.cursor > checked_cursor);
+                checked_cursor = checkpoint.cursor;
             }
-            if event
-                .facts()
-                .iter()
-                .any(|fact| matches!(fact, RuntimeClientEvent::AttemptStarted { .. }))
-            {
-                seen.insert(target.session_id.clone());
-            }
-            if let RuntimeClientEvent::CheckpointAdvanced { checkpoint, .. } = &*event
-                && checkpoint.snapshot.attempt.as_ref().is_some_and(|attempt| {
-                    matches!(
-                        attempt.phase,
-                        crate::runtime_client::RuntimeClientAttemptPhase::Admitted
-                            | crate::runtime_client::RuntimeClientAttemptPhase::Running
-                    )
-                })
-            {
-                assert_eq!(checkpoint.cursor, cursor);
+            if checkpoint.snapshot.attempt.as_ref().is_some_and(|attempt| {
+                matches!(
+                    attempt.phase,
+                    crate::runtime_client::RuntimeClientAttemptPhase::Admitted
+                        | crate::runtime_client::RuntimeClientAttemptPhase::Running
+                )
+            }) {
                 assert_eq!(checkpoint.read_cut.conversation_id, target.conversation_id);
                 seen.insert(target.session_id.clone());
             }
@@ -740,12 +773,14 @@ async fn one_connection_pipelines_sessions_without_cross_routing_and_detach_keep
         assert_eq!(snapshot.conversation_id, a.conversation_id);
         f.gates[1].release();
         loop {
-            if let NotificationMethod::Event { target, event, .. } =
+            if let NotificationMethod::View { target, view, .. } =
                 connection.next_notification().await.notification
-                && event
-                    .facts()
-                    .iter()
-                    .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
+                && view.snapshot.attempt.as_ref().is_some_and(|attempt| {
+                    matches!(
+                        attempt.phase,
+                        crate::runtime_client::snapshot::RuntimeClientAttemptPhase::Settled { .. }
+                    )
+                })
             {
                 assert_eq!(target, b);
                 break;
@@ -865,7 +900,7 @@ async fn t13_attach_identity_checkpoint_and_subscribe_preserve_the_native_cut() 
         )
         .await;
         let mut previous = cursor.get();
-        let mut occurrences = 0;
+
         f.gates[0].release();
         loop {
             let notification = connection.next_notification().await.notification;
@@ -878,44 +913,28 @@ async fn t13_attach_identity_checkpoint_and_subscribe_preserve_the_native_cut() 
             ) {
                 continue;
             }
-            let NotificationMethod::Event {
+            let NotificationMethod::View {
                 target: routed,
-                cursor,
-                event,
+                view,
                 ..
             } = notification
             else {
                 panic!("event")
             };
             assert_eq!(routed, target);
-            assert_eq!(cursor.get(), previous + 1);
-            previous = cursor.get();
-            let (events, revision) = match event.as_ref() {
-                RuntimeClientEvent::ProjectionTransition { events, metadata } => {
-                    (events, metadata.read_cut.revision)
-                }
-                RuntimeClientEvent::ProjectionDelta { events, metadata } => {
-                    (events, metadata.read_cut.revision)
-                }
-                _ => panic!("one bounded native transition"),
-            };
-            assert_eq!(revision, cursor.get());
-            let mut settled = false;
-            for event in events {
-                if let RuntimeClientEvent::InboundEnqueued { message, .. } = event {
-                    assert_eq!(message.id, accepted.message_id);
-                    occurrences += 1;
-                }
-                settled |= matches!(event, RuntimeClientEvent::AttemptSettled { .. });
-            }
-            if settled {
+            assert!(view.cursor.get() > previous);
+            previous = view.cursor.get();
+            if view.snapshot.attempt.as_ref().is_some_and(|attempt| {
+                matches!(
+                    attempt.phase,
+                    crate::runtime_client::snapshot::RuntimeClientAttemptPhase::Settled { .. }
+                )
+            }) {
+                assert_eq!(view.snapshot.messages.iter().filter(|message|matches!(message,crate::message::types::MessageBlock::User(user) if user.id==accepted.message_id)).count(),1);
                 break;
             }
         }
-        assert_eq!(
-            occurrences, 1,
-            "publication is delivered once after the snapshot"
-        );
+
         let response = connection
             .handle_request(Request {
                 jsonrpc: JsonRpcVersion::V2,
@@ -930,7 +949,7 @@ async fn t13_attach_identity_checkpoint_and_subscribe_preserve_the_native_cut() 
             response,
             Response::Failure(Failure {
                 error: RpcError {
-                    data: Some(ErrorData::ResyncRequired),
+                    data: Some(ErrorData::InvalidParams),
                     ..
                 },
                 ..
@@ -1298,10 +1317,9 @@ async fn t07_t13_source_failure_fences_registration_without_replay_loss_or_curso
                     assert!(message.contains("same-fence source failure"));
                     break;
                 }
-                NotificationMethod::ResyncRequired { .. }
-                | NotificationMethod::Event { .. }
+                NotificationMethod::View { .. }
                 | NotificationMethod::Closed { .. } => {
-                    panic!("source failure is neither replay loss nor an event/close")
+                    panic!("a failed source cannot publish a view")
                 }
                 _ => {}
             }
@@ -1361,26 +1379,22 @@ async fn t07_t13_source_failure_fences_registration_without_replay_loss_or_curso
         assert_eq!(journal_through, (original_cut.read.journal != 0).then_some(original_cut.read.journal));
         loop {
             match connection.next_notification().await.notification {
-                NotificationMethod::Event {
+                NotificationMethod::View {
                     registration_id: found,
-                    cursor,
-                    event,
+                    view,
                     ..
                 } => {
                     assert_eq!(found, successor);
-                    assert_eq!(cursor.get(), checkpoint.cursor.get() + 1);
-                    assert!(
-                        event.facts().iter().any(|fact| matches!(
-                            fact,
-                            RuntimeClientEvent::ReadDomainsUpdated { .. }
-                        ))
+                    assert!(view.cursor > checkpoint.cursor);
+                    assert_eq!(
+                        view.read_cut.source_cut.as_ref().unwrap().read.journal,
+                        original_cut.read.journal
                     );
                     break;
                 }
-                NotificationMethod::ResyncRequired { .. }
-                | NotificationMethod::ObservationUnavailable { .. }
+                NotificationMethod::ObservationUnavailable { .. }
                 | NotificationMethod::Closed { .. } => {
-                    panic!("same-fence successful repair remains continuously replayable")
+                    panic!("successful repair must publish the current view")
                 }
                 _ => {}
             }
@@ -1395,6 +1409,88 @@ async fn t07_t13_source_failure_fences_registration_without_replay_loss_or_curso
         drop(inner);
         drop(native);
         fixture.close().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn accepted_view_defers_only_display_and_delivers_the_quiet_newest_state_after_cancellation()
+{
+    use crate::app_server::registration::Acceptance;
+    use std::task::Poll;
+
+    bounded(async {
+        let f = Fixture::with_session_count(None, 1).await;
+        let connection = AppServerConnection::new(f.host.clone());
+        initialize(&connection).await;
+        let target = attach(&connection, &f, 0).await;
+        let identity = f.manager.load(&target.session_id, None).await.unwrap();
+        let runtime = identity.inspect_runtime().unwrap();
+        let host = f.manager.configuration_host(&target.session_id).unwrap();
+        host.projection_settled().await;
+        let after_cursor = host.checkpoint().unwrap().cursor;
+        call(
+            &connection,
+            400,
+            Method::SessionSubscribe {
+                target: target.clone(),
+                after_cursor,
+            },
+        )
+        .await;
+        let before = runtime.settlement_ordinal_for_test();
+        runtime.submit_inbound(input("request-A")).await.unwrap();
+        f.gates[0].wait_entered().await;
+        let (first, publication) = loop {
+            let (notification, publication) = connection.next_notification_candidate().await;
+            if let NotificationMethod::View { view, .. } = notification.notification {
+                break (view, publication.unwrap());
+            }
+        };
+        f.gates[0].release();
+        runtime.attempt_settlement(before).await;
+        host.projection_settled().await;
+        let quiet = host.checkpoint().unwrap();
+        assert!(quiet.cursor > first.cursor);
+        assert!(!quiet.snapshot.transcript.content.is_empty());
+        assert!(quiet.content.iter().all(|binding| {
+            !quiet
+                .snapshot
+                .transcript
+                .content
+                .iter()
+                .any(|child| child.content_ref == binding.content_ref)
+        }));
+
+        tokio::time::pause();
+        assert!(matches!(
+            publication.hand_off("view", |_| Poll::Ready(Ok(()))),
+            Acceptance::Accepted(None, ())
+        ));
+        drop(publication);
+        let next = || async {
+            loop {
+                if let NotificationMethod::View { view, .. } =
+                    connection.next_notification().await.notification
+                {
+                    break view;
+                }
+            }
+        };
+        assert!(futures_util::poll!(Box::pin(next())).is_pending());
+        let interval = std::time::Duration::from_millis(33);
+        tokio::time::advance(interval / 2).await;
+        assert!(futures_util::poll!(Box::pin(next())).is_pending());
+        tokio::time::advance(interval).await;
+        let latest = tokio::time::timeout(interval, next()).await.unwrap();
+        tokio::time::resume();
+        assert_eq!(latest.cursor, quiet.cursor);
+        assert_eq!(latest.snapshot.transcript, quiet.snapshot.transcript);
+        assert_eq!(latest.snapshot.attempt, quiet.snapshot.attempt);
+        drop(runtime);
+        drop(identity);
+        connection.close();
+        f.close().await;
     })
     .await;
 }

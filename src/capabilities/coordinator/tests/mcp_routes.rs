@@ -3,10 +3,7 @@ use std::sync::atomic::Ordering;
 
 use serde_json::{Value, json};
 
-use super::{
-    NoProgress, PeerServer, RAW_TOOL, build_coordinator, empty_discovery, native_binding,
-    plugin_binding,
-};
+use super::{NoProgress, PeerServer, RAW_TOOL, build_coordinator, native_binding, plugin_binding};
 use crate::capabilities::selection::{
     CodeMode, RouteStatus, SourceExposure, SourcePolicyDocument, SourceToolSelection,
 };
@@ -23,7 +20,7 @@ use crate::tools::executor::{
 };
 use crate::tools::invocation::{
     FixedLeafArguments, NativeInvocationFact, NativeInvocationScope, NativeInvocationServices,
-    ProgrammaticInvocationScope, Review, invoke_fixed_leaf, resource_permission,
+    ProgrammaticInvocationScope, invoke_fixed_leaf, resource_permission,
 };
 use crate::tools::mcp::fixture::FixtureServer;
 use crate::tools::mcp::{RESOURCE_TOOL_NAMES, mcp_tool_id};
@@ -65,7 +62,9 @@ fn context(runtime: &ConversationToolRuntime) -> ToolExecutionContext<'_> {
 fn services(runtime: &ConversationToolRuntime, mode: ApprovalMode) -> NativeInvocationServices {
     NativeInvocationServices {
         task: None,
-        lifecycle: crate::agent::AttemptLifecycle::default().with_approval_mode(mode),
+        lifecycle: crate::agent::AttemptLifecycle::from_policy(
+            crate::agent::lifecycle::ConfiguredApprovalPolicy::new(mode),
+        ),
         runtime: runtime.clone(),
         clock: Arc::new(ManualMonotonicClock::new()),
         leaf_policy: crate::tools::deadline::ToolExecutionDeadlinePolicy::default(),
@@ -82,13 +81,12 @@ async fn script_call(
     entry: &ToolRegistration,
     arguments: Value,
     mode: ApprovalMode,
-    review: Review,
 ) -> ToolExecutionStatus {
     let parent = ToolCallOccurrenceRef::new(MessageId::new("outer"), ContentBlockIndex::new(0));
     let mut context = context(runtime);
     context.canonical_occurrence = Some(&parent);
     context.native = Some(Arc::new(services(runtime, mode)));
-    let program = ProgrammaticInvocationScope::new(&context, review).unwrap();
+    let program = ProgrammaticInvocationScope::new(&context).unwrap();
     let mut starts = 0;
     let result = program
         .invoke_leaf(
@@ -264,14 +262,7 @@ async fn check_tools(
             let (again, _) = directory.resolve(&path, &cancellation).await.unwrap();
             assert!(Arc::ptr_eq(&entry.executor, &again.executor));
             assert_eq!(
-                script_call(
-                    runtime,
-                    &entry,
-                    json!({}),
-                    ApprovalMode::FullAccess,
-                    Review::ModeCleared
-                )
-                .await,
+                script_call(runtime, &entry, json!({}), ApprovalMode::FullAccess).await,
                 ToolExecutionStatus::Success
             );
         }
@@ -321,14 +312,7 @@ async fn check_resources(
             .resolve(&[list.into()], &context(runtime).cancellation)
             .await
             .unwrap();
-        let status = script_call(
-            runtime,
-            &entry,
-            args,
-            ApprovalMode::FullAccess,
-            Review::ModeCleared,
-        )
-        .await;
+        let status = script_call(runtime, &entry, args, ApprovalMode::FullAccess).await;
         assert_resource_access(status, script);
     }
     assert_eq!(
@@ -403,7 +387,7 @@ async fn mixed_sources(mode: CodeMode, plugin: bool) {
     }
     select(&mut inputs, mode);
     let candidate = owner
-        .prepare_captured_inputs(inputs, empty_discovery(), &CancellationSignal::new())
+        .prepare_captured_inputs(inputs, Arc::default(), &CancellationSignal::new())
         .await
         .unwrap();
     let snapshot = candidate.configuration_snapshot(&owner.current_snapshot());
@@ -499,11 +483,7 @@ async fn missing_exact_name_blocks_admission_or_first_use_without_partial_dispat
             );
             select(&mut inputs, CodeMode::CodeOnly);
             let result = owner
-                .prepare_captured_inputs(
-                    inputs.clone(),
-                    empty_discovery(),
-                    &CancellationSignal::new(),
-                )
+                .prepare_captured_inputs(inputs.clone(), Arc::default(), &CancellationSignal::new())
                 .await;
             if exposure == SourceExposure::Direct {
                 assert!(
@@ -528,6 +508,34 @@ async fn missing_exact_name_blocks_admission_or_first_use_without_partial_dispat
     }
 }
 
+async fn check_plugin_python_default(
+    entry: &ToolRegistration,
+    binding: &crate::tools::mcp::McpServerBinding,
+    runtime: &ConversationToolRuntime,
+    peer: &PeerServer,
+) {
+    let mut python = binding.clone();
+    python.transport = crate::tools::mcp::McpTransportConfig::PluginPython;
+    let managed = crate::tools::mcp::with_binding_permissions(
+        entry.definition.clone(),
+        entry.executor.clone(),
+        &python,
+    );
+    let call = request(
+        managed.definition.id.clone(),
+        managed.definition.name.clone(),
+        json!({}),
+    );
+    let mut registry = ToolRegistry::new();
+    registry.register_registration(managed).unwrap();
+    let before = peer.calls().len();
+    assert!(matches!(
+        direct_call(&registry, runtime, &call, ApprovalMode::Automatic).await,
+        ToolExecutionStatus::Denied { .. }
+    ));
+    assert_eq!(peer.calls().len(), before);
+}
+
 async fn check_permissions(
     runtime: &ConversationToolRuntime,
     registry: &ToolRegistry,
@@ -536,7 +544,6 @@ async fn check_permissions(
     expected: ResourcePermissionSet,
     lazy: bool,
 ) {
-    use ResourcePermissionValue::{Ask, Deny};
     let definition = &entry.definition;
     assert_eq!(definition.source_local_name(), RAW_TOOL);
     assert_eq!(entry.resource_permissions, Some(expected));
@@ -552,11 +559,11 @@ async fn check_permissions(
         ApprovalMode::FullAccess,
     ] {
         let permission = expected.for_mode(mode);
+        let allowed = permission == ResourcePermissionValue::Allow
+            || (permission == ResourcePermissionValue::Default
+                && matches!(mode, ApprovalMode::Automatic | ApprovalMode::FullAccess));
         if let Some(prepared) = &prepared {
             assert_eq!(resource_permission(prepared, None, mode), permission);
-            let allowed = permission == ResourcePermissionValue::Allow
-                || (permission == ResourcePermissionValue::Default
-                    && mode == ApprovalMode::FullAccess);
             let before = peer.calls().len();
             let status = direct_call(registry, runtime, &direct, mode).await;
             if allowed {
@@ -569,31 +576,19 @@ async fn check_permissions(
             }
             assert_eq!(peer.calls().len(), before + usize::from(allowed));
         }
-        for review in [Review::ModeCleared, Review::HumanApproved] {
-            let before = peer.calls().len();
-            let status = script_call(runtime, entry, json!({}), mode, review).await;
-            let needs_plan_approval =
-                mode == ApprovalMode::Plan && permission == ResourcePermissionValue::Default;
-            let blocked = permission == Deny
-                || (review == Review::ModeCleared && (permission == Ask || needs_plan_approval));
-            if blocked {
-                let ToolExecutionStatus::Denied { reason } = status else {
-                    panic!("{mode:?} {review:?} {permission:?} should block dispatch: {status:?}");
-                };
-                assert!(reason.contains(if needs_plan_approval {
-                    "elevation_reason"
-                } else if permission == Ask {
-                    "Human approval"
-                } else {
-                    "denied"
-                }));
-            } else {
-                assert_eq!(status, ToolExecutionStatus::Success);
-            }
-            let calls = peer.calls();
-            assert_eq!(calls.len(), before + usize::from(!blocked));
-            assert!(calls.iter().all(|name| name == RAW_TOOL));
+        let before = peer.calls().len();
+        let status = script_call(runtime, entry, json!({}), mode).await;
+        if allowed {
+            assert_eq!(status, ToolExecutionStatus::Success);
+        } else {
+            assert!(
+                matches!(status, ToolExecutionStatus::Denied { .. }),
+                "{mode:?} {permission:?}: {status:?}"
+            );
         }
+        let calls = peer.calls();
+        assert_eq!(calls.len(), before + usize::from(allowed));
+        assert!(calls.iter().all(|name| name == RAW_TOOL));
     }
 }
 
@@ -623,6 +618,7 @@ fn permission_matrix() -> (
 
 #[tokio::test]
 async fn same_raw_name_keeps_server_and_exact_permissions_across_reviews_and_reset() {
+    use ApprovalMode::{Automatic, FullAccess, Plan};
     use ResourcePermissionValue::Deny;
     let standalone = PeerServer::start(RAW_TOOL).await;
     let plugin = PeerServer::start(RAW_TOOL).await;
@@ -660,21 +656,14 @@ async fn same_raw_name_keeps_server_and_exact_permissions_across_reviews_and_res
                 permissions.insert(RAW_TOOL.into(), policy);
             }
         }
-        for lazy in [false, true] {
+        for exposure in [SourceExposure::Direct, SourceExposure::CodeMode] {
+            let lazy = exposure == SourceExposure::CodeMode;
             for policy in inputs.agent_activation.profile.tools.sources.values_mut() {
-                policy.exposure = if lazy {
-                    SourceExposure::CodeMode
-                } else {
-                    SourceExposure::Direct
-                };
+                policy.exposure = exposure;
             }
             select(&mut inputs, CodeMode::Hybrid);
             let candidate = owner
-                .prepare_captured_inputs(
-                    inputs.clone(),
-                    empty_discovery(),
-                    &CancellationSignal::new(),
-                )
+                .prepare_captured_inputs(inputs.clone(), Arc::default(), &CancellationSignal::new())
                 .await
                 .unwrap();
             let mut snapshot = candidate.configuration_snapshot(&owner.current_snapshot());
@@ -686,13 +675,9 @@ async fn same_raw_name_keeps_server_and_exact_permissions_across_reviews_and_res
                     format!("mcp__{id}")
                 };
                 let path = [namespace, RAW_TOOL.into()];
-                if let Some(mode) = [
-                    ApprovalMode::Plan,
-                    ApprovalMode::Automatic,
-                    ApprovalMode::FullAccess,
-                ]
-                .into_iter()
-                .find(|mode| policy.for_mode(*mode) == Deny)
+                if let Some(mode) = [Plan, Automatic, FullAccess]
+                    .into_iter()
+                    .find(|mode| policy.for_mode(*mode) == Deny)
                 {
                     Arc::make_mut(&mut snapshot).permission_mode = mode;
                     let denied = owner.build_code_directory(&snapshot);
@@ -702,13 +687,18 @@ async fn same_raw_name_keeps_server_and_exact_permissions_across_reviews_and_res
                     );
                 }
                 Arc::make_mut(&mut snapshot).permission_mode = if policy.automatic == Deny {
-                    ApprovalMode::Plan
+                    Plan
                 } else {
-                    ApprovalMode::Automatic
+                    Automatic
                 };
                 let directory = owner.build_code_directory(&snapshot);
                 let (entry, _) = directory.resolve(&path, &cancellation).await.unwrap();
                 assert_eq!(entry.definition.id, ToolId::new(mcp_tool_id(id, RAW_TOOL)));
+                if id == &plugin_id && policy.automatic == ResourcePermissionValue::Default && !lazy
+                {
+                    check_plugin_python_default(&entry, &inputs.mcp_servers[id], &runtime, peer)
+                        .await;
+                }
                 check_permissions(
                     &runtime,
                     snapshot.tool_registry(),
@@ -739,11 +729,7 @@ async fn a_denied_sole_source_removes_both_code_mode_tools_at_admission() {
         }
         select(&mut inputs, CodeMode::Hybrid);
         let candidate = owner
-            .prepare_captured_inputs(
-                inputs.clone(),
-                empty_discovery(),
-                &CancellationSignal::new(),
-            )
+            .prepare_captured_inputs(inputs.clone(), Arc::default(), &CancellationSignal::new())
             .await
             .unwrap();
         let base = candidate.configuration_snapshot(&owner.current_snapshot());

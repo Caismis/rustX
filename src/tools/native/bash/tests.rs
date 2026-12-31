@@ -211,6 +211,13 @@ async fn programmatic_bash_returns_a_mebibyte_of_head_and_tail_and_a_complete_lo
             );
         } else {
             assert_eq!(preview, expected);
+            assert!(result.managed_output.is_none());
+            assert!(
+                std::fs::read_dir(artifacts.root())
+                    .unwrap()
+                    .next()
+                    .is_none()
+            );
             assert_eq!(value["truncated"], false);
             assert!(value.get("full_output_path").is_none());
         }
@@ -220,13 +227,21 @@ async fn programmatic_bash_returns_a_mebibyte_of_head_and_tail_and_a_complete_lo
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn read_and_grep_disclose_partial_capture_after_client_shutdown() {
+    use sha2::Digest as _;
+
     let (_dir, artifacts, tool_output, workspace) = fixture();
     let path = workspace
         .root()
         .join("rx-aaaaaaaaaaaaaaaa/e-bbbbbbbbbbbbbbbb.output");
     let mut publication = crate::tools::capture::Publication::start(artifacts.clone()).unwrap();
     publication.append(b"first line\n").unwrap();
-    publication.finish(&path, None, false).unwrap();
+    publication
+        .finish(
+            11,
+            sha2::Sha256::digest(b"first line\n").into(),
+            Some((&path, false)),
+        )
+        .unwrap();
     let environment = ToolEnvironment::new();
     for (tool, name, args) in [
         (

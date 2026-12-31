@@ -8,6 +8,7 @@ use crate::durable::{
 use crate::durable::{ConversationStore, ConversationStoreError, LineageSeed};
 use chrono::Utc;
 use rusqlite::params;
+use rustx_durable::store::observation::RequestFieldSource;
 use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::message::types::MessageBlock;
 use rustx_types::model::finish::ModelFinishReason;
@@ -158,7 +159,11 @@ fn t08_t12_t19_request_metadata_requires_the_original_message_producer_path() {
         "value".into(),
     ];
     let selected = store
-        .request_field_header_at(started.sequence, started.sequence, &path)
+        .request_field_header_at(
+            RequestFieldSource::Frozen(started.sequence),
+            started.sequence,
+            &path,
+        )
         .unwrap();
     assert_eq!(selected.value, opaque);
     assert!(
@@ -168,7 +173,7 @@ fn t08_t12_t19_request_metadata_requires_the_original_message_producer_path() {
     assert!(selected.content.is_empty() && selected.collections.is_empty());
     let page = store
         .request_field_page_at(
-            started.sequence,
+            RequestFieldSource::Frozen(started.sequence),
             started.sequence,
             &["tools".into(), "0".into(), "input_schema".into()],
             0,
@@ -184,7 +189,7 @@ fn t08_t12_t19_request_metadata_requires_the_original_message_producer_path() {
     assert!(schema.content.is_empty() && schema.collections.is_empty());
     let messages = store
         .request_field_page_at(
-            started.sequence,
+            RequestFieldSource::Frozen(started.sequence),
             started.sequence,
             &["messages".into()],
             0,
@@ -194,7 +199,11 @@ fn t08_t12_t19_request_metadata_requires_the_original_message_producer_path() {
     let message = &messages.fields[0];
     assert!(!message.content.is_empty() && !message.collections.is_empty());
     let selected = store
-        .request_field_header_at(started.sequence, started.sequence, &message.path)
+        .request_field_header_at(
+            RequestFieldSource::Frozen(started.sequence),
+            started.sequence,
+            &message.path,
+        )
         .unwrap();
     assert_eq!(selected.content, message.content);
     assert_eq!(selected.collections, message.collections);
@@ -221,7 +230,7 @@ pub(crate) fn assert_deferred_original_schema(
         "value".into(),
     ];
     let field = store
-        .request_field_header_at(sequence, sequence, &path)
+        .request_field_header_at(RequestFieldSource::Frozen(sequence), sequence, &path)
         .unwrap();
     assert!(
         field.value.is_null() && field.deferred,
@@ -230,7 +239,7 @@ pub(crate) fn assert_deferred_original_schema(
     assert!(field.content.is_empty() && field.collections.is_empty());
     let page = store
         .request_field_page_at(
-            sequence,
+            RequestFieldSource::Frozen(sequence),
             sequence,
             &["tools".into(), "1".into(), "input_schema".into()],
             0,
@@ -242,7 +251,13 @@ pub(crate) fn assert_deferred_original_schema(
         serde_json::to_value(&field).unwrap()
     );
     let chunk = store
-        .request_value_read_at(sequence, sequence, &path, 0, 65_536)
+        .request_value_read_at(
+            RequestFieldSource::Frozen(sequence),
+            sequence,
+            &path,
+            0,
+            65_536,
+        )
         .unwrap();
     assert!(chunk.next_offset.is_none());
     assert_eq!(chunk.bytes, serde_json::to_vec(original).unwrap());

@@ -1,9 +1,8 @@
 use super::{
     AttemptId, AttemptModelView, ForegroundSettlement, ForegroundToolState, RuntimeClientAttempt,
-    RuntimeClientAttemptPhase, RuntimeClientCompactionView, RuntimeClientEvent,
-    RuntimeClientOutcome, RuntimeClientProjection, RuntimeEvent, ToolCallId, ToolExecutionResult,
-    ToolExecutionStatus, ToolId, arguments_of, client_failure, foreground_slot_for_event,
-    update_stored_tool_slots,
+    RuntimeClientAttemptPhase, RuntimeClientCompactionView, RuntimeClientOutcome,
+    RuntimeClientProjection, RuntimeEvent, ToolExecutionResult, ToolExecutionStatus, arguments_of,
+    client_failure, foreground_slot_for_event, update_stored_tool_slots,
 };
 
 impl RuntimeClientProjection {
@@ -11,7 +10,7 @@ impl RuntimeClientProjection {
     pub(super) fn fold_journal_fact(
         &mut self,
         witness: crate::durable::observation::ObservationEventWitness,
-    ) -> Vec<RuntimeClientEvent> {
+    ) -> bool {
         if witness.auxiliary_call_id.is_some()
             || matches!(
                 witness.owner.as_ref(),
@@ -21,23 +20,18 @@ impl RuntimeClientProjection {
             self.prepared_journal.remove(&witness.sequence);
             self.prepared_outcomes.remove(&witness.sequence);
             let total = self
-                .auxiliary_audit_total
-                .unwrap_or_else(|| self.domain_revision("auxiliary"))
+                .source_frontiers
+                .get(crate::runtime_client::auxiliary::DOMAIN)
+                .map_or(0, |frontier| frontier.total)
                 .saturating_add(1);
             if total > 9_007_199_254_740_991 {
                 self.mark_observation_unavailable(
                     "auxiliary audit total exceeds the protocol integer domain".into(),
                 );
-                return Vec::new();
+                return false;
             }
-            self.auxiliary_audit_total = Some(total);
-            return vec![RuntimeClientEvent::CollectionChanged {
-                domain: crate::runtime_client::auxiliary::DOMAIN.into(),
-                cut: crate::runtime::identity::ObservationCollectionCut {
-                    generation: self.domain_revision("auxiliary"),
-                    total,
-                },
-            }];
+            self.set_auxiliary_audit_total(total);
+            return true;
         }
         if witness.source_unavailable {
             self.mark_observation_unavailable("native Journal display family unavailable".into());
@@ -67,15 +61,15 @@ impl RuntimeClientProjection {
                         progress.operation_id == reading.compaction.operation_id
                     });
             if manual_unreleased {
-                return Vec::new();
+                return false;
             }
-            return self.fold_compaction_reading(witness.attempt_id.as_ref(), reading);
+            return self.fold_compaction_reading(reading);
         }
         if witness.event_kind == "compaction_completed" {
             self.mark_observation_unavailable(
                 "native compaction reading source unavailable".into(),
             );
-            return Vec::new();
+            return false;
         }
         let Some(attempt) = witness.attempt_id.as_ref() else {
             if let Ok(event) =
@@ -93,7 +87,7 @@ impl RuntimeClientProjection {
             {
                 return self.fold_compaction_event(None, &event);
             }
-            return Vec::new();
+            return false;
         };
         if matches!(
             witness.owner,
@@ -108,7 +102,7 @@ impl RuntimeClientProjection {
         }
         self.tool_occurrence.clone_from(&witness.tool_occurrence);
         if witness.event_kind == "attempt_failed" {
-            return prepared.0.map_or_else(Vec::new, |error| {
+            return prepared.0.is_some_and(|error| {
                 self.settle_attempt(
                     attempt,
                     RuntimeClientOutcome::Failed {
@@ -152,7 +146,7 @@ impl RuntimeClientProjection {
             }
             self.fold_event(attempt, &event)
         } else {
-            Vec::new()
+            false
         }
     }
 
@@ -160,18 +154,15 @@ impl RuntimeClientProjection {
         &mut self,
         attempt_id: &AttemptId,
         usage: Option<&crate::model::ModelUsage>,
-    ) -> Vec<RuntimeClientEvent> {
+    ) -> bool {
         if let Some(usage) = usage
             && let Some(attempt) = self.snapshot.attempt.as_mut()
             && attempt.attempt_id.as_ref() == Some(attempt_id)
         {
             attempt.last_usage = Some(usage.clone());
-            return vec![RuntimeClientEvent::AttemptUsageUpdated {
-                attempt_id: attempt_id.clone(),
-                usage: usage.clone(),
-            }];
+            return true;
         }
-        Vec::new()
+        false
     }
 
     pub(super) fn start_tool_witness(
@@ -214,34 +205,15 @@ impl RuntimeClientProjection {
         attempt: &AttemptId,
         witness: &crate::durable::observation::ObservationEventWitness,
         source: Option<crate::observation::tool::JournalFieldRef>,
-    ) -> Vec<RuntimeClientEvent> {
-        let value = &witness.value;
-        let tool_call_id = value
-            .get("tool_call_id")
-            .and_then(serde_json::Value::as_str)
-            .filter(|id| id.len() <= 256)
-            .map(ToolCallId::new);
-        let tool_id = value
-            .get("tool_id")
-            .and_then(serde_json::Value::as_str)
-            .filter(|id| id.len() <= 256)
-            .map(ToolId::new);
+    ) -> bool {
         let occurrence = self.tool_display_occurrence();
-        let metadata_ref = self.tool_display_metadata();
         if witness.event_kind == "tool_execution_started" {
             self.start_tool_witness(attempt, occurrence.as_ref());
-            return vec![RuntimeClientEvent::ToolExecutionStarted {
-                attempt_id: attempt.clone(),
-                occurrence,
-                metadata_ref,
-                tool_call_id,
-                tool_id,
-            }];
+            return true;
         }
         let Some(mut result) = crate::observation::tool::tool_witness_result(witness) else {
-            return Vec::new();
+            return false;
         };
-        let mut result_metadata_ref = None;
         let result_source = source;
         if let Some(slot) = self
             .snapshot
@@ -256,7 +228,7 @@ impl RuntimeClientProjection {
             })
         {
             if matches!(slot.state, ForegroundToolState::Settled { .. }) {
-                return Vec::new();
+                return false;
             }
             if let Some(committed) = &slot.committed_result {
                 result.content.clone_from(&committed.content);
@@ -264,7 +236,6 @@ impl RuntimeClientProjection {
                 result.deliveries.clone_from(&committed.deliveries);
                 result.workflow.clone_from(&committed.workflow);
                 result.managed_output.clone_from(&committed.managed_output);
-                result_metadata_ref.clone_from(&slot.result_metadata_ref);
             }
             slot.state = ForegroundToolState::Settled {
                 arguments: arguments_of(&slot.state),
@@ -290,26 +261,13 @@ impl RuntimeClientProjection {
                 slot.result_source.clone_from(&result_source);
             });
         }
-        vec![RuntimeClientEvent::ToolExecutionSettled {
-            attempt_id: attempt.clone(),
-            occurrence,
-            metadata_ref,
-            tool_call_id,
-            tool_id,
-            result: Box::new(result),
-            result_source,
-            result_metadata_ref,
-        }]
+        true
     }
 
     #[allow(clippy::too_many_lines, clippy::match_same_arms)]
-    pub(super) fn fold_event(
-        &mut self,
-        attempt_id: &AttemptId,
-        event: &RuntimeEvent,
-    ) -> Vec<RuntimeClientEvent> {
+    pub(super) fn fold_event(&mut self, attempt_id: &AttemptId, event: &RuntimeEvent) -> bool {
         match event {
-            RuntimeEvent::ToolCallRequested { .. } => Vec::new(),
+            RuntimeEvent::ToolCallRequested { .. } => false,
             RuntimeEvent::ModelRequestStarted {
                 owner: crate::model::snapshot::ModelRequestOwner::Auxiliary { .. },
                 ..
@@ -324,7 +282,7 @@ impl RuntimeClientProjection {
             }
             | RuntimeEvent::AuxiliaryCallStarted { .. }
             | RuntimeEvent::AuxiliaryCallSettled { .. }
-            | RuntimeEvent::AuxiliaryRetryScheduled { .. } => Vec::new(),
+            | RuntimeEvent::AuxiliaryRetryScheduled { .. } => false,
             RuntimeEvent::AttemptStarted { .. } => {
                 let model = self.frozen_attempt_model(attempt_id);
                 let execution_settings = self.frozen_execution_settings(attempt_id);
@@ -340,11 +298,7 @@ impl RuntimeClientProjection {
                     execution_settings: execution_settings.clone(),
                 }))
                 .into();
-                vec![RuntimeClientEvent::AttemptStarted {
-                    attempt_id: attempt_id.clone(),
-                    model,
-                    execution_settings,
-                }]
+                true
             }
             RuntimeEvent::AttemptCompleted { finish_reason, .. } => self.settle_attempt(
                 attempt_id,
@@ -378,27 +332,24 @@ impl RuntimeClientProjection {
                     && attempt.attempt_id.as_ref() == Some(attempt_id)
                 {
                     attempt.turn = attempt.turn.saturating_add(1);
-                    return vec![RuntimeClientEvent::AttemptTurnUpdated {
-                        attempt_id: attempt_id.clone(),
-                        turn: attempt.turn,
-                    }];
+                    return true;
                 }
-                Vec::new()
+                false
             }
             RuntimeEvent::TurnCompleted
             | RuntimeEvent::ModelRequestStarted { .. }
             | RuntimeEvent::ModelRequestFailed { .. }
-            | RuntimeEvent::ModelRetryScheduled { .. } => Vec::new(),
-            RuntimeEvent::ContextContributionEmitted { .. } => Vec::new(),
+            | RuntimeEvent::ModelRetryScheduled { .. } => false,
+            RuntimeEvent::ContextContributionEmitted { .. } => false,
             RuntimeEvent::ModelRequestCompleted { usage, .. } => {
                 self.fold_request_usage(attempt_id, usage.as_ref())
             }
             RuntimeEvent::AssistantMessageCommitted { .. }
-            | RuntimeEvent::ToolMessageCommitted { .. } => Vec::new(),
-            RuntimeEvent::InboundTurnAdopted { .. } => Vec::new(),
+            | RuntimeEvent::ToolMessageCommitted { .. } => false,
+            RuntimeEvent::InboundTurnAdopted { .. } => false,
             RuntimeEvent::ToolExecutionStarted {
                 tool_call_id,
-                tool_id,
+                tool_id: _,
             } => {
                 if let Some(attempt) = self.snapshot.attempt.as_mut()
                     && attempt.attempt_id.as_ref() == Some(attempt_id)
@@ -414,22 +365,16 @@ impl RuntimeClientProjection {
                         progress: None,
                     };
                 }
-                vec![RuntimeClientEvent::ToolExecutionStarted {
-                    attempt_id: attempt_id.clone(),
-                    occurrence: self.tool_display_occurrence(),
-                    metadata_ref: self.tool_display_metadata(),
-                    tool_call_id: crate::observation::tool::inline_call_id(tool_call_id),
-                    tool_id: crate::observation::tool::inline_tool_id(tool_id),
-                }]
+                true
             }
             RuntimeEvent::ToolExecutionProgress {
                 tool_call_id,
-                tool_id,
+                tool_id: _,
                 execution_id,
                 progress,
             } => {
                 if execution_id.is_some() {
-                    return Vec::new();
+                    return false;
                 }
                 if let Some(attempt) = self.snapshot.attempt.as_mut()
                     && attempt.attempt_id.as_ref() == Some(attempt_id)
@@ -445,44 +390,23 @@ impl RuntimeClientProjection {
                         progress: Some(progress.clone()),
                     };
                 }
-                vec![RuntimeClientEvent::ToolExecutionProgress {
-                    attempt_id: attempt_id.clone(),
-                    occurrence: self.tool_display_occurrence(),
-                    metadata_ref: self.tool_display_metadata(),
-                    tool_call_id: crate::observation::tool::inline_call_id(tool_call_id),
-                    tool_id: crate::observation::tool::inline_tool_id(tool_id),
-                    execution_id: execution_id.clone(),
-                    progress: progress.clone(),
-                }]
+                true
             }
             RuntimeEvent::ToolExecutionDeadlineFired { .. }
             | RuntimeEvent::ToolExecutionCancellationRequested { .. }
             | RuntimeEvent::ToolExecutionSettlementObserved { .. }
-            | RuntimeEvent::ToolExecutionSettlementControlFailed { .. } => Vec::new(),
+            | RuntimeEvent::ToolExecutionSettlementControlFailed { .. } => false,
             RuntimeEvent::ToolExecutionCompleted {
                 tool_call_id,
-                tool_id,
+                tool_id: _,
                 result,
             } => {
-                if self.settle_foreground(attempt_id, tool_call_id, None, result)
-                    == ForegroundSettlement::AlreadySettled
-                {
-                    return Vec::new();
-                }
-                vec![RuntimeClientEvent::ToolExecutionSettled {
-                    result_source: None,
-                    result_metadata_ref: None,
-                    attempt_id: attempt_id.clone(),
-                    occurrence: self.tool_display_occurrence(),
-                    metadata_ref: self.tool_display_metadata(),
-                    tool_call_id: crate::observation::tool::inline_call_id(tool_call_id),
-                    tool_id: crate::observation::tool::inline_tool_id(tool_id),
-                    result: Box::new(result.as_ref().clone()),
-                }]
+                self.settle_foreground(attempt_id, tool_call_id, None, result)
+                    != ForegroundSettlement::AlreadySettled
             }
             RuntimeEvent::ToolExecutionFailed {
                 tool_call_id,
-                tool_id,
+                tool_id: _,
                 error,
             } => {
                 let result = ToolExecutionResult {
@@ -499,21 +423,8 @@ impl RuntimeClientProjection {
                     workflow: None,
                     managed_output: None,
                 };
-                if self.settle_foreground(attempt_id, tool_call_id, None, &result)
-                    == ForegroundSettlement::AlreadySettled
-                {
-                    return Vec::new();
-                }
-                vec![RuntimeClientEvent::ToolExecutionSettled {
-                    result_source: None,
-                    result_metadata_ref: None,
-                    attempt_id: attempt_id.clone(),
-                    occurrence: self.tool_display_occurrence(),
-                    metadata_ref: self.tool_display_metadata(),
-                    tool_call_id: crate::observation::tool::inline_call_id(tool_call_id),
-                    tool_id: crate::observation::tool::inline_tool_id(tool_id),
-                    result: Box::new(result),
-                }]
+                self.settle_foreground(attempt_id, tool_call_id, None, &result)
+                    != ForegroundSettlement::AlreadySettled
             }
             RuntimeEvent::CompactionStarted { .. }
             | RuntimeEvent::CompactionOperationUpdated { .. }
@@ -530,15 +441,15 @@ impl RuntimeClientProjection {
             | RuntimeEvent::SubagentOwnershipCommitted { .. }
             | RuntimeEvent::SubagentTerminalPublished { .. }
             | RuntimeEvent::SubagentTerminalSettled { .. }
-            | RuntimeEvent::SubagentPhysicalSettlementProven { .. } => Vec::new(),
+            | RuntimeEvent::SubagentPhysicalSettlementProven { .. } => false,
             RuntimeEvent::InteractionRequested { .. } | RuntimeEvent::InteractionSettled { .. } => {
-                Vec::new()
+                false
             }
-            RuntimeEvent::Goal { .. } => Vec::new(),
+            RuntimeEvent::Goal { .. } => false,
             RuntimeEvent::HookStopBoundary { .. }
             | RuntimeEvent::HookRunStarted { .. }
             | RuntimeEvent::HookRunSettled { .. }
-            | RuntimeEvent::ConfigurationApplied { .. } => Vec::new(),
+            | RuntimeEvent::ConfigurationApplied { .. } => false,
             RuntimeEvent::WorkflowDeliveryCommitted { .. }
             | RuntimeEvent::WorkflowStarted { .. }
             | RuntimeEvent::WorkflowBlockStarted { .. }
@@ -557,7 +468,7 @@ impl RuntimeClientProjection {
             | RuntimeEvent::WorkflowBranchSelected { .. }
             | RuntimeEvent::WorkflowCompleted { .. }
             | RuntimeEvent::WorkflowFailed { .. }
-            | RuntimeEvent::WorkflowCancelled { .. } => Vec::new(),
+            | RuntimeEvent::WorkflowCancelled { .. } => false,
         }
     }
 
@@ -573,27 +484,16 @@ impl RuntimeClientProjection {
         })
     }
 
-    pub(super) fn tool_display_metadata(&self) -> Option<crate::observation::content::ContentRef> {
-        let occurrence = self.tool_display_occurrence()?;
-        self.snapshot
-            .attempt
-            .as_ref()?
-            .foreground
-            .iter()
-            .find(|slot| slot.occurrence == occurrence)
-            .and_then(|slot| slot.metadata_ref.clone())
-    }
-
     #[allow(clippy::too_many_lines)]
     pub(super) fn fold_compaction_event(
         &mut self,
         attempt_id: Option<&AttemptId>,
         event: &RuntimeEvent,
-    ) -> Vec<RuntimeClientEvent> {
+    ) -> bool {
         match event {
             RuntimeEvent::CompactionOperationUpdated { status } => {
                 if attempt_id.is_some() || status.validate().is_err() {
-                    return Vec::new();
+                    return false;
                 }
                 let operations = &mut self.snapshot.context.compaction_operations;
                 if let Some(existing) = operations.iter_mut().find(|entry| {
@@ -608,7 +508,7 @@ impl RuntimeClientProjection {
                         || existing.status.triggering_attempt_id != status.triggering_attempt_id
                         || existing.status == *status
                     {
-                        return Vec::new();
+                        return false;
                     }
                     existing.status = status.clone();
                     existing.live = !status.phase.is_terminal();
@@ -617,7 +517,7 @@ impl RuntimeClientProjection {
                         entry.status.admission_generation >= status.admission_generation
                             || entry.status.operation_id == status.operation_id
                     }) {
-                        return Vec::new();
+                        return false;
                     }
                     if operations.len() == 2 {
                         operations.remove(0);
@@ -627,13 +527,11 @@ impl RuntimeClientProjection {
                         live: !status.phase.is_terminal(),
                     });
                 }
-                vec![RuntimeClientEvent::ContextCompactionOperationUpdated {
-                    context: Box::new(self.snapshot.context.owned()),
-                }]
+                true
             }
             RuntimeEvent::CompactionStarted { operation_id, mode } => {
                 if *mode == crate::context::operation::CompactionMode::Proactive {
-                    return Vec::new();
+                    return false;
                 }
                 if self.snapshot.context.compaction_in_progress
                     && self
@@ -643,7 +541,7 @@ impl RuntimeClientProjection {
                         .as_ref()
                         .is_some_and(|progress| &progress.operation_id == operation_id)
                 {
-                    return Vec::new();
+                    return false;
                 }
                 self.snapshot.context.compaction_progress =
                     Some(super::super::snapshot::RuntimeClientCompactionProgress {
@@ -655,10 +553,7 @@ impl RuntimeClientProjection {
                     });
                 self.snapshot.context.compaction_error = None;
                 self.snapshot.context.compaction_in_progress = true;
-                vec![RuntimeClientEvent::ContextCompactionStarted {
-                    context: Box::new(self.snapshot.context.owned()),
-                    attempt_id: attempt_id.cloned(),
-                }]
+                true
             }
             RuntimeEvent::CompactionChunkAccepted {
                 operation_id,
@@ -668,7 +563,7 @@ impl RuntimeClientProjection {
             } => {
                 let context = &mut *self.snapshot.context;
                 let Some(progress) = &mut context.compaction_progress else {
-                    return Vec::new();
+                    return false;
                 };
                 if !context.compaction_in_progress
                     || &progress.operation_id != operation_id
@@ -680,15 +575,12 @@ impl RuntimeClientProjection {
                     )
                     .is_err()
                 {
-                    return Vec::new();
+                    return false;
                 }
                 progress.accepted_fragments = *accepted_fragments;
                 progress.source_manifest = Some(source_manifest.clone());
                 progress.generation.clone_from(generation);
-                vec![RuntimeClientEvent::ContextCompactionProgressed {
-                    context: Box::new(self.snapshot.context.owned()),
-                    attempt_id: attempt_id.cloned(),
-                }]
+                true
             }
             RuntimeEvent::CompactionSkipped { operation_id } => {
                 if self
@@ -698,15 +590,12 @@ impl RuntimeClientProjection {
                     .as_ref()
                     .is_some_and(|progress| &progress.operation_id != operation_id)
                 {
-                    return Vec::new();
+                    return false;
                 }
                 self.snapshot.context.compaction_progress = None;
                 self.snapshot.context.compaction_error = None;
                 self.snapshot.context.compaction_in_progress = false;
-                vec![RuntimeClientEvent::ContextCompactionSkipped {
-                    context: Box::new(self.snapshot.context.owned()),
-                    attempt_id: attempt_id.cloned(),
-                }]
+                true
             }
             RuntimeEvent::CompactionCancelled { operation_id } => {
                 if self
@@ -716,15 +605,12 @@ impl RuntimeClientProjection {
                     .as_ref()
                     .is_some_and(|progress| &progress.operation_id != operation_id)
                 {
-                    return Vec::new();
+                    return false;
                 }
                 self.snapshot.context.compaction_progress = None;
                 self.snapshot.context.compaction_error = None;
                 self.snapshot.context.compaction_in_progress = false;
-                vec![RuntimeClientEvent::ContextCompactionCancelled {
-                    context: Box::new(self.snapshot.context.owned()),
-                    attempt_id: attempt_id.cloned(),
-                }]
+                true
             }
             RuntimeEvent::CompactionFailed {
                 operation_id,
@@ -737,16 +623,12 @@ impl RuntimeClientProjection {
                     .as_ref()
                     .is_some_and(|progress| &progress.operation_id != operation_id)
                 {
-                    return Vec::new();
+                    return false;
                 }
                 self.snapshot.context.compaction_progress = None;
                 self.snapshot.context.compaction_error = Some(error.clone());
                 self.snapshot.context.compaction_in_progress = false;
-                vec![RuntimeClientEvent::ContextCompactionFailed {
-                    context: Box::new(self.snapshot.context.owned()),
-                    attempt_id: attempt_id.cloned(),
-                    error: error.clone(),
-                }]
+                true
             }
             #[cfg(test)]
             RuntimeEvent::CompactionCompleted {
@@ -759,7 +641,6 @@ impl RuntimeClientProjection {
                 occupancy,
                 ..
             } => self.fold_compaction_completed(
-                attempt_id,
                 &RuntimeClientCompactionView {
                     operation_id: operation_id.clone(),
                     generation: *generation,
@@ -783,19 +664,17 @@ impl RuntimeClientProjection {
 
     pub(super) fn fold_compaction_reading(
         &mut self,
-        attempt_id: Option<&AttemptId>,
         reading: &crate::durable::observation::OccupancyObservation,
-    ) -> Vec<RuntimeClientEvent> {
+    ) -> bool {
         self.snapshot.context.projection_head = Some(reading.projection_head.clone());
-        self.fold_compaction_completed(attempt_id, &reading.compaction, reading.value.as_ref())
+        self.fold_compaction_completed(&reading.compaction, reading.value.as_ref())
     }
 
     pub(super) fn fold_compaction_completed(
         &mut self,
-        attempt_id: Option<&AttemptId>,
         compaction: &RuntimeClientCompactionView,
         occupancy: Option<&crate::observation::occupancy::RuntimeClientContextOccupancy>,
-    ) -> Vec<RuntimeClientEvent> {
+    ) -> bool {
         if self
             .snapshot
             .context
@@ -816,7 +695,7 @@ impl RuntimeClientProjection {
                     && latest.generation == compaction.generation
             })
         {
-            return Vec::new();
+            return false;
         }
         self.snapshot.context.compaction_error = None;
         self.snapshot.context.occupancy = occupancy.cloned();
@@ -827,30 +706,22 @@ impl RuntimeClientProjection {
             .checked_add(1)
             .expect("Runtime Client compaction count cannot overflow");
         self.snapshot.context.latest_compaction = Some(compaction.clone());
-        vec![RuntimeClientEvent::ContextCompacted {
-            attempt_id: attempt_id.cloned(),
-            context: Box::new(self.snapshot.context.owned()),
-        }]
+        true
     }
 
     pub(super) fn settle_attempt(
         &mut self,
         attempt_id: &AttemptId,
         outcome: RuntimeClientOutcome,
-    ) -> Vec<RuntimeClientEvent> {
+    ) -> bool {
         if let Some(attempt) = self.snapshot.attempt.as_mut()
             && attempt.attempt_id.as_ref() == Some(attempt_id)
         {
-            attempt.phase = RuntimeClientAttemptPhase::Settled {
-                outcome: outcome.clone(),
-            };
+            attempt.phase = RuntimeClientAttemptPhase::Settled { outcome };
             self.snapshot.context.compaction_in_progress = false;
             self.snapshot.context.compaction_progress = None;
         }
-        vec![RuntimeClientEvent::AttemptSettled {
-            attempt_id: attempt_id.clone(),
-            outcome,
-        }]
+        true
     }
 
     pub(super) fn ensure_attempt(&mut self, attempt_id: &AttemptId) {

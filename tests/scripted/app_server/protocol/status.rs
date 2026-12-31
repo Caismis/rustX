@@ -79,6 +79,42 @@ async fn thread_status_cold_reads_running_settlement_and_unload_need_no_attachme
             panic!("Thread page")
         };
         assert_eq!(data[0].status, ThreadStatus::NotLoaded);
+        let MethodResult::ThreadStatuses { data } = call(
+            &connection,
+            703,
+            Method::ThreadStatusRead {
+                thread_ids: vec![id.clone(); 64],
+            },
+        )
+        .await
+        else {
+            panic!("Expected statuses")
+        };
+        assert_eq!(data.len(), 64);
+        for row in data {
+            let status = row.unwrap();
+            assert_eq!(status.thread_id, id);
+            assert_eq!(status.status, ThreadStatus::NotLoaded);
+        }
+        for thread_ids in [vec![], vec![id.clone(); 65]] {
+            let response = connection
+                .handle_request(Request {
+                    jsonrpc: JsonRpcVersion::V2,
+                    id: RequestId::Integer(704),
+                    call: Method::ThreadStatusRead { thread_ids },
+                })
+                .await;
+            assert!(matches!(
+                response,
+                Response::Failure(Failure {
+                    error: RpcError {
+                        data: Some(ErrorData::InvalidParams),
+                        ..
+                    },
+                    ..
+                })
+            ));
+        }
         let MethodResult::LoadedThreads { data, .. } = call(
             &connection,
             702,
@@ -496,4 +532,183 @@ async fn archive_rechecks_the_exact_resident_and_native_admission_epoch() {
         })
         .await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn thread_status_churn_does_not_wake_or_recapture_other_residents() {
+    use std::sync::atomic::Ordering::SeqCst;
+
+    bounded(async {
+        let f = Fixture::with_session_count(None, 51).await;
+        let target = f.id(50).await;
+        let target_probe = f.manager.probe(&target);
+        let mut quiet = Vec::new();
+        let mut retired = 0;
+        for count in [1, 20, 50] {
+            while quiet.len() < count {
+                let index = quiet.len();
+                let probe = f.manager.probe(&f.id(index).await);
+                f.load(index).await.unwrap().unwrap();
+                probe.status_before_wait.entered().await;
+                quiet.push(probe);
+            }
+            let counters = || {
+                quiet
+                    .iter()
+                    .map(|probe| {
+                        (
+                            probe.status_wakes.load(SeqCst),
+                            probe.status_captures.load(SeqCst),
+                            *probe.status_exits.borrow(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let before = counters();
+            for _ in 0..10 {
+                target_probe.status_before_wait.arm();
+                let (first, second) = tokio::join!(f.load(50), f.load(50));
+                let first = first.unwrap().unwrap();
+                let second = second.unwrap().unwrap();
+                assert_eq!(first.incarnation_id(), second.incarnation_id());
+                target_probe.status_before_wait.entered().await;
+                target_probe.status_before_wait.release();
+                f.manager.unload(&target).await.unwrap();
+                retired += 1;
+                target_probe
+                    .status_exits
+                    .subscribe()
+                    .wait_for(|&n| n == retired)
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(counters(), before, "{count} quiet residents");
+        }
+        assert_eq!(f.provider.attempt_count(), 0);
+        f.close().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn thread_status_retired_observer_cannot_follow_a_replacement() {
+    use crate::local_runtime::session_runtime_manager::status::{
+        ThreadRuntimeStatus, ThreadStatusEvent,
+    };
+    use std::sync::atomic::Ordering::SeqCst;
+
+    bounded(async {
+        let f = Fixture::with_session_count(None, 1).await;
+        let id = f.id(0).await;
+        let probe = f.manager.probe(&id);
+        let mut changes = f.manager.status_notifications();
+        probe.fail_compose_once.store(true, SeqCst);
+        assert!(f.load(0).await.unwrap().is_err());
+        probe.status_before_wait.arm();
+        let old = f.load(0).await.unwrap().unwrap();
+        let retained = old.inspect_runtime().unwrap();
+        probe.status_before_wait.entered().await;
+        f.manager.unload(&id).await.unwrap();
+        let new = f.load(0).await.unwrap().unwrap();
+        assert_ne!(old.incarnation_id(), new.incarnation_id());
+        probe.status_before_wait.parked(2).await;
+        probe.status_before_wait.release();
+        probe
+            .status_exits
+            .subscribe()
+            .wait_for(|&n| n == 1)
+            .await
+            .unwrap();
+        drop(retained);
+        let mut last = None;
+        let mut next = async || {
+            let mut resync = false;
+            loop {
+                match changes.recv().await.unwrap() {
+                    ThreadStatusEvent::ResyncRequired => resync = true,
+                    ThreadStatusEvent::Changed(status) => {
+                        assert_eq!(status.thread_id, id);
+                        let observed = (status.status, status.incarnation);
+                        if resync && last == Some(observed) {
+                            resync = false;
+                            continue;
+                        }
+                        last = Some(observed);
+                        break observed;
+                    }
+                }
+            }
+        };
+        let transition = ThreadRuntimeStatus::Active {
+            approval: false,
+            user_input: false,
+        };
+        let old_id = Some(old.incarnation_id());
+        let new_id = Some(new.incarnation_id());
+        for expected in [
+            (transition, None),
+            (ThreadRuntimeStatus::NotLoaded, None),
+            (transition, None),
+            (ThreadRuntimeStatus::Idle, old_id),
+            (transition, old_id),
+            (ThreadRuntimeStatus::NotLoaded, None),
+            (transition, None),
+            (ThreadRuntimeStatus::Idle, new_id),
+        ] {
+            assert_eq!(next().await, expected);
+        }
+        new.inspect_runtime().unwrap().fail_residency_settlement();
+        assert_eq!(next().await, (ThreadRuntimeStatus::SystemError, new_id));
+        assert!(f.manager.unload(&id).await.is_err());
+        assert_eq!(next().await, (transition, new_id));
+        assert_eq!(next().await, (ThreadRuntimeStatus::SystemError, new_id));
+        probe
+            .status_exits
+            .subscribe()
+            .wait_for(|&n| n == 2)
+            .await
+            .unwrap();
+        assert!(changes.is_empty());
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn thread_status_sample_finishing_during_retirement_cannot_publish_idle() {
+    use crate::local_runtime::session_runtime_manager::status::{
+        ThreadRuntimeStatus, ThreadStatusEvent,
+    };
+
+    bounded(async {
+        let f = Fixture::with_session_count(None, 1).await;
+        let id = f.id(0).await;
+        let probe = f.manager.probe(&id);
+        let release = probe.status_before_publish.arm_scoped();
+        let managed = f.load(0).await.unwrap().unwrap();
+        super::super::gate_entered(&probe.status_before_publish).await;
+        let mut events = f.manager.status_notifications();
+        let unloading = f.manager.unload(&id);
+        tokio::pin!(unloading);
+        let first = tokio::select! {
+            result = &mut unloading => panic!("retired before the sample finished: {result:?}"),
+            event = events.recv() => event.unwrap(),
+        };
+        let ThreadStatusEvent::Changed(retiring) = first else {
+            panic!("missing retirement")
+        };
+        assert_eq!(retiring.incarnation, Some(managed.incarnation_id()));
+        assert!(matches!(
+            retiring.status,
+            ThreadRuntimeStatus::Active { .. }
+        ));
+        drop(release);
+        unloading.await.unwrap();
+        let ThreadStatusEvent::Changed(removed) = events.recv().await.unwrap() else {
+            panic!("missing removal")
+        };
+        assert_eq!(removed.status, ThreadRuntimeStatus::NotLoaded);
+        assert_eq!(removed.incarnation, None);
+        f.close().await;
+    })
+    .await;
 }

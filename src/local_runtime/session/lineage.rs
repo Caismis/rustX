@@ -34,7 +34,6 @@ use super::creation::{create_fork_allocation, initialize_database};
 use super::projection::seed_preview;
 use super::uploads;
 use crate::conversation::SurfaceOp;
-use crate::conversation::message_id_of;
 use crate::durable::LineageSeed;
 use crate::durable::reading::LineageReadCut;
 use crate::message::types::InboundKind;
@@ -121,21 +120,30 @@ impl SessionCatalog {
         template: &SessionPersistentState,
         source: &LineageReadCut,
     ) -> Result<PreparedLineage, SessionError> {
+        self.prepare_copy(template, source, None, LineageSide::Before, &[])
+    }
+
+    fn prepare_copy(
+        &self,
+        template: &SessionPersistentState,
+        source: &LineageReadCut,
+        boundary: Option<&MessageId>,
+        side: LineageSide,
+        editor: &[UserContentBlock],
+    ) -> Result<PreparedLineage, SessionError> {
         let (session_id, node_id, conversation_id) = self.allocate_ids()?;
-        let seed = lineage_cut(
-            &conversation_id,
-            source,
-            None,
-            crate::local_runtime::session::LineageSide::Before,
-        )?;
-        self.prepare_session_with_ids(
+        let seed = lineage_cut(&conversation_id, source, boundary, side)?;
+        let (artifacts, uploads) = self.lineage_files(source, &seed, editor)?;
+        let mut prepared = self.prepare_session_with_ids(
             template,
             session_id,
             node_id,
             conversation_id,
             &seed,
-            self.lineage_artifacts(source, &seed)?.as_ref(),
-        )
+            artifacts.as_ref(),
+        )?;
+        prepared.uploads = uploads;
+        Ok(prepared)
     }
 
     pub(crate) fn prepare_fork_session(
@@ -151,27 +159,9 @@ impl SessionCatalog {
         ),
         SessionError,
     > {
-        let editor_content = match side {
-            LineageSide::Before => {
-                restorable_editor_content(active_user_boundary(source, message_id)?)?
-            }
-            LineageSide::After => {
-                if !source.messages.iter().any(|message| matches!(message, MessageBlock::Assistant(assistant) if assistant.id == *message_id)) {
-                    return Err(SessionError::UnknownBoundary { message_id: message_id.clone() });
-                }
-                Vec::new()
-            }
-        };
-        let (session_id, node_id, conversation_id) = self.allocate_ids()?;
-        let seed = lineage_cut(&conversation_id, source, Some(message_id), side)?;
-        let prepared = self.prepare_session_with_ids(
-            template,
-            session_id,
-            node_id,
-            conversation_id,
-            &seed,
-            self.lineage_artifacts(source, &seed)?.as_ref(),
-        )?;
+        let (_, editor_content) = editor_at_boundary(source, message_id, side)?;
+        let prepared =
+            self.prepare_copy(template, source, Some(message_id), side, &editor_content)?;
         Ok((prepared, editor_content))
     }
 
@@ -190,17 +180,7 @@ impl SessionCatalog {
         SessionError,
     > {
         self.snapshot(session_id)?;
-        let editor_content = match side {
-            LineageSide::Before => {
-                restorable_editor_content(active_user_boundary(source, message_id)?)?
-            }
-            LineageSide::After => {
-                if !source.messages.iter().any(|message| matches!(message, MessageBlock::Assistant(assistant) if assistant.id == *message_id)) {
-                    return Err(SessionError::UnknownBoundary { message_id: message_id.clone() });
-                }
-                Vec::new()
-            }
-        };
+        let (selected, editor_content) = editor_at_boundary(source, message_id, side)?;
         let mut chosen = None;
         for _ in 0..16 {
             let node_id = SessionNodeId::from_uuid(self.identities.next_uuid())
@@ -241,13 +221,6 @@ impl SessionCatalog {
         let (node_id, conversation_id, allocation_path) =
             chosen.ok_or_else(|| SessionError::Catalog {
                 detail: "identity reservation exhausted".into(),
-            })?;
-        let selected = source
-            .canonical
-            .iter()
-            .position(|message| message.id() == message_id)
-            .ok_or_else(|| SessionError::UnknownBoundary {
-                message_id: message_id.clone(),
             })?;
         let retained = source.whole_prefix(selected + usize::from(side == LineageSide::After));
         let prepared = PreparedLineage {
@@ -370,24 +343,27 @@ impl SessionCatalog {
     }
 }
 
-fn active_user_boundary<'a>(
-    source: &'a LineageReadCut,
-    message_id: &MessageId,
-) -> Result<&'a UserMessageBlock, SessionError> {
-    source
-        .messages
+fn editor_at_boundary(
+    source: &LineageReadCut,
+    id: &MessageId,
+    side: LineageSide,
+) -> Result<(usize, Vec<UserContentBlock>), SessionError> {
+    let unknown = || SessionError::UnknownBoundary {
+        message_id: id.clone(),
+    };
+    let index = source
+        .canonical
         .iter()
-        .find_map(|message| match message {
-            MessageBlock::User(user)
-                if user.id == *message_id && user.kind == InboundKind::Message =>
-            {
-                Some(user)
-            }
-            _ => None,
-        })
-        .ok_or_else(|| SessionError::UnknownBoundary {
-            message_id: message_id.clone(),
-        })
+        .rposition(|message| message.id() == id)
+        .ok_or_else(unknown)?;
+    let editor = match (side, &source.canonical[index]) {
+        (LineageSide::Before, MessageBlock::User(user)) if user.kind == InboundKind::Message => {
+            restorable_editor_content(user)?
+        }
+        (LineageSide::After, MessageBlock::Assistant(_)) => Vec::new(),
+        _ => return Err(unknown()),
+    };
+    Ok((index, editor))
 }
 
 fn restorable_editor_content(
@@ -417,7 +393,7 @@ pub(crate) fn lineage_cut(
         source
             .canonical
             .iter()
-            .position(|message| message_id_of(message) == *id)
+            .rposition(|message| message.id() == id)
             .ok_or_else(|| SessionError::Seed {
                 detail: format!(
                     "the source Surface history names {id}, which its Ledger does not carry"
@@ -429,16 +405,13 @@ pub(crate) fn lineage_cut(
         None => source.canonical.len(),
     };
 
-    let canonical = source.canonical[..cut_at].to_vec();
-    let retained = source.surface_history[..cut_at].to_vec();
-    let referenced: BTreeSet<MessageId> = canonical
-        .iter()
-        .map(|message| message.id().clone())
-        .collect();
+    let canonical = &source.canonical[..cut_at];
+    let retained = &source.surface_history[..cut_at];
+    let referenced: BTreeSet<_> = canonical.iter().map(MessageBlock::id).collect();
     let seed = remap_seed(
         destination,
-        &canonical,
-        &retained,
+        canonical,
+        retained,
         &source.completed_responses,
         &source
             .turns
@@ -457,7 +430,7 @@ pub(crate) fn lineage_cut(
     )?;
     let projections = inherit_projections(
         destination,
-        &canonical,
+        canonical,
         seed.canonical(),
         &source.projections,
     )?;
@@ -493,7 +466,7 @@ fn inherit_projections(
     let messages: BTreeMap<_, _> = originals
         .iter()
         .zip(mapped)
-        .map(|(a, b)| (a.id().clone(), b))
+        .map(|(original, destination)| (original.id(), (original, destination)))
         .collect();
     let mut ids = BTreeMap::new();
     let installation =
@@ -501,16 +474,12 @@ fn inherit_projections(
     let mut fingerprints = BTreeMap::new();
     let mut copied = crate::durable::projection::LineageProjections::default();
     let remap_ref = |reference: &mut CanonicalMessageRef| -> Result<(), SessionError> {
-        let original = originals
-            .iter()
-            .find(|m| m.id() == &reference.message_id)
+        let (original, message) = messages
+            .get(&reference.message_id)
             .ok_or_else(|| fail("missing inherited Original"))?;
         if !reference.matches(original) {
             return Err(fail("changed inherited Original"));
         }
-        let message = messages
-            .get(&reference.message_id)
-            .ok_or_else(|| fail("missing destination Original"))?;
         *reference = CanonicalMessageRef::of(destination, message);
         Ok(())
     };

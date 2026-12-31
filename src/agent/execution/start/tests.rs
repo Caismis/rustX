@@ -116,7 +116,7 @@ async fn fleet_steering_selects_first_delegation_and_only_humans_get_grants() {
             crate::scripted_suites::support::default_execution_policy(),
             runtime(&adapter),
             &tool_runtime,
-            crate::agent::AttemptLifecycle::inert(),
+            crate::agent::AttemptLifecycle::full_access(),
         )
         .unwrap();
         execution.turn = 1;
@@ -191,7 +191,7 @@ async fn edited_inbound_rejects_stale_start_and_preserves_post_tool_opportunity(
         crate::scripted_suites::support::default_execution_policy(),
         runtime(&adapter),
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .expect("execution construction");
 
@@ -246,7 +246,7 @@ async fn a_measurement_does_not_survive_a_changed_provider_continuation() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime(&adapter),
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .expect("execution construction");
 
@@ -313,7 +313,7 @@ async fn provider_is_not_invoked_before_durable_request_start_commit() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime(&adapter),
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .expect("execution construction")
     .run()
@@ -409,7 +409,7 @@ async fn cancellation_before_start_arbitration_commits_nothing() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime,
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime");
     execution.install_start_boundary_pause(pause);
@@ -504,7 +504,7 @@ async fn cancellation_before_model_start_publishes_no_agent_status() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime,
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime");
     execution.install_start_boundary_pause(pause);
@@ -573,7 +573,7 @@ async fn start_commit_wins_the_arbitration_race_against_cancellation() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime(&adapter),
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime");
     execution.install_start_boundary_pause(pause);
@@ -703,7 +703,7 @@ async fn failed_start_commit_after_context_append_rolls_back_everything() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime,
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime")
     .run()
@@ -799,14 +799,14 @@ async fn inert_and_attached_lifecycles_share_the_start_boundary() {
             .into_lease();
         let evaluations = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let lifecycle = if attached {
-            crate::agent::AttemptLifecycle::inert()
+            crate::agent::AttemptLifecycle::full_access()
                 .with_pre_step_policy(Arc::new(CountingEnterPolicy {
                     evaluations: Arc::clone(&evaluations),
                 }))
                 .with_native_tool_result_observer(Arc::new(crate::agent::NoDeferredContext))
                 .expect("native observer binding")
         } else {
-            crate::agent::AttemptLifecycle::inert()
+            crate::agent::AttemptLifecycle::full_access()
         };
         let mut execution = AgentExecution::new(
             request(&adapter),
@@ -889,7 +889,7 @@ async fn issue383_noop_and_absent_extensions_share_the_cancellation_boundary() {
             crate::scripted_suites::support::default_execution_policy(),
             runtime(&adapter),
             &tool_runtime,
-            crate::agent::AttemptLifecycle::inert(),
+            crate::agent::AttemptLifecycle::full_access(),
         )
         .unwrap();
         execution.install_start_boundary_pause(pause);
@@ -992,7 +992,7 @@ async fn issue383_native_preparation_cancellation_commits_nothing() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime(&adapter),
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .unwrap()
     .run()
@@ -1061,7 +1061,7 @@ async fn issue383_native_start_wins_and_receipts_remain_truthful() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime(&adapter),
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .unwrap();
     execution.install_start_boundary_pause(pause);
@@ -1187,7 +1187,7 @@ async fn issue383_native_start_transaction_failure_rolls_back_receipts() {
             crate::scripted_suites::support::default_execution_policy(),
             runtime(&adapter),
             &tool_runtime,
-            crate::agent::AttemptLifecycle::inert(),
+            crate::agent::AttemptLifecycle::full_access(),
         )
         .unwrap()
         .run()
@@ -1282,7 +1282,7 @@ async fn midnight_before_start_reassembles_time_without_consuming_a_request() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime,
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime");
     execution.install_start_boundary_pause(pause);

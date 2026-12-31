@@ -1018,6 +1018,21 @@ impl SeekableObservationSource {
             next_offset: (end < total).then_some(end),
         })
     }
+    pub(crate) fn field_span(&self, path: &[String]) -> Result<(u64, u64), ObservationReadError> {
+        let key = path.last().is_some_and(|part| part == "$key");
+        let selected = if key { &path[..path.len() - 1] } else { path };
+        let index = self.layout.index_reader()?;
+        let node = index.node(index.resolve(selected)?)?;
+        let (start, end) = if key {
+            node.key_span.ok_or(ObservationReadError::InvalidRequest(
+                "selected source has no object key",
+            ))?
+        } else {
+            (node.start, node.end)
+        };
+        Ok((start, end))
+    }
+
     pub fn read(
         &self,
         path: &[String],
@@ -1031,18 +1046,8 @@ impl SeekableObservationSource {
                 "invalid pending byte range",
             ));
         }
-        let key = path.last().is_some_and(|part| part == "$key");
-        let selected = if key { &path[..path.len() - 1] } else { path };
         let layout = &self.layout;
-        let index = layout.index_reader()?;
-        let node = index.node(index.resolve(selected)?)?;
-        let (start, end) = if key {
-            node.key_span.ok_or(ObservationReadError::InvalidRequest(
-                "selected source has no object key",
-            ))?
-        } else {
-            (node.start, node.end)
-        };
+        let (start, end) = self.field_span(path)?;
         let readable_end = end - start;
         if offset > readable_end {
             return Err(ObservationReadError::InvalidRange(

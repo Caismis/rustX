@@ -21,9 +21,9 @@ import { useComposerContent } from '../../src/app/agent/useComposerContent';
 import { TodoDock } from '../../src/app/composer/TodoDock';
 import { todoDock } from '../../src/bindings/composer-context';
 import { conversationPreferences } from '../../src/app/conversation-preferences';
-import type { ContentChunk, ContentRef, MessageBlock, ForegroundToolExecution, RuntimeClientGoalSnapshot, RuntimeClientMessageDescriptor, RuntimeClientTranscriptEntry, TurnProcessView } from '../../../protocol/app-server/v107';
+import type { ContentChunk, ContentRef, MessageBlock, ForegroundToolExecution, RuntimeClientGoalSnapshot, RuntimeClientMessageDescriptor, RuntimeClientTranscriptEntry, TurnProcessView } from '../../../protocol/app-server/v108';
 import { Server, snapshot, checkpoint, projectionHead } from '../fixture';
-import { foldRuntimeEvent } from '../../../protocol/app-server/projection';
+
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
 import '../../src/presentation/theme/typography.css';
@@ -54,7 +54,7 @@ if (scene === 'reading' || deferredReading) server.snapshots.set('A', readingSna
 if (deferredReading) {
   const ref: ContentRef = { conversation_id: 'conversation-A', source: { type: 'canonical_message_block', component: 'payload', locator: { type: 'by_message_id', message_id: 'reading-A-5' }, block_index: 0 }, representation: 'utf8_text', content_revision: 1, readable_end: deferredText.length };
   server.handlers.set('session/checkpoint', request => { if (request.method !== 'session/checkpoint') throw Error('checkpoint'); const value = request.params.target.conversation_id === 'conversation-A' ? server.snapshots.get('A')! : readingSnapshot('B'); return { type: 'checkpoint', checkpoint: { ...checkpoint(value), content: value.conversation_id === 'conversation-A' ? [{ path: ['messages', '5', 'content', '0', 'text'], content_ref: ref, deferred: true }] : [] } }; });
-  server.handlers.set('conversation/contentRead', request => { if (request.method !== 'conversation/contentRead') throw Error('content'); const offset = request.params.offset, part = deferredText.slice(offset, offset + request.params.max_bytes), end = offset + part.length; return { type: 'content_chunk', chunk: { content_ref: request.params.content_ref, offset, end_offset: end, readable_end: deferredText.length, data_base64: btoa(part), next_offset: end < deferredText.length ? end : null, complete: end === deferredText.length } }; });
+  server.handlers.set('session/traceContentRead', request => { if (request.method !== 'session/traceContentRead') throw Error('content'); const offset = request.params.offset, part = deferredText.slice(offset, offset + request.params.max_bytes), end = offset + part.length; return { type: 'content_chunk', chunk: { content_ref: request.params.content_ref, offset, end_offset: end, readable_end: deferredText.length, data_base64: btoa(part), next_offset: end < deferredText.length ? end : null, complete: end === deferredText.length } }; });
 }
 server.handlers.set('workflow/list', request => { if (request.method !== 'workflow/list') throw Error('library'); return { type: 'workflow_library', library: { target: request.params.target, directory: '/workflows', absent_revision: 'empty', files: [], diagnostic: null } }; });
 await server.attached('A');
@@ -64,16 +64,24 @@ if (scene === 'first') {
 }
 const view = server.client.getSnapshot().views.A, cut = view.checkpoint!.read_cut;
 view.checkpoint!.collections.push({ domain: 'todos.todos', revision: '1', total: '3', loaded: '0', next_offset: '0' });
-server.handlers.set('conversation/checkpointPage', () => ({ type: 'checkpoint_page', page: { read_cut: cut, cursor: cut.revision, domain: 'todos.todos', total: '3', next_offset: null, collections: [], items: tasks.map((value, index) => ({ offset: String(index), identity: String(index), value, content: [], deferred: false })) } }));
+server.handlers.set('conversation/checkpointPage', () => ({ type: 'checkpoint_page', page: { read_cut: cut, domain: 'todos.todos', total: '3', next_offset: null, collections: [], items: tasks.map((value, index) => ({ offset: String(index), identity: String(index), value, content: [], deferred: false })) } }));
 const text = Array.from({ length: 80 }, (_, index) => `Reasoning paragraph ${index + 1}: retain the reader's place as this live message is published.`).join('\n\n');
 const process: TurnProcessView = { attempt_id_source: null, conversation_id: descriptorScene ? 'conversation-A' : 'c', attempt_id: 'a', final_message_locator: null, final_message_id_deferred: false, final_message_id_source: null, final_message_id: null, outcome: 'running', control_cursor: '100', message_count: 1, tool_call_count: 0 };
 const committed: RuntimeClientTranscriptEntry = { cursor: '100', turn_process: process, item: { type: 'message', message: { role: 'assistant', id: 'live-message', content: [{ type: 'reasoning', text }] } } };
 const live = { ...snapshot(), conversation_id: 'c', attempt: { attempt_id: 'a', phase: { type: 'running' as const }, turn: 1, in_flight: { message_id: 'live-message', blocks: [{ type: 'reasoning' as const, block_index: 0, text }] } } };
 const prefix = 'Released paragraph.\n'.repeat(1500), suffix = 'An extended prefix.\n';
 const reference: ContentRef = { conversation_id: 'c', source: { type: 'live_publication_prefix', component: 'payload', stream_id: 'stream', message_id: 'message', attempt_id: 'a', turn_id: 't', publication_request_id: 'request', block_index: 0 }, representation: 'utf8_text', content_revision: 1, readable_end: prefix.length };
-const contentChunk = (ref: ContentRef): ContentChunk => ({ content_ref: ref, offset: 0, end_offset: ref.readable_end, readable_end: ref.readable_end, data_base64: btoa(prefix + (ref.content_revision === 2 ? suffix : '')), next_offset: null, complete: true });
-let finishPrefix: (() => void) | undefined;
-const readPrefix = async (ref: ContentRef) => ref.content_revision === 1 ? contentChunk(ref) : new Promise<ContentChunk>(resolve => { finishPrefix = () => resolve(contentChunk(ref)); });
+let requestedOffset: number | undefined;
+let finishPrefix: () => void;
+const releaseSuffix = new Promise<void>(resolve => { finishPrefix = resolve; });
+async function readPrefix(ref: ContentRef, offset: number): Promise<ContentChunk> {
+  if (ref.content_revision === 2) {
+    requestedOffset = offset;
+    await releaseSuffix;
+  }
+  const bytes = (prefix + suffix).slice(offset, ref.readable_end);
+  return { content_ref: ref, offset, end_offset: ref.readable_end, readable_end: ref.readable_end, data_base64: btoa(bytes), next_offset: null, complete: true };
+}
 const rowActions: TrajectoryRowActions = { select: () => {}, toggleTurn: () => {}, toggleCalls: () => {}, foldableTurns: new Set(), callOwners: new Set(), requestNumbers: new Map() };
 const execution = (message: string, id: string): ForegroundToolExecution => ({ occurrence: { locator: { type: 'by_message_id', message_id: message }, block_index: 0 }, message_id: message, block_index: 0, call_id: id, tool_id: 'tool-read', name: 'read', assembly_complete: true, committed_result_deferred: false, state: { type: 'running', arguments: JSON.stringify({ path: message + '.txt' }) } });
 const firstTool = execution('first', 'first-call'), secondTool = execution('second', 'second-call');
@@ -84,23 +92,22 @@ const toolResultEntry: RuntimeClientTranscriptEntry = { cursor: '100', turn_proc
 const toolsLive = { ...snapshot(), conversation_id: process.conversation_id, transcript: { entries: compactedTools ? [firstToolEntry, toolResultEntry] : [firstToolEntry] }, attempt: { attempt_id: 'a', phase: { type: 'running' as const }, turn: 1, foreground: secondTools, in_flight: { message_id: 'second', blocks: secondTools.map(tool => ({ type: 'tool_call' as const, block_index: tool.block_index, call_id: tool.call_id, tool_id: tool.tool_id, name: tool.name, arguments: tool.state.arguments })) } } };
 if (secondToolEntry.item.type !== 'message') throw Error('Expected fixture message');
 const toolsDescriptor: RuntimeClientMessageDescriptor = { identity: 'second', locator: { type: 'by_message_id', message_id: 'second' }, role: 'assistant', kind: 'message', block_count: String(secondTools.length), tool_call_count: String(secondTools.length), tool_calls: [], turn_process: process, content: [], collections: [{ domain: 'messages.message:second.blocks', revision: '1', total: String(secondTools.length), loaded: '0', next_offset: '0' }] };
-const toolsCanonical = descriptorScene ? foldRuntimeEvent(toolsLive, { type: 'message_descriptor_committed', descriptor: toolsDescriptor, head: [toolsDescriptor] })
-  : foldRuntimeEvent(toolsLive, { type: 'message_committed', attempt_id: 'a', message: secondToolEntry.item.message, transcript_cursor: '101' });
+const toolsCanonical = {...toolsLive, attempt: {...toolsLive.attempt, in_flight: undefined},
+  messages: descriptorScene ? [] : [secondToolEntry.item.message], message_descriptors: [toolsDescriptor]};
 const toolsHydrated = { ...toolsCanonical, message_descriptors: [{ ...toolsDescriptor, tool_calls: secondTools }] };
 const laterToolResults: RuntimeClientTranscriptEntry[] = secondTools.map((tool, index) => ({ cursor: String(102 + index), turn_process: process, item: { type: 'message', message: { role: 'tool', id: `result-${index}`, occurrence: { assistant_message_id: 'second', block_index: tool.block_index }, tool_call_id: tool.call_id!, tool_id: tool.tool_id!, result: { status: { type: 'success' }, duration_ms: '1', content: [] } } } }));
 const laterReply: RuntimeClientTranscriptEntry = { cursor: '122', turn_process: process, item: { type: 'message', message: { role: 'assistant', id: 'third-reply', content: [{ type: 'text', text: 'Later reply' }] } } };
 const toolsDeferredReply = { ...toolsHydrated, transcript: { entries: [firstToolEntry, toolResultEntry, ...laterToolResults, laterReply], deferred_entries: [{ offset: '101', identity: 'second', value: toolsDescriptor, content: [], deferred: true }] } };
 const toolsContinuing = { ...toolsHydrated, messages: laterToolResults.flatMap(entry => entry.item.type === 'message' ? [entry.item.message] : []), attempt: { ...toolsHydrated.attempt!, foreground: [], in_flight: { message_id: 'third', blocks: [{ type: 'reasoning' as const, block_index: 0, text: 'Continuing reasoning' }] } } };
 const toolsContinuingDeferred = { ...toolsContinuing, transcript: { entries: [firstToolEntry, toolResultEntry, ...laterToolResults], deferred_entries: [{ offset: '101', identity: 'second', value: toolsDescriptor, content: [], deferred: true }] } };
-const toolsDurable = foldRuntimeEvent(toolsCanonical, { type: 'read_domains_updated', transcript: { entries: [...toolsLive.transcript.entries, secondToolEntry] }, trace: toolsCanonical.trace });
+const toolsDurable = {...toolsCanonical, transcript: { entries: [...toolsLive.transcript.entries, secondToolEntry] }};
 const toolsCompactions = compactedTools ? [{ head: { ...projectionHead('Derived summary'), conversation_id: process.conversation_id, activation_id: '1', transcript_anchor: '100' }, content: <p data-tool-compaction>Compaction boundary</p> }] : [];
 const toolPresentation = Symbol('native process display');
-const composerPage = server.handlers.get('conversation/checkpointPage')!;
-if (descriptorScene) server.handlers.set('conversation/checkpointPage', request => {
-  if (request.method !== 'conversation/checkpointPage') throw Error('Expected checkpoint page');
-  if (request.params.domain !== 'messages.message:second.blocks') return composerPage(request);
+if (descriptorScene) server.handlers.set('session/tracePage', request => {
+  if (request.method !== 'session/tracePage') throw Error('Expected checkpoint page');
+  if (request.params.domain !== 'messages.message:second.blocks') throw Error('Expected message blocks');
   const cut = server.client.getSnapshot().views.A.checkpoint!.read_cut;
-  return { type: 'checkpoint_page', page: { domain: request.params.domain, read_cut: cut, cursor: cut.revision, total: String(secondTools.length), items: secondTools.map((tool, index) => ({ offset: String(index), identity: 'tool_call', value: { id: tool.call_id, tool_id: tool.tool_id, name: tool.name, arguments: tool.state.arguments }, content: [], deferred: false })), collections: [], next_offset: null } };
+  return { type: 'checkpoint_page', page: { domain: request.params.domain, read_cut: cut, total: String(secondTools.length), items: secondTools.map((tool, index) => ({ offset: String(index), identity: 'tool_call', value: { id: tool.call_id, tool_id: tool.tool_id, name: tool.name, arguments: tool.state.arguments }, content: [], deferred: false })), collections: [], next_offset: null } };
 });
 const completedWorkflow = workflowRun(); completedWorkflow.state = { type: 'settled', outcome: 'completed' }; completedWorkflow.instances = completedWorkflow.instances.slice(0, 3).map(instance => ({ ...instance, state: { type: 'settled', outcome: 'completed' } }));
 const tallTask = task('Tall task'), shortTask = task('Short task', 'A', '2'); shortTask.scheduledAt = '2028-11-02T01:00:00Z';
@@ -130,13 +137,13 @@ function Continuity() {
     Object.assign(window, { continuity: {
       publish: () => publish(true),
       advancePrefix: () => setFrontier({ ...reference, content_revision: 2, readable_end: prefix.length + suffix.length }),
-      finishPrefix: () => finishPrefix?.(),
+      prefixOffset: () => requestedOffset, finishPrefix,
       setRows,
-      publishTools: () => setToolsStage(descriptorScene ? 3 : 2), commitTools: () => { if (descriptorScene) server.held.add('conversation/checkpointPage'); setToolsStage(1); },
-      hydrateTools: () => { setToolsStage(2); server.held.delete('conversation/checkpointPage'); for (const row of server.requests) if (row.socket === server.socket && row.request.method === 'conversation/checkpointPage' && row.request.params.domain === 'messages.message:second.blocks') server.reply(row.request); },
+      publishTools: () => setToolsStage(descriptorScene ? 3 : 2), commitTools: () => { if (descriptorScene) server.held.add('session/tracePage'); setToolsStage(1); },
+      hydrateTools: () => { setToolsStage(2); server.held.delete('session/tracePage'); for (const row of server.requests) if (row.socket === server.socket && row.request.method === 'session/tracePage' && row.request.params.domain === 'messages.message:second.blocks') server.reply(row.request); },
       publishDeferredReply: () => setToolsStage(4),
       continueTools: () => setToolsStage(5), refreshContinuingTools: () => setToolsStage(6),
-      toolState: () => ({ live: !!toolsCanonical.attempt?.in_flight, messages: toolsCanonical.messages.length, transcript: toolsCanonical.transcript.entries?.length ?? 0, blockReads: server.requests.filter(row => row.request.method === 'conversation/checkpointPage' && row.request.params.domain === 'messages.message:second.blocks').length }),
+      toolState: () => ({ live: !!toolsCanonical.attempt?.in_flight, messages: toolsCanonical.messages.length, transcript: toolsCanonical.transcript.entries?.length ?? 0, blockReads: server.requests.filter(row => row.request.method === 'session/tracePage' && row.request.params.domain === 'messages.message:second.blocks').length }),
       hydrateWorkflow: () => hydrateWorkflow(true),
       reorderTasks: () => { tasksFixture.rows.set(tallTask.id, { ...tallTask, revision: String(BigInt(tallTask.revision) + 1n), scheduledAt: '2028-11-03T01:00:00Z' }); tasksFixture.notify(); },
       previewState: () => ({ loading: previewOwner.getSnapshot().loading, watched: previewHint !== undefined, pages: previewPages }),
@@ -146,9 +153,9 @@ function Continuity() {
       holdReadingCheckpoint: () => { server.held.add('session/checkpoint'); server.loaded.delete('A'); },
       finishReadingCheckpoint: () => { const request = server.requests.filter(row => row.socket === server.socket && row.request.method === 'session/checkpoint' && row.request.params.target.session_id === 'A').at(-1)?.request; if (!request) throw Error('No pending reading checkpoint'); server.held.delete('session/checkpoint'); server.reply(request); },
       readingState: () => { const view = server.client.getSnapshot().views.A; return { connection: server.client.getSnapshot().connection, ready: server.client.isAttachmentControlCurrent('A', view?.attachmentObservation), historyReady: !!view?.history && !view.history.initialLoading && !view.history.loading, checkpointPending: view?.observationState === 'checkpointLoading' && !view.snapshot, incarnation: view?.target?.runtime_incarnation }; },
-      deferredState: () => ({ reads: server.requests.filter(row => row.request.method === 'conversation/contentRead').length }),
-      holdDeferredRead: () => server.held.add('conversation/contentRead'),
-      finishDeferredRead: () => { const request = server.requests.filter(row => row.socket === server.socket && row.request.method === 'conversation/contentRead').at(-1)?.request; if (!request) throw Error('No pending content read'); server.held.delete('conversation/contentRead'); server.reply(request); },
+      deferredState: () => ({ reads: server.requests.filter(row => row.request.method === 'session/traceContentRead').length }),
+      holdDeferredRead: () => server.held.add('session/traceContentRead'),
+      finishDeferredRead: () => { const request = server.requests.filter(row => row.socket === server.socket && row.request.method === 'session/traceContentRead').at(-1)?.request; if (!request) throw Error('No pending content read'); server.held.delete('session/traceContentRead'); server.reply(request); },
       replaceReadingAuthority: async () => { server.authorityId = 'replacement-server'; server.socket.close(); await server.connect(); await server.client.attach('A'); },
       otherReading: async () => { server.nodeSnapshots.set('node-other', readingSnapshot('B')); await server.client.switchNode('A', 'node-other'); await server.client.attach('A', 'node-other'); },
       holdFirst: () => server.held.add('turn/start'),
@@ -168,7 +175,7 @@ function Continuity() {
       finishTodos: () => {
         const request = server.requests.filter(row => row.request.method === 'conversation/checkpointPage' && row.request.params.domain === 'todos.todos').at(-1)?.request;
         if (!request) throw Error('No pending Todo read');
-        server.socket.success(request, { type: 'checkpoint_page', page: { read_cut: cut, cursor: cut.revision, domain: 'todos.todos', total: '4', next_offset: null, collections: [], items: updatedTodos.map((value, index) => ({ offset: String(index), identity: String(index), value, content: [], deferred: false })) } });
+        server.socket.success(request, { type: 'checkpoint_page', page: { read_cut: cut, domain: 'todos.todos', total: '4', next_offset: null, collections: [], items: updatedTodos.map((value, index) => ({ offset: String(index), identity: String(index), value, content: [], deferred: false })) } });
       },
       reads: () => server.requests.filter(row => row.request.method === 'conversation/checkpointPage').length,
     } });

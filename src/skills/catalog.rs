@@ -31,6 +31,22 @@ use crate::skills::package::{SkillDiscoveryOutcome, SkillPackage};
 
 pub use rustx_types::context::code_mode::{SkillCatalogEntry, SkillReadTool, render_skill_catalog};
 
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct SkillCatalog {
+    entries: Vec<SkillCatalogEntry>,
+    binding_indices: Vec<usize>,
+}
+
+impl SkillCatalog {
+    pub(crate) fn entries(&self) -> &[SkillCatalogEntry] {
+        &self.entries
+    }
+
+    pub(crate) fn binding_index(&self, ordinal: usize) -> usize {
+        self.binding_indices[ordinal]
+    }
+}
+
 /// The immutable Skill snapshot of one capability set.
 ///
 /// A discovery snapshot holds accepted packages; a one-shot child installs
@@ -46,13 +62,12 @@ pub use rustx_types::context::code_mode::{SkillCatalogEntry, SkillReadTool, rend
 /// Provenance and diagnostics are deliberately *beside* the catalog, not in
 /// it: they explain the generation to inspection, and they never reach the
 /// model.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct SkillSnapshot {
     roots: Vec<crate::skills::AutomaticSkillRoot>,
     packages: Vec<Arc<SkillPackage>>,
-    catalog: Vec<SkillCatalogEntry>,
+    catalog: Arc<SkillCatalog>,
     bindings: Vec<SkillBinding>,
-    visible_bindings: Vec<SkillBinding>,
     provenance: Vec<SkillProvenance>,
     diagnostics: Vec<SkillDiagnostic>,
 }
@@ -63,14 +78,17 @@ impl SkillSnapshot {
         roots: Vec<crate::skills::AutomaticSkillRoot>,
     ) -> Self {
         entries.sort_by(|left, right| left.0.name.cmp(&right.0.name));
-        let bindings: Vec<_> = entries.iter().map(|entry| entry.1.clone()).collect();
+        let (entries, bindings, provenance): (Vec<_>, Vec<_>, Vec<_>) =
+            entries.into_iter().collect();
         Self {
             roots,
-            packages: Vec::new(),
-            catalog: entries.iter().map(|entry| entry.0.clone()).collect(),
-            visible_bindings: bindings.clone(),
+            catalog: Arc::new(SkillCatalog {
+                binding_indices: (0..entries.len()).collect(),
+                entries,
+            }),
             bindings,
-            provenance: entries.into_iter().map(|entry| entry.2).collect(),
+            provenance,
+            packages: Vec::new(),
             diagnostics: Vec::new(),
         }
     }
@@ -80,19 +98,58 @@ impl SkillSnapshot {
     #[must_use]
     pub fn from_discovery(outcome: SkillDiscoveryOutcome) -> Self {
         let SkillDiscoveryOutcome {
-            observed_workspace: _,
-            invalid: _,
             roots,
-            packages,
+            mut packages,
             provenance,
             diagnostics,
+            ..
         } = outcome;
+        packages.sort_by(|left, right| left.name().cmp(right.name()));
+        let mut catalog = SkillCatalog::default();
+        let mut bindings = Vec::with_capacity(packages.len());
+        for package in &packages {
+            if !package.disable_model_invocation() {
+                catalog.binding_indices.push(bindings.len());
+                catalog.entries.push(SkillCatalogEntry {
+                    name: package.name().to_owned(),
+                    description: package.description().to_owned(),
+                    location: package.location().to_owned(),
+                });
+            }
+            bindings.push(SkillBinding {
+                skill_id: package.id().clone(),
+                version_id: package.version_id().clone(),
+            });
+        }
         Self {
             roots,
             provenance,
             diagnostics,
-            ..Self::new(packages.into_iter().map(Arc::new).collect())
+            packages: packages.into_iter().map(Arc::new).collect(),
+            bindings,
+            catalog: Arc::new(catalog),
         }
+    }
+
+    pub(crate) fn model_catalog(&self, selected: Option<&[String]>) -> Arc<SkillCatalog> {
+        let Some(names) = selected else {
+            return self.catalog.clone();
+        };
+        if self.catalog.entries.iter().map(|e| &e.name).eq(names) {
+            return self.catalog.clone();
+        }
+        let (entries, binding_indices) = self
+            .catalog
+            .entries
+            .iter()
+            .zip(&self.catalog.binding_indices)
+            .filter(|(entry, _)| names.contains(&entry.name))
+            .map(|(entry, &index)| (entry.clone(), index))
+            .unzip();
+        Arc::new(SkillCatalog {
+            entries,
+            binding_indices,
+        })
     }
 
     /// The effective source provenance of every admitted identity, ordered
@@ -109,66 +166,6 @@ impl SkillSnapshot {
     #[must_use]
     pub fn diagnostics(&self) -> &[SkillDiagnostic] {
         &self.diagnostics
-    }
-
-    /// Builds the immutable snapshot from the accepted packages, ordering
-    /// everything deterministically by validated Skill name.
-    ///
-    /// Provenance is derived from the packages themselves and records no
-    /// shadowing; [`Self::from_discovery`] is the complete boundary.
-    #[must_use]
-    pub fn new(packages: Vec<Arc<SkillPackage>>) -> Self {
-        let mut packages = packages;
-        packages.sort_by(|left, right| left.name().cmp(right.name()));
-        let catalog: Vec<SkillCatalogEntry> = packages
-            .iter()
-            .filter(|package| !package.disable_model_invocation())
-            .map(|package| SkillCatalogEntry {
-                name: package.name().to_owned(),
-                description: package.description().to_owned(),
-                location: package.location().to_owned(),
-            })
-            .collect();
-        let bindings = packages
-            .iter()
-            .map(|package| SkillBinding {
-                skill_id: package.id().clone(),
-                version_id: package.version_id().clone(),
-            })
-            .collect();
-        let visible_bindings = packages
-            .iter()
-            .filter(|package| !package.disable_model_invocation())
-            .map(|package| SkillBinding {
-                skill_id: package.id().clone(),
-                version_id: package.version_id().clone(),
-            })
-            .collect();
-        let provenance = packages
-            .iter()
-            .map(|package| SkillProvenance {
-                name: package.name().to_owned(),
-                source: package.source(),
-                location: package.location().to_owned(),
-                shadowed: Vec::new(),
-                plugin: package.plugin().cloned(),
-            })
-            .collect();
-        Self {
-            roots: roots_from_entries(
-                catalog
-                    .iter()
-                    .zip(packages.iter())
-                    .filter(|(_, package)| package.plugin().is_none())
-                    .map(|(entry, package)| (entry, package.source())),
-            ),
-            packages,
-            catalog,
-            bindings,
-            visible_bindings,
-            provenance,
-            diagnostics: Vec::new(),
-        }
     }
 
     /// Collection roots frozen with this generation.
@@ -189,7 +186,7 @@ impl SkillSnapshot {
     /// Skill name.
     #[must_use]
     pub fn catalog_entries(&self) -> &[SkillCatalogEntry] {
-        &self.catalog
+        self.catalog.entries()
     }
 
     /// The deterministic `SkillId` + `SkillVersionId` bindings, ordered by
@@ -199,22 +196,18 @@ impl SkillSnapshot {
         &self.bindings
     }
 
-    /// The bindings corresponding exactly to the Skill-level visible catalog
-    /// metadata.
-    #[must_use]
-    pub fn visible_bindings(&self) -> &[SkillBinding] {
-        &self.visible_bindings
-    }
-
     /// The host `SKILL.md` locations of every accepted package, ordered by
     /// Skill name. Unlike the catalog, this covers packages hidden by
     /// `disable-model-invocation: true`.
-    #[must_use]
-    pub fn locations(&self) -> Vec<&str> {
-        self.provenance
-            .iter()
-            .map(|entry| entry.location.as_str())
-            .collect()
+    pub fn locations(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.provenance.iter().map(|entry| entry.location.as_str())
+    }
+
+    fn same_catalog(&self, other: &Self) -> bool {
+        self.roots == other.roots
+            && self.bindings == other.bindings
+            && self.catalog == other.catalog
+            && self.packages.len() == other.packages.len()
     }
 
     /// Whether two snapshots have the same **execution-semantic** Skill
@@ -233,11 +226,7 @@ impl SkillSnapshot {
     /// [`Self::publication_equivalent`] for that decision.
     #[must_use]
     pub fn semantically_equivalent(&self, other: &Self) -> bool {
-        self.roots == other.roots
-            && self.bindings == other.bindings
-            && self.visible_bindings == other.visible_bindings
-            && self.catalog == other.catalog
-            && self.locations() == other.locations()
+        self.same_catalog(other) && self.locations().eq(other.locations())
     }
 
     /// Whether two snapshots publish the **complete** same generation.
@@ -268,28 +257,10 @@ impl SkillSnapshot {
     /// they travel beside the catalog, never inside it.
     #[must_use]
     pub fn publication_equivalent(&self, other: &Self) -> bool {
-        self.semantically_equivalent(other)
+        self.same_catalog(other)
             && self.provenance == other.provenance
             && self.diagnostics == other.diagnostics
     }
-}
-
-fn roots_from_entries<'a>(
-    entries: impl Iterator<Item = (&'a SkillCatalogEntry, crate::skills::SkillSource)>,
-) -> Vec<crate::skills::AutomaticSkillRoot> {
-    let mut roots = std::collections::BTreeSet::new();
-    for (entry, source) in entries {
-        if let Some(root) = std::path::Path::new(&entry.location)
-            .parent()
-            .and_then(std::path::Path::parent)
-        {
-            roots.insert(crate::skills::AutomaticSkillRoot {
-                source,
-                root: root.to_owned(),
-            });
-        }
-    }
-    roots.into_iter().collect()
 }
 
 #[cfg(test)]
@@ -304,10 +275,9 @@ mod tests {
         diagnostics: Vec<SkillDiagnostic>,
     ) -> SkillSnapshot {
         SkillSnapshot::from_discovery(SkillDiscoveryOutcome {
-            observed_workspace: std::collections::BTreeMap::new(),
+            observed_workspace: std::sync::Arc::default(),
             invalid: Vec::new(),
             roots: Vec::new(),
-
             packages: Vec::new(),
             provenance,
             diagnostics,

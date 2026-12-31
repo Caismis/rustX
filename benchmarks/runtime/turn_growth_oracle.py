@@ -3,8 +3,8 @@ import json
 
 PROMPT, RESPONSE = 'turn growth', 'ok'
 TOOL_TEXT = 'fixed tool result'
-PERMISSION_REMINDER = '<system-reminder>\nExecution permission mode: plan. All selected tools remain visible. Native reads and approved bookkeeping are allowed; Write/Edit may change only workspace-root PLAN.md; Bash must be proven read-only. Other defaults require elevation_reason for human approval.\n</system-reminder>'
-FULL_ACCESS_REMINDER = '<system-reminder>\nExecution permission mode: full_access. All selected tools remain visible. Defaults are allowed without Auxiliary or ordinary human review. Effective explicit deny and ask resource settings still apply.\n</system-reminder>'
+PERMISSION_REMINDER = '<system-reminder>\nExecution permission mode: plan. By default, read and plan only. Write and Edit may change workspace-root PLAN.md. Bash must be read-only.\n</system-reminder>'
+FULL_ACCESS_REMINDER = '<system-reminder>\nExecution permission mode: full_access. Default operations are allowed. Explicit resource restrictions and required approvals still apply.\n</system-reminder>'
 MUTATION_COMMAND = "printf 'in-turn\\n' > growth-modified.txt\nprintf 'created\\n' > turn-created.txt\nrm turn-deleted.txt\ncat fixture.txt"
 
 

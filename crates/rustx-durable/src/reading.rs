@@ -56,33 +56,29 @@ impl ConversationReadCut {
         }
     }
 
-    /// Append-only growth preserves a cut; foreign, future or mutated cuts fail.
     #[must_use]
     pub fn reconstructible_from(&self, current: &Self) -> bool {
-        self.conversation_id == current.conversation_id
-            && self.through <= current.through
-            && self.journal <= current.journal
-            && self.transcript <= current.transcript
-            && self.ledger_through <= current.ledger_through
-            && self.surface_revision <= current.surface_revision
-            && self.transcript_total <= current.transcript_total
+        self.committed_within(current)
             && self.pending_through <= current.pending_through
             && self.mutation_revision == current.mutation_revision
     }
 
-    /// Append-only growth preserves an immutable committed cut across mutable
-    /// pending-queue revisions; foreign or future cuts fail.
     #[must_use]
     pub fn reconstructible_immutable_from(&self, current: &Self) -> bool {
-        self.conversation_id == current.conversation_id
-            && self.through <= current.through
-            && self.journal <= current.journal
-            && self.transcript <= current.transcript
-            && self.ledger_through <= current.ledger_through
-            && self.surface_revision <= current.surface_revision
-            && self.transcript_total <= current.transcript_total
+        self.committed_within(current)
             && self.pending_through <= current.pending_through
             && self.mutation_revision <= current.mutation_revision
+    }
+
+    #[must_use]
+    pub fn committed_within(&self, upper: &Self) -> bool {
+        self.conversation_id == upper.conversation_id
+            && self.through <= upper.through
+            && self.journal <= upper.journal
+            && self.transcript <= upper.transcript
+            && self.ledger_through <= upper.ledger_through
+            && self.surface_revision <= upper.surface_revision
+            && self.transcript_total <= upper.transcript_total
     }
 }
 
@@ -112,7 +108,6 @@ pub struct ConversationTurnPage {
 }
 
 /// Bounded windows positioned by native Turn identity or by a captured read cut.
-/// Append-only live growth preserves a cut; mutation invalidates it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ConversationWindowAt {
@@ -273,7 +268,6 @@ pub struct LineageReadCut {
     pub read_cut: ConversationReadCut,
     pub conversation_id: ConversationId,
     pub surface_revision: rustx_conversation::SurfaceRevision,
-    pub messages: Vec<rustx_types::message::types::MessageBlock>,
     pub canonical: Vec<rustx_types::message::types::MessageBlock>,
     pub surface_history: Vec<rustx_conversation::SurfaceOp>,
     pub completed_responses: Vec<super::response::CompletedResponseProvenance>,

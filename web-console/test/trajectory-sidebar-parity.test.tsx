@@ -4,7 +4,7 @@ import { trajectoryDurationStore, trajectoryStringWrappingStore } from '../src/a
 import { WorkspaceFiles, fileTabView, type WorkbenchCall } from '../src/app/components/WorkbenchFiles';
 import { SubagentsRunningIndicator, SubagentsSection, usePanelActivities } from '../src/app/agent/SessionPanelSubagents';
 import { SubagentContext } from '../src/app/agent/subagent-context';
-import type { RuntimeClientAgent } from '../../protocol/app-server/v107';
+import type { RuntimeClientAgent } from '../../protocol/app-server/v108';
 
 afterEach(() => {
   cleanup();

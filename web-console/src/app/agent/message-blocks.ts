@@ -1,11 +1,11 @@
 import { useRef, useState } from 'react';
 import { useReadSnapshot } from '../useReadSnapshot';
-import type { AssistantContentBlock, CanonicalContentLocator, CheckpointReadCut, ContentBinding, MessageBlock, RuntimeClientMessageDescriptor, RuntimeClientTranscriptPage, UserContentBlock } from '../../../../protocol/app-server/v107';
+import type { AssistantContentBlock, CanonicalContentLocator, MessageBlock, RuntimeClientMessageDescriptor, RuntimeClientTranscriptPage, UserContentBlock } from '../../../../protocol/app-server/v108';
 import { messageDescriptor } from '../../../../protocol/app-server/message-descriptor';
-import { canonicalLocatorKey, checkpointReadCutKey, entryReadCut, messageSource, sameEntryReadCut } from '../../../../protocol/app-server/content-identity';
+import { canonicalLocatorKey, messageSource } from '../../../../protocol/app-server/content-identity';
 import { STRUCTURED_BYTES } from '../../client/content-text';
 import { CollectionView, originalBinding, readBinding, readTraceCollection } from '../../client/trace-content';
-import { childHistoryReadCut, observationSourceIdentity, useObservationSource } from './ObservationSource';
+import { committedSource, observationSourceIdentity, useObservationSource } from './ObservationSource';
 
 type Source = NonNullable<ReturnType<typeof useObservationSource>>;
 type Block = UserContentBlock | AssistantContentBlock;
@@ -33,30 +33,8 @@ export async function readMessageBlocks(source: Source, request: Request, curren
   const domain = `messages.${key}.blocks`;
   const history = messageHistoryCut(source, request.locator);
   if (source.historyFrozen && !source.history?.source_cut && !('historyCut' in source && source.historyCut)) throw Error('Original message history cut is unavailable.');
-  const childHistory = history && 'target' in source && source.agentId;
-  const captured = childHistory ? childHistoryReadCut(source, history) : source.cut();
-  const historical = history && !childHistory;
-  if (!source.owned() || !current() || !historical && !captured) throw Error('Message source is unavailable.');
-  const page = async (cut: CheckpointReadCut | undefined, offset: number, owns: () => boolean) => {
-    const result = historical
-      ? await source.client.request({ method: 'session/historyPage', params: { session_id: 'target' in source ? source.target.session_id : source.sessionId, node_id: 'nodeId' in source ? source.nodeId : null, cut: entryReadCut(history), domain, offset, limit: 32 } }, 'checkpoint_page', undefined, owns)
-      : 'target' in source
-        ? await source.client.request({ method: 'conversation/checkpointPage', params: { target: source.target, agent_id: source.agentId ?? null, cut: cut!, domain, offset, limit: 32 } }, 'checkpoint_page', undefined, owns)
-        : await source.client.request({ method: 'session/tracePage', params: { session_id: source.sessionId, node_id: source.nodeId ?? null, cut: cut!, domain, offset, limit: 32 } }, 'checkpoint_page', undefined, owns);
-    if (historical ? !sameEntryReadCut(result.page.read_cut.source_cut, history) : checkpointReadCutKey(result.page.read_cut) !== checkpointReadCutKey(captured!)) throw Error('Original message cut changed.');
-    return result.page;
-  };
-  const first = await page(captured, request.offset, current), cut = first.read_cut;
-  const reader = {
-    page: (at: CheckpointReadCut, _domain: string, offset: number, owns: () => boolean) => page(at, offset, owns),
-    content: async (_cut: CheckpointReadCut, reference: ContentBinding['content_ref'], offset: number, owns: () => boolean) => {
-      if ('target' in source && !historical) return source.client.reads.readContent(source.target, source.agentId, reference, offset, owns);
-      const result = historical
-        ? await source.client.request({ method: 'session/historyContentRead', params: { session_id: 'target' in source ? source.target.session_id : source.sessionId, node_id: 'nodeId' in source ? source.nodeId : null, cut: entryReadCut(history), content_ref: reference, offset, max_bytes: 65536 } }, 'content_chunk', undefined, owns)
-        : await source.client.request({ method: 'session/traceContentRead', params: { session_id: 'sessionId' in source ? source.sessionId : source.target.session_id, node_id: 'nodeId' in source ? source.nodeId : null, cut, content_ref: reference, offset, max_bytes: 65536 } }, 'content_chunk', undefined, owns);
-      return result.chunk;
-    },
-  };
+  const { reader, cut: sourceCut } = committedSource(source, history ?? undefined);
+  const first = await reader.page(sourceCut, domain, request.offset, current), cut = first.read_cut;
   const total = request.total ?? first.total;
   if (!view && BigInt(total) > 32n) throw Error('Cannot edit a paged message as a single value.');
   const rows = await readTraceCollection(reader, cut, { domain, total }, current, first, request.offset, view);
@@ -120,17 +98,12 @@ export function useMessageBlocks(requests: readonly Request[]) {
   const plan = JSON.stringify(requests.map(selected)), latest = useRef({ identity, plan, source }); latest.current = { identity, plan, source };
   const [retry, setRetry] = useState(0);
   type Page = { blocks: Block[]; view: CollectionView };
-  type Failures = Record<string, { error: string; revision?: string }>;
+  type Failures = Record<string, string>;
   const [failure, setFailure] = useState<{ identity: string; errors: Failures }>();
   const failures = failure?.identity === identity ? failure.errors : {};
-  const revision = source?.cut()?.revision;
-  const requestRevision = (request: Request) => source && messageHistoryCut(source, request.locator) ? undefined : revision;
-  const activeRequests = new Map(requests.map(request => [requestKey(selected(request)), request]));
-  const errors = Object.entries(failures).flatMap(([key,error]) => {
-    const request = activeRequests.get(key);
-    return request ? [{ ...error, currentRevision: requestRevision(request) }] : [];
-  });
-  const retryVersion = errors.some(error => error.currentRevision !== undefined) ? revision : undefined, active = !!source?.owned();
+  const activeRequests = new Set(requests.map(request => requestKey(selected(request))));
+  const errors = Object.entries(failures).filter(([key]) => activeRequests.has(key)).map(([, error]) => error);
+  const active = !!source?.owned();
   const loaded = useReadSnapshot<Record<string, Page>>((signal, publish, previous) => {
     if (!source) return;
     const current = () => !signal.aborted && latest.current.identity === identity && latest.current.plan === plan && !!latest.current.source?.owned();
@@ -140,8 +113,8 @@ export function useMessageBlocks(requests: readonly Request[]) {
     if (failure) setFailure({ identity, errors: pendingErrors });
     void (async () => {
       for (const request of requests.map(selected)) {
-        const key = requestKey(request), atRevision = requestRevision(request);
-        if (pages[key] || pendingErrors[key] && pendingErrors[key].revision === atRevision) continue;
+        const key = requestKey(request);
+        if (pages[key] || pendingErrors[key]) continue;
         try {
           const view = new CollectionView();
           const blocks = await readMessageBlocks(source, request, current, view);
@@ -155,12 +128,12 @@ export function useMessageBlocks(requests: readonly Request[]) {
           }
         } catch (error) {
           if (!current()) return;
-          pendingErrors = { ...pendingErrors, [key]: { error: String(error), revision: atRevision } };
+          pendingErrors = { ...pendingErrors, [key]: String(error) };
           setFailure({ identity, errors: pendingErrors });
         }
       }
     })();
-  }, [identity, source?.client], active, JSON.stringify([plan, retry, retryVersion, active])) ?? {};
+  }, [identity, source?.client], active, JSON.stringify([plan, retry, active])) ?? {};
   const pages = requests.flatMap(request => {
     const at = selected(request), page = loaded[requestKey(at)];
     if (!page) return [];
@@ -170,7 +143,7 @@ export function useMessageBlocks(requests: readonly Request[]) {
       restart: request.offset !== at.offset ? () => move(undefined) : undefined,
       next: range?.next !== undefined ? () => navigate(range.next!) : undefined }] : [];
   });
-  return { pages, blocks: (request: Request) => loaded[requestKey(selected(request))]?.blocks, errors: errors.filter(error => error.revision === error.currentRevision).map(error => error.error), retry: () => { setFailure(undefined); setRetry(value => value + 1); } };
+  return { pages, blocks: (request: Request) => loaded[requestKey(selected(request))]?.blocks, errors, retry: () => { setFailure(undefined); setRetry(value => value + 1); } };
 }
 export function messageContinuation(message: MessageBlock, descriptors: readonly RuntimeClientMessageDescriptor[], page: RuntimeClientTranscriptPage): Request | undefined {
   if (message.role === 'tool') return;

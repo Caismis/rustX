@@ -14,7 +14,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '../presentation/primitives/Input';
 import { Modal } from '../presentation/primitives/Modal';
 import { MessageSearch } from './message-search';
-import type { MessageSearchHit } from '../../../protocol/app-server/v107';
+import type { MessageSearchHit } from '../../../protocol/app-server/v108';
 import { WorkspaceBrowser, type SearchFocus } from '../presentation/workspace/WorkspaceBrowser';
 import type { DraftConversation, SessionNode, GroupNode } from '../presentation/workspace/types';
 import { sameEndpoint } from '../../shared/workspaces/endpoint';
@@ -216,10 +216,14 @@ function LiveSessionNode({ client, node, children, transition }: { client: AppSe
         break;
       }
     }
+    if (runtimeStatus?.state === 'done' && node.viewOpen && view?.background === 'unread') {
+      runtimeStatus = { state: 'warning', labels: [tx('workspace:status.unread')] };
+    }
     return { connected, generation: state.generation, synchronized: state.threadStatusSynchronized !== false,
       running: connected && entry?.status.type === 'active',
       runtimeStatus,
-      observation: sessionObservation(tx, state, node.id, transition) };
+      observation: sessionObservation(tx, state, node.id, transition)
+        || (runtimeStatus?.state === 'warning' ? runtimeStatus.labels.join(' · ') : '') };
   }, sameValue);
   const retained = useRef<{ client: AppServerClient; id: string; generation: number; running: boolean; runtimeStatus: NonNullable<SessionNode['runtimeStatus']> }>(undefined);
   const [, refreshExpiredStatus] = useState(0);

@@ -1,8 +1,9 @@
 import {traceFields,traceFieldKey} from '../../../protocol/app-server/trace-identity.ts';
 import {traceInspectionMessage,validateCanonicalInspectionPage} from '../../../protocol/app-server/trace-inspection.ts';
-import type {TraceInspectionHead,TraceInspectionMessage,CheckpointPage,RuntimeClientAgent} from '../../../protocol/app-server/v107.ts';
+import type {TraceInspectionHead,TraceInspectionMessage,CheckpointPage,RuntimeClientAgent} from '../../../protocol/app-server/v108.ts';
 import { attemptIdentitySourceKey } from '../../../protocol/app-server/attempt-identity.ts';
 import { deferredAttemptIdentities } from '../presentation/message-descriptors.ts';
+import { extendsLiveText } from '../../../protocol/app-server/live-text.ts';
 import { contentRefKey } from '../../../protocol/app-server/content-identity.ts';
 import { deferredJournalFields as nativeJournalFields } from './journal-fields.ts';
 import { ChildObservation } from '../../../protocol/app-server/child-observation.ts';
@@ -25,14 +26,14 @@ export class SubagentTranscript {
   #controller?: AbortController;
   #following?: Promise<void>;
   #opening?: Promise<void>;
-  #agent?:import('../../../protocol/app-server/v107.ts').RuntimeClientAgent;
+  #agent?:import('../../../protocol/app-server/v108.ts').RuntimeClientAgent;
   #agentStamp?:string;
   #refreshing?:Promise<void>;
   #stopState:()=>void;
 
   #error?: string;
   #content?: { index: number; text: string; next?: number };
-  #attemptCut?:{identity:string;generation:number;cut:import('../../../protocol/app-server/v107.ts').CheckpointReadCut};
+  #attemptCut?:{identity:string;generation:number;cut:import('../../../protocol/app-server/v108.ts').ViewSources};
   readonly #cache: ContentCache;
   #decoder = new TextDecoder('utf-8', {ignoreBOM: true});
   #decoding?: { identity: string; end: number };
@@ -187,7 +188,7 @@ export class SubagentTranscript {
     const existing = this.#observation;
     if (!existing || existing.activationId !== agent.activation_id || existing.conversationId !== agent.child_conversation_id) {
       this.#observation = new ChildObservation(agent.agent_id, agent.child_conversation_id, agent.activation_id);
-      this.#content=undefined;this.#decoding=undefined;this.#decoder=new TextDecoder('utf-8', {ignoreBOM: true});this.#cache.clear();
+      this.#clearContent();
     }
     const controller = new AbortController(); this.#controller = controller;
     const current = () => !this.#closed && generation === this.#generation && !controller.signal.aborted;
@@ -202,15 +203,37 @@ export class SubagentTranscript {
           const refreshed=await this.#session.agentStatus(this.selected);
           if(!current())return;
           if(refreshed.activation_id!==result.activation_id||refreshed.child_conversation_id!==result.conversation_id)throw new Error('Child source changed during recovery.');
+          this.#clearContent();
           this.#agent=refreshed;this.#observation=new ChildObservation(refreshed.agent_id,refreshed.child_conversation_id,refreshed.activation_id);this.onChange?.();continue;
         }
-        this.#observation!.apply(result); this.onChange?.();
+        const loaded = this.#content;
+        const before = loaded && this.#sourceAt(loaded.index);
+        this.#observation!.apply(result);
+        if (loaded) {
+          const after = this.#sourceAt(loaded.index);
+          if (!before || !after || before.identity !== after.identity) {
+            if (before?.kind === 'content' && after?.kind === 'content'
+              && this.#decoding?.identity === before.identity && extendsLiveText(before.ref, after.ref)) {
+              this.#decoding.identity = after.identity;
+              if (this.#decoding.end < after.ref.readable_end) loaded.next = this.#decoding.end;
+            } else this.#clearContent();
+          }
+        }
+        this.onChange?.();
         if (this.#observation!.phase === 'durableOnly') return;
         if (this.#observation!.phase === 'resyncRequired' && ++recoveries > 2) throw new Error('Child observation requires an unavailable checkpoint.');
       }
     })().catch(error => { if (current()) { this.#error = `Child observation unavailable: ${error instanceof Error ? error.message : String(error)}`; this.onChange?.(); } });
     this.onChange?.();
   }
+  #clearContent() {
+    this.#contentRead++;
+    this.#content = undefined;
+    this.#decoding = undefined;
+    this.#decoder = new TextDecoder('utf-8', {ignoreBOM: true});
+    this.#cache.clear();
+  }
+
   async older(): Promise<void> {
     this.#contentRead++;this.#collectionOperation=undefined;
     const before = this.page?.next_cursor;
@@ -222,78 +245,100 @@ export class SubagentTranscript {
       if (!this.#closed && generation === this.#generation && page) { this.#historical = page; this.#error = undefined; this.onChange?.(); }
     } catch (error) { if (!this.#closed && generation === this.#generation) { this.#error = `Child history unavailable: ${String(error)}`; this.onChange?.(); } }
   }
+  #sourceAt(index: number) {
+    const bindings = this.deferred;
+    const ref = bindings[index]?.content_ref;
+    if (ref) return { kind: 'content' as const, ref, identity: 'content:' + contentRefKey(ref) };
+    index -= bindings.length;
+    const journal = this.deferredJournal;
+    const field = journal[index];
+    if (field) return { kind: 'journal' as const, field, identity: 'journal:' + JSON.stringify(field) };
+    index -= journal.length;
+    const attempts = this.deferredAttemptIdentities;
+    const attempt = attempts[index];
+    if (attempt) return { kind: 'attempt' as const, attempt, identity: 'attempt:' + attemptIdentitySourceKey(attempt.source) };
+    const inspection = this.inspection;
+    if (!inspection?.page) return;
+    index -= attempts.length;
+    const fields = this.traceFields;
+    const trace = fields[index];
+    if (trace) return { kind: 'trace' as const, trace, inspection, identity: 'trace:' + traceFieldKey(trace) };
+    const collection = this.collectionSources[index - fields.length];
+    if (collection) return { kind: 'collection' as const, collection, inspection, identity: 'collection:' + JSON.stringify(collection) };
+  }
+
   async loadContent(index = 0, offset = 0): Promise<void> {
-    this.#collectionOperation=undefined;
-    const token=++this.#contentRead,readCurrent=()=>token===this.#contentRead&&!this.#closed;
-    const collectionIndex=index-this.deferred.length-this.deferredJournal.length-this.deferredAttemptIdentities.length-this.traceFields.length,collection=this.collectionSources[collectionIndex],inspection=this.inspection;
-    if(collection&&inspection?.page){
-      if(collection.type==='inline'){
-        if(offset!==0){this.#error='Inline original metadata has no byte continuation.';this.onChange?.();return;}
-        this.#content={index,text:JSON.stringify(collection.item.value)};this.#decoding=undefined;this.#error=undefined;this.onChange?.();return;
-      }
-      const identity=JSON.stringify(collection),current=()=>readCurrent()&&this.#ownsInspection(inspection)&&JSON.stringify(this.collectionSources[collectionIndex])===identity;
-      try {
-        if(collection.binding.content_ref.conversation_id!==inspection.page.read_cut.conversation_id)throw new Error('Child original content namespace changed.');
-        const range=await this.#cache.read(collection.binding.content_ref,offset,current);
-        if(!current())return;
-        if(this.#decoding?.identity!==identity||this.#decoding.end!==offset)this.#decoder=new TextDecoder('utf-8',{ignoreBOM:true});
-        const representation=collection.binding.content_ref.representation;
-        this.#content={index,text:representation==='binary_bytes'?`Base64: ${Buffer.from(range.bytes).toString('base64')}`:this.#decoder.decode(range.bytes,{stream:range.next!==undefined}),next:range.next};this.#decoding={identity,end:offset+range.bytes.length};this.#error=undefined;this.onChange?.();
-      }catch(error){if(current()){this.#error=`Child original collection bytes unavailable: ${String(error)}`;this.onChange?.();}}return;
-    }
-    const trace=this.traceFields[index-this.deferred.length-this.deferredJournal.length-this.deferredAttemptIdentities.length],selected=this.inspection;
-    if(trace&&selected?.page){
-      const identity=traceFieldKey(trace),current=()=>readCurrent()&&this.#ownsInspection(selected)&&this.traceFields.some(field=>traceFieldKey(field)===identity);
-      try {const range=await this.#session.readAgentTraceField(selected.agent,selected.page.read_cut,trace,offset,current);
-        if(!current())return;
-        if(this.#decoding?.identity!==identity||this.#decoding.end!==offset)this.#decoder=new TextDecoder('utf-8',{ignoreBOM:true});
-        this.#content={index,text:range.representation==='binary_bytes'?`Base64: ${Buffer.from(range.bytes).toString('base64')}`:this.#decoder.decode(range.bytes,{stream:range.next!==undefined}),next:range.next};
-        this.#decoding={identity,end:offset+range.bytes.length};this.#error=undefined;this.onChange?.();
-      }catch(error){if(current()){this.#error=`Child Trace field unavailable: ${String(error)}`;this.onChange?.();}}return;
-    }
-    const attempt=this.deferredAttemptIdentities[index-this.deferred.length-this.deferredJournal.length];
-    if(attempt){
-      const source=this.#observation,generation=this.#generation,identity=attemptIdentitySourceKey(attempt.source);
-      if(this.#closed||!source)return;
-      try{
-        const previous=this.#attemptCut,cut=offset===0?source.checkpoint?.read_cut:previous?.identity===identity&&previous.generation===generation?previous.cut:undefined;
-        if(!cut)throw new Error('Read the original Child owner identity from byte zero first.');
-        const range=await this.#session.readAttemptIdentity(attempt.source,offset,cut,this.selected);
-        const current=this.deferredAttemptIdentities[index-this.deferred.length-this.deferredJournal.length];
-        if(!readCurrent()||generation!==this.#generation||this.#observation!==source||!current||attemptIdentitySourceKey(current.source)!==identity)return;
-        if(this.#decoding?.identity!==identity||this.#decoding.end!==offset)this.#decoder=new TextDecoder('utf-8',{ignoreBOM:true});
-        this.#attemptCut={identity,generation,cut};
-        this.#content={index,text:this.#decoder.decode(range.bytes,{stream:range.next!==undefined}),next:range.next};this.#decoding={identity,end:offset+range.bytes.length};this.#error=undefined;this.onChange?.();
-      }catch(error){if(readCurrent()&&generation===this.#generation){this.#error=`Child owner identity unavailable: ${String(error)}`;this.onChange?.();}}
-      return;
-    }
-    const journal=this.deferredJournal[index-this.deferred.length];
-    if(journal){
-      const source=this.#observation,generation=this.#generation,identity=JSON.stringify(journal),cut=source?.checkpoint?.read_cut;
-      if(this.#closed||!source||!cut)return;
-      try{
-        const range=await this.#session.readChildJournalField(this.selected,cut,journal,offset);
-        if(!readCurrent()||generation!==this.#generation||this.#observation!==source||JSON.stringify(this.deferredJournal[index-this.deferred.length])!==identity)return;
-        if(this.#decoding?.identity!==identity||this.#decoding.end!==offset)this.#decoder=new TextDecoder('utf-8', {ignoreBOM: true});
-        this.#content={index,text:this.#decoder.decode(range.bytes,{stream:range.next!==undefined}),next:range.next};this.#decoding={identity,end:offset+range.bytes.length};this.#error=undefined;this.onChange?.();
-      }catch(error){if(readCurrent()&&generation===this.#generation){this.#error=`Child native field unavailable: ${String(error)}`;this.onChange?.();}}
-      return;
-    }
-    const binding = this.deferred[index]; if (!binding || this.#closed) return;
-    const generation = this.#generation, identity = contentRefKey(binding.content_ref);
-    const current = () => readCurrent() && generation === this.#generation && this.deferred[index]!=null && contentRefKey(this.deferred[index]!.content_ref) === identity;
+    this.#collectionOperation = undefined;
+    const token = ++this.#contentRead;
+    const generation = this.#generation;
+    const source = this.#sourceAt(index);
+    if (!source || this.#closed) return;
+    const { identity } = source;
+    const current = () => token === this.#contentRead && !this.#closed && generation === this.#generation
+      && (!('inspection' in source) || source.inspection === this.inspection)
+      && this.#sourceAt(index)?.identity === identity;
     try {
-      const range = await this.#cache.read(binding.content_ref, offset, current);
-      if (current()) {
-        if (this.#decoding?.identity !== identity || this.#decoding.end !== offset) this.#decoder = new TextDecoder('utf-8', {ignoreBOM: true});
-        const text = binding.content_ref.representation === 'binary_bytes'
-          ? `Base64: ${Buffer.from(range.bytes).toString('base64')}`
-          : this.#decoder.decode(range.bytes, { stream: range.next !== undefined });
-        this.#content = { index, text, next: range.next };
-        this.#decoding = { identity, end: offset + range.bytes.length };
-        this.#error = undefined; this.onChange?.();
+      let range: { bytes: Uint8Array; next?: number };
+      let binary = false;
+      switch (source.kind) {
+        case 'collection': {
+          const { collection, inspection } = source;
+          if (collection.type === 'inline') {
+            if (offset !== 0) throw new Error('Inline original metadata has no byte continuation.');
+            this.#content = { index, text: JSON.stringify(collection.item.value) };
+            this.#decoding = undefined;
+            this.#error = undefined;
+            this.onChange?.();
+            return;
+          }
+          const ref = collection.binding.content_ref;
+          if (ref.conversation_id !== inspection.page!.read_cut.conversation_id) throw new Error('Child original content namespace changed.');
+          range = await this.#cache.read(ref, offset, current);
+          binary = ref.representation === 'binary_bytes';
+          break;
+        }
+        case 'trace': {
+          const { inspection, trace } = source;
+          const chunk = await this.#session.readAgentTraceField(inspection.agent, inspection.page!.read_cut, trace, offset, current);
+          range = chunk;
+          binary = chunk.representation === 'binary_bytes';
+          break;
+        }
+        case 'attempt': {
+          const previous = this.#attemptCut;
+          const cut = offset === 0 ? this.#observation?.checkpoint?.read_cut
+            : previous?.identity === identity && previous.generation === generation ? previous.cut : undefined;
+          if (!cut) throw new Error('Read the original Child owner identity from byte zero first.');
+          range = await this.#session.readAttemptIdentity(source.attempt.source, offset, cut, this.selected);
+          if (current()) this.#attemptCut = { identity, generation, cut };
+          break;
+        }
+        case 'journal': {
+          const cut = this.#observation?.checkpoint?.read_cut;
+          if (!cut) return;
+          range = await this.#session.readChildJournalField(this.selected, cut, source.field, offset);
+          break;
+        }
+        case 'content':
+          range = await this.#cache.read(source.ref, offset, current);
+          binary = source.ref.representation === 'binary_bytes';
+          break;
       }
-    } catch (error) { if (current()) { this.#error = `Deferred content unavailable: ${String(error)}`; this.onChange?.(); } }
+      if (!current()) return;
+      if (this.#decoding?.identity !== identity || this.#decoding.end !== offset) {
+        this.#decoder = new TextDecoder('utf-8', {ignoreBOM: true});
+      }
+      const text = binary ? 'Base64: ' + Buffer.from(range.bytes).toString('base64')
+        : this.#decoder.decode(range.bytes, { stream: range.next !== undefined });
+      this.#content = { index, text, next: range.next };
+      this.#decoding = { identity, end: offset + range.bytes.length };
+      this.#error = undefined;
+      this.onChange?.();
+    } catch (error) {
+      if (!current()) return;
+      this.#error = 'Child ' + source.kind + ' unavailable: ' + String(error);
+      this.onChange?.();
+    }
   }
   dispose(): void {
     this.#closed = true; this.#contentRead++;this.#collectionOperation=undefined;this.#generation++; this.#controller?.abort();this.#stopState();

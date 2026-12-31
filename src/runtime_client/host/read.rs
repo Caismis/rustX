@@ -1,6 +1,6 @@
 use super::{
-    Arc, ClientInner, ConversationRuntime, InteractionRef, RuntimeClientCursor, RuntimeClientError,
-    RuntimeClientResult, TranscriptFieldSource,
+    Arc, ClientInner, InteractionRef, RuntimeClientError, RuntimeClientResult,
+    TranscriptFieldSource,
 };
 
 pub(super) fn transcript_native_field(domain: &str) -> Option<(u64, &str)> {
@@ -29,7 +29,7 @@ pub(super) fn collection_identity<T: serde::de::DeserializeOwned>(
 }
 pub(super) fn indexed_collection_read(
     source: &rustx_durable::read_layout::SeekableObservationSource,
-    cut: &crate::observation::cut::CheckpointReadCut,
+    cut: &crate::observation::cut::ViewSources,
     domain: &str,
     item_offset: u64,
     path: &[String],
@@ -54,7 +54,7 @@ pub(super) fn indexed_collection_read(
 }
 pub(super) fn direct_collection_read(
     text: &str,
-    cut: &crate::observation::cut::CheckpointReadCut,
+    cut: &crate::observation::cut::ViewSources,
     domain: &str,
     item_offset: u64,
     path: &[String],
@@ -142,6 +142,14 @@ pub(super) fn source_domain_path(domain: &str) -> Option<(Vec<String>, bool)> {
     ))
 }
 
+pub(super) enum DetailSource {
+    History,
+    Live {
+        source: crate::observation::content::ContentSource,
+        revision: u64,
+    },
+    Current,
+}
 impl ClientInner {
     pub(crate) fn content_read(
         &self,
@@ -166,34 +174,23 @@ impl ClientInner {
                 Some(state.projection.checkpoint_read_cut())
             }
         };
-        if let Some(read_cut) = read_cut {
-            super::super::trace_observation::with_immutable_history_cut(
-                self.store.as_ref(),
-                &read_cut,
-                |effective| {
-                    let source_cut = effective
-                        .source_cut
-                        .as_ref()
-                        .ok_or(RuntimeClientError::ReadCutExpired)?;
-                    self.store
-                        .validate_content_source_cut(reference, source_cut)
-                        .map_err(|error| match error {
-                            crate::durable::ConversationStoreError::ObservationCutExpired => {
-                                RuntimeClientError::ReadCutExpired
-                            }
-                            _ => RuntimeClientError::ContentSourceUnavailable,
-                        })
-                },
-            )?;
+        match read_cut {
+            Some(cut) => self.store.content_read_at(
+                reference,
+                cut.source_cut
+                    .as_ref()
+                    .ok_or(RuntimeClientError::ReadCutExpired)?,
+                offset,
+                max_bytes,
+            ),
+            None => self.store.content_read(reference, offset, max_bytes),
         }
-        self.store
-            .content_read(reference, offset, max_bytes)
-            .map_err(RuntimeClientError::content_read_error)
+        .map_err(RuntimeClientError::content_read_error)
     }
 
     fn resolve_workflow_snapshot_cut(
         &self,
-        cut: Option<&crate::observation::cut::CheckpointReadCut>,
+        cut: Option<&crate::observation::cut::ViewSources>,
         run_id: &crate::runtime::workflow::WorkflowRunId,
     ) -> Result<crate::durable::observation::ObservationReadCut, RuntimeClientError> {
         if run_id.conversation_id != self.conversation_id {
@@ -203,17 +200,11 @@ impl ClientInner {
         }
         let state = self.state.lock().expect("published native content cut");
         if let Some(cut) = cut {
-            if cut.conversation_id != self.conversation_id {
-                return Err(RuntimeClientError::ReadCutExpired);
-            }
-            state.projection.validate_checkpoint_cut(cut)?;
-            cut.source_cut
-                .clone()
-                .filter(|source| {
-                    source.read.conversation_id == cut.conversation_id
-                        && source.read.journal == cut.through
-                })
-                .ok_or(RuntimeClientError::ReadCutExpired)
+            super::super::trace_observation::validate_published(
+                cut,
+                &state.projection.checkpoint_read_cut(),
+            )
+            .cloned()
         } else {
             state.projection.validate_published_source()?;
             state
@@ -226,12 +217,9 @@ impl ClientInner {
 
     pub(crate) fn workflow_trace_node(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         instance: &crate::runtime::workflow::WorkflowNodeInstance,
     ) -> Result<Option<crate::durable::observation::WorkflowTraceNode>, RuntimeClientError> {
-        if cut.conversation_id != self.conversation_id {
-            return Err(RuntimeClientError::ReadCutExpired);
-        }
         if instance.block.run.conversation_id != self.conversation_id {
             return Err(RuntimeClientError::InvalidRequest {
                 message: "workflow node belongs to another conversation".into(),
@@ -239,7 +227,10 @@ impl ClientInner {
         }
         let current = {
             let state = self.state.lock().expect("published native content cut");
-            state.projection.validate_checkpoint_cut(cut)?;
+            super::super::trace_observation::validate_published(
+                cut,
+                &state.projection.checkpoint_read_cut(),
+            )?;
             self.runtime
                 .as_ref()
                 .map(|_| state.projection.checkpoint_seed())
@@ -252,7 +243,7 @@ impl ClientInner {
 
     pub(crate) fn workflow_run_snapshot_header(
         &self,
-        cut: Option<&crate::observation::cut::CheckpointReadCut>,
+        cut: Option<&crate::observation::cut::ViewSources>,
         run_id: &crate::runtime::workflow::WorkflowRunId,
     ) -> Result<Option<crate::runtime::workflow::WorkflowRunSnapshotHeader>, RuntimeClientError>
     {
@@ -264,7 +255,7 @@ impl ClientInner {
 
     pub(crate) fn workflow_run_snapshot_document(
         &self,
-        cut: Option<&crate::observation::cut::CheckpointReadCut>,
+        cut: Option<&crate::observation::cut::ViewSources>,
         run_id: &crate::runtime::workflow::WorkflowRunId,
     ) -> Result<
         Option<(
@@ -282,7 +273,7 @@ impl ClientInner {
     pub(crate) fn agent_workflow_run_snapshot_header(
         &self,
         id: &crate::runtime::identity::AgentId,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         run_id: &crate::runtime::workflow::WorkflowRunId,
     ) -> Result<Option<crate::runtime::workflow::WorkflowRunSnapshotHeader>, RuntimeClientError>
     {
@@ -309,7 +300,7 @@ impl ClientInner {
     pub(crate) fn agent_workflow_run_snapshot_document(
         &self,
         id: &crate::runtime::identity::AgentId,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         run_id: &crate::runtime::workflow::WorkflowRunId,
     ) -> Result<
         Option<(
@@ -351,7 +342,7 @@ impl ClientInner {
 
     pub(super) fn collection_page(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         domain: &str,
         offset: u64,
         limit: usize,
@@ -403,7 +394,7 @@ impl ClientInner {
         }
         Ok(super::super::checkpoint::CheckpointPage {
             read_cut: cut.clone(),
-            cursor: RuntimeClientCursor::new(cut.revision),
+
             domain: domain.into(),
             total: native.total,
             items,
@@ -414,7 +405,7 @@ impl ClientInner {
 
     pub(super) fn collection_identity_page(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         domain: &str,
         offset: u64,
         limit: usize,
@@ -474,7 +465,7 @@ impl ClientInner {
         .map_err(RuntimeClientError::observation_collection_error)?;
         Ok(super::super::checkpoint::CheckpointPage {
             read_cut: cut.clone(),
-            cursor: RuntimeClientCursor::new(cut.revision),
+
             domain: domain.into(),
             total: 1,
             items,
@@ -485,7 +476,7 @@ impl ClientInner {
 
     pub(super) fn collection_value_read(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         domain: &str,
         item_offset: u64,
         path: &[String],
@@ -589,59 +580,9 @@ impl ClientInner {
         .map_err(RuntimeClientError::observation_collection_error)?
     }
 
-    pub(in crate::runtime_client) fn pending_read_header(
-        &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
-        source_offset: u64,
-    ) -> Result<crate::observation::interaction::RuntimeClientInteractionHeader, RuntimeClientError>
-    {
-        {
-            let state = self.state.lock().expect("runtime client state lock");
-            state.projection.validate_checkpoint_cut(cut)?;
-            state
-                .projection
-                .validate_domain_version(cut, "pending_interactions")?;
-            if let Some(header) = state
-                .projection
-                .snapshot_ref()
-                .pending_interactions
-                .iter()
-                .find(|header| header.source_offset == source_offset)
-            {
-                return Ok(header.clone());
-            }
-        }
-        if !source_offset.is_multiple_of(2) {
-            let native_cut = *cut
-                .collection_cuts
-                .get("pending_children")
-                .ok_or(RuntimeClientError::ReadCutExpired)?;
-            return self
-                .runtime
-                .as_ref()
-                .and_then(ConversationRuntime::subagent_registry)
-                .ok_or(RuntimeClientError::ReadCutExpired)?
-                .pending_interaction_source_at(native_cut, source_offset / 2)
-                .map_err(RuntimeClientError::observation_collection_error);
-        }
-        let native_cut = *cut
-            .collection_cuts
-            .get("pending_primary")
-            .ok_or(RuntimeClientError::ReadCutExpired)?;
-        let source = self
-            .runtime
-            .as_ref()
-            .ok_or(RuntimeClientError::ReadCutExpired)?
-            .pending_interaction_source_at(native_cut, source_offset / 2)
-            .map_err(RuntimeClientError::observation_collection_error)?;
-        let mut header = source.header().clone();
-        header.source_offset = source_offset;
-        Ok(header)
-    }
-
     pub(super) fn live_page(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         domain: &str,
         offset: u64,
         limit: usize,
@@ -690,7 +631,7 @@ impl ClientInner {
             .collect::<Result<Vec<_>, RuntimeClientError>>()?;
         Ok(super::super::checkpoint::CheckpointPage {
             read_cut: cut.clone(),
-            cursor: RuntimeClientCursor::new(cut.revision),
+
             domain: domain.into(),
             total: source.total,
             items,
@@ -701,7 +642,7 @@ impl ClientInner {
 
     pub(super) fn canonical_foreground_page(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         offset: u64,
         limit: usize,
     ) -> Result<super::super::checkpoint::CheckpointPage, RuntimeClientError> {
@@ -732,7 +673,7 @@ impl ClientInner {
 
     pub(super) fn pending_page(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         offset: u64,
         limit: usize,
     ) -> Result<super::super::checkpoint::CheckpointPage, RuntimeClientError> {
@@ -815,7 +756,7 @@ impl ClientInner {
             .collect::<Result<Vec<_>, RuntimeClientError>>()?;
         Ok(super::super::checkpoint::CheckpointPage {
             read_cut: cut.clone(),
-            cursor: RuntimeClientCursor::new(cut.revision),
+
             domain: "pending_interactions".into(),
             total,
             items,
@@ -829,13 +770,12 @@ impl ClientInner {
         interaction: &InteractionRef,
     ) -> Result<Arc<crate::runtime::interaction::PendingInteractionSource>, RuntimeClientError>
     {
-        if interaction.conversation_id != self.conversation_id {
-            return Err(RuntimeClientError::ReadCutExpired);
-        }
         self.runtime
             .as_ref()
             .and_then(|runtime| runtime.pending_interaction_source(interaction))
-            .ok_or(RuntimeClientError::ReadCutExpired)
+            .ok_or_else(|| RuntimeClientError::InteractionNotPending {
+                interaction: interaction.clone(),
+            })
     }
 
     pub(crate) fn interaction_fields(
@@ -896,85 +836,63 @@ impl ClientInner {
         })
     }
 
-    pub(super) fn pending_value_read(
-        &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
-        domain: &str,
-        item_offset: u64,
-        path: &[String],
-        range: (u64, u32),
-    ) -> Result<super::super::checkpoint::CheckpointValueChunk, RuntimeClientError> {
-        let selection = super::super::interaction_observation::selection(domain);
-        let (ordinal, mut selected) = selection.clone().unwrap_or((item_offset, Vec::new()));
-        if selection.is_some() {
-            selected.splice(0..0, ["kind".to_owned(), "arguments".to_owned()]);
-        }
-        let header = self.pending_read_header(cut, ordinal)?;
-        let source = self.primary_pending_source(&header.interaction)?;
-        if domain == "pending_interactions" && path.is_empty() {
-            let source_end = source
-                .read(&[], 0, 1)
-                .map_err(RuntimeClientError::observation_read_error)?
-                .readable_end;
-            let plan = super::super::pending_observation::routed_range(
-                &header, source_end, range.0, range.1,
-            )?;
-            let chunk = source
-                .read(&[], plan.native_offset, plan.native_max_bytes)
-                .map_err(RuntimeClientError::observation_read_error)?;
-            let (bytes, end, next) =
-                super::super::pending_observation::compose_routed(&plan, &chunk.bytes)?;
-            return Ok(super::super::pending_observation::checkpoint_chunk(
-                cut,
-                domain,
-                item_offset,
-                path,
-                range.0,
-                (bytes, end, next),
-            ));
-        }
-        if !selected.is_empty() {
-            selected.push(format!("@{item_offset}"));
-        }
-        selected.extend_from_slice(path);
-        let chunk = source
-            .read(&selected, range.0, range.1)
-            .map_err(RuntimeClientError::observation_read_error)?;
-        Ok(super::super::pending_observation::checkpoint_chunk(
+    pub(super) fn state_source<'a>(
+        &'a self,
+        cut: &'a crate::observation::cut::ViewSources,
+        domain: &'a str,
+    ) -> Result<Option<super::super::state_observation::StateSource<'a>>, RuntimeClientError> {
+        let source = super::super::state_observation::StateSource::resolve(
+            self.store.as_ref(),
             cut,
             domain,
-            item_offset,
-            path,
-            range.0,
-            (chunk.bytes, chunk.readable_end, chunk.next_offset),
-        ))
-    }
-
-    pub(super) fn state_source_available(
-        &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
-        domain: &str,
-    ) -> Result<bool, RuntimeClientError> {
-        let available =
-            super::super::state_observation::available(self.store.as_ref(), cut, domain)?;
-        if !available && domain.split('.').next() == Some("goal") {
-            let state = self.state.lock().expect("native projection lock");
-            if state
+        )?;
+        if source.is_none()
+            && domain.split('.').next() == Some("goal")
+            && self
+                .lock_published_state()
                 .projection
                 .snapshot_ref()
                 .goal
                 .as_ref()
                 .is_some_and(|goal| goal.current.is_some())
-            {
-                return Err(RuntimeClientError::ReadCutExpired);
-            }
+        {
+            return Err(RuntimeClientError::ReadCutExpired);
         }
-        Ok(available)
+        Ok(source)
     }
-
+    pub(super) fn detail_source(
+        &self,
+        cut: &crate::observation::cut::ViewSources,
+        domain: &str,
+    ) -> Result<DetailSource, RuntimeClientError> {
+        use super::super::{state_observation, trace_observation};
+        let history = trace_observation::history_domain(domain);
+        let committed = history
+            || domain == crate::runtime_client::auxiliary::DOMAIN
+            || transcript_native_field(domain).is_some()
+            || state_observation::owner(domain).is_some()
+            || matches!(domain, "inbound.pending" | "inbound.followups")
+            || domain == "attempt.foreground" && cut.canonical_foreground.is_some();
+        let state = self.lock_published_state();
+        let projection = &state.projection;
+        if committed {
+            trace_observation::validate_published(cut, &projection.checkpoint_read_cut())?;
+        } else {
+            projection.validate_scope(cut)?;
+        }
+        if history {
+            return Ok(DetailSource::History);
+        }
+        if matches!(domain, "attempt.in_flight.blocks" | "attempt.foreground")
+            && let Some((source, revision)) = projection.live_page_source(cut)?
+        {
+            return Ok(DetailSource::Live { source, revision });
+        }
+        Ok(DetailSource::Current)
+    }
     pub(crate) fn checkpoint_value_read(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         domain: &str,
         item_offset: u64,
         path: &[String],
@@ -996,196 +914,37 @@ impl ClientInner {
                 message: "invalid native domain value read bounds".into(),
             });
         }
-        if super::super::journal_observation::selection(domain).is_some() {
-            self.state
-                .lock()
-                .expect("native source cut")
-                .projection
-                .validate_checkpoint_cut(cut)?;
-            return super::super::journal_observation::value_read(
+        if matches!(self.detail_source(cut, domain)?, DetailSource::History) {
+            return super::super::trace_observation::history_value_read(
                 self.store.as_ref(),
                 cut,
                 domain,
                 item_offset,
                 path,
-                offset,
-                max_bytes,
-            );
-        }
-        if let Some(cursor) = super::super::response::identity_selection(domain) {
-            self.state
-                .lock()
-                .expect("native projection lock")
-                .projection
-                .validate_checkpoint_cut(cut)?;
-            if !path.is_empty() {
-                return Err(RuntimeClientError::InvalidRequest {
-                    message: "identity source read requires empty field path".into(),
-                });
-            }
-            return super::super::response::identity_read(
-                self.store.as_ref(),
-                cut,
-                domain,
-                cursor,
-                item_offset,
                 (offset, max_bytes),
             );
         }
         self.selected_value_read(cut, domain, item_offset, path, (offset, max_bytes))
     }
 
-    pub(super) fn immutable_source_value_read(
-        &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
-        domain: &str,
-        item_offset: u64,
-        path: &[String],
-        (offset, max_bytes): (u64, u32),
-    ) -> Result<Option<super::super::checkpoint::CheckpointValueChunk>, RuntimeClientError> {
-        if super::super::history_observation::code_mode_selection(domain).is_some() {
-            self.lock_published_state()
-                .projection
-                .validate_checkpoint_cut(cut)?;
-            return super::super::history_observation::value_read(
-                self.store.as_ref(),
-                cut,
-                domain,
-                item_offset,
-                path,
-                (offset, max_bytes),
-            )
-            .map(Some);
-        }
-        if domain == "trace.records" {
-            self.lock_published_state()
-                .projection
-                .validate_checkpoint_cut(cut)?;
-            return super::super::trace::header_read(
-                self.store.as_ref(),
-                cut,
-                item_offset,
-                path,
-                (offset, max_bytes),
-            )
-            .map(Some);
-        }
-        if crate::runtime_client::delivery::selection(domain).is_some() {
-            self.lock_published_state()
-                .projection
-                .validate_checkpoint_cut(cut)?;
-            return crate::runtime_client::delivery::value_read(
-                self.store.as_ref(),
-                cut,
-                domain,
-                item_offset,
-                path,
-                offset,
-                max_bytes,
-            )
-            .map(Some);
-        }
-        if super::super::attempt_identity::selection(domain).is_some() {
-            self.lock_published_state()
-                .projection
-                .validate_checkpoint_cut(cut)?;
-            return super::super::attempt_identity::value_read(
-                self.store.as_ref(),
-                cut,
-                domain,
-                item_offset,
-                path,
-                offset,
-                max_bytes,
-            )
-            .map(Some);
-        }
-        if super::super::occupancy::selection(domain).is_some() {
-            self.lock_published_state()
-                .projection
-                .validate_checkpoint_cut(cut)?;
-            return super::super::occupancy::value_read(
-                self.store.as_ref(),
-                cut,
-                domain,
-                item_offset,
-                path,
-                offset,
-                max_bytes,
-            )
-            .map(Some);
-        }
-        Ok(None)
-    }
-
     pub(super) fn selected_value_read(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         domain: &str,
         item_offset: u64,
         path: &[String],
         range: (u64, u32),
     ) -> Result<super::super::checkpoint::CheckpointValueChunk, RuntimeClientError> {
         let (offset, max_bytes) = range;
-        if let Some(chunk) =
-            self.immutable_source_value_read(cut, domain, item_offset, path, range)?
-        {
-            return Ok(chunk);
-        }
         if domain
             .split('.')
             .next()
             .is_some_and(|owner| owner == "jobs" || owner == "agents")
         {
-            self.lock_published_state()
-                .projection
-                .validate_checkpoint_cut(cut)?;
             return self.collection_value_read(cut, domain, item_offset, path, (offset, max_bytes));
         }
-        if domain == "pending_interactions"
-            || super::super::interaction_observation::selection(domain).is_some()
-        {
-            return self.pending_value_read(cut, domain, item_offset, path, (offset, max_bytes));
-        }
-        if super::super::state_observation::selection(domain).is_some()
-            && self.state_source_available(cut, domain)?
-        {
-            self.lock_published_state()
-                .projection
-                .validate_checkpoint_cut(cut)?;
-            return super::super::state_observation::read(
-                self.store.as_ref(),
-                cut,
-                domain,
-                item_offset,
-                path,
-                (offset, max_bytes),
-            );
-        }
-        if let Some((sequence, selected)) = super::super::trace_observation::selection(domain) {
-            self.lock_published_state()
-                .projection
-                .validate_checkpoint_cut(cut)?;
-            return if selected.is_empty() {
-                super::super::trace_observation::read(
-                    self.store.as_ref(),
-                    cut,
-                    domain,
-                    sequence,
-                    (item_offset, path),
-                    (offset, max_bytes),
-                )
-            } else {
-                super::super::trace_observation::field_read(
-                    self.store.as_ref(),
-                    cut,
-                    domain,
-                    sequence,
-                    &selected,
-                    (item_offset, path),
-                    (offset, max_bytes),
-                )
-            };
+        if let Some(source) = self.state_source(cut, domain)? {
+            return source.read(item_offset, path, range);
         }
         if let Some(field) = transcript_native_field(domain) {
             return self.transcript_field_read(
@@ -1202,11 +961,10 @@ impl ClientInner {
         }
         let source = {
             let state = self.lock_published_state();
-            state.projection.validate_checkpoint_cut(cut)?;
             state.projection.validate_domain_version(cut, domain)?;
             state
                 .projection
-                .domain_source(domain, item_offset)
+                .domain_source(domain)
                 .ok_or(RuntimeClientError::ReadCutExpired)?
         };
         let mut selected = path.to_vec();
@@ -1225,7 +983,7 @@ impl ClientInner {
 
     pub(super) fn inbound_value_read(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         domain: &str,
         item_offset: u64,
         path: &[String],
@@ -1238,9 +996,6 @@ impl ClientInner {
                 message: "pending read path must name the whole authoritative UserMessage".into(),
             });
         }
-        self.lock_published_state()
-            .projection
-            .validate_checkpoint_cut(cut)?;
         let source_cut = cut
             .source_cut
             .as_ref()
@@ -1265,7 +1020,7 @@ impl ClientInner {
 
     pub(super) fn transcript_field_read(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         domain: &str,
         field: (u64, &str),
         item_offset: u64,
@@ -1279,9 +1034,6 @@ impl ClientInner {
                 message: "native transcript field read expects an empty path".into(),
             });
         }
-        self.lock_published_state()
-            .projection
-            .validate_checkpoint_cut(cut)?;
         let source = self.transcript_field_source(cut, field.0)?;
         let native = cut
             .source_cut
@@ -1317,7 +1069,7 @@ impl ClientInner {
 
     pub(super) fn domain_source_page(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         domain: &str,
         offset: u64,
         limit: usize,
@@ -1328,7 +1080,7 @@ impl ClientInner {
                 state.projection.validate_domain_version(cut, domain)?;
                 state
                     .projection
-                    .domain_source(domain, 0)
+                    .domain_source(domain)
                     .ok_or(RuntimeClientError::ReadCutExpired)?
             };
             return source

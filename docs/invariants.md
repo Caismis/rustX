@@ -92,9 +92,9 @@ be deleted, subject to native use and directory identity checks.
 
 ## Bounded conversation observation (Issue #467, RFC v3)
 
-Conversation observation is bounded by encoded transport bytes, incremental by
-the Runtime Client cursor, recoverable from authoritative state, and independent
-of Agent execution lifetime. These requirements apply to Root and Child reads,
+Each conversation view fits the encoded transport budget and replaces any older
+version for its registration. The client can reconstruct it from authoritative state
+independently of Agent execution lifetime. These requirements apply to Root and Child reads,
 both physical transports, internal Unix inspection, WebUI and TUI.
 
 | Invariant | Required boundary |
@@ -103,18 +103,18 @@ both physical transports, internal Unix inspection, WebUI and TUI.
 | INV-02 | Every complete JSON-RPC record fits 1,048,576 encoded UTF-8 bytes. A capped writer checks the actual envelope and escaped payload without first allocating an unbounded record. |
 | INV-03 | String or safe Integer Request IDs fit 256 serialized bytes and are validated before method, capacity, connection or domain admission, including typed requests and cancellation targets. |
 | INV-04 | Committed connection resources have finite identity receipts and exact same-connection reconciliation. Response loss never makes a Root attachment unresolvable. |
-| INV-05 | Folding consecutive complete transitions from Checkpoint(C) converges to Checkpoint(D), retaining native identities, revisions, cuts, frontiers, interaction authority and commit/settlement facts. |
-| INV-06 | Runtime Client Projection alone constructs bounded display transitions and assigns one native cursor per complete transition. Transport batching never redefines an event or splits an already published cursor. |
+| INV-05 | Installing the newest authorized view converges on the same native state as reading a checkpoint at that version, independently of intermediate deliveries. |
+| INV-06 | The projection assigns one monotonic version per published view within a runtime incarnation. Each view is independently usable. |
 | INV-07 | Final registration/publication validation, bounded candidate selection, one non-suspending physical acceptance attempt and finite acceptance-state commit share one synchronization boundary. |
-| INV-08 | Applied Cursor advances after complete parsing and successful contiguous fold. TransportAccepted and consumed/projected cursors cannot substitute for it. |
+| INV-08 | The applied version advances only after validation and complete installation of a newer view for the current registration. |
 | INV-09 | Model Inline, Checkpoint and ContentRead expose only the existing durably staged, release-authorized Publication frontier. Reads never flush, stage, release or execute. |
 | INV-10 | A ContentRef binds exact source identity, representation, revision and readable frontier. Replacement never redirects it to another source. |
 | INV-11 | Display bounds defer materialization; canonical history and durable Publication Audit bytes retain their native order, identities and content. |
 | INV-12 | CanonicalMessageBlock, DurableTranscriptAudit and LivePublicationPrefix remain distinct. Provisional output, assembled proposals, canonical commitment, Audit and execution settlement remain separate facts. |
 | INV-13 | Unavailable, reconnecting, recovering and DurableOnly observation states do not invent Completed, Failed or Cancelled execution outcomes. |
-| INV-14 | Replay, queues, encoded candidates, observation waits, inspection connections, listeners, source worksets and residual physical work have finite bounds and owned release paths. Logical cancellation cannot release a physically occupied permit. |
+| INV-14 | Current views, delivery queues, encoded candidates, observation waits, inspection connections, listeners, source worksets and residual work have finite budgets. |
 | INV-15 | Bounded response substitution retains its original Delivery Access publication owner and precedence. Content authorization remains with the native durable/publication source. |
-| INV-16 | Large items retain finite descriptors and advancing byte/page continuations. A bounded authoritative checkpoint can recover an oversized transition without resyncing indefinitely on the same object. |
+| INV-16 | Large items use finite descriptors and advancing byte or page continuations. An unrepresentable view explicitly ends ordinary delivery. |
 | INV-17 | Observation repair never repeats a model request, Tool execution, Child activation or uncertain non-idempotent mutation. |
 
 Admission associations are connection-local and live through response disposition;
@@ -126,18 +126,12 @@ the same record and delimiter after its first positive write; tungstenite Frame
 handoff is WebSocket acceptance and later Flush is not another acceptance (B2,
 N2).
 
-Checkpoint descriptors are frozen under Projection synchronization, materialized
-off-lock at the same native cut, then validated within two attempts and one shared
-five-second deadline. Loaded bytes are caches. Native field/page ordinals, positive
-settlement heads and publication frontiers remain authority despite cache eviction
-(C1, N3). A prepared metadata array can be shared by complete transitions and
-checkpoints. The arrays describe ordered immutable content. Each issued cut
-retains its own authority, source validation and replay admission, even when
-two publications share the same arrays. Clipping and enrichment that change
-the content detach before mutation. Published events are immutable and shared by
-the replay window and its consumers. The window retains a contiguous suffix of
-published cursors, allowing direct slot lookup. Each subscriber still advances
-its own cursor and must recover when its next position has been evicted.
+The projection publishes one immutable seed and advances its version in
+the same critical section. Each subscriber records the exact version it
+captured. A later publication remains observable during a blocked write.
+A reader can share materialized data across one seed. Metadata and bytes
+remain caches. Each native source owns its read authorization, immutable
+prefix or current generation (C1, N3).
 
 Journal and transcript rows become readable when their native SQLite transaction
 commits. Publication callbacks deliver the committed batch and its captured cut.
@@ -149,14 +143,12 @@ is presentation state, not the command receipt. A delayed response retains its
 original outcome even after another valid compaction commits; unavailable
 observation or response delivery never authorizes repeating semantic work.
 
-Replay eviction is recoverable only while the authoritative observation source
-is serviceable. Source failure produces typed unavailability, fences ordinary
-registration delivery and preserves the client Applied Cursor. A retained valid
-historical cut does not prove source repair. Explicit checkpoint recovery may
-request one coalesced read on the existing Projection worker, within the shared
-checkpoint deadline; only a successful installation at the current native fence
-restores serviceability. Failed reads stop without a resync or background retry
-loop. Root and Child recovery never replays semantic work.
+If the source fails, the server reports unavailability and stops delivery.
+The client keeps its last applied cursor. A checkpoint request can ask the
+projection worker to rebuild the view before the checkpoint deadline. Requests
+share one read. The worker must install the result against the current native
+state before delivery can resume. A failed read stops there. Recovery never
+replays a root or child command.
 
 Composition shutdown proves physical termination after semantic settlement:
 close presentation reads, join the Projection worker and its outstanding Store
@@ -188,12 +180,12 @@ ownership, independently of optional display indexing. Lineage copies verify the
 source seal against the same buffers written to the destination. Destination
 rehashing cannot legitimize corrupted source bytes; missing or invalid evidence
 fails before catalog publication and prepared allocations are cleaned up.
-Replay can fold an expired Live reference without retrieving it (B3, C2, N4).
+An expired live reference cannot invalidate an independent committed read (B3, C2, N4).
 
 Child observation has one admitted wait per exact (Target, AgentId), cancellation
 ownership and capacity installed before first poll, and one absolute fifteen-second
-deadline through routing, connect, initialize, checkpoint, replay and fallback.
-Its own Projection owns Live events; DurableOnly grants retained reads without a
+deadline through routing, connection, initialization and view capture.
+The Child projection owns live views. DurableOnly grants retained reads without a
 followable stream. The Parent owns no complete Child mirror. Finished listener
 tasks are reaped, and every residual physical operation retains capacity until
 termination (C3–C4, N5). See [the public contract](app-server-protocol.md#bounded-observation-and-acceptance)
@@ -679,6 +671,43 @@ known request; live retry orchestration is owned by the bounded Agent Loop
 state machine described below. M9c supervision/quiescence is delivered in the
 runtime coordinator section below.
 
+The reader checks the stored input digest before expansion. A native
+selection can reference a verified prefix at its saved history cut. After
+reopening, a Derived value must match the checkpoint's serialized message
+and provenance to reuse that prefix. JSON object order and the sign of zero
+can change the bytes even when typed values compare equal.
+The digest covers the full ordered JSON input, including scoped
+message identities, body digests and Derived provenance. The 64 MiB request
+budget counts the expanded bytes. Edits, request-only insertions and unverified
+selections require independent admission and store literal items. Both shapes
+are active in Session format 4. Older builds cannot read a range-backed request.
+Upgrade all readers together. Archive and trace readers see the same logical
+snapshot for either shape.
+
+A historical read uses that request's activation and branch. Unchanged
+checkpoint items come from the named immutable checkpoint. For a Runtime
+summary the compiler has replaced source lists with a checkpoint reference.
+The request keeps this compiled prefix through the last exception. It can omit
+a run of Originals only if their verified ordinals are contiguous and end at
+the checkpoint base. The reader follows the saved range through the request's
+ledger frontier, skips aborted Assistants, then adds the request-local Context.
+It rejects missing ordinals and digest or size mismatches. Later activations,
+appends and writes to a different branch cannot change the selection.
+
+Trace pages retain the original request ordinals. An inspector may seek
+by ledger position within a verified prefix only when each position
+contributes one Original. It invalidates its proof and rendered bytes on
+a changed SQLite data version or local write. Switching conversation or
+replacing the database selects a fresh reader. Each read still checks
+access, the request start and the authorized cut. A preview can never
+authorize dispatch, retry or recovery.
+
+The active history owner advances a running digest over new items. A new
+activation, shorter cut or owner epoch change discards the proof. Head reads
+and retirement share verified Original identities in selection order.
+A transaction that changes that epoch cannot publish those identities
+through a rolled-back savepoint.
+
 `lifecycle_state` makes terminality structural: an attempt, turn, or detached
 background execution can receive at most one terminal fact, and no later fact
 for that lifecycle is accepted. An attempt terminal is attempt-level evidence;
@@ -782,18 +811,16 @@ Transcript bootstrap is bounded to the newest 64 entries. The Runtime Client
 `transcript_page_get` operation accepts an exclusive `before_cursor` and a
 limit from 1 through 256. Entries are chronological within each page and the
 returned `next_cursor` is the exclusive boundary for the next older page.
-Transcript cursors are independent of Runtime Client event cursors, so page
-walking cannot invalidate snapshot-plus-subscribe resynchronization. A page
-walk must be stable, duplicate-free, and gap-free under the durable ordering
-spine; clients merge live and older pages by durable transcript cursor. Entry
-identity only detects the same durable fact, and page reads do not move the
-live event cursor.
+A transcript cursor orders durable entries. Page reads leave the subscription
+version unchanged. Walking a fixed prefix must return every entry in order
+exactly once. Clients merge older pages and live entries by transcript cursor
+and use identity to recognize duplicates.
 
-App Server v52 navigation adds native Turn-relative finite windows at a captured
-`ConversationReadCut`. It owns positioning and mutation rejection. Web presentation
-retains at most 256 historical entries / 8 MiB plus the independent finite live
-snapshot; it never walks from a distant Turn to the live tail. New navigation,
-attachment replacement and semantic invalidation retire old read commit authority.
+App Server reads a Turn window using the `ConversationReadCut` of the selected
+outline. The visible prefix fixes positions across later inbox edits and new
+turns. The browser keeps at most 256 historical entries or 8 MiB alongside
+the current snapshot. A new navigation, resync or attachment replacement
+retires the previous read.
 See [the complete reading contract](conversation-reading.md).
 
 The generic Event Journal append cannot commit interaction transcript facts:
@@ -1272,7 +1299,7 @@ ToolRegistry::preflight
   -> ExecutionPermissionMode via PreToolPolicy (Issue #544)
        Allow -> existing start frontier
        Deny  -> one ToolExecutionStatus::Denied result slot
-       Elevate/Ask -> InteractionCoordinator -> typed Runtime Client response
+       Ask -> InteractionCoordinator -> typed Runtime Client response
        Automatic Review -> Auxiliary (fail closed)
   -> exact original PreparedInvocation, or no executor
 ```
@@ -1304,12 +1331,12 @@ The ownership contract is:
   execution has no interaction provider and fails `Ask` closed. The
   runtime-created policy is derived from the effective `ApprovalMode`
   (`plan` / `automatic` / `full_access`). The built-in matrix, resource
-  overrides, elevation, and Automatic review decide admission — see
+  overrides and Automatic review decide admission. See
   `docs/permission-modes.md`. There are no per-tool Never/Always axes,
   optional approval hooks, policy chains, priorities, wrappers, or callbacks
   hidden in `ToolExecutor`.
 - `PreToolPolicy` runs only after `ToolRegistry::preflight` has resolved the
-  tool identity, invocation metadata, execution mode, and validated business
+  tool identity, execution mode and validated business
   arguments, and after the Assistant `ToolCall` has committed canonically.
   Its `PreToolView` is read-only and contains no mutation handle, executor,
   cancellation owner, or dispatch capability.
@@ -2016,21 +2043,19 @@ historical-only inspection does not invent current configuration.
 
 ### Runtime Client and TUI projection
 
-The Runtime Client carries native interaction facts through typed
-`interaction_respond`, `interaction_pending`, and `interaction_settled`
-messages plus `snapshot.pending_interactions`. Snapshot-at-cursor followed by
-subscribe-after-cursor remains the repair invariant. The TUI renders the
-runtime-owned pending approval and Questionnaire and sends typed responses; it
-owns no pending truth, tool execution, arguments, cancellation, or local
-outcome state. Approval responses contain only `Allow`/`Deny`; Questionnaire
-responses contain only question indices and answer decisions, with no Tool
-identity or argument replacement channel. When multiple questionnaires are
-pending, the overlay focuses the lexicographically-smallest questionnaire
-`InteractionId`; ordinary editor input remains an inbound message, and
-explicit commands can address approval or attempt identities. The TUI renders
-both from authoritative projection state, sends typed responses through
-App Server, and never suppresses or auto-answers them locally. Subagent
-children project through `AgentUpdated` events and `snapshot.agents`;
+The TUI and Web Console can answer only an outstanding callback on the
+current control route. A delivery holds the original `InteractionRef`,
+including the child's Conversation ID when routed. Selection follows that
+ref when other requests arrive or move. Resolving a different delivery
+cannot remove the current request or transfer an armed approval.
+
+Answering an approval sends an Allow or Deny decision. Questionnaire
+submissions carry question indices and answer decisions. Neither can
+replace tool arguments. The ordinary editor submits inbound messages.
+Recovering a read never submits a message or repeats a decision.
+
+Subagent
+children appear in `snapshot.agents` in each current view.
 since Issue #178 each entry also carries the child's latest-value live
 activity `observation`, its redacted `execution_profile`, and `started_at`.
 The TUI renders these as diagnostics from projection state and owns no
@@ -2561,24 +2586,19 @@ second authority:
   `SubagentActivity` keyed by subagent identity (a lifecycle push evicts
   a queued activity snapshot of the same subagent) and `ToolProgress`
   keyed by tool call (a settlement push evicts the queued progress of
-  that call). At the Runtime Client boundary the projection surfaces
-  through `AgentUpdated` events and `snapshot.agents`.
+  that call). The Runtime Client includes the latest activity in
+  `snapshot.agents`.
 - **Agent details have one read owner.** Public status, collection pages,
   identity pages and selected values use the native registry at their captured
-  collection cut. Projection owns its working snapshot, published snapshot and
-  replay, but retains no redundant Agent detail source. Activity acceptance
+  collection cut. The projection retains the working and published snapshots.
+  The registry owns Agent detail. Activity acceptance
   uses the current working activation/lifecycle/revision even when a native
   source-prefix gap delays publication. Another Agent's valid activity is
   never rejected solely because the collection generation advanced.
-- **Only superseded observations are coalescible.** Lifecycle,
-  cancellation, and terminal publication stay reliable and exactly-once;
-  activity delivery is latest-value: a watch overwrite or a replay-ring
-  eviction may drop a superseded observation, and a lagging consumer
-  converges on the newest projection through `resync_required` and the
-  next snapshot repair. Observation delivery or drop never determines
-  terminality, and a child with zero observers or a stalled observer
-  executes identically to an observed one — the watch publish can never
-  block the child Agent Loop.
+- **A slow observer cannot block a child.** The registry owns lifecycle,
+  cancellation and terminal publication. A watch or a display may skip
+  intermediate progress. A lagging consumer receives the newest view.
+  A child runs and settles with zero observers or a stalled observer.
 - **Settlement resets the projection to terminal-neutral.** The registry's
   terminal settlement sets the activity to `awaiting_activity` and bumps
   the revision, retaining the counters and the last-activity timestamp as
@@ -2810,6 +2830,11 @@ ownership commits. Global invocation policies remain global, not profile prose.
 
 ### Skills and frozen resources
 
+- A Workspace marker may reuse an unfiltered definition only after Client
+  confirmation of its revision and header bytes in the same Workspace, root configuration
+  and connection generation. Ignore rules, directory membership, links, byte
+  budgets and caller policy still apply. A failed check cannot publish an old
+  definition. Cancellation releases the scan so another caller can proceed.
 - **Definitions and authorization are frozen; resource bytes are live.** The
   parent freezes the selected Skill IDs, normalized frontmatter versions, catalog
   metadata and effective source/location bindings. Children install them without
@@ -3200,10 +3225,11 @@ the launch-boundary policy inheritance.
   roots supply Skills, named Agents, Workflows, MCP definitions and Python packages.
   For named Agents, Workflows, MCP and Python packages, Workspace reserves a
   same-name identity before parsing, replacing the complete User resource. A
-  malformed Workspace winner never falls back to User. Skills instead select
-  the first valid definition in Workspace-then-User discovery order and
-  deduplicate aliases to the same instruction file. Skill file and directory
-  symlinks may resolve outside collections; broken links and cycles are skipped.
+  malformed Workspace winner never falls back to User. A malformed or paused
+  Workspace Skill also reserves its name. An incomplete Workspace scan
+  withholds potentially shadowed User Skills. [Skill discovery](skill-discovery.md)
+  deduplicates aliases to one instruction file. Links can resolve outside
+  collections. Discovery skips broken links and cycles.
   Unused malformed resources yield bounded ordered diagnostics; selected invalid resources
   fail typed resolution/admission. MCP/Python discovery has no materialization effects.
 - **Skill selection is prompt visibility; loading stays lazy.** Children receive eligible Root Skills
@@ -3365,7 +3391,7 @@ Runtime Client snapshot identity is never a configuration invalidation signal.
 Ordinary streaming Runtime Client deltas cause no Session-configuration RPC.
 ```
 
-See [Automatic Session configuration commit](app-server-protocol.md#automatic-session-configuration-commit-v107).
+See [Automatic Session configuration commit](app-server-protocol.md#automatic-session-configuration-commit-v108).
 
 Session/Node/Conversation/ToolExecution identities are typed UUIDv7, allocated with
 collision/no-overwrite checks. Semantic order uses explicit metadata. The fixed
@@ -4006,18 +4032,17 @@ Tool execution may be parallel. Runtime completion events may reflect actual com
   retain their own synchronization. Ownership and permission are never combined
   into one axis.
 - The registry admits one business schema and executor per tool across direct
-  and script calls. Only root `elevation_reason` is reserved. Preflight removes
-  it once and validates the flat business object under the original schema.
-  Nested fields and business properties named `arguments` remain data.
+  and script calls. Preflight validates the complete business object under the
+  original schema. No root or nested property can request permission.
 - Access, exposure, and preparation are separate. `only` hides direct business
   declarations while retaining admitted script tools and their preparation.
   Disabled capabilities are absent even from computed calls. Discovery cannot
   change a provider's declarations mid-request.
-- Before a script starts, [whole-input approval](permission-modes.md#code-mode-approval)
-  binds its principal, occurrence, and exact program. Cancellation before start
-  prevents every dispatch. Each child still checks explicit resource policy,
-  schema, binding, revision, and domain grants. An explicit Ask needs actual
-  outer human approval. A child cannot open a nested approval.
+- [Script admission](permission-modes.md#code-mode-approval) checks entry
+  permissions, syntax and options. Each child checks its actual arguments,
+  policy, binding, revision and domain grants. A child Ask suspends that
+  invocation until a live decision arrives. A prior approval cannot start an
+  interrupted child. Cancellation before start prevents dispatch.
 - Each child has a unique `ToolInvocationId::Programmatic`. Technical retries
   preserve it. Siblings never share a mutation receipt. Only real outer calls
   and results occupy model history. The Event Journal records observations.
@@ -4049,8 +4074,8 @@ Tool execution may be parallel. Runtime completion events may reflect actual com
   handles. Ancestor pathname replacement after authorization cannot redirect
   the mutation to another tree.
 - Automatic review inspects bounded native task provenance, prepared invocation
-  facts and structured Bash analysis. Model-authored task claims and elevation
-  reasons never substitute for Human authority. A successful primary request
+  facts and structured Bash analysis. Model-authored claims cannot
+  establish Human authority. A successful primary request
   start commits the current canonical task identity in its request snapshot.
   A new Human input or unresolved native adoption supplies a request candidate;
   cancellation before request start cannot replace the committed task. Live
@@ -4066,11 +4091,9 @@ Tool execution may be parallel. Runtime completion events may reflect actual com
   and name disagree is a contract violation, never an id-first fallback.
 - Tool exposure cannot transfer execution ownership. Bash requires supervision
   before startup. Job and Agent controls operate in the foreground.
-- Invocation order is frozen: resolve tool, extract/resolve invocation
-  metadata, strip metadata, apply tool-owned business-argument normalization,
-  validate the normalized arguments against the canonical schema, dispatch
-  executor. A business validation failure is a normal failed result slot; the
-  executor never runs.
+- The registry resolves the tool and normalizes arguments before checking
+  the canonical schema. Invalid arguments produce a failed result without
+  dispatch. The executor receives only the validated object.
 - Both `PreflightOutcome` variants carry the canonical registry-resolved
   `ToolId` and `ToolOrigin`, taken from the same resolved `ToolDefinition`
   that produces the invocation. Identity resolution always precedes
@@ -4420,6 +4443,10 @@ Tool execution may be parallel. Runtime completion events may reflect actual com
   a status section.
 
 ## MCP liveness, connection generations, and recovery (Issue #205)
+
+- A directory digest belongs to one immutable catalog snapshot. Every caller
+  rechecks exposure. Restricted subsets never populate the full digest slot.
+  A schema or digest grants no invocation authority.
 
 MCP is a Tool executor and transport adapter. It owns MCP-specific physical
 execution, external-effect certainty, connection health, protocol
@@ -4828,6 +4855,23 @@ MCP lifecycle owner's responsibility; it cannot republish configuration.
   Full paths identify actual Client output. A partial log, unavailable Client,
   or storage failure must remain distinguishable from preview truncation.
   A transport record size does not limit the total business result.
+- Inline completion requires a complete capture and exclusive ownership of
+  the private log. An accepted Job keeps its log even for empty output.
+  Overflow spills the complete prefix and the crossing fragment exactly once.
+  The combined Bash preview fits the model result after JSON escaping.
+  Truncation counts omitted UTF-8 bytes, including the text displaced by the
+  marker. Workflow stdout preserves raw bytes.
+- A continuation receipt binds the Conversation and locator, artifact ID and
+  native seal, length, digest and Complete or Partial extent. An unbound receipt
+  is unreadable. Publication never replaces a conflicting receipt. Concurrent
+  identical deliveries resolve to the winning artifact. Discarding a losing
+  payload leaves its ordinal reserved. Publication and retry verify the
+  stored bytes after sealing. Readers of a new receipt wait for the
+  publisher to verify it after rename and directory sync. A failed publisher
+  removes only its own receipt. An unreadable existing receipt fails closed.
+- Cancellation before command startup acknowledges the supervisor's
+  no-ownership report. The process runner still waits to reap the supervisor
+  before it proves physical settlement.
 - Bash requires a process owner. Background admission also requires live
   authority and reachable `job_list`, `job_output` and `job_kill`. Completion,
   cancellation and handoff have one winner. Only direct background-capable
@@ -5525,10 +5569,8 @@ Core invariant:
 ### Configuration
 
 - Every `AgentExecution` carries exactly one required immutable
-  `AttemptLifecycle`. `AttemptLifecycle::inert()` is the identity
-  configuration (always enter, never defer context). No code path branches on
-  whether a seam is attached, so attaching one cannot change ordering,
-  cancellation, or settlement semantics.
+  `AttemptLifecycle`. Native attempts bind their effective mode and reviewer
+  together. Standalone callers must choose Full Access explicitly.
 - The pre-step phase has exactly one owner per attempt: one `PreStepPolicy`.
 - The tool-result phase **binds** observers to a `DeferredContextProducer`, at
   most one per semantic owner; a duplicate binding is rejected. There is no
@@ -5599,9 +5641,7 @@ Core invariant:
   `ToolExecutionResult` exactly as committed, and an `ObservedToolInvocation`.
 - `ObservedToolInvocation` carries the registry-resolved `ToolId`, the typed
   `ToolOrigin`, the resolved `ToolInvocationMode`, and the **validated
-  business arguments** — the stripped value preflight checked against the
-  canonical schema. Reserved `__rustx_*` invocation metadata is already
-  removed and no raw provider payload is exposed. It exists so a consumer can
+  business arguments**. A consumer can
   name the fact a result under-determines (which file the native Read
   capability touched) without re-reading history, parsing Assistant messages,
   or keeping a duplicate invocation index.
@@ -5789,7 +5829,7 @@ The frozen invariants:
   types only: `RuntimeEvent`, `InboundItem`, `InboundBatch`,
   `BackgroundExecutionSnapshot`, the authoritative `CapabilitySnapshot`,
   the frozen `AttemptModelView`, and so on. The Runtime Client projection
-  owns the translation into `RuntimeClientEvent` /
+  owns the translation into `RuntimeClientCheckpoint` /
   `RuntimeClientSnapshot` / capability views; the runtime never imports,
   stores, or returns a Runtime Client projection or snapshot type, and
   `RequestHistory` lives in `src/runtime/request_history.rs` as
@@ -6103,7 +6143,7 @@ The frozen invariants:
   canonical history, session model, capability snapshot, and pending
   inbound — as snapshot state. No seeded
   fact is routed through `RuntimeClientProjection::apply`, so bootstrap
-  publishes no `RuntimeClientEvent` and allocates no
+  allocates no
   `RuntimeClientCursor`. `{ snapshot, cursor 0 }` is the state at `R`, and
   the first allocated cursor always belongs to a real post-activation
   semantic transition: the background seed is provably empty by the
@@ -6124,7 +6164,7 @@ semantic normalization boundary. The frozen invariants:
 
 - **Runtime is the sole semantic authority; Runtime Client state is a
   deterministic external projection.** Internal `RuntimeEvent` is an
-  execution-fact vocabulary, never the wire contract; `RuntimeClientEvent`
+  execution-fact vocabulary. `RuntimeClientCheckpoint`
   and `RuntimeClientSnapshot` are explicit runtime-owned projection types
   with their own versioning, lifecycle, and cursor domain. Every external
   observation is classified PROJECT / FOLD INTO CLIENT STATE ONLY /
@@ -6180,44 +6220,19 @@ semantic normalization boundary. The frozen invariants:
   conversation-owned background executions, mailbox contents, canonical
   conversation history, and capability state are untouched. Detach never
   calls attempt/background cancellation and never drains the mailbox.
-- **RuntimeClientCursor is distinct from mailbox and Event Journal
-  ordering domains.** It is never an alias of `u64`, never
-  `InboundSequence`, never `RuntimeEventEnvelope.sequence`, never a
-  future Event Journal sequence. Cursor allocation is committed by
-  exactly one linearization owner together with event publication;
-  overflow fails explicitly and never wraps.
-- **A checkpoint returned at cursor C contains all published Runtime Client
-  state through C.** The conversation runtime sends native
-  `ConversationObservation` transitions to the existing leaf queue. Its
-  projection worker captures a finite publication draft, materializes and
-  encodes outside the Projection lock, then installs the complete transition
-  and its single cursor under the native publication boundary. Pure reads
-  capture the already-published seed and never drain the queue, flush
-  publication buffers or drive execution. Checkpoint materialization uses
-  that captured cut outside the lock and validates its evidence before
-  returning. A queued transition not yet installed at C is published at a
-  later cursor; it cannot be partially included in C. The coordinator's
-  execution admission boundary remains separate from projection publication.
-  Bootstrap and the live stream share the original adapter linearization
-  and one Projection owner.
-- **A successful resume after C observes every subsequent Runtime Client
-  event, otherwise the runtime reports `resync_required`.** Serviceability
-  is decided under the same boundary that registers the subscriber, so no
-  resume silently jumps and no gap exists. Replay is a bounded projection
-  cache; the durable Event Journal and current Surface head remain the
-  reconnect/bootstrap authorities, and the client cursor is never durable
-  conversation state.
-- **The bounded replay ring is the only retained Runtime Client event
-  backlog.** A subscription is a consumed cursor into that ring plus an
-  edge-triggered, payload-free wakeup; it owns no event storage. Total
-  retained memory is bounded by the retention limit regardless of consumer
-  speed, a stalled consumer cannot grow memory, and notification never
-  blocks the publisher or any authoritative runtime state.
-- **A subscriber that falls behind retention is told so explicitly.** It
-  never receives a silently non-contiguous stream: cursors delivered to
-  one subscription are strictly contiguous, and once the events it still
-  needs are evicted, every subsequent poll returns the stable, terminal
-  `resync_required` result until the client re-subscribes.
+- **One version owner.** The projection assigns display versions independently
+  of mailbox, transcript and Journal positions. Bootstrap starts at zero.
+  Versions may skip in delivery. Overflow fails explicitly.
+- **No lost final update.** A subscriber registers and selects published seeds
+  under the publication lock. If an update occurs before registration, the
+  first poll observes it. If it occurs after capture, the subscriber still
+  has the earlier version and the next poll observes the newer seed.
+  Materialization, transport and client reads run outside the lock.
+- **One delivery per observer.** The writer owns the captured delivery until
+  disposition. Pending successors coalesce in the projection. A stale
+  registration cannot send or invalidate its replacement. The current view
+  contains the native interaction heads. Reliable command settlement and
+  callback delivery have independent owners.
 - **Projection failure after an authoritative transition is explicit.**
   Cursor exhaustion stops publication without wrapping and makes every
   read (`checkpoint_get`, `capability_get`, `initialize`, subscribe, and
@@ -6375,7 +6390,7 @@ semantic normalization boundary. The frozen invariants:
   a second control attach fails deterministically without evicting the first.
   Explicitly read-only inspection attachments may coexist with the control
   owner and with one another. Reconnect receives a fresh attachment identity;
-  request ids are attachment-scoped; cursor/replay state belongs to the
+  request IDs are attachment-scoped. The current view belongs to the
   runtime observation stream and survives detach.
 - **Current-attempt coordination is one coordinator boundary.** The
   current-attempt slot, current-attempt cancellation, and the next admitted
@@ -6441,14 +6456,9 @@ endpoint. It frames; it never becomes a second authority.
   point. Successful output bytes are Runtime Client JSONL records and
   nothing else — no human or operator logging shares the sink. The one
   production sink is a child's read-only live inspection socket.
-- **A transport retains no event backlog.** The projection's bounded
-  replay ring remains the one retained Runtime Client event backlog. A
-  transport holds at most the one outbound record it is writing, so a
-  stalled consumer stalls the transport rather than growing memory or
-  blocking authoritative runtime publication. When a stall pushes an
-  active subscription behind retention, the transport terminates with a
-  typed local error and the client repairs from an authoritative
-  snapshot; it never invents a wire message for that state.
+- **Bounded delivery.** An internal transport writes one record at a time.
+  A slow consumer cannot block publication. The projection retains one latest
+  view. A failed source terminates observation explicitly.
 
 ## Durability
 
@@ -6963,6 +6973,10 @@ runtime supervision/quiescence contract.
 The model plane converts between canonical `ModelRequest`/`ModelEvent`
 contracts and provider protocols. These invariants are frozen by M2:
 
+- A stored continuation may reuse an earlier semantic digest only at its
+  exact covered length while the current immutable input still includes the
+  entire cached prefix. Editing, branching or compacting across that prefix
+  invalidates it. Model, tool and media admission still run on every request.
 - One adapter invocation is exactly one provider request attempt. Runtime
   policy owns retries; adapters perform no automatic retry, no reconnect,
   and no failover, and return a normalized `ModelError` instead. The OpenAI
@@ -7297,13 +7311,9 @@ contracts and provider protocols. These invariants are frozen by M2:
   provider, context, or agent-loop semantics. A Pi component may hold enough
   local state to render itself; that state is disposable.
 
-- **Reconstructable from bounded authoritative observation.** A fresh native
-  checkpoint establishes the display heads, read cut, content references and
-  advancing collection frontiers. Contiguous events update that state; bounded
-  reads materialize deferred content without changing Applied. No hidden Pi
-  state, local conversation log or client-side history inference is required.
-  The presentation projection is an ephemeral render cache, never canonical
-  conversation state.
+- **Reconstructable display.** A fresh native checkpoint establishes the
+  heads, content references and collection frontiers. A complete newer view
+  replaces them. Loading deferred content never advances the applied version.
 
 - **One transport owner.** Exactly one object owns JSONL framing, request-id
   allocation, the pending RPC map, response correlation, and ordered writes.
@@ -7312,11 +7322,10 @@ contracts and provider protocols. These invariants are frozen by M2:
   protocol error, and process exit all reject explicitly, and post-terminal
   requests fail immediately. Transport loss is never cancellation.
 
-- **Checkpoint recovery.** `resync_required` enters CheckpointLoading, installs
-  the exact bounded authoritative cut and requests a fresh subscription.
-  Following starts after its receipt; the locally Applied Cursor never jumps
-  over an unparsed record or an unfollowed gap. Observation recovery does not
-  replay semantic mutations.
+- **Observation recovery.** A client installs an authorized checkpoint,
+  subscribes after its version and admits only deliveries for the accepted
+  registration. Missing intermediate versions require no repair. History gaps
+  use durable reads. A reconnect never retries an uncertain mutation.
 
 - **Runtime-provided identity only.** Streaming and tool state are keyed by
   `attempt_id`, `message_id`, `block_index`, `tool_call_id`, and
@@ -7796,20 +7805,23 @@ admission, and first-bound Code Mode catalogs persist across activations.
   pending-queue `mutation_revision` advances, and runtime replacement do not
   invalidate retained committed records. Viewing history never activates a closed
   session or alters execution.
-- Mutable pending-inbox reads, turn outlines, and live checkpoint heads keep
-  strict `mutation_revision` equality (`reconstructible_from`). Foreign, future,
-  or provenance-invalid cuts return `ReadCutExpired`, distinct from genuine
-  absence (`UnknownSession`, `UnknownNode`, `ContentSourceUnavailable`,
-  `ObservationUnavailable`).
-- Web Console Trajectory caches completed immutable detail values within its
-  memory budget, classifies errors by typed wire `ErrorData.kind`, drops late
-  replies on selection or authority change, and recovers transient
-  `read_cut_expired` failures by invalidating the expired header, reader, and
-  partial assembly together before restarting from offset 0 on a fresh coherent
-  cut.
-- Trace's browser history is one contiguous server-proven interval. No-overlap
-  refresh rebases the interval and paging epoch. One separately retained selected
-  entry may receive native lifecycle repairs without becoming a history segment.
+- Turn outlines and transcript pages use the committed prefix. Pending inbox
+  reads and live checkpoint heads require the captured `mutation_revision`
+  to match. Foreign, future and inconsistent cuts fail with `ReadCutExpired`.
+  Missing sessions, nodes or data retain their own errors.
+- Web Console caches completed detail values within its memory budget.
+  Selection and authority changes fence late replies. A failed range leaves
+  the selection visible. Explicit retry resolves the original identity and
+  starts a new assembly. No client silently substitutes another prefix.
+- The browser marks gaps between disjoint Trace ranges with native cursors.
+  Reading earlier records can evict the middle while preserving the live tail.
+  A live append or a gap read can evict older records. The first retained
+  position then resumes backward paging. Selection keeps its own lifecycle
+  updates even outside the visible window.
+- One Trace history action reads at most four older pages. Each Web window
+  retains up to 512 summaries and 8 MiB of record and source evidence. The
+  ancestor window has a separate allowance. Detail and byte ranges have
+  independent limits.
 - Trace is read-only. Removing Web Trajectory changes no execution, canonical
   history, cancellation, settlement or recovery semantics.
 
@@ -8163,7 +8175,7 @@ when required by lineage/dependency closure; no stronger global audit is implied
   the latest pending occurrence. Missed triggers never create a catch-up queue.
   A persisted instant cannot fire again after timezone changes.
 - Root management requires the enabled extension and mutations require genuine
-  user authority. A schedule never carries a script approval into a future run.
+  user authority. A scheduled run checks permissions under its own claim.
   The Scheduler cannot synthesize Human input or model history.
 - Workflow Claim is a unique native execution capability. Required node receipts
   precede effects. Reopen/reconcile never replays a Claimed graph; missing native
@@ -8638,7 +8650,9 @@ grants cleanup authority. Only readiness grants receipt authority.
   state, and cursor continuity through `AlreadyCovered` and `GapRejected`. When
   a source store rewinds past `examined_through`, `rewind_conversation` deletes
   rows above `new_through`, increments `generation`, updates the cursor, and
-  bumps `revision` atomically.
+  bumps `revision` atomically. A cursor beyond a fork cutoff may still be
+  valid for the parent. A cursor beyond the parent's physical frontier
+  requires a fresh source check. This includes recovery to an empty ledger.
 - **Deletion fencing and rebuild safety.** Deleting a Session installs a fence
   with `fence_deleting_session` before catalog commit so live queries and
   catch-up exclude it immediately. `CleanupWork` runs `purge_session`, or
@@ -8652,12 +8666,18 @@ grants cleanup authority. Only readiness grants receipt authority.
 - **Index recovery and read-only access.** `open_or_rebuild_with_timeout` replaces
   `index.sqlite` only on `SearchError::IncompatibleFormat` or
   `SearchError::IndexCorrupt`, never on `SearchError::TransientStorage` or
-  `SearchError::Unavailable`. Search never rewrites source Session stores to
-  repair index state. `session/list` never opens Session stores. Canonical
-  commits never block on search indexing. Read-only `search`,
+  `SearchError::Unavailable`. A newly opened writer must pass the schema,
+  format, tokenizer, revision and SQLite `quick_check` checks. A foreground
+  timeout leaves one pending open for the next caller. No caller can use
+  that writer until validation succeeds. A failed integrity check blocks
+  purge and permits background backfill to rebuild a corrupt
+  index. Search never rewrites source Session stores to repair index state.
+  `session/list` never opens Session stores. Canonical commits never block
+  on search indexing. Read-only `search`,
   `count_term_message_frequencies` for recall prechecks, `precheck_terms`, and
   `resolve_source_hit` calls never create `index.sqlite`, take the writer lock,
-  or start backfill.
+  or start backfill. A changed file identity during a read or write
+  invalidates the result, including on a temporary reader and during purge.
 
 ## Conversation recall invariants (#763)
 
@@ -8670,18 +8690,39 @@ grants cleanup authority. Only readiness grants receipt authority.
   one below the earliest `current_turn_anchor_ids` ordinal and exclude
   `excluded_message_ids` (active input wave and owning assistant message).
   Current-turn text cannot match even when `include_active` is `true`.
+- **Fork frontiers and receipts.** The greatest ordinal in the inherited
+  prefix must belong to the last physical message in that prefix. A mismatch
+  aborts the append. A connection can reuse the inherited check only for
+  its own fork and an unchanged history epoch. It cannot publish a new proof
+  from a transaction that changed the prefix. The local Surface and ordinal
+  indexes must agree on the final message. The validated Surface revision
+  and new message ordinal advance together. Receipts use the pending and
+  canonical boundaries captured by their own transaction. A terminal receipt
+  includes all journal events through settlement. External readers still
+  verify their supplied cut.
 - **Direct reads and index catch-up.**
   `conversation_read` reads `CanonicalStore` directly and never opens
-  `index.sqlite`. `conversation_search` caps first-page catch-up at 256
+  `index.sqlite`. Every segment respects its inherited entry cutoff, including
+  an empty prefix. Range continuation counts actual rows even with sparse
+  ordinals. Each scope resolves checkpoint Original IDs at its own cut.
+  Reusing a verified local Original set requires the same connection history
+  epoch, checkpoint ID and fingerprint. The last retired entry in each
+  segment determines the minimum index coverage for retired-only reads.
+  `conversation_search` caps first-page catch-up at 256
   entries, 2 MiB, and 50 ms, and marks partial results `incomplete: true` with
-  a `conversation_read` hint.
+  a `conversation_read` hint. All segments share that deadline, including
+  lineage discovery, writer acquisition and SQLite lock waits. An in-flight
+  file operation or source decode can finish after the deadline.
 - **Strict-then-relaxed search and bound cursors.** The first page ranks strict
-  matches with a 30-day BM25 half-life. Incomplete indexes use `QueryPolicy::Strict`.
-  For complete indexes, `QueryPolicy::Relaxed` allows the same transaction to
-  retry with OR and unweighted BM25 only if strict matching finds nothing.
+  matches with a 30-day BM25 half-life. Coverage, index revision and results
+  come from one read transaction. An incomplete catch-up or a gap in that
+  snapshot keeps matching strict, even if a rebuild began after catch-up.
+  A complete first page can retry with OR and unweighted BM25 only when
+  strict matching finds nothing.
   Range and search cursors bind `conversation_id`, `readable_end_ordinal`,
   `segments_digest`, and `excluded_digest`. Search cursors also bind query,
-  filters, `scope`, `IndexRevision`, `relaxed`, `now_ms`, and `offset`.
+  filters, `scope`, `IndexRevision`, `relaxed`, `incomplete`, `now_ms` and
+  `offset`. A partial search retains its warning on every continuation.
 - **Output budgets and untrusted framing.** `conversation_read` caps JSON output
   at 12,000 estimated tokens and spills tool bodies over 32,768 bytes to
   artifacts. `conversation_search` caps JSON output at 3,000 estimated tokens.
@@ -8698,8 +8739,13 @@ grants cleanup authority. Only readiness grants receipt authority.
   when both recall tools share `Direct` or `CodeMode` exposure, the clipped
   scope has retired messages, and `extract_precheck_query` returns non-empty
   terms. Prechecks neither call `catch_up_lineage` nor create `index.sqlite`.
-  Cancellation or the 50 ms deadline stops SQLite work via `InterruptHandle`.
-  Errors return `None`. The output contains at most 3 pointers, 120 characters
+  SQLite checks cancellation and the 50 ms lookup deadline every 128 virtual
+  machine instructions. The read-only busy timeout uses the remaining
+  lookup budget. The progress handler is scoped to one operation. Time spent
+  within a single SQLite instruction can extend past the deadline. A late
+  precheck result is discarded. Errors yield no pointers. The decision is
+  reusable only for the same input IDs, effective checkpoint and tool
+  exposure. The output contains at most 3 pointers, 120 characters
   per excerpt, and 400 estimated tokens in total. The renderer escapes closing
   `</conversation-recall-pointers>` tags. Only
   `RequestOnlyModelContext::RuntimeFeedback` carries the pointers. They leave

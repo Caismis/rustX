@@ -17,7 +17,6 @@ use crate::tools::mcp::catalog_store::{self, CatalogKey};
 use crate::tools::mcp::{McpNegotiatedCapabilities, McpServerBinding, McpTransportConfig};
 use crate::tools::workspace::Workspace;
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
@@ -129,9 +128,9 @@ fn page(
             description: tool.description,
             title: tool.title,
             icons: tool.icons,
-            input_schema: Arc::new(tool.input_schema),
+            input_schema: tool.input_schema,
             result: crate::runtime::workflow::tool::tool_result_declared(
-                tool.output_schema.as_ref(),
+                tool.output_schema.as_deref(),
             ),
         };
         let size = serde_json::to_vec(&entry)
@@ -627,6 +626,7 @@ mod tests {
     use super::*;
     use crate::tools::mcp::catalog_store::McpCatalogSnapshot;
     use crate::tools::mcp::{CanonicalMcpTool, McpDiscoveryOutcome};
+    use std::sync::Arc;
 
     fn large_catalog() -> Arc<McpCatalogSnapshot> {
         let discovery = McpDiscoveryOutcome {
@@ -647,7 +647,7 @@ mod tests {
                     icons: Vec::new(),
                     annotations: None,
                     app_uri: None,
-                    input_schema: serde_json::json!({"type": "object"}),
+                    input_schema: serde_json::json!({"type": "object"}).into(),
                     output_schema: None,
                 })
                 .collect(),

@@ -1243,12 +1243,11 @@ pub fn assert_compiled_bash_schema(parameters: &serde_json::Value) {
     let properties = &parameters["properties"];
     assert_eq!(parameters["required"], json!(["command"]));
     assert_eq!(properties["run_in_background"]["type"], "boolean");
-    assert!(properties["elevation_reason"].is_object());
     let validator = jsonschema::Validator::new(parameters).expect("compiled provider schema");
     for valid in [
         json!({"command":"true"}),
         json!({"command":"true","run_in_background":false}),
-        json!({"command":"true","run_in_background":true,"elevation_reason":"x".repeat(1024)}),
+        json!({"command":"true","run_in_background":true}),
     ] {
         assert!(validator.is_valid(&valid), "{valid}");
     }
@@ -1547,7 +1546,10 @@ pub fn native_catalog_page(
                         frontier.domain == format!("model_catalog.models.{}.profiles", item.offset)
                     })
                     .expect("advertised native profile collection");
-                assert_eq!(frontier.revision, page.read_cut.revision);
+                assert_eq!(
+                    frontier.revision,
+                    page.read_cut.domain_revision("model_catalog.models")
+                );
                 assert_eq!(frontier.total, header.profile_count);
                 assert_eq!(frontier.next_offset, Some(0));
             }

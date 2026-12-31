@@ -1,3 +1,4 @@
+import {streamRef} from '../../protocol/app-server/test-support/stream.ts';
 import {summaryFor} from '../../protocol/app-server/testing.ts';
 import {threadFor} from '../../protocol/app-server/testing.ts';
 import {readCut} from './support/fixtures.ts';
@@ -16,7 +17,6 @@ import { emptyPresentationState } from "../src/presentation/projection.ts";
 import { TransientFeedbackSurface } from "../src/ui/components/transient-feedback.ts";
 import { ArgumentError, USAGE, parseArguments } from "../src/cli.ts";
 import {
-  contentAdvance,
   foreground,
   agentStatus,
   attemptModel,
@@ -50,7 +50,7 @@ it('opens both live transcript continuations at the advertised offset', async ()
     name:call.name, tool_id:call.tool_id, arguments:call.state.arguments}));
   const h = await harness(snapshot({attempt: attemptView({attempt_id:'a',in_flight:{message_id:'assistant-1',blocks:blocks.slice(0,32)},foreground:calls.slice(0,32)})}));
   const delta = blocks[32]!.arguments;
-  const {content_ref} = contentAdvance({attempt_id:'a',message_id:'assistant-1',block_index:32,kind:'tool_call_arguments',delta});
+  const content_ref=streamRef(h.target.conversation_id,'a','assistant-1',32,blocks[32]!.arguments,'raw_json_utf8');
   const live = h.session.checkpoint!;
   for (const [kind, domain] of [['blocks','attempt.in_flight.blocks'],['calls','attempt.foreground']] as const) {
     live.collections.push({domain,revision:'0',loaded:'32',total:'33',next_offset:'32'});
@@ -58,7 +58,7 @@ it('opens both live transcript continuations at the advertised offset', async ()
     const read = await nextRequest(h,'conversation/checkpointPage');
     const params = paramsOf(read,'conversation/checkpointPage');
     assert.deepEqual([params.domain,params.offset,params.limit],[domain,32,32]);
-    h.transport.respond(read.id,{type:'checkpoint_page',page:{domain,read_cut:live.read_cut,cursor:'0',total:'33',
+    h.transport.respond(read.id,{type:'checkpoint_page',page:{domain,read_cut:live.read_cut,total:'33',
       items:[{offset:'32',identity:'tool_call:32',content:[{path:['payload'],content_ref,deferred:true}],deferred:true}]}});
     const result = await showing;
     assert.equal(result.kind,'inspect');
@@ -92,7 +92,7 @@ it('streams selected binary content to a new file and removes partial exports on
   const { tmpdir } = await import('node:os');
   const dir = await mkdtemp(`${tmpdir()}/original-`);
   const h = await harness();
-  const ref: import('../../protocol/app-server/v107.ts').ContentRef = {
+  const ref: import('../../protocol/app-server/v108.ts').ContentRef = {
     conversation_id: h.session.state.conversationId,
     source: { type: 'canonical_message_block', component: 'payload', locator:{type:'by_message_id',message_id:'binary-source'}, block_index: 0 },
     representation: 'binary_bytes', content_revision: 1, readable_end: 65537,
@@ -123,15 +123,15 @@ it('streams selected binary content to a new file and removes partial exports on
 
 it("T19 bounded binary content remains exact bytes with an explicit Base64 view", async () => {
   const h = await harness();
-  const ref: import("../../protocol/app-server/v107.ts").ContentRef = {
+  const ref: import("../../protocol/app-server/v108.ts").ContentRef = {
     conversation_id: h.session.state.conversationId,
     source: { type: "canonical_message_block", component: "payload", locator:{type:"by_message_id",message_id:"binary-source"}, block_index: 0 },
     representation: "binary_bytes", content_revision: 1, readable_end: 3,
   };
   Object.defineProperty(h.session, "deferredContent", { get: () => [{ path: ["binary"], content_ref: ref, deferred: true }] });
   const observing = h.dispatcher.submit("/content 1");
-  const read = await nextRequest(h, "conversation/contentRead");
-  assert.deepEqual(paramsOf(read, "conversation/contentRead"), { target: h.target, agent_id: null, content_ref: ref, offset: 0, max_bytes: 65_536 });
+  const read = await nextRequest(h, "session/traceContentRead");
+  assert.deepEqual(paramsOf(read, "session/traceContentRead"), { session_id: h.target.session_id, node_id: h.session.nodeId ?? null, cut: h.session.checkpoint!.read_cut, content_ref: ref, offset: 0, max_bytes: 65_536 });
   const bytes = Buffer.from([255, 0, 195]);
   h.transport.respond(read.id, { type: "content_chunk", chunk: {
     content_ref: ref, offset: 0, data_base64: bytes.toString("base64"), end_offset: 3,

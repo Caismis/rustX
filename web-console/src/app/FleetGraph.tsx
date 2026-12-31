@@ -2,7 +2,7 @@ import '@xyflow/react/dist/base.css';
 import { useState } from 'react';
 import { Background, BackgroundVariant, Handle, MarkerType, MiniMap, Position, ReactFlow, type Edge, type Node, type NodeProps } from '@xyflow/react';
 import { ArrowLeftRightIcon, ArrowRightIcon, GridIcon, IdCardIcon, PlusIcon, Share2Icon, TriangleAlertIcon, XIcon } from 'lucide-react';
-import type { Fleet } from '../../../protocol/app-server/v107';
+import type { Fleet } from '../../../protocol/app-server/v108';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { useTranslation } from '../locale/react';

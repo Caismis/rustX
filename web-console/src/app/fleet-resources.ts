@@ -1,4 +1,4 @@
-import type { MethodResult } from '../../../protocol/app-server/v107';
+import type { MethodResult } from '../../../protocol/app-server/v108';
 import type { AppServerClient } from '../client/app-server';
 import { isOutcomeUncertain, RequestNotDispatched, RpcFailure } from '../client/errors';
 import { actionError } from '../bindings/action-error';

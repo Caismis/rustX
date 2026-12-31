@@ -1,18 +1,22 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ForegroundToolExecution } from '../../protocol/app-server/v107';
+import type { ForegroundToolExecution } from '../../protocol/app-server/v108';
 import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
 import { Tool } from '../src/app/agent/Tool';
 import { CopyMessage } from '../src/app/agent/TurnTail';
 import type { AppServerClient } from '../src/client/app-server';
-import { checkpoint, contentAdvance, snapshot } from './fixture';
+import { streamRef } from '../../protocol/app-server/test-support/stream';
+import { checkpoint, snapshot } from './fixture';
 
 afterEach(cleanup);
 function fixture(code: boolean) {
   const cut = checkpoint(snapshot()).read_cut;
   const delta = 'x'.repeat(131072) + 'final bytes';
-  const {content_ref} = contentAdvance({attempt_id:'a',message_id:'msg',block_index:0,kind:'text',delta});
-  const binding = {path:['state','arguments'],content_ref,deferred:true};
+  const content_ref: import('../../protocol/app-server/v108').ContentRef = {
+    conversation_id: cut.conversation_id, representation: 'utf8_text' as const, content_revision: 1, readable_end: delta.length,
+    source: {type:'canonical_message_block' as const, component:'payload' as const, locator:{type:'by_message_id' as const,message_id:'msg'}, block_index:0},
+  };
+  const binding: import('../../protocol/app-server/v108').ContentBinding = {path:['state','arguments'],content_ref,deferred:true};
   const readContent = vi.fn(async (_target, _agent, _ref, offset: number) => {
     const end = Math.min(offset + 65536, delta.length);
     return { content_ref, offset, end_offset:end, readable_end:delta.length, complete:end === delta.length,
@@ -25,8 +29,10 @@ function fixture(code: boolean) {
     state:{type:'assembled',arguments:code ? '{"code":"return 1"}' : ''},
     committed_result:{status:{type:'success'},duration_ms:'1',content:[]},
   };
-  const request = vi.fn(async ({params:{domain,offset}}) => {
-    const page = {domain, read_cut:cut, cursor:cut.revision};
+  const request = vi.fn(async ({method,params:{domain,offset,content_ref:reference}}) => {
+    if (method === 'session/traceContentRead') return {chunk:await readContent(null,null,reference,offset)};
+    expect(method).toBe('session/tracePage');
+    const page = {domain, read_cut:cut, cursor:cut.through};
     if (domain.endsWith('.tools')) return {page:{...page,total:'1',items:[{offset:'0',value:tool,content:[binding]}],
       collections:[{domain:'messages.ledger:2.blocks',total:'33',loaded:'0',revision:'1'}]}};
     if (!domain.endsWith('.blocks')) return {page:{...page,total:'1',items:[{offset:'0',value:{}}]}};
@@ -67,7 +73,7 @@ it('pages Code Mode results beyond block 32 and retains the oversized block view
 it('opens each large copy block without competing for the two content slots', async () => {
   const {source,readContent} = fixture(false);
   const delta = 'x'.repeat(131073);
-  const refs = [0,1,2].map(block_index => contentAdvance({attempt_id:'a',message_id:'msg',block_index,kind:'text',delta}).content_ref);
+  const refs = [0,1,2].map(block_index => streamRef('conversation-A','a','msg',block_index,delta));
   source.content = refs.map(content_ref => ({path:['state','arguments'],content_ref,deferred:true}));
   source.messages[0]!.content = refs.map(() => ({type:'text' as const,text:''}));
   readContent.mockImplementation(async (_target,_agent,ref,offset) => ({ content_ref:ref, offset, end_offset:65536, readable_end:delta.length, complete:false, next_offset:65536, data_base64:btoa(delta.slice(0,65536)) }));

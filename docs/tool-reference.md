@@ -14,16 +14,15 @@ optional field, `[]` an array, and `{}` an empty input. IDs are opaque strings.
 A revision is the sequence number returned by the owner. Instants use RFC 3339
 UTC unless a field explicitly gives local time.
 
-Tools that can require elevation also accept `elevation_reason?: string` beside
-the listed fields. For example, a direct `edit` can request human review.
+Supply only the declared inputs. For example, a direct `edit` takes the following arguments.
 
 ```json
-{"path":"README.md","edits":[{"oldText":"Start here","newText":"Install rustX"}],"elevation_reason":"Update the heading you selected"}
+{"path":"README.md","edits":[{"oldText":"Start here","newText":"Install rustX"}]}
 ```
 
-The runtime strips only root metadata and validates the remaining object against
-the original schema. A business field named `arguments` keeps its meaning.
-Only the outer `codemode` reason can request approval for a script. See
+The Server validates the original object, including any field named `arguments`.
+If approval is needed, the user decides whether that same operation may run.
+Each script child gets its own permission decision. See
 [permission modes](permission-modes.md).
 
 The result column describes what a script can inspect. A direct call gives the
@@ -163,7 +162,7 @@ A Goal result has `{goal:{id,revision,objective,phase,roundsStarted,maxGoalRound
 Only Root can manage a Goal. `edit` requires `objective`. `blocked` requires
 `blocked_reason`. `pause`, `resume`, and `complete` take neither. A stale
 revision has no effect. [Goal authority and budgets](goal-extension.md) apply
-even with script approval.
+to each script child.
 
 ## Scheduler
 
@@ -272,7 +271,7 @@ Scripts receive native JSON. Binary results use readable paths in model output.
 | Tool | Fields | Result |
 | --- | --- | --- |
 | `tool_search` | `query?`, `namespace?`, `limit?`, `offset?` | Signatures, pending or unavailable sources and a continuation offset. Supply a query or namespace |
-| `codemode` | `code, elevation_reason?` | Output, errors and committed native receipts |
+| `codemode` | `code` | Output, errors and committed native receipts |
 
 `code` is an async JavaScript function body. See the [script API and examples](tool-source-selection.md#code-mode-script-api)
 for discovery, tool calls, state, output, and cancellation.
@@ -301,7 +300,7 @@ use these revisions.
 | Source | rustX decisions |
 | --- | --- |
 | [Pi coding-agent tools](https://github.com/earendil-works/pi/tree/fa1dfe54714cb1f59a5d53d2fc84cbf3d9735e00/packages/coding-agent/src/core/tools) | In-process search, Client paths, document decoding, and a single batch form for edits. No legacy argument coercion. |
-| [Pi Code Mode](https://github.com/earendil-works/pi/blob/fa1dfe54714cb1f59a5d53d2fc84cbf3d9735e00/packages/coding-agent/docs/codemode.md) and [MCP exposure](https://github.com/earendil-works/pi/blob/fa1dfe54714cb1f59a5d53d2fc84cbf3d9735e00/packages/coding-agent/docs/mcp.md#control-tool-exposure) | JSON input carries a sibling approval reason. Discovery uses the top-level tool_search entry. Exposure uses exact raw names. No `models` helper. |
+| [Pi Code Mode](https://github.com/earendil-works/pi/blob/fa1dfe54714cb1f59a5d53d2fc84cbf3d9735e00/packages/coding-agent/docs/codemode.md) and [MCP exposure](https://github.com/earendil-works/pi/blob/fa1dfe54714cb1f59a5d53d2fc84cbf3d9735e00/packages/coding-agent/docs/mcp.md#control-tool-exposure) | Each call takes a JSON object. Discovery uses the top-level tool_search entry. Exposure uses exact raw names. No `models` helper. |
 | [Pi background Bash extension](https://github.com/librola/pi-extensions-shuyuan/blob/b2e8c4c05bd965d4866a17be150f8d8e1c0fad8e/pi-background-bash/src/index.ts) | The wait can end while the process continues. No extra launch modes, default background deadline, or termination based on log size. |
 | [DeepSeek Harness tools](https://github.com/deepseek-ai/deepseek-harness/tree/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages) | Repeatable Job logs, confirmed stops, revision checks, exact Activation waits, and committed delivery snapshots. Agents use independent Profiles in a shared Workspace. |
 | [rustX tool baseline](https://github.com/Caismis/rustX/tree/8e07ae251f4c391cd4b4bbfa6f21dbe781f523ed) | The model uses flat arguments, Client paths, and logical lines. Internal transport chunks and historical records remain private to their owners. |

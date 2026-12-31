@@ -1,23 +1,24 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { useReadSnapshot } from '../useReadSnapshot';
-import type { TraceContextPresentation, TraceRecord } from '../../../../protocol/app-server/v107';
-import { canonicalLocatorKey, checkpointReadCutKey } from '../../../../protocol/app-server/content-identity';
+import type { TraceContextPresentation, TraceRecord } from '../../../../protocol/app-server/v108';
+import { canonicalLocatorKey, traceSourceKey, viewSourcesKey } from '../../../../protocol/app-server/content-identity';
 import { validateCanonicalInspectionPage } from '../../../../protocol/app-server/trace-inspection';
-import { runWithCutRecovery } from '../../client/trace-content';
-import { isComposedTraceId, TRACE_DETAIL_LIMIT, traceReaderIdentity, type TraceCache, type TraceFieldReader } from '../../client/trace';
-import { classifyTraceError, isReplacedScopeError, rawTraceErrorDetail, type TraceReadErrorKind } from '../../client/trace-errors';
+import { isComposedTraceId, TRACE_DETAIL_LIMIT, traceReaderIdentity, traceReaderScope, type TraceCache, type TraceFieldReader } from '../../client/trace';
+import { classifyTraceError, rawTraceErrorDetail, type TraceReadErrorKind } from '../../client/trace-errors';
 
 type ContextEntry = { identity: string; attempt: number; reader?: TraceFieldReader; rows?: TraceContextPresentation[]; error?: string; errorKind?: TraceReadErrorKind };
 
 /** Context continuation adds normal ledger rows for the inspected request. */
 export function useTraceContexts(cache: TraceCache, owner?: string) {
   const cutOf = (record: TraceRecord) => cache.details[record.id]?.page?.read_cut ?? cache.readCuts?.[record.id];
+  const readerOf = (record: TraceRecord) => isComposedTraceId(record.id) ? (cache.details[record.id]?.reader ?? cache.fields) : cache.fields;
   const contextIdentity = (target: TraceRecord) => {
-    const targetCut = cutOf(target);
+    const targetCut = cutOf(target), reader = readerOf(target);
     return JSON.stringify([
       cache.epoch,
+      reader && traceReaderScope(reader),
       target.id,
-      targetCut ? checkpointReadCutKey(targetCut) : undefined,
+      targetCut ? traceSourceKey(targetCut) : undefined,
       target.request?.context_domain,
       target.request?.context_total,
     ]);
@@ -26,8 +27,8 @@ export function useTraceContexts(cache: TraceCache, owner?: string) {
     ?? cache.lineageRecords?.find(record => record.id === owner);
   const request = record?.request;
   const cut = record && cutOf(record);
-  const reader = record && (isComposedTraceId(record.id) ? (cache.details[record.id]?.reader ?? cache.fields) : cache.fields);
-  const identity = record ? contextIdentity(record) : JSON.stringify([cache.epoch, undefined, undefined, undefined, undefined]);
+  const reader = record && readerOf(record);
+  const identity = record ? contextIdentity(record) : String(cache.epoch);
   const [retryState, setRetryState] = useState<{ identity: string; count: number }>({ identity: '', count: 0 });
   const retryAttempt = retryState.identity === identity ? retryState.count : 0;
   const latest = useRef({ identity, reader, attempt: retryAttempt });
@@ -72,36 +73,32 @@ export function useTraceContexts(cache: TraceCache, owner?: string) {
       retained.current = next;
       publish(next);
     };
-    void runWithCutRecovery(
-      { cut, reader },
-      current,
-      async ({ cut: activeCut, reader: activeReader }) => {
-        const rows: TraceContextPresentation[] = [];
-        let offset: number | null | undefined = request.context_next_offset;
-        while (offset != null) {
-          const page = await activeReader.page(activeCut, request.context_domain, offset, current);
-          if (!current()) return rows;
-          if (!Array.isArray(page.items) || page.items.length > 32 || page.domain !== request.context_domain || page.cursor !== activeCut.revision || checkpointReadCutKey(page.read_cut) !== checkpointReadCutKey(activeCut)) {
-            throw Error('Original Context page changed.');
-          }
-          validateCanonicalInspectionPage(page, offset, request.context_total, true);
-          for (const item of page.items) {
-            if (item.deferred || !item.value || typeof item.value !== 'object' || !('locator' in item.value) || !('fields' in item.value) || !Array.isArray(item.value.fields)) {
-              throw Error('Original Context header is unavailable.');
-            }
-            const row = item.value as unknown as TraceContextPresentation;
-            canonicalLocatorKey(row.locator);
-            rows.push(row);
-          }
-          offset = page.next_offset == null ? undefined : Number(page.next_offset);
+    const load = async () => {
+      const rows: TraceContextPresentation[] = [];
+      let offset: number | null | undefined = request.context_next_offset;
+      while (offset != null) {
+        const page = await reader.page(cut, request.context_domain, offset, current);
+        if (!current()) return rows;
+        if (!Array.isArray(page.items) || page.items.length > 32 || page.domain !== request.context_domain || viewSourcesKey(page.read_cut) !== viewSourcesKey(cut)) {
+          throw Error('Original Context page changed.');
         }
-        return rows;
-      },
-      record.id,
-    ).then(({ result: rows }) => {
+        validateCanonicalInspectionPage(page, offset, request.context_total, true);
+        for (const item of page.items) {
+          if (item.deferred || !item.value || typeof item.value !== 'object' || !('locator' in item.value) || !('fields' in item.value) || !Array.isArray(item.value.fields)) {
+            throw Error('Original Context header is unavailable.');
+          }
+          const row = item.value as unknown as TraceContextPresentation;
+          canonicalLocatorKey(row.locator);
+          rows.push(row);
+        }
+        offset = page.next_offset == null ? undefined : Number(page.next_offset);
+      }
+      return rows;
+    };
+    void load().then(rows => {
       if (current()) storeEntry({ rows });
     }).catch(error => {
-      if (current() && !isReplacedScopeError(error)) {
+      if (current()) {
         storeEntry({ error: rawTraceErrorDetail(error), errorKind: classifyTraceError(error) });
       }
     });
@@ -129,7 +126,7 @@ export function useTraceContexts(cache: TraceCache, owner?: string) {
     if (!request || !entry?.rows || entry.identity !== contextIdentity(record)) return record;
     return { ...record, request: { ...request, context_additions: [...request.context_additions, ...entry.rows], context_next_offset: null } };
   });
-  const records = useMemo(() => apply(cache.page.records), [cache.page.records, cache.epoch, cache.readCuts, cache.details, state]);
-  const lineageRecords = useMemo(() => cache.lineageRecords ? apply(cache.lineageRecords) : undefined, [cache.lineageRecords, cache.epoch, cache.readCuts, cache.details, state]);
+  const records = useMemo(() => apply(cache.page.records), [cache.page.records, cache.epoch, cache.readCuts, cache.details, cache.fields, state]);
+  const lineageRecords = useMemo(() => cache.lineageRecords ? apply(cache.lineageRecords) : undefined, [cache.lineageRecords, cache.epoch, cache.readCuts, cache.details, cache.fields, state]);
   return { records, lineageRecords, error: loaded?.error, errorKind: loaded?.errorKind, retry };
 }

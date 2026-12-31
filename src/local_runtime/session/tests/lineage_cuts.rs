@@ -81,10 +81,13 @@ fn tree_inherited_entry_cut_remains_readable() {
     let current = child.observation_read_cut().unwrap();
     assert!(inherited < current.read.through);
     child
-        .observation_entry_cut(&crate::durable::reading::EntryReadCut {
-            conversation_id: node.conversation_id.clone(),
-            through: inherited,
-        })
+        .observation_entry_cut(
+            &crate::durable::reading::EntryReadCut {
+                conversation_id: node.conversation_id.clone(),
+                through: inherited,
+            },
+            None,
+        )
         .unwrap();
 }
 
@@ -667,7 +670,6 @@ fn same_revision_different_temporal_cuts(member: bool) {
     assert_eq!(c2.surface_revision, c1.surface_revision, "same exact R");
     assert_eq!(c2.surface_history, c1.surface_history);
     assert_eq!(c2.canonical, c1.canonical);
-    assert_eq!(c2.messages, c1.messages);
     assert_eq!(c2.read_cut.journal, terminal.sequence);
     assert!(c2.read_cut.journal > c1.read_cut.journal, "different C");
     assert_eq!(c2.turns.len(), 1);

@@ -311,35 +311,13 @@ fn selected_append_insert_replace_share_old_leaves_with_logarithmic_actual_node_
     }
 }
 
-fn certify(selected: &mut SelectedInputManifest) {
-    selected.certify_selection(
-        1,
-        2,
-        crate::durable::projection::RequestHistoryCut {
-            ledger: crate::context::resources::LedgerFrontier(3),
-            checkpoint_id: None,
-            activation: crate::context::checkpoint::ProjectionActivationId(0),
-            base_frontier: crate::context::resources::LedgerFrontier(0),
-        },
-    );
-}
-
-fn seed_certificates(node: &InputNode) {
-    node.digest.set([7; 32]).unwrap();
-    if let InputNodeKind::Branch { left, right } = &node.kind {
-        seed_certificates(left);
-        seed_certificates(right);
-    }
-}
-
-fn assert_changed_path_uncertified(node: &InputNode, index: usize) {
-    assert!(node.digest.get().is_none());
+fn assert_changed_path_detached(node: &InputNode, index: usize) {
     assert!(node.actual.is_none());
     if let InputNodeKind::Branch { left, right } = &node.kind {
         if index < left.count {
-            assert_changed_path_uncertified(left, index);
+            assert_changed_path_detached(left, index);
         } else {
-            assert_changed_path_uncertified(right, index - left.count);
+            assert_changed_path_detached(right, index - left.count);
         }
     }
 }
@@ -349,24 +327,23 @@ fn direct_frozen_mutation_invalidates_producer_and_path_certificates_without_tou
     let scope = ConversationId::generate();
     let flat: Vec<_> = (0..100).map(user).collect();
     let mut selected = SelectedInputManifest::from_messages(&scope, &flat);
-    certify(&mut selected);
-    seed_certificates(selected.root.as_ref().unwrap());
+    selected.certify_selection();
     let old = selected.clone();
     let old_bytes = serde_json::to_vec(&old).unwrap();
     selected = selected.append(&scope, &user(101));
-    assert_eq!(selected.edits.len(), 1);
+    assert!(selected.shares_frozen_prefix(old.root.as_ref()));
     selected[50] = flat_frozen(&scope, &[user(200)]).remove(0);
     assert!(selected.origin.is_none());
-    assert!(selected.edits.is_empty());
+    assert!(!selected.shares_frozen_prefix(old.root.as_ref()));
     assert!(selected.semantic_digest().is_none());
-    assert_changed_path_uncertified(selected.root.as_ref().unwrap(), 50);
+    assert_changed_path_detached(selected.root.as_ref().unwrap(), 50);
     assert_shared_leaves(&old, &selected, Some(50), None);
     assert_eq!(serde_json::to_vec(&old).unwrap(), old_bytes);
-    assert!(old.root.as_ref().unwrap().digest.get().is_some());
+    assert!(old.origin.is_some());
+    assert!(old.semantic_digest().is_some());
     let mut pushed = old.clone();
     pushed.push(flat_frozen(&scope, &[user(201)]).remove(0));
     assert!(pushed.origin.is_none());
-    assert!(pushed.edits.is_empty());
     assert!(pushed.semantic_digest().is_none());
     assert_eq!(serde_json::to_vec(&old).unwrap(), old_bytes);
 }

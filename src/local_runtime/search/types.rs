@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::runtime::recall::{
     DEFAULT_PRECHECK_RARE_MAX_MESSAGES, DocumentPartKind, HighlightSpan, IndexRevision,
-    LineageCoverage, PrecheckCandidateRow, PrecheckTermLookup, PrecheckTermMatch, QueryPolicy,
-    RankingMode, RetirementFilter, SearchExcerpt, SearchMessageRole, ToolOccurrenceAnchor,
+    PrecheckCandidateRow, PrecheckTermLookup, PrecheckTermMatch, QueryPolicy, RankingMode,
+    RetirementFilter, SearchExcerpt, SearchMessageRole, ToolOccurrenceAnchor,
 };
 
 /// One allowlisted searchable document extracted from a canonical message record.
@@ -101,9 +101,17 @@ pub struct SearchHit {
     pub excerpt: SearchExcerpt,
 }
 
+/// Coverage of a captured conversation lineage within the current search index epoch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineageCoverage {
+    pub covered: bool,
+    pub any_indexed: bool,
+}
+
 /// One paginated search response captured at a single index revision snapshot.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchPage {
+    pub incomplete: bool,
     pub revision: IndexRevision,
     pub total_unique_messages: u64,
     pub by_month: BTreeMap<String, u64>,

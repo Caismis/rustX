@@ -68,8 +68,15 @@ fn canonical_content_descriptor_and_read_resolve_the_source_once() {
         );
         let mut connection = store.lock().unwrap();
         let transaction = connection.transaction().unwrap();
-        let (bytes, end) =
-            read_bytes(&transaction, store.conversation_id(), &reference, 0, 1024).unwrap();
+        let (bytes, end) = read_bytes_from(
+            &transaction,
+            store.conversation_id(),
+            &reference,
+            0,
+            1024,
+            ReadSource::Current,
+        )
+        .unwrap();
         assert_eq!(take_source_work(), (1, 0));
         assert_eq!(bytes, "exact 水 bytes".as_bytes());
         assert_eq!(end, chunk.end_offset);
@@ -293,6 +300,14 @@ fn ordered_todo_effects_are_readable_after_unsuccessful_outer_settlement_and_reo
             *effects[1].snapshot
         );
     }
+}
+
+#[test]
+fn idle_history_requires_composed_todo_controls_for_native_publications() {
+    let messages = todo_messages("result", ToolExecutionStatus::Success, "first task");
+    let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+    store.initialize(&messages).unwrap();
+    assert!(!store.has_idle_history().unwrap());
 }
 
 #[test]

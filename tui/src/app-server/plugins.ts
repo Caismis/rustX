@@ -1,4 +1,4 @@
-import type { PluginInventoryPage, PluginInventoryItem, PluginList, PluginSection } from '../../../protocol/app-server/v107.ts';
+import type { PluginInventoryPage, PluginInventoryItem, PluginList, PluginSection } from '../../../protocol/app-server/v108.ts';
 import { AppServerClient, AppServerRequestError } from './client.ts';
 
 /** Assemble one inventory cut. A cursor covers one section, but the revision covers them all. */

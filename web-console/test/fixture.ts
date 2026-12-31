@@ -1,9 +1,10 @@
+import { streamRef } from '../../protocol/app-server/test-support/stream';
 import {emptyHostCatalog} from '../../protocol/app-server/testing';
 import {credentialSubprotocol} from '../../protocol/app-server/auth';
 import { selectedRevision, revisionSelector } from '../src/app/settings/projection';
 import type { ProductHostWorkspaces } from '../shared/workspaces/host';
-import type { TraceDetail } from '../../protocol/app-server/v107';
-import type { AttachmentTarget, MethodResult, Notification, Request, Response, RoutedInteraction, RuntimeClientSnapshot, SessionSummary, ServerCapabilities, ClientReply, ServerMessage } from '../../protocol/app-server/v107';
+import type { TraceDetail } from '../../protocol/app-server/v108';
+import type { AttachmentTarget, MethodResult, Notification, Request, Response, RoutedInteraction, RuntimeClientSnapshot, SessionSummary, ServerCapabilities, ClientReply, ServerMessage } from '../../protocol/app-server/v108';
 import { fixtures } from '../../protocol/app-server/test-support/fixtures';
 import { cfg3Source } from './cfg3-data';
 import { AppServerClient } from '../src/client/app-server';
@@ -28,32 +29,50 @@ export function snapshot(id = 'A'): RuntimeClientSnapshot {
     settings_evidence: 'live_session',
     conversation_id: `conversation-${id}`, shutting_down: false, effective_approval_mode: 'plan',
     workflows: { revision: '0', runs: [], omitted_runs: 0 }, messages: [], transcript: { entries: [] }, trace_updates: [], trace: { records: [] },
-    message_descriptors:[], inbound: {}, capabilities: { configured_tools: [], revision: '0' }, pending_interactions: [],
+    message_descriptors:[], inbound: {}, capabilities: { revision: '0' }, pending_interactions: [],
   };
 }
-export function checkpoint(value: RuntimeClientSnapshot, cursor = '0'): import('../../protocol/app-server/v107').RuntimeClientCheckpoint {
+export function streamingText(value: RuntimeClientSnapshot, text: string, attempt_id='attempt', message_id='message'): RuntimeClientSnapshot {
+  return {...value, attempt: {attempt_id,turn:0,phase:{type:'running'},in_flight:{
+    message_id, request_id:'request', blocks:[{type:'text',block_index:0,text}],
+  }}};
+}
+
+export function previewCheckpoint(value: RuntimeClientSnapshot, cursor: string) {
+  const view = checkpoint(structuredClone(value), cursor);
+  for (const binding of view.content) {
+    const block = view.snapshot.attempt?.in_flight?.blocks?.[Number(binding.path[3])];
+    if (!block || !('text' in block) || binding.content_ref.readable_end <= 256) continue;
+    const bytes = new TextEncoder().encode(block.text).subarray(0, 256);
+    block.text = new TextDecoder().decode(bytes, {stream:true});
+    binding.deferred = true;
+  }
+  return view;
+}
+
+export function checkpoint(value: RuntimeClientSnapshot, cursor = '0'): import('../../protocol/app-server/v108').RuntimeClientCheckpoint {
   const attempt=value.attempt;
-  const content:import('../../protocol/app-server/v107').ContentBinding[]=[];
+  const content:import('../../protocol/app-server/v108').ContentBinding[]=[];
   if(attempt?.in_flight&&attempt.attempt_id!=null)for(const [index,block] of (attempt.in_flight.blocks??[]).entries()){
     const text='text' in block?block.text:'arguments' in block?block.arguments:undefined;
     if(typeof text!=='string'||!text.length)continue;
-    const bytes=new TextEncoder().encode(text).length;
-    const event=contentAdvance({attempt_id:attempt.attempt_id,message_id:attempt.in_flight.message_id,block_index:block.block_index,kind:block.type==='tool_call'?'tool_call_arguments':block.type,delta:text},0,Math.max(1,bytes),value.conversation_id);
-    content.push({path:['attempt','in_flight','blocks',String(index),block.type==='tool_call'?'arguments':'text'],content_ref:event.content_ref,deferred:false});
+    const field=block.type==='tool_call'?'arguments':'text';
+    const content_ref=streamRef(value.conversation_id,attempt.attempt_id,attempt.in_flight.message_id,block.block_index,text,field==='arguments'?'raw_json_utf8':'utf8_text');
+    content.push({path:['attempt','in_flight','blocks',String(index),field],content_ref,deferred:false});
   }
-  const read_cut={conversation_id:value.conversation_id,revision:cursor,through:cursor,domain_revisions:{},collection_cuts:{}};
+  const read_cut={conversation_id:value.conversation_id,through:cursor,domain_revisions:{},collection_cuts:{}};
   // A fresh materialized fixture head owns this cut, even when empty. A
   // supplied historical Trace cut explicitly models the retained-cache case.
   const observed=value.trace.read_cut==null?{...value,trace:{...value.trace,read_cut}}:value;
   return {snapshot:observed,cursor,read_cut,content,collections:[]};
 }
-export function boundedSettings(value:import('../../protocol/app-server/v107').SourceSettings):Extract<MethodResult,{type:'source_settings'}>['projection'] {
+export function boundedSettings(value:import('../../protocol/app-server/v108').SourceSettings):Extract<MethodResult,{type:'source_settings'}>['projection'] {
  return {target:value.target,revision:'fixture-native-source',inline:value,fields:[],collections:[]};
 }
-export function sourceReceipt(value: import('../../protocol/app-server/v107').SourceSettings, mutation?: import('../../protocol/app-server/v107').SourceMutation) {
+export function sourceReceipt(value: import('../../protocol/app-server/v108').SourceSettings, mutation?: import('../../protocol/app-server/v108').SourceMutation) {
   return {target:value.target,revision:selectedRevision(value, mutation ? revisionSelector(mutation) : {kind:'config'})};
 }
-export function interaction(type: 'approval' | 'questionnaire', id = 'A', interactionId = `interaction-${type}`): import('../../protocol/app-server/v107').RuntimeClientInteractionHeader {
+export function interaction(type: 'approval' | 'questionnaire', id = 'A', interactionId = `interaction-${type}`): import('../../protocol/app-server/v108').RuntimeClientInteractionHeader {
   const routed:RoutedInteraction = { interaction: { conversation_id: `conversation-${id}`, interaction_id: interactionId }, source: { type: 'primary' },
     request: { id: interactionId, conversation_id: `conversation-${id}`, execution:{type:'attempt' as const,attempt_id:'attempt-A',turn:1},
       kind: type === 'approval' ? {
@@ -72,8 +91,9 @@ export function childConversation(page: RuntimeClientSnapshot['transcript'], age
  return {type:'agent_observe',observation:{type:'checkpoint',agent_id:agentId,conversation_id:conversationId,activation_id:activationId,source:'durable_only',cursor:null,checkpoint:{...checkpoint({...snapshot(),conversation_id:conversationId,transcript:page}),read_cut:{...checkpoint({...snapshot(),conversation_id:conversationId,transcript:page}).read_cut,activation_id:activationId}}}};
 }
 type SubscribedSeed=Omit<Extract<MethodResult,{type:'subscribed'}>,'target'|'registration_id'> & Partial<Pick<Extract<MethodResult,{type:'subscribed'}>,'target'|'registration_id'>>;
-type FixtureNotification=Exclude<Notification,{method:'session/event'|'session/resyncRequired'}> | {jsonrpc:'2.0',method:'session/event',params:Omit<Extract<Notification,{method:'session/event'}>['params'],'registration_id'> & {registration_id?:string}} | {jsonrpc:'2.0',method:'session/resyncRequired',params:Omit<Extract<Notification,{method:'session/resyncRequired'}>['params'],'registration_id'|'reason'|'checkpoint_required'> & {registration_id?:string,reason?:Extract<Notification,{method:'session/resyncRequired'}>['params']['reason'],checkpoint_required?:boolean}};
-export function editorPage(locator:import('../../protocol/app-server/v107').EditorLocator,content:import('../../protocol/app-server/v107').UserInputBlock[],block_index:number,offset:number,max_bytes:number):Extract<MethodResult,{type:'editor_page'}> {
+type ViewRecord = Extract<Notification,{method:'session/view'}>;
+type FixtureNotification = Exclude<Notification,ViewRecord> | {jsonrpc:'2.0',method:'session/view',params:Omit<ViewRecord['params'],'registration_id'> & {registration_id?:string}};
+export function editorPage(locator:import('../../protocol/app-server/v108').EditorLocator,content:import('../../protocol/app-server/v108').UserInputBlock[],block_index:number,offset:number,max_bytes:number):Extract<MethodResult,{type:'editor_page'}> {
  const block=content[block_index],next_block=block_index+1<content.length?block_index+1:null;
  if(!block)return {type:'editor_page',page:{locator,block_index,next_block:null,chunk:null,upload:null}};
  if(block.type==='upload')return {type:'editor_page',page:{locator,block_index,next_block,chunk:null,upload:{session_id:block.session_id,batch_id:block.batch_id,name: block.name, token:block.token}}};
@@ -95,11 +115,13 @@ export class FakeSocket implements Socket {
   constructor(private handle: (request: Request, socket: FakeSocket) => void, private releaseClaims: () => void,private registration:(target:AttachmentTarget)=>string|undefined,private installRegistration:(target:AttachmentTarget)=>string) {}
   send(raw: string) { const record = JSON.parse(raw); if (!('method' in record)) { this.replies.push(record); this.onReply?.(record); return; } const request = record as Request; this.requests.push(request); this.handle(request, this); }
   open() { this.readyState = 1; this.onopen?.(new Event('open')); }
+  view(target: AttachmentTarget, view: ViewRecord['params']['view'], registration_id?: string) {
+    this.deliver({jsonrpc:'2.0', method:'session/view', params:{target,view,registration_id}});
+  }
   deliver(value: Response | FixtureNotification | ServerMessage) {
-    if ('method' in value && (value.method==='session/event'||value.method==='session/resyncRequired')) {
-      const params={...value.params,registration_id:value.params.registration_id??this.registration(value.params.target)??'unregistered'};
-      if(value.method==='session/resyncRequired') Object.assign(params,{reason:'replay_unavailable',checkpoint_required:true,...value.params});
-      value={...value,params} as Notification;
+    if ('method' in value && value.method==='session/view') {
+      const {target,view,registration_id} = value.params;
+      value={jsonrpc:'2.0',method:'session/view',params:{target,view,registration_id:registration_id??this.registration(target)??'unregistered'}};
     }
     this.onmessage?.(new MessageEvent('message', { data: JSON.stringify(value) }));
   }
@@ -145,8 +167,8 @@ export class Server {
   private attachmentSequence = 0;
   private registrationSequence = 0;
   readonly registrations = new Map<string,string>();
-  private readonly editors=new Map<string,import("../../protocol/app-server/v107").UserInputBlock[]>();
-  editor(session:{id:string,active_node:string,[key:string]:unknown},content:import("../../protocol/app-server/v107").UserInputBlock[]|null|undefined):import("../../protocol/app-server/v107").EditorLocator|null {
+  private readonly editors=new Map<string,import("../../protocol/app-server/v108").UserInputBlock[]>();
+  editor(session:{id:string,active_node:string,[key:string]:unknown},content:import("../../protocol/app-server/v108").UserInputBlock[]|null|undefined):import("../../protocol/app-server/v108").EditorLocator|null {
     if(content==null)return null;
     const locator={session_id:session.id,node_id:session.active_node,source_session:"A",source_node:"node-A",source_surface_revision:"1"};
     this.editors.set(JSON.stringify(locator),structuredClone(content));return locator;
@@ -155,11 +177,13 @@ export class Server {
   private inputAcceptances=new Map<string,{message_id:string;inbound_sequence:string}>();
   private reservations = new WeakMap<FakeSocket, Set<string>>();
   loaded = new Set<string>();
+  idleHistory = new Set<string>();
   residentConversations = new Map<string, string>();
   coldLoads = new Map<string, number>();
   maxClaims = 0;
   private targets = new WeakMap<FakeSocket, Map<string, AttachmentTarget>>();
   held = new Set<Request['method']>();
+  heldThread?: string;
   requests: { request: Request; socket: FakeSocket }[] = [];
   private waiters: { method: Request['method']; count: number; resolve: (request: Request) => void }[] = [];
   version = protocolVersion;
@@ -171,7 +195,7 @@ export class Server {
   capabilities = { ...capabilities, delivery_access: false };
   socketFactory = (url: string, protocols: string[]) => {
     this.dials.push(url);
-    if (protocols[0] !== 'rustx.app-server.v107' || protocols[1] !== credentialSubprotocol(TOKEN)) throw new Error('Wrong browser admission protocol');
+    if (protocols[0] !== 'rustx.app-server.v108' || protocols[1] !== credentialSubprotocol(TOKEN)) throw new Error('Wrong browser admission protocol');
     const socket = new FakeSocket((request, source) => this.receive(request, source), () => { this.targets.get(socket)?.clear(); this.reservations.get(socket)?.clear(); },target=>this.registrations.get(JSON.stringify(target)),target=>{const id=`registration-${++this.registrationSequence}`;this.registrations.set(JSON.stringify(target),id);return id;}); socket.onReply=reply=>{for(const wake of this.replyWaiters.splice(0))wake(); if(!this.holdCallbackReplies)queueMicrotask(()=>this.settleReply(reply,socket));}; this.sockets.push(socket);
     queueMicrotask(() => socket.open()); return socket;
   };
@@ -185,9 +209,14 @@ export class Server {
   }
   claims(socket = this.socket) { return [...(this.targets.get(socket)?.values() ?? [])]; }
   async connect() { await this.client.connect(endpoint, TOKEN); }
-  async attached(...ids: string[]) { await this.connect(); for (const id of ids) await this.client.attach(id); }
+  private initialWindows = 0;
+  async attached(...ids: string[]) {
+    await this.connect();
+    for (const id of ids) await this.client.attach(id);
+    this.initialWindows += this.windowRequests().length;
+  }
   holdCallbackReplies=false;
-  private callbackRequests=new Map<import('../../protocol/app-server/v107').AppServerRequestId,{sessionId:string;header:import('../../protocol/app-server/v107').RuntimeClientInteractionHeader;thread:string}>();
+  private callbackRequests=new Map<import('../../protocol/app-server/v108').AppServerRequestId,{sessionId:string;header:import('../../protocol/app-server/v108').RuntimeClientInteractionHeader;thread:string}>();
   private settleReply(reply:ClientReply,socket:FakeSocket) {
     const pending=this.callbackRequests.get(reply.id);if(!pending||socket.closed)return;
     this.callbackRequests.delete(reply.id);
@@ -200,6 +229,13 @@ export class Server {
   async waitForReply(count=1):Promise<ClientReply> {
     while(this.replies.length<count)await new Promise<void>(resolve=>this.replyWaiters.push(resolve));
     return this.replies[count-1]!;
+  }
+  windowRequests() {
+    return this.requests.filter(row => row.request.method === 'session/history' && row.request.params.at.type !== 'latest').slice(this.initialWindows);
+  }
+  async waitForWindow(count = this.windowRequests().length + 1) {
+    while (this.windowRequests().length < count) await this.waitFor('session/history');
+    return this.windowRequests()[count - 1]!.request;
   }
   waitFor(method: Request['method'], count = this.requests.filter(item => item.request.method === method).length + 1): Promise<Request> {
     const existing = this.requests.filter(item => item.request.method === method)[count - 1];
@@ -235,7 +271,7 @@ export class Server {
       if (!matching) return true;
       waiter.resolve(matching.request); return false;
     });
-    if (this.held.has(request.method)) return;
+    if (this.held.has(request.method) || request.method === 'thread/resume' && this.heldThread === request.params.threadId) return;
     if (request.method === 'session/traceLive' && request.params.after === emptyTraceLive.revision && !this.handlers.has(request.method)) {
       // With no live inspection changes, native releases an unchanged poll at its deadline.
       setTimeout(() => { if (!socket.closed) this.reply(request, socket); }, 2_000);
@@ -243,7 +279,19 @@ export class Server {
       queueMicrotask(() => this.reply(request, socket));
     }
   }
-  reply(request: Request, socket = this.socket) { socket.deliver(this.commit(request, socket)); if(request.method==='session/subscribe') this.publishInteractions(request.params.target.session_id,socket); }
+  reply(request: Request, socket = this.socket) {
+    const reply=this.commit(request, socket);
+    socket.deliver(reply);
+    if(request.method!=='session/subscribe' || !('result' in reply) || reply.result.type!=='subscribed') return;
+    const {target, after_cursor}=request.params;
+    const source=[...this.snapshots.values(),...this.nodeSnapshots.values()].find(value=>value.conversation_id===target.conversation_id);
+    const captured=this.checkpointSources.get(target.conversation_id);
+    if (source && captured && captured.value!==JSON.stringify(source)) {
+      if (captured.cursor===String(this.cursor)) this.cursor++;
+      if (this.cursor>BigInt(after_cursor)) socket.view(target,checkpoint(source,String(this.cursor)),reply.result.registration_id);
+    }
+    this.publishInteractions(target.session_id,socket);
+  }
   /** Commit native state separately from acknowledgement delivery. */
   commit(request: Request, socket = this.socket): Response {
     const completed = this.completed.get(request);
@@ -260,13 +308,13 @@ export class Server {
     return response;
   }
   private statusRevision=0n;
-  readonly threadStatuses=new Map<string,import('../../protocol/app-server/v107').ThreadStatusEntry>();
-  statusFor(id:string):import('../../protocol/app-server/v107').ThreadStatusEntry {
+  readonly threadStatuses=new Map<string,import('../../protocol/app-server/v108').ThreadStatusEntry>();
+  statusFor(id:string):import('../../protocol/app-server/v108').ThreadStatusEntry {
     const snapshot=this.nodeSnapshots.get(this.summaries.get(id)?.active_node??'')??this.snapshots.get(id)!;
-    const threadId=snapshot.conversation_id,flags:import('../../protocol/app-server/v107').ThreadActiveFlag[]=[];
+    const threadId=snapshot.conversation_id,flags:import('../../protocol/app-server/v108').ThreadActiveFlag[]=[];
     if(snapshot.pending_interactions?.some(value=>value.kind==='approval'))flags.push('waitingOnApproval');
     if(snapshot.pending_interactions?.some(value=>value.kind==='questionnaire'||value.kind==='review'))flags.push('waitingOnUserInput');
-    const status:import('../../protocol/app-server/v107').ThreadStatus=!this.loaded.has(id)?{type:'notLoaded'}:snapshot.durability_failure?{type:'systemError'}:flags.length||snapshot.attempt&&['admitted','running'].includes(snapshot.attempt.phase.type)||snapshot.context?.compaction_in_progress?{type:'active',activeFlags:flags}:{type:'idle'};
+    const status:import('../../protocol/app-server/v108').ThreadStatus=!this.loaded.has(id)?{type:'notLoaded'}:snapshot.durability_failure?{type:'systemError'}:flags.length||snapshot.attempt&&['admitted','running'].includes(snapshot.attempt.phase.type)||snapshot.context?.compaction_in_progress?{type:'active',activeFlags:flags}:{type:'idle'};
     const previous=this.threadStatuses.get(threadId);
     if(previous&&JSON.stringify(previous.status)===JSON.stringify(status))return previous;
     const entry={threadId,status,revision:String(++this.statusRevision),runtimeIncarnation:null};this.threadStatuses.set(threadId,entry);return entry;
@@ -295,6 +343,13 @@ export class Server {
       case 'conversation/changes': result = { type:'workspace_changes',summary:null }; break;
       case 'conversation/changeDiff': result = { type:'workspace_change_diff',comparison:null }; break;
       case 'initialize': result = { type: 'initialized', authority_id: this.authorityId, protocol_version: this.version, capabilities: this.capabilities }; break;
+      case 'thread/status/read': {
+        result = { type: 'thread_statuses', data: request.params.threadIds.map(threadId => {
+          const match = [...this.snapshots].find(([, state]) => state.conversation_id === threadId);
+          return match ? this.summary(match[0]).thread_status ?? null : null;
+        }) };
+        break;
+      }
       case 'thread/read': {
         const threadId=request.params.threadId;
         const sessionId=[...this.snapshots].find(([,state])=>state.conversation_id===threadId)?.[0]??id;
@@ -313,7 +368,7 @@ export class Server {
       case 'schedule/list': result = { type: 'schedules', schedules: [], next_offset: null }; break;
       case 'session/searchMessages': result = { type: 'session_search_messages', hits: [], next_cursor: null, indexing: false }; break;
       case 'session/list': if (request.params.limit > 32) throw new Error('Native Session page limit is 32'); result = { type: 'sessions', sessions: [...this.snapshots.keys()].map(id => this.summary(id)).sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).filter(row => !request.params.query || [row.id, row.name, row.preview].some(text => text?.toLowerCase().includes(request.params.query!.toLowerCase()))).slice(request.params.offset, request.params.offset + request.params.limit) }; break;
-      case 'session/read': result = { type: 'session', session: { id, name: this.summary(id).name, active_node: this.summary(id).active_node, active_conversation_id: (this.nodeSnapshots.get(this.summary(id).active_node) ?? this.snapshots.get(id)!).conversation_id, node_count: 1, created_at: '0', updated_at: '0' } }; break;
+      case 'session/read': result = { type: 'session', idle_history: this.idleHistory.has(id), session: { id, name: this.summary(id).name, active_node: this.summary(id).active_node, active_conversation_id: (this.nodeSnapshots.get(this.summary(id).active_node) ?? this.snapshots.get(id)!).conversation_id, node_count: 1, created_at: '0', updated_at: '0' } }; break;
       case 'session/name': {
         const summary = this.summary(id);
         this.summaries.set(id, { ...summary, name: request.params.name });
@@ -346,7 +401,7 @@ export class Server {
         const target = at.type === 'message' ? entries.find(entry => entry.item.type === 'message' && entry.item.message.id === at.id) : undefined;
         if (at.type === 'message' && !target) throw new RpcFailure({ code: -32000, message: 'Unknown Message', data: { kind: 'operation_failed' } });
         const selected = at.type === 'older' ? entries.filter(entry => BigInt(entry.cursor) < BigInt(at.before)).slice(-request.params.limit) : at.type === 'newer' ? entries.filter(entry => BigInt(entry.cursor) > BigInt(at.after)).slice(0, request.params.limit) : target ? entries.slice(Math.max(0, entries.indexOf(target) - Math.floor(request.params.limit / 2)), Math.max(0, entries.indexOf(target) - Math.floor(request.params.limit / 2)) + request.params.limit) : entries.slice(-request.params.limit);
-        result = { type: 'session_history', conversation_id: history.conversation_id, window: { cut: 'cut' in at && at.cut ? at.cut : { conversation_id: history.conversation_id, through: '1000', journal: '1000', transcript: '1000', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, target_cursor: target?.cursor, page: { ...history.transcript, entries: selected } } }; break;
+        result = { type: 'session_history', conversation_id: history.conversation_id, window: { statuses: at.type === 'latest' || at.type === 'message' && !at.cut ? history.statuses : undefined, cut: 'cut' in at && at.cut ? at.cut : { conversation_id: history.conversation_id, through: '1000', journal: '1000', transcript: '1000', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, target_cursor: target?.cursor, page: { ...history.transcript, entries: selected } } }; break;
       }
       case 'thread/resume': {
         this.reservations.get(socket)?.delete(id);
@@ -364,7 +419,10 @@ export class Server {
       case 'session/projections': result = { type: 'projections', page: { records: request.params.after === '0' && this.snapshots.get(request.params.target.session_id)?.context?.projection_head ? [this.snapshots.get(request.params.target.session_id)!.context!.projection_head!] : [], next_activation: null } }; break;
       case 'session/configuration': result = { type: 'session_configuration', projection:(null) }; break;
       case 'configuration/sourcesRead': result = { type: 'source_settings', projection:boundedSettings(cfg3Source()) }; break;
-      case 'session/turns': result = { type: 'conversation_turns', page: { cut: { conversation_id: this.target(id, socket).conversation_id, through: '0', journal: '0', transcript: '0', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, offset: 0, total: "0", turns: [] } }; break;
+      case 'session/turns': {
+        const selected = this.nodeSnapshots.get(request.params.node_id ?? '') ?? this.snapshots.get(id)!;
+        result = { type: 'conversation_turns', page: { cut: readCut(selected.conversation_id), offset: 0, total: '0', turns: [] } }; break;
+      }
       case 'session/settings': result = settingsReceipt({ cwd: `/workspace/${id}` },'0'); break;
       case 'session/checkpoint': {
         const source=this.snapshots.get(id)?.conversation_id===request.params.target.conversation_id?this.snapshots.get(id)!:[...this.nodeSnapshots.values()].find(value=>value.conversation_id===request.params.target.conversation_id)!;
@@ -372,16 +430,13 @@ export class Server {
         result={type:'checkpoint',checkpoint:checkpoint(source,String(this.cursor))};break;
       }
       case 'session/subscribe': {
-        const captured=this.checkpointSources.get(request.params.target.conversation_id);
-        const source=this.snapshots.get(id)?.conversation_id===request.params.target.conversation_id?this.snapshots.get(id):[...this.nodeSnapshots.values()].find(value=>value.conversation_id===request.params.target.conversation_id);
-        // This fixture has no native replay journal. A direct source rewrite
-        // requires explicit recovery rather than pretending events were applied.
-        if(captured&&captured.cursor===request.params.after_cursor&&captured.value!==JSON.stringify(source))throw new RpcFailure({code:-32000,message:'Native replay unavailable in this fixture',data:{kind:'resync_required'}});
+
         result = { type: 'subscribed', target:request.params.target, registration_id:`registration-${++this.registrationSequence}`, after_cursor: request.params.after_cursor }; this.registrations.set(JSON.stringify(request.params.target),result.registration_id); break; }
       // Inspection detail is served per record, so the fixture answers from
       // the details its scenario staged and reports absence otherwise.
       case 'session/traceDetail': result = traceReceipt(this.traceDetails.get(request.params.record_id) ?? null); break;
       case 'session/traceLive': result = { type: 'trace_live', observation: emptyTraceLive }; break;
+      case 'thread/tools/provide': return { type: 'thread_tools_provided' };
       case 'session/detach': {
         const thread=this.targets.get(socket)?.get(id)?.conversation_id;
         for(const [requestId,pending] of this.callbackRequests)if(pending.thread===thread)socket.deliver({jsonrpc:'2.0',method:'serverRequest/resolved',params:{requestId,threadId:pending.thread}});
@@ -453,49 +508,49 @@ export class Server {
     socket.deliver({ jsonrpc: '2.0', method: 'session/summaryInvalidated', params: { session_id: id, catalog_changed } });
   }
   /** A real read-domain append preserves the currently admitted Attempt identity/phase. */
+  advanceJournal(cursor: string, id = 'A') {
+    const current = this.client.getSnapshot().views[id].checkpoint!;
+    const next = checkpoint(current.snapshot, cursor);
+    next.snapshot = {...next.snapshot, trace: {...current.snapshot.trace, read_cut: current.snapshot.trace.read_cut ?? current.read_cut}};
+    this.cursor = BigInt(cursor);
+    this.socket.view(this.target(id), next);
+  }
   durableUpdate(id: string, next: RuntimeClientSnapshot) {
     this.snapshots.set(id,next);this.cursor++;
-    this.socket.deliver({jsonrpc:'2.0',method:'session/event',params:{target:this.target(id),cursor:String(this.cursor),event:{type:'read_domains_updated',transcript:next.transcript,trace:next.trace,todos:next.todos}}});
+    this.socket.view(this.target(id),checkpoint(next,String(this.cursor)));
   }
   async update(id: string, next: RuntimeClientSnapshot) {
     this.snapshots.set(id, next); this.cursor++;
     const entry=this.statusFor(id);
     for(const socket of this.sockets)if(!socket.closed)socket.deliver({jsonrpc:'2.0',method:'thread/status/changed',params:entry});
-    // This synthetic native owner publishes the requested finite state as one
-    // complete transition. Do not fabricate an AttemptStarted fact and force
-    // client recovery for every ordinary observation update.
-    const replacement = checkpoint(next, String(this.cursor));
-    this.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: this.target(id), cursor: String(this.cursor), event: { type: 'checkpoint_advanced', transition: 'fixture-native-cut', checkpoint: replacement } } });
+    const target=this.target(id);
+    if (!target) return;
+    this.socket.view(target,checkpoint(next,String(this.cursor)));
     this.publishInteractions(id,this.socket);
   }
 }
 
-export function readingWindow(page: import('../../protocol/app-server/v107').RuntimeClientTranscriptPage) { return { cut: { conversation_id: 'conversation-A', through: '1000', journal: '1000', transcript: '1000', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, page }; }
+export function readingWindow(page: import('../../protocol/app-server/v108').RuntimeClientTranscriptPage) { return { cut: { conversation_id: 'conversation-A', through: '1000', journal: '1000', transcript: '1000', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, page }; }
 
 export const utf8Length = (text: string) => new TextEncoder().encode(text).length;
-export function contentAdvance(input: {attempt_id:string;message_id:string;block_index:number;position?:number;kind:'text'|'reasoning'|'refusal'|'tool_call_arguments';delta:string}, base=0, revision=1, conversation=snapshot().conversation_id): Extract<import('../../protocol/app-server/v107').RuntimeClientEvent,{type:'block_content_advanced'}> {
- const end=base+utf8Length(input.delta);
- return {type:'block_content_advanced',position:input.position??input.block_index,attempt_id:input.attempt_id,message_id:input.message_id,block_index:input.block_index,kind:input.kind,base_length:String(base),end_length:String(end),content_revision:String(revision),inline_delta:input.delta,
-   content_ref:{conversation_id:conversation,source:{type:'live_publication_prefix',component:'payload',stream_id:`stream-${input.attempt_id}`,message_id:input.message_id,attempt_id:input.attempt_id,turn_id:`turn-${input.attempt_id}`,publication_request_id:`request-${input.attempt_id}`,block_index:input.block_index},representation:input.kind==='tool_call_arguments'?'raw_json_utf8':'utf8_text',content_revision:revision,readable_end:end}};
-}
 
-export function settingsReceipt(settings: import('../../protocol/app-server/v107').SessionPersistentState,revision='0'): Extract<import('../../protocol/app-server/v107').MethodResult,{type:'settings'}> {return {type:'settings',projection:{revision,cwd:settings.cwd,inline:settings,reference:null}};}
+export function settingsReceipt(settings: import('../../protocol/app-server/v108').SessionPersistentState,revision='0'): Extract<import('../../protocol/app-server/v108').MethodResult,{type:'settings'}> {return {type:'settings',projection:{revision,cwd:settings.cwd,inline:settings,reference:null}};}
 
-export function domainReceipt(domain:string,items:unknown[],options:{total?:number;next?:number|null}={}):Extract<import('../../protocol/app-server/v107').MethodResult,{type:'domain_page'}>{const cut=checkpoint(snapshot()).read_cut;return {type:'domain_page',page:{domain,cursor:'0',read_cut:cut,total:String(options.total??items.length),items:items.map((value,index)=>({offset:String(index),identity:String(index),value,content:[],deferred:false})),next_offset:options.next==null?null:String(options.next)}};}
-export function jobReceipt(job:Pick<import('../../protocol/app-server/v107').RuntimeClientJob,'job_id'|'state'> & Partial<Omit<import('../../protocol/app-server/v107').RuntimeClientJob,'job_id'|'state'>>):Extract<import('../../protocol/app-server/v107').MethodResult,{type:'job_outcome'}>{return {type:'job_outcome',job_id:job.job_id,state:job.state};}
-export function goalReceipt(view:import('../../protocol/app-server/v107').RuntimeClientGoalView):Extract<import('../../protocol/app-server/v107').MethodResult,{type:'goal_mutation'}>{return {type:'goal_mutation',reference:view.current?.reference??null};}
-export function compactReceipt(context:Partial<import('../../protocol/app-server/v107').RuntimeClientContextView>):Extract<import('../../protocol/app-server/v107').MethodResult,{type:'context_compacted'}>{return {type:'context_compacted',compaction:context.latest_compaction??null};}
+export function domainReceipt(domain:string,items:unknown[],options:{total?:number;next?:number|null}={}):Extract<import('../../protocol/app-server/v108').MethodResult,{type:'domain_page'}>{const cut=checkpoint(snapshot()).read_cut;return {type:'domain_page',page:{domain,read_cut:cut,total:String(options.total??items.length),items:items.map((value,index)=>({offset:String(index),identity:String(index),value,content:[],deferred:false})),next_offset:options.next==null?null:String(options.next)}};}
+export function jobReceipt(job:Pick<import('../../protocol/app-server/v108').RuntimeClientJob,'job_id'|'state'> & Partial<Omit<import('../../protocol/app-server/v108').RuntimeClientJob,'job_id'|'state'>>):Extract<import('../../protocol/app-server/v108').MethodResult,{type:'job_outcome'}>{return {type:'job_outcome',job_id:job.job_id,state:job.state};}
+export function goalReceipt(view:import('../../protocol/app-server/v108').RuntimeClientGoalView):Extract<import('../../protocol/app-server/v108').MethodResult,{type:'goal_mutation'}>{return {type:'goal_mutation',reference:view.current?.reference??null};}
+export function compactReceipt(context:Partial<import('../../protocol/app-server/v108').RuntimeClientContextView>):Extract<import('../../protocol/app-server/v108').MethodResult,{type:'context_compacted'}>{return {type:'context_compacted',compaction:context.latest_compaction??null};}
 
-export function readCut(conversation_id=snapshot().conversation_id):import('../../protocol/app-server/v107').ConversationReadCut {return {conversation_id,through:'0', journal:'0',transcript:'0',mutation_revision:'0',ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'};}
+export function readCut(conversation_id=snapshot().conversation_id):import('../../protocol/app-server/v108').ConversationReadCut {return {conversation_id,through:'0', journal:'0',transcript:'0',mutation_revision:'0',ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'};}
 
-export function applicationReceipt(value:import('../../protocol/app-server/v107').ConfigurationApplication):import('../../protocol/app-server/v107').BoundedSessionApplication;
+export function applicationReceipt(value:import('../../protocol/app-server/v108').ConfigurationApplication):import('../../protocol/app-server/v108').BoundedSessionApplication;
 export function applicationReceipt(value:null|undefined):null;
-export function applicationReceipt(value:import('../../protocol/app-server/v107').ConfigurationApplication|null|undefined):import('../../protocol/app-server/v107').BoundedSessionApplication|null;
-export function applicationReceipt(value:import('../../protocol/app-server/v107').ConfigurationApplication|null|undefined):import('../../protocol/app-server/v107').BoundedSessionApplication|null{return value==null?null:{scope:value.scope,sources:value.sources,version:value.version,inline:value,reference:null};}
+export function applicationReceipt(value:import('../../protocol/app-server/v108').ConfigurationApplication|null|undefined):import('../../protocol/app-server/v108').BoundedSessionApplication|null;
+export function applicationReceipt(value:import('../../protocol/app-server/v108').ConfigurationApplication|null|undefined):import('../../protocol/app-server/v108').BoundedSessionApplication|null{return value==null?null:{scope:value.scope,sources:value.sources,version:value.version,inline:value,reference:null};}
 
 export function traceReceipt(detail:TraceDetail|null|undefined){return domainReceipt('trace.records.1.detail',detail==null?[]:[detail]);}
 /** Authoritative projection read-domain fixture, separate from all canonical rows. */
-export function projectionHead(text = '## Preserved context\n\nNative summary facts.', inherited = false): import('../../protocol/app-server/v107').RuntimeClientProjectionHeadView {
+export function projectionHead(text = '## Preserved context\n\nNative summary facts.', inherited = false): import('../../protocol/app-server/v108').RuntimeClientProjectionHeadView {
   return {checkpoint_id:'checkpoint-1',activation_id:'1',transcript_anchor:'2',base_frontier:'100',activation_ledger:'100',
     origin:{conversation_id:'conv_36524fd8-f674-7fc2-8125-06d01fee0e18',activation:'1',completed_journal:'200'},
     destination_installation:inherited?'installation:fixture':null,original_items:1,derived_items:1,

@@ -72,7 +72,7 @@ pub(super) fn runtime_json(force_ask: bool) -> String {
         "providers": {"fixture": {"protocol":"openai_chat_completions","base_url": "https://fixture.invalid/v1", "api_key": "fixture-key-fixture"}},
         "models": {MODEL: {"provider": "fixture", "id": "fnd06", "context_window": 1_000_000, "max_output_tokens": 4096, "capabilities": {"input_modalities": ["text"], "output_modalities": ["text"]}, "compat": {"chat_reasoning_replay": "omit"}}},
         "agent": {"model": {"model": MODEL}, "context":{"time":{"enabled":true}}},
-        "approval_mode": if force_ask { "plan" } else { "full_access" },
+        "approval_mode": if force_ask { "automatic" } else { "full_access" },
         "subagents": {"max_concurrent": 4}
     }))
     .unwrap()

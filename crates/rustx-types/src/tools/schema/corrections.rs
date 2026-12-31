@@ -1,7 +1,7 @@
 use jsonschema::{ValidationError, Validator, error::ValidationErrorKind};
 use serde_json::{Map, Value, json};
 
-use super::{ELEVATION_REASON_FIELD, SchemaError};
+use super::SchemaError;
 
 const MAX_DETAILS: usize = 8;
 const MAX_DIAGNOSTIC_BYTES: usize = 1536;
@@ -13,7 +13,6 @@ pub(super) fn validate(
     validator: &Validator,
     schema: &Value,
     arguments: &Value,
-    reason: Option<&str>,
 ) -> Result<(), SchemaError> {
     let mut errors = validator.iter_errors(arguments).peekable();
     if errors.peek().is_none() {
@@ -29,7 +28,7 @@ pub(super) fn validate(
     }
     example.fill_required(schema);
     Err(SchemaError::InvalidArguments(
-        example.render(&details.join(" "), reason),
+        example.render(&details.join(" ")),
     ))
 }
 
@@ -117,13 +116,13 @@ fn repair(error: &ValidationError<'_>, schema: &Value, example: &mut Example) ->
     }
 }
 
-pub(super) struct Example {
+struct Example {
     arguments: Value,
     remaining: usize,
 }
 
 impl Example {
-    pub(super) fn new(schema: &Value, value: &Value) -> Self {
+    fn new(schema: &Value, value: &Value) -> Self {
         let mut example = Self {
             arguments: json!({}),
             remaining: MAX_EXAMPLE_BYTES,
@@ -141,10 +140,7 @@ impl Example {
                 if example.remaining == 0 {
                     break;
                 }
-                if name != ELEVATION_REASON_FIELD
-                    && (!closed
-                        || properties.is_some_and(|properties| properties.contains_key(name)))
-                {
+                if !closed || properties.is_some_and(|properties| properties.contains_key(name)) {
                     example.insert(name, value);
                 }
             }
@@ -161,7 +157,7 @@ impl Example {
         );
     }
 
-    pub(super) fn fill_required(&mut self, schema: &Value) {
+    fn fill_required(&mut self, schema: &Value) {
         for name in required_fields(schema) {
             if self.remaining == 0 {
                 break;
@@ -173,13 +169,7 @@ impl Example {
         }
     }
 
-    pub(super) fn render(mut self, detail: &str, reason: Option<&str>) -> String {
-        if let Some(reason) = reason {
-            self.insert(
-                ELEVATION_REASON_FIELD,
-                &Value::String(snippet(reason, MAX_STRING_BYTES)),
-            );
-        }
+    fn render(self, detail: &str) -> String {
         let detail = snippet(detail, MAX_DIAGNOSTIC_BYTES);
         format!("{detail} Example: {}", self.arguments)
     }

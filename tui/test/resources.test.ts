@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { renderSkills, renderTools } from "../src/commands/presentation.ts";
-import type { PluginProvenance } from "../../protocol/app-server/v107.ts";
-import { reduce } from "../src/presentation/projection.ts";
+import type { PluginProvenance } from "../../protocol/app-server/v108.ts";
+import { replaceFromSnapshot } from "../src/presentation/projection.ts";
 import { renderResourceBanner, displayPath } from "../src/ui/components/resources.ts";
 import { plainText } from "../src/ui/theme.ts";
-import { exact, nextCursor, runtimeCursor, sessionModel } from "./support/fixtures.ts";
+import { exact, nextCursor, runtimeCursor, sessionModel, snapshot } from "./support/fixtures.ts";
 import { stateOf } from "./support/render.ts";
 
 const banner = (state: Parameters<typeof renderResourceBanner>[0], workspace?: string) =>
@@ -74,7 +74,7 @@ describe("loaded resources", () => {
 
   it("omits a section the runtime published nothing for", () => {
     const state = stateOf({
-      capabilities: { configured_tools: [], revision: "1", tools: [], available_tools: [], skills: [] },
+      capabilities: { revision: "1", tools: [], available_tools: [], skills: [] },
     });
     const rendered = banner(state);
 
@@ -95,11 +95,9 @@ describe("loaded resources", () => {
     const before = stateOf({
       resources: { inspection: { main: null, agents: {}, workflows: {}, sources: {}, skills: [], skill_diagnostics: [], definitions: [], resource_diagnostics: [] }, revision: "1", context_files: [], agent_profile: false },
     });
-    const after = reduce(before, {
-      cursor: nextCursor(before.cursor),
-      event: {
-        type: "resource_generation_updated", model_status: { available: true, body_deferred: false },
-        model: sessionModel("published-model"), approval_mode: "plan", plugins: { goal: null, todo: null, agent_status: null },
+    const after = replaceFromSnapshot(snapshot({
+        model_status: { available: true, body_deferred: false },
+        model: sessionModel("published-model"), effective_approval_mode: "plan", effective_plugins: { goal: null, todo: null, agent_status: null },
         capabilities: {
           ...before.capabilities,
           revision: exact(BigInt(before.capabilities.revision) + 1n),
@@ -118,8 +116,7 @@ describe("loaded resources", () => {
           context_files: [{ path: "/work/project/AGENTS.md", bytes: 9 }],
           agent_profile: false,
         },
-      },
-    });
+    }), nextCursor(before.cursor), before);
 
     assert.equal(after.resources.revision, "2");
     assert.equal(after.capabilities.revision, exact(BigInt(before.capabilities.revision) + 1n));
@@ -134,19 +131,16 @@ describe("loaded resources", () => {
     const before = stateOf({
       resources: { inspection: { main: null, agents: {}, workflows: {}, sources: {}, skills: [], skill_diagnostics: [], definitions: [], resource_diagnostics: [] }, revision: "1", context_files: [], agent_profile: false },
     });
-    const after = reduce(before, {
-      cursor: nextCursor(before.cursor),
-      event: {
-        type: "resource_generation_updated", model_status: { available: true, body_deferred: false },
-        model: sessionModel("published-model"), approval_mode: "plan", plugins: { goal: null, todo: null, agent_status: null },
+    const after = replaceFromSnapshot(snapshot({
+        model_status: { available: true, body_deferred: false },
+        model: sessionModel("published-model"), effective_approval_mode: "plan", effective_plugins: { goal: null, todo: null, agent_status: null },
         capabilities: before.capabilities,
         resources: { inspection: { main: null, agents: {}, workflows: {}, sources: {}, skills: [], skill_diagnostics: [], definitions: [], resource_diagnostics: [] },
           revision: "2",
           context_files: [{ path: "/work/project/AGENTS.md", bytes: 9 }],
           agent_profile: false,
         },
-      },
-    });
+    }), nextCursor(before.cursor), before);
 
     assert.equal(after.resources.revision, "2");
     assert.match(banner(after, "/work/project"), /\[Context\]\n {2}AGENTS\.md/);
@@ -164,17 +158,15 @@ describe("resource path display", () => {
   });
 });
 
-
 it("CFG275 reload replaces diagnostics with the resource generation and preserves retained state", () => {
   const before = stateOf({ resources: { revision: "1", inspection: { main: null, agents: {}, workflows: {}, sources: { optional: { status: "unprepared" } }, skills: [], skill_diagnostics: [], definitions: [], resource_diagnostics: [] } } });
   const frozen = JSON.stringify(before.resources);
   const next = { main: null, agents: {}, workflows: {}, sources: {}, skills: [], skill_diagnostics: [], definitions: [], resource_diagnostics: [] };
-  const after = reduce(before, { cursor: nextCursor(before.cursor), event: { type: "resource_generation_updated", model_status: { available: true, body_deferred: false }, model: sessionModel("published-model"), approval_mode: "plan", plugins: { goal: null, todo: null, agent_status: null }, capabilities: before.capabilities, resources: { revision: "2", inspection: next } } });
+  const after = replaceFromSnapshot(snapshot({ model_status: { available: true, body_deferred: false }, model: sessionModel("published-model"), effective_approval_mode: "plan", effective_plugins: { goal: null, todo: null, agent_status: null }, capabilities: before.capabilities, resources: { revision: "2", inspection: next } }),nextCursor(before.cursor),before);
   assert.equal(after.resources.revision, "2");
   assert.deepEqual(after.resources.inspection, next);
   assert.equal(JSON.stringify(before.resources), frozen);
 });
-
 
 it('T15 a deferred resource inspection remains visible without inventing an empty effective catalog', () => {
   const state=stateOf();

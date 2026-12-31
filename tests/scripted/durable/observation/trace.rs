@@ -10,6 +10,7 @@ use crate::durable::{
 use crate::durable::{ConversationStore, ConversationStoreError, LineageSeed};
 use chrono::Utc;
 use rusqlite::params;
+use rustx_durable::store::observation::RequestFieldSource;
 use rustx_publication::{PublicationFrame, PublicationPayload, PublicationStreamStart};
 use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::message::types::AssistantMessageBlock;
@@ -343,7 +344,7 @@ pub(super) fn trace_arguments_reference(
 }
 pub(super) fn trace_original_journal_field_bytes(
     store: &SqliteConversationStore,
-    cut: &crate::durable::observation::cut::CheckpointReadCut,
+    cut: &crate::durable::observation::cut::ViewSources,
     domain: &str,
     path: &[String],
 ) -> Vec<u8> {
@@ -369,7 +370,7 @@ pub(super) fn trace_original_journal_field_bytes(
 }
 pub(super) fn trace_assert_headless_fields(
     store: &SqliteConversationStore,
-    cut: &crate::durable::observation::cut::CheckpointReadCut,
+    cut: &crate::durable::observation::cut::ViewSources,
     fact: &crate::durable::observation::TraceFactHeader,
     snapshot: &RequestSnapshot,
     first: u64,
@@ -463,7 +464,7 @@ fn t08_t12_t14_t19_headless_request_keeps_real_giant_owner_fields_without_native
         .started
         .sequence;
     let native = store.observation_read_cut().unwrap();
-    let cut = crate::runtime_client::trace_observation::history_store_cut(&store).unwrap();
+    let cut = crate::observation::cut::ViewSources::history(store.observation_read_cut().unwrap());
     let query = |kinds| TraceFactQuery {
         scope: TraceFactScope::All,
         kinds,
@@ -824,14 +825,14 @@ fn t08_t14_t15_t19_trace_headers_are_bounded_and_scalar_ranges_read_frozen_value
     let (rows, bytes) = SqliteConversationStore::trace_read_work();
     assert!(rows <= 4);
     assert!(bytes <= 4 * 16_384);
-    let client_cut = crate::runtime_client::trace_observation::history_store_cut(&store).unwrap();
-    let chunk = crate::runtime_client::trace_observation::field_read(
+    let client_cut =
+        crate::observation::cut::ViewSources::history(store.observation_read_cut().unwrap());
+    let chunk = crate::runtime_client::trace_observation::history_value_read(
         &store,
         &client_cut,
         &format!("trace.records.{start}.detail.request.model"),
-        start,
-        &["model".into()],
-        (0, &[]),
+        0,
+        &[],
         (0, 3),
     )
     .unwrap();
@@ -1281,7 +1282,7 @@ fn t08_t14_t15_t19_request_acceptance_uses_frozen_provisional_identity() {
 }
 
 #[test]
-fn t08_t12_t19_pending_adoption_expires_full_cut_but_preserves_indexed_original_start() {
+fn t08_t12_t19_pending_adoption_expires_queue_reads_but_preserves_indexed_original_start() {
     use crate::durable::observation::{TraceFactKind, TraceFactQuery, TraceFactScope};
     use crate::durable::presentation::{FactQuery, FactScope};
 
@@ -1343,8 +1344,18 @@ fn t08_t12_t19_pending_adoption_expires_full_cut_but_preserves_indexed_original_
     );
     assert_eq!(fresh.read.pending_total, 0);
     assert_eq!(fresh.ledger_through, captured.ledger_through + 1);
+    assert_eq!(
+        reader
+            .observation_trace_facts(&captured, &trace_query)
+            .unwrap(),
+        first
+    );
     assert!(matches!(
-        reader.observation_trace_facts(&captured, &trace_query),
+        reader.pending_header_page(
+            &captured.read,
+            crate::durable::observation::PendingPosition::AfterSequence(0),
+            1
+        ),
         Err(ConversationStoreError::ObservationCutExpired)
     ));
     let after = reader.read_presentation_events(&original_query).unwrap();
@@ -1418,7 +1429,13 @@ fn t08_t12_t19_frozen_derived_request_fields_keep_original_bytes_without_canonic
     let mut offset = 0;
     loop {
         let chunk = store
-            .request_value_read_at(started.sequence, started.sequence, &path, offset, 65_536)
+            .request_value_read_at(
+                RequestFieldSource::Frozen(started.sequence),
+                started.sequence,
+                &path,
+                offset,
+                65_536,
+            )
             .unwrap();
         assert!(chunk.bytes.len() <= 65_536);
         bytes.extend(chunk.bytes);
@@ -1429,7 +1446,7 @@ fn t08_t12_t19_frozen_derived_request_fields_keep_original_bytes_without_canonic
     assert_eq!(serde_json::from_slice::<String>(&bytes).unwrap(), expected);
     let row = store
         .request_value_read_at(
-            started.sequence,
+            RequestFieldSource::Frozen(started.sequence),
             started.sequence,
             &[
                 "messages".into(),
@@ -1476,7 +1493,7 @@ fn t08_t12_t19_native_request_summary_survives_large_original_canonical_input() 
     assert_eq!(summary.request_id, Some(snapshot.request_id.clone()));
     let page = store
         .request_field_page_at(
-            started.sequence,
+            RequestFieldSource::Frozen(started.sequence),
             started.sequence,
             &["messages".into()],
             0,
@@ -1495,7 +1512,7 @@ fn t08_t12_t19_native_request_summary_survives_large_original_canonical_input() 
     assert_eq!(page.fields[0].value["deferred"], true);
     let header = store
         .request_field_header_at(
-            started.sequence,
+            RequestFieldSource::Frozen(started.sequence),
             started.sequence,
             &["messages".into(), "0".into()],
         )

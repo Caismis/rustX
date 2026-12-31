@@ -106,10 +106,7 @@ fn unique<'a, T: Copy>(
 
 pub(super) enum Lookup<'a> {
     Known(&'a Tool),
-    Pending(
-        &'a Source,
-        Option<crate::runtime::permission::ResourcePermissionSet>,
-    ),
+    Pending(&'a Source),
 }
 
 impl Tool {
@@ -225,31 +222,22 @@ impl<'a> Catalog<'a> {
         canonical: bool,
     ) -> Result<Option<Lookup<'a>>, HostError> {
         if let Some(source) = self.namespaces[key].pending {
-            let binding = &source.grant.binding;
-            let permissions =
-                if let SourceToolSelection::Exact(names) = &source.grant.policy.selection {
-                    let eligible = names.as_slice().iter().filter(|name| {
-                        (!canonical || name.as_str() == local || identifier(name) == local)
-                            && source.grant.policy.exposure_for(name) != SourceExposure::Disabled
-                    });
-                    let Some(raw) = unique(
-                        local,
-                        eligible.map(|name| (name, name.as_str(), name.as_str())),
-                    )?
-                    else {
-                        return Ok(None);
-                    };
-                    binding.tool_permissions.get(raw).copied()
-                } else {
-                    if source.grant.policy.exposure_for(local) == SourceExposure::Disabled {
-                        return Ok(None);
-                    }
-                    binding.tool_permissions.get(local).copied()
+            if let SourceToolSelection::Exact(names) = &source.grant.policy.selection {
+                let eligible = names.as_slice().iter().filter(|name| {
+                    (!canonical || name.as_str() == local || identifier(name) == local)
+                        && source.grant.policy.exposure_for(name) != SourceExposure::Disabled
+                });
+                let Some(_) = unique(
+                    local,
+                    eligible.map(|name| (name, name.as_str(), name.as_str())),
+                )?
+                else {
+                    return Ok(None);
                 };
-            return Ok(Some(Lookup::Pending(
-                source,
-                permissions.or(binding.permissions),
-            )));
+            } else if source.grant.policy.exposure_for(local) == SourceExposure::Disabled {
+                return Ok(None);
+            }
+            return Ok(Some(Lookup::Pending(source)));
         }
         let matching = self.tools.iter().copied().filter(|tool| {
             tool.namespace == key

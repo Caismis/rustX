@@ -15,7 +15,7 @@ import {
   AppServerRequestError,
   UncertainOutcomeError,
   isDeliveryCancelled,
-  isResyncRequired,
+
   isUncertainOutcome,
 } from "../src/app-server/client.ts";
 import { TransportClosedError } from "../src/app-server/transport.ts";
@@ -91,7 +91,7 @@ describe("initialization", () => {
   it("negotiates the protocol version once and records server capabilities", async () => {
     const { client, transport } = await initialized();
     const params = paramsOf(transport.log.matching("initialize")[0]!, "initialize");
-    assert.equal(APP_SERVER_PROTOCOL_VERSION, 107);
+    assert.equal(APP_SERVER_PROTOCOL_VERSION, 108);
     assert.equal(params.protocol_version, APP_SERVER_PROTOCOL_VERSION);
     assert.equal(params.client.name, "rustx-tui");
     assert.deepEqual(client.capabilities, CAPABILITIES);
@@ -119,7 +119,7 @@ describe("initialization", () => {
     assert.ok(transport.closed, "failed initialization releases its physical transport");
   });
 
-  for (const version of [101, 102, 103, 104, 105, 106]) it(`refuses a v${version} server before using the v107 protocol contract`, async () => {
+  for (const version of [101, 102, 103, 104, 105, 106, 107]) it(`refuses a v${version} server before using the v108 protocol contract`, async () => {
     const transport = new FakeTransport();
     const pending = AppServerClient.initialize({ transport });
     const [request] = await transport.log.awaitMethod("initialize");
@@ -128,7 +128,7 @@ describe("initialization", () => {
       protocol_version: version,
       capabilities: CAPABILITIES,
     });
-    await assert.rejects(pending, new RegExp(`negotiated protocol ${version}, this client speaks 107`));
+    await assert.rejects(pending, new RegExp(`negotiated protocol ${version}, this client speaks 108`));
     assert.equal(transport.log.count("initialize"), 1);
     assert.ok(transport.closed, "invalid initialization does not retain a listener slot");
   });
@@ -268,8 +268,12 @@ describe("uncertain mutations", () => {
   });
 });
 
+function shutdownView(target: AttachmentTarget, cursor: string) {
+  return checkpoint(snapshot({conversation_id: target.conversation_id, shutting_down: true}), cursor);
+}
+
 describe("Session routing and stale fencing", () => {
-  it("routes each Session's events to its own projection", async () => {
+  it("routes each Session's views to its own projection", async () => {
     const { client, transport } = await initialized();
     const a = await attached(client, transport, target());
     const b = await attached(client, transport, {
@@ -282,48 +286,40 @@ describe("Session routing and stale fencing", () => {
     const stopA = client.onNotification((message) => a.applyNotification(message));
     const stopB = client.onNotification((message) => b.applyNotification(message));
 
-    transport.emit(a.target, runtimeCursor(6), { type: "runtime_shutdown" });
+    transport.emit(a.target, shutdownView(a.target, "6"));
     await tick();
 
     assert.equal(a.state.runtimeShutdown, true);
     assert.equal(
       b.state.runtimeShutdown,
       false,
-      "Session B's projection is untouched by Session A's event",
+      "Session B's projection is untouched by Session A's view",
     );
     stopA();
     stopB();
   });
 
-  it("declines an event addressed to a superseded incarnation", async () => {
+  it("declines a view addressed to a superseded incarnation", async () => {
     const { client, transport } = await initialized();
     const session = await attached(client, transport, target());
 
     const stale = { ...session.target, runtime_incarnation: "0" };
     const accepted = session.applyNotification(
-      notification("session/event", {
-        target: stale,
-        cursor: runtimeCursor(6),
-        event: { type: "runtime_shutdown" },
-      }),
+      notification("session/view", {target:stale,view:shutdownView(stale,"6")}),
     );
 
     assert.equal(accepted, false, "a stale incarnation is not this attachment");
     assert.equal(session.state.runtimeShutdown, false);
   });
 
-  it("declines an event addressed to a superseded attachment of the same runtime", async () => {
+  it("declines a view addressed to a superseded attachment of the same runtime", async () => {
     const { client, transport } = await initialized();
     const session = await attached(client, transport, target());
     const previous = { ...session.target, attachment_id: "attach-0" };
 
     assert.equal(
       session.applyNotification(
-        notification("session/event", {
-          target: previous,
-          cursor: runtimeCursor(6),
-          event: { type: "runtime_shutdown" },
-        }),
+        notification("session/view", {target:previous,view:shutdownView(previous,"6")}),
       ),
       false,
     );
@@ -334,11 +330,7 @@ describe("Session routing and stale fencing", () => {
     const { client, transport } = await initialized();
     const session = await attached(client, transport, target());
     session.applyNotification(
-      notification("session/event", {
-        target: session.target,
-        cursor: runtimeCursor(5),
-        event: { type: "runtime_shutdown" },
-      }),
+      notification("session/view", {target:session.target,view:shutdownView(session.target,"5")}),
     );
     assert.equal(session.state.runtimeShutdown, false);
     assert.equal(session.state.cursor, "5");
@@ -348,7 +340,7 @@ describe("Session routing and stale fencing", () => {
     const { client, transport } = await initialized();
     const session = await attached(client, transport, target());
     for (let cursor = 6; cursor <= 10; cursor++) session.applyNotification(
-      notification("session/event", { target: session.target, cursor: runtimeCursor(cursor), event: { type: "runtime_shutdown" } }),
+        notification("session/view", {target:session.target,view:shutdownView(session.target,runtimeCursor(cursor))}),
     );
     assert.equal(session.state.runtimeShutdown, true);
     assert.equal(session.state.cursor, "10");
@@ -371,7 +363,7 @@ describe("Session routing and stale fencing", () => {
 });
 
 describe("authoritative repair", () => {
-  it("replaces the projection from a fresh snapshot on resyncRequired", async () => {
+  it("installs a later current view without reading another checkpoint", async () => {
     const { client, transport } = await initialized();
     const session = await attached(client, transport, target());
     const stop = client.onNotification((message) =>
@@ -383,27 +375,15 @@ describe("authoritative repair", () => {
       replaced += 1;
     });
 
-    transport.notify(
-      notification("session/resyncRequired", {
-        target: session.target,
-        after_cursor: runtimeCursor(5),
-        earliest_serviceable: runtimeCursor(40),
-      }),
-    );
-
-    const snapshotRequest = (await transport.log.awaitMethod("session/checkpoint", 2)).at(-1)!;
-    transport.respond(snapshotRequest.id, {type:'checkpoint', checkpoint:checkpoint(snapshot({ conversation_id: session.target.conversation_id, shutting_down: true }),runtimeCursor(41))});
-    const resubscribe = (await transport.log.awaitMethod("session/subscribe", 2)).at(-1)!;
-    transport.respond(resubscribe.id, {
-      type: "subscribed",
-      after_cursor: runtimeCursor(41),
-    });
+    transport.emit(session.target, shutdownView(session.target, "41"));
     await tick();
 
     assert.equal(session.state.cursor, "41");
     assert.equal(session.state.runtimeShutdown, true);
-    assert.equal(session.resyncCount, 1);
-    assert.equal(replaced, 1);
+    assert.equal(session.resyncCount, 0);
+    assert.equal(replaced, 0);
+    assert.equal(transport.log.count("session/checkpoint"), 1);
+    assert.equal(transport.log.count("session/subscribe"), 1);
     stop();
   });
 
@@ -451,38 +431,25 @@ describe("authoritative repair", () => {
     }
   });
 
-  it("repairs again when the repair's own cursor has already fallen out of the ring", async () => {
+  it("accepts a quiet update in the same input batch as the replacement receipt", async () => {
     const { client, transport } = await initialized();
     const session = await attached(client, transport, target());
+    const stop = client.onNotification(message => session.applyNotification(message));
     const repair = session.resync();
-
-    const first = (await transport.log.awaitMethod("session/checkpoint", 2)).at(-1)!;
-    transport.respond(first.id, {type:'checkpoint', checkpoint:checkpoint(snapshot({ conversation_id: session.target.conversation_id }),runtimeCursor(60))});
+    const read = (await transport.log.awaitMethod("session/checkpoint", 2)).at(-1)!;
+    transport.respond(read.id, {type:"checkpoint", checkpoint: checkpoint(snapshot({conversation_id: session.target.conversation_id}), "60")});
     const subscribe = (await transport.log.awaitMethod("session/subscribe", 2)).at(-1)!;
-    transport.respondError(subscribe.id, {
-      code: -32000,
-      message: "resync required",
-      data: { kind: "resync_required" },
-    });
-    const second = (await transport.log.awaitMethod("session/checkpoint", 3)).at(-1)!;
-    transport.respond(second.id, {type:'checkpoint', checkpoint:checkpoint(snapshot({ conversation_id: session.target.conversation_id }),runtimeCursor(90))});
-    const resubscribe = (await transport.log.awaitMethod("session/subscribe", 3)).at(-1)!;
-    transport.respond(resubscribe.id, {
-      type: "subscribed",
-      after_cursor: runtimeCursor(90),
-    });
+    for (let index=0; index<33; index++) {
+      transport.notify(notification("session/view", {target:session.target, registration_id:"obsolete", view:shutdownView(session.target,"999")}));
+    }
+    transport.respond(subscribe.id, {type:"subscribed", after_cursor:"60"});
+    transport.emit(session.target, shutdownView(session.target,"90"));
     await repair;
-
     assert.equal(session.state.cursor, "90");
-    assert.ok(
-      isResyncRequired(
-        new AppServerRequestError("session/subscribe", {
-          code: -32000,
-          message: "resync required",
-          data: { kind: "resync_required" },
-        }),
-      ),
-    );
+    assert.equal(session.state.runtimeShutdown, true);
+    assert.equal(transport.log.count("session/checkpoint"), 2);
+    assert.equal(transport.log.count("session/subscribe"), 2);
+    stop();
   });
 
   it("cannot install a snapshot that lost its attachment mid-flight", async () => {
@@ -573,23 +540,21 @@ it("server closure fences pending snapshots and all later observations", async (
   session.applyNotification({ jsonrpc: "2.0", method: "session/closed", params: { target: session.target } });
   transport.respond(request.id, {type:'checkpoint', checkpoint:checkpoint(snapshot({ conversation_id: session.target.conversation_id, shutting_down: true }),"99")});
   await pending;
-  session.applyNotification(notification("session/event", { target: session.target, cursor: "100", event: { type: "runtime_shutdown" } }));
+  session.applyNotification(notification("session/view", {target:session.target, view:shutdownView(session.target, "100")}));
   assert.equal(session.state.cursor, "5");
   assert.equal(session.state.runtimeShutdown, false);
 });
 
 describe("generated-contract ingress", () => {
-  const event = () => notification("session/event", {
-    target: target(), cursor: runtimeCursor(6), event: { type: "runtime_shutdown" },
-  });
+  const event = () => notification("session/view", {target: target(), view: shutdownView(target(), "6")});
   const malformed: [string, unknown][] = [
     ["unknown notification", { jsonrpc: "2.0", method: "session/unknown", params: {} }],
     ["obsolete Session-only retirement", { jsonrpc: "2.0", method: "session/ownershipRetired", params: { session_id: "ses_00000000-0000-7000-8000-000000000001" } }],
     ["inexact ownership watermark", { jsonrpc: "2.0", method: "session/ownershipRetired", params: { session_id: "ses_00000000-0000-7000-8000-000000000001", retired_through: 1 } }],
-    ["missing params", { jsonrpc: "2.0", method: "session/event" }],
+    ["missing params", { jsonrpc: "2.0", method: "session/view" }],
     ["malformed target", { ...event(), params: { ...event().params, target: { session_id: "a" } } }],
     ["nested exact integer", { ...event(), params: { ...event().params, target: { ...target(), runtime_incarnation: "01" } } }],
-    ["nested event", { ...event(), params: { ...event().params, event: { type: "runtime_shutdown", unexpected: true } } }],
+    ["nested view", { ...event(), params: { ...event().params, view: {...shutdownView(target(), "6"), cursor:"18446744073709551616"} } }],
     ["wrong jsonrpc", { ...event(), jsonrpc: "1.0" }],
     ["missing jsonrpc", { method: "session/closed", params: { target: target() } }],
     ["invalid id", { jsonrpc: "2.0", id: true, result: { type: "detached" } }],
@@ -932,22 +897,27 @@ const REPORT_FILE = {
   path: "out/r.md", name: "r.md", description: null, mime_type: "text/markdown",
 };
 
-it('T11 selected pending reads fence exact sparse native row identity before issuing a request',async t=>{
+it('T11 a live interaction read requires the delivered header and ignores its sparse display offset',async t=>{
  const{client,transport}=await initialized();t.after(()=>client.close());
  const session=await attached(client,transport,target());
  const{approvalInteraction,nativeInteraction}=await import('./support/fixtures.ts');
  const routed=approvalInteraction('sparse-row');routed.interaction.conversation_id=session.target.conversation_id;routed.request.conversation_id=session.target.conversation_id;
  const header={...nativeInteraction(routed),source_offset:66,body:null,body_complete:false};
- const cut={...session.checkpoint!.read_cut,revision:'6'};
- session.applyNotification(notification('session/event',{target:session.target,cursor:'6',event:{type:'projection_transition',events:[{type:'interaction_pending',interaction:header}],metadata:{read_cut:cut,collections:[],content:[]}}}));
- const before=transport.log.count('conversation/checkpointValueRead');
- await assert.rejects(session.interactionValue(header.interaction,0,undefined,0),/view no longer owns/);
- assert.equal(transport.log.count('conversation/checkpointValueRead'),before);assert.equal(session.state.cursor,'6');
- const read=session.interactionValue(header.interaction,66,undefined,0,['request','kind','arguments']);
- const request=(await transport.log.awaitMethod('conversation/checkpointValueRead',before+1)).at(-1)!;
- assert.equal(paramsOf(request,'conversation/checkpointValueRead').item_offset,66);
- transport.respond(request.id,{type:'checkpoint_value_chunk',chunk:{representation:'canonical_json_v1',cut,domain:'pending_interactions',item_offset:66,path:['request','kind','arguments'],offset:0,bytes_base64:'ew==',readable_end:2,next_offset:1}});
- assert.equal((await read).bytes_base64,'ew==');assert.equal(session.state.cursor,'6');
+ const view=checkpoint(snapshot({conversation_id:session.target.conversation_id}),'6');
+ view.snapshot.pending_interactions=[header];
+ session.applyNotification(notification('session/view',{target:session.target,view}));
+ const before = transport.log.count('item/interaction/valueRead');
+ await assert.rejects(session.interactionValue(header, 0), /view no longer owns/);
+ assert.equal(transport.log.count('item/interaction/valueRead'), before);
+ transport.publishInteraction(session.target.conversation_id, header);
+ const delivered = client.callbacks.headers(session.target.conversation_id)[0]!;
+ const path = ['kind', 'arguments'];
+ const read = session.interactionValue(delivered, 0, path);
+ const request = (await transport.log.awaitMethod('item/interaction/valueRead', before + 1)).at(-1)!;
+ assert.deepEqual(paramsOf(request, 'item/interaction/valueRead'), { target: session.target, interaction: header.interaction, offset: 0, path, max_bytes: 65536 });
+ transport.respond(request.id, { type: 'interaction_value_chunk', interaction: header.interaction, path, offset: 0, bytes_base64: 'ew==', readable_end: 2, next_offset: 1 });
+ assert.deepEqual((await read).bytes, Uint8Array.of(123));
+ assert.equal(session.state.cursor, '6');
 });
 
 it('T13 a lost read-only Goal Show stays an observation failure while a Goal mutation outcome remains unknown',async()=>{
@@ -960,7 +930,6 @@ it('T13 a lost read-only Goal Show stays an observation failure while a Goal mut
  assert.ok(readError instanceof TransportClosedError);assert.equal(isUncertainOutcome(readError),false);
  assert.ok(mutationError instanceof UncertainOutcomeError);assert.equal(transport.log.count('goal/control'),2);
 });
-
 
 it('T10 T13 a lost Agent wait does not invent an unknown execution mutation or replay the wait',async()=>{
  const {client,transport}=await initialized();
@@ -975,7 +944,6 @@ it('T10 T13 a lost Agent wait does not invent an unknown execution mutation or r
  assert.equal(transport.log.count('agent/interrupt'),0);
 });
 
-
 it('T18 T20 missing server authority is rejected and releases its transport',async()=>{
  const transport=new FakeTransport();const initializing=AppServerClient.initialize({transport});
  const [request]=await transport.log.awaitMethod('initialize');
@@ -983,7 +951,6 @@ it('T18 T20 missing server authority is rejected and releases its transport',asy
  await assert.rejects(initializing,/process authority identity/);
  assert.ok(transport.closed);assert.equal(transport.log.count('initialize'),1);
 });
-
 
 it('T11 T15 capability reads retain deferred native page evidence without whole-view materialization', async t => {
   const { client, transport } = await initialized();
@@ -1014,7 +981,7 @@ it('T13 a lost native read-only MCP probe preserves connection-failure classific
 });
 
 it("derives parameter-sensitive Goal reads and lanes from the one shared method policy", () => {
-  const goal = (action: "show" | "mutate") => ({ method: "goal/control", params: { target: target(), control: { action } } }) as unknown as import("../../protocol/app-server/v107.ts").Request1;
+  const goal = (action: "show" | "mutate") => ({ method: "goal/control", params: { target: target(), control: { action } } }) as unknown as import("../../protocol/app-server/v108.ts").Request1;
   assert.equal(requestEffect(goal("show")), "read");
   assert.equal(requestEffect(goal("mutate")), "side_effecting");
   for (const [method, policy] of Object.entries(METHOD_POLICY)) {
@@ -1035,10 +1002,11 @@ it("derives parameter-sensitive Goal reads and lanes from the one shared method 
 it('the shared method policy has exactly the native admission special lanes', () => {
   const nativeSpecialLanes = {
     'thread/tools/stage': 'metadata',
+    'thread/tools/provide': 'metadata',
     'thread/tools/abort': 'metadata',
     'thread/tools/read': 'metadata',
     'thread/resume': 'attachment',
-    'thread/read':'metadata', 'thread/list':'metadata', 'thread/loaded/list':'metadata', 'thread/name/set':'metadata', 'thread/archive':'metadata', 'thread/unarchive':'metadata',
+    'thread/read':'metadata', 'thread/list':'metadata', 'thread/status/read':'metadata', 'thread/loaded/list':'metadata', 'thread/name/set':'metadata', 'thread/archive':'metadata', 'thread/unarchive':'metadata',
     'agent/observe': 'observation',
     'session/read': 'metadata',
     'session/settings': 'metadata',
@@ -1059,7 +1027,6 @@ it('the shared method policy has exactly the native admission special lanes', ()
   assert.deepEqual(Object.fromEntries(methods.filter(method => requestLane(method) !== 'rpc')
     .map(method => [method, requestLane(method)])), nativeSpecialLanes);
 });
-
 
 it('a mismatched Thread receipt closes its physical transport before any observation',async()=>{
   const {client,transport}=await initialized(),expected=target();

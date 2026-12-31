@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type {
   AttachmentTarget,
-  CheckpointReadCut,
+  ViewSources,
   MethodResult,
   Request1,
   RuntimeClientInteractionHeader,
   WorkflowRunView,
   WorkflowRunId,
-} from '../../../../../protocol/app-server/v107';
-import { checkpointReadCutKey } from '../../../../../protocol/app-server/content-identity';
+} from '../../../../../protocol/app-server/v108';
+import { traceSourceKey } from '../../../../../protocol/app-server/content-identity';
 import type { AppServerClient } from '../../../client/app-server';
 import type { Observation } from '../../../client/session-lifecycle/port';
 import type { TraceCache } from '../../../client/trace';
@@ -38,9 +38,9 @@ export interface ConversationRunCanvasHostProps {
   ownerCurrent?: boolean;
   agentId?: string | null;
   expectedActivationId?: string | null;
-  liveCheckpointCut?: CheckpointReadCut;
+  liveCheckpointCut?: ViewSources;
   historyNodeId?: string | null;
-  historyCut?: CheckpointReadCut;
+  historyCut?: ViewSources;
   traceCache?: TraceCache;
   /** Current-cut inline exact runs (`view.snapshot.workflows.runs`). Never a prior retained cut. */
   inlineRuns?: readonly WorkflowRunView[];
@@ -164,15 +164,15 @@ export function ConversationRunCanvasHost({
   );
   const activeRunIdKey = activeTarget?.runId ? workflowKey(activeTarget.runId) : '';
   const activeTraceLookupConv = activeTarget?.conversationId ?? conversationId ?? '';
-  const traceCacheCutKey = traceCache?.page.read_cut ? checkpointReadCutKey(traceCache.page.read_cut) : '';
-  const targetTraceCutKey = activeTarget?.traceCut ? checkpointReadCutKey(activeTarget.traceCut) : '';
+  const traceCacheCutKey = traceCache?.page.read_cut ? traceSourceKey(traceCache.page.read_cut) : '';
+  const targetTraceCutKey = activeTarget?.traceCut ? traceSourceKey(activeTarget.traceCut) : '';
+  const liveCutKey = liveCheckpointCut ? traceSourceKey(liveCheckpointCut) : '';
   const traceFrontierKey = JSON.stringify([
     traceCacheCutKey,
     traceCache?.page.records.length ?? 0,
     traceCache?.epoch ?? 0,
-    liveCheckpointCut ? checkpointReadCutKey(liveCheckpointCut) : '',
+    liveCutKey,
   ]);
-  const liveCutKey = liveCheckpointCut ? checkpointReadCutKey(liveCheckpointCut) : '';
   const hasNewerTraceFrontier = Boolean(targetHasCompleteTrace && (
     (traceCacheCutKey && traceCacheCutKey !== targetTraceCutKey)
     || (liveCutKey && liveCutKey !== targetTraceCutKey)

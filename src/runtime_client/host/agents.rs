@@ -1,5 +1,4 @@
 use super::control::agent_control_error;
-use super::history::read_conversation_window;
 use super::history::validate_transcript_page_limit;
 use super::{Arc, ClientInner, RuntimeClientError, RuntimeClientResult};
 use crate::durable::JournalStore;
@@ -128,7 +127,6 @@ impl ClientInner {
         let cut = self.lock_published_state().projection.checkpoint_read_cut();
         Ok(RuntimeClientResult::DomainPage {
             page: crate::runtime_client::checkpoint::CheckpointPage {
-                cursor: super::RuntimeClientCursor::new(cut.revision),
                 read_cut: cut,
                 domain: format!("workflow_children.{}", child.activation_id),
                 total: 1,
@@ -260,7 +258,7 @@ impl ClientInner {
     ) -> Result<crate::observation::turn::ObservedTurnPage, RuntimeClientError> {
         validate_transcript_page_limit(limit)?;
         self.agent_reading_store(id)?
-            .observation_turns(offset.map(|value| value as u64), limit)
+            .observation_turns(None, offset.map(|value| value as u64), limit)
             .map_err(RuntimeClientError::observation_store_error)
     }
 
@@ -271,7 +269,8 @@ impl ClientInner {
         limit: usize,
     ) -> Result<crate::runtime_client::snapshot::ConversationWindow, RuntimeClientError> {
         validate_transcript_page_limit(limit)?;
-        read_conversation_window(&self.agent_reading_store(id)?, at, limit)
+        super::super::history_observation::window(&self.agent_reading_store(id)?, at, limit)
+            .map_err(RuntimeClientError::observation_store_error)
     }
 
     pub(crate) fn agent_file_workspace(

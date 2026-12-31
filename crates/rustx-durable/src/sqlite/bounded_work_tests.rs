@@ -143,6 +143,45 @@ fn bounded_work_actual_warm_request_and_tool_turn_sql() {
 }
 
 #[test]
+fn projected_history_reads_only_new_messages_after_the_checkpoint() {
+    let store = store();
+    store
+        .initialize(&[
+            user_message("first", "original"),
+            user_message("second", "retained"),
+        ])
+        .unwrap();
+    commit_non_contiguous_checkpoint(&store, "checkpoint", 0, 0..1, "summary");
+    store
+        .append_canonical(&user_message("three", "one more"))
+        .unwrap();
+    let initial = store.projected_history().unwrap();
+    let read = || {
+        store.begin_query_work();
+        let history = store.projected_history().unwrap();
+        let reads: Vec<_> = store
+            .finish_query_work()
+            .into_iter()
+            .filter(|(sql, _)| sql.contains("FROM canonical_messages"))
+            .map(|(_, (calls, rows, _))| (calls, rows))
+            .collect();
+        (history.input_manifest, reads)
+    };
+    let (unchanged, work) = read();
+    assert_eq!(initial.input_manifest, unchanged);
+    assert_eq!(work, []);
+    let next = user_message("four", "next");
+    store.append_canonical(&next).unwrap();
+    let (extended, work) = read();
+    assert_eq!(work, [(1, 1)]);
+    let expected = unchanged.append(
+        store.conversation_id(),
+        &rustx_types::model::input::ModelInputMessage::Canonical(next),
+    );
+    assert_eq!(extended, expected);
+}
+
+#[test]
 fn bounded_work_actual_warm_turn_sql_calls_are_flat_with_fixed_selected_input() {
     assert_warm_request_and_tool_turn_sql(true);
 }
@@ -727,6 +766,44 @@ fn bounded_work_workflow_tool_parent_seeks_kind_without_a_turn_prefix_gap() {
 }
 
 #[test]
+fn bounded_work_turn_outline_checks_page_evidence_once() {
+    let store = store();
+    for index in 0..8 {
+        let attempt = response_start(&store, &format!("outline-{index}"));
+        response_complete(&store, &attempt);
+    }
+    query_work::capture(&store.lock().unwrap());
+    let page = store.observation_turns(None, Some(0), 8).unwrap();
+    let work = query_work::finish(&store.lock().unwrap());
+    assert_eq!(page.turns.len(), 8);
+    let cut = &page.cut;
+    let owner = &cut.conversation_id;
+    for turn in &page.turns {
+        let id = crate::reading::ConversationTurnId {
+            conversation_id: owner.clone(),
+            attempt_id: turn.id.attempt_id.clone().unwrap(),
+        };
+        let single = store
+            .read_transaction(|tx| observation_turn::selected(tx, owner, cut, turn.ordinal))
+            .unwrap();
+        let by_id = store
+            .read_transaction(|tx| observation_turn::by_identity(tx, owner, cut, &id))
+            .unwrap();
+        assert_eq!(&single, turn);
+        assert_eq!(&by_id, turn);
+    }
+    let calls = |fragment: &str| {
+        work.iter()
+            .filter(|(sql, _)| sql.contains(fragment))
+            .map(|(_, execution)| execution.calls)
+            .sum::<usize>()
+    };
+    assert_eq!(calls("observation_turn_required=1"), 1);
+    assert_eq!(calls("ORDER BY provenance_ordinal"), 2);
+    assert_eq!(calls("entries_journal_observation_turn_anchor_idx"), 8);
+}
+
+#[test]
 fn bounded_work_turn_prompt_and_holes_seek_exact_owner_and_old_cut() {
     let mut winners = vec![];
     let mut holes = vec![];
@@ -815,16 +892,39 @@ fn bounded_work_new_reads_preserve_typed_cancellation_and_rollback() {
 
     let store = store();
     store.initialize(&[user_message("seed", "seed")]).unwrap();
+    let mut request = progress_request_snapshot(
+        "cancelled-read",
+        "1",
+        0,
+        store.load_head().unwrap().revision,
+        vec![],
+    );
+    freeze_native_input(&store, &mut request);
+    store
+        .commit_model_turn_start(&[], &request, Utc::now())
+        .unwrap();
     let mut connection = store.lock().unwrap();
-    let transaction = connection.transaction().unwrap();
-    TARGET.with(|value| value.set(Some(canonical::HUMAN_ACTIVITY_SQL)));
-    transaction.trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(arm_interrupt));
-    transaction
+    TARGET.with(|value| value.set(Some("rustx_content_digest(resolved_message_json)")));
+    connection.trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(arm_interrupt));
+    connection
         .progress_handler(1, Some(|| INTERRUPT.with(|pending| pending.replace(false))))
         .unwrap();
-    let result = canonical::ledger::append_message_and_surface(
+    let read = request::snapshot::load_request_snapshot(
+        &connection,
+        store.conversation_id(),
+        &request.request_id,
+    );
+    assert!(TARGET.with(|value| value.get().is_none()));
+    assert_eq!(
+        read.unwrap_err(),
+        ConversationStoreError::OperationCancelled
+    );
+    let transaction = connection.transaction().unwrap();
+    TARGET.with(|value| value.set(Some(canonical::HUMAN_ACTIVITY_SQL)));
+    let result = append_validation::Batch::begin(&store.conn.append_validation).append(
         &transaction,
         &user_message("cancelled", "cancelled"),
+        None,
     );
     transaction.trace_v2(TraceEventCodes::empty(), None);
     transaction

@@ -3,14 +3,16 @@
 mod coverage;
 mod pages;
 mod store;
+use super::request::input::FrozenHistory;
 use super::{
     Connection, ConversationStoreError, OptionalExtension, Transaction, decode, encode,
     nonnegative, params, seq_to_i64, sqlite_error, storage,
 };
-use crate::context_resources::{JournalFrontier, LedgerFrontier, ResourceLimits};
+use crate::context_resources::{JournalFrontier, LedgerFrontier, ResourceLimits, ResourceReadCut};
 use crate::observation::NativeObservationBatch;
 use crate::projection::{
-    ProjectionCheckpoint, ProjectionCommitInput, ProjectionCommitReceipt, ProjectionOwner,
+    HistoricalModelInput, ProjectionCheckpoint, ProjectionCommitInput, ProjectionCommitReceipt,
+    ProjectionOwner,
 };
 use crate::sqlite::statements::FixedStatements;
 use rustx_types::context::checkpoint::{
@@ -321,7 +323,6 @@ struct CompletionEvidence {
     conversation_id: ConversationId,
     activation_id: ProjectionActivationId,
     checkpoint_id: CheckpointId,
-    generation: u64,
 }
 #[cfg(any(test, feature = "test-hooks"))]
 thread_local! { static COMPLETION_WORK: std::cell::Cell<(usize,usize)> = const {std::cell::Cell::new((0,0))}; }
@@ -372,57 +373,74 @@ fn completion_at(
             conversation_id: ConversationId::parse(scope).map_err(invalid)?,
             activation_id: ProjectionActivationId(activation),
             checkpoint_id: CheckpointId::new(checkpoint),
-            generation,
         })
     })
     .transpose()
 }
 
-fn journal_frontier(connection: &Connection, through: u64) -> Result<u64, ConversationStoreError> {
-    journal_frontier_from_completion(connection, through, completion_at(connection, through)?)
+struct Publication {
+    header: EligibilityHeader,
+    local_origin: Option<ConversationId>,
 }
 
-fn journal_frontier_from_completion(
+impl Publication {
+    fn verify(
+        header: EligibilityHeader,
+        event: Option<CompletionEvidence>,
+    ) -> Result<Self, ConversationStoreError> {
+        let local_origin = if let Some(event) = event {
+            if header.id != event.activation_id.0
+                || header.journal != event.sequence
+                || header.installation.is_some()
+                || header.checkpoint != event.checkpoint_id.as_str()
+            {
+                return Err(invalid(
+                    "projection selector disagrees with committed completion",
+                ));
+            }
+            Some(event.conversation_id)
+        } else {
+            if header.installation.is_none() || header.journal != 0 {
+                return Err(invalid(
+                    "projection selector disagrees with inherited installation",
+                ));
+            }
+            None
+        };
+        Ok(Self {
+            header,
+            local_origin,
+        })
+    }
+}
+
+fn publication_at(
     connection: &Connection,
     through: u64,
-    completion: Option<CompletionEvidence>,
-) -> Result<u64, ConversationStoreError> {
+) -> Result<Option<Publication>, ConversationStoreError> {
+    let completion = completion_at(connection, through)?;
     let inherited = inherited_count(connection)?;
-    let id = if let Some(event) = completion {
-        let activation_id = event.activation_id;
-        let checkpoint_id = event.checkpoint_id;
-        if activation_id.0 <= inherited || event.sequence > through {
+    let id = if let Some(event) = &completion {
+        if event.activation_id.0 <= inherited || event.sequence > through {
             return Err(invalid("inconsistent local projection publication"));
         }
-        let header = eligibility_header(connection, activation_id.0)?;
-        if header.journal != event.sequence
-            || header.installation.is_some()
-            || header.checkpoint != checkpoint_id.as_str()
-        {
-            return Err(invalid(
-                "projection selector disagrees with committed completion",
-            ));
-        }
-        activation_id.0
+        event.activation_id.0
     } else {
         inherited
     };
-    if id > 0 {
-        let header = eligibility_header(connection, id)?;
-        if id <= inherited && (header.journal != 0 || header.installation.is_none()) {
-            return Err(invalid(
-                "projection selector disagrees with inherited installation",
-            ));
-        }
+    if id == 0 {
+        return Ok(None);
     }
-    let last: u64 = connection
-        .query_row_cached(
-            "SELECT coalesce(max(activation),0) FROM checkpoint_heads",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(|e| sqlite_error(&e, e.to_string()))?;
-    if last > id {
+    Publication::verify(eligibility_header(connection, id)?, completion).map(Some)
+}
+
+fn journal_frontier(
+    connection: &Connection,
+    through: u64,
+) -> Result<Option<Publication>, ConversationStoreError> {
+    let current = publication_at(connection, through)?;
+    let id = current.as_ref().map_or(0, |p| p.header.id);
+    if latest_activation(connection)? > id {
         let next = eligibility_header(connection, id + 1)?;
         if next.journal <= through || next.installation.is_some() {
             return Err(invalid(
@@ -430,8 +448,9 @@ fn journal_frontier_from_completion(
             ));
         }
     }
-    Ok(id)
+    Ok(current)
 }
+
 /// Monotone Ledger publication makes the eligible set one contiguous prefix.
 /// Validate the indexed boundary and its successor, never the entire timeline.
 pub fn selected_frontier(
@@ -443,12 +462,18 @@ pub fn selected_frontier(
         JournalFrontier(i64::MAX as u64),
         ProjectionActivationId(i64::MAX as u64),
     ));
-    let journal_head = journal_frontier(connection, journal.0)?;
-    let through = journal_head.min(activation.0);
-    if through == 0 {
+    let Some(current) = journal_frontier(connection, journal.0)? else {
+        return Ok(0);
+    };
+    if activation.0 == 0 {
         return Ok(0);
     }
-    let head = eligibility_header(connection, through)?;
+    let head = if activation.0 < current.header.id {
+        eligibility_header(connection, activation.0)?
+    } else {
+        current.header
+    };
+    let through = head.id;
     if head.ledger <= ledger.0 {
         return Ok(through);
     }
@@ -463,8 +488,7 @@ pub fn selected_frontier(
     if id > 0 {
         eligibility_header(connection, id)?;
     }
-    let next = eligibility_header(connection, id + 1)?;
-    if next.ledger <= ledger.0 {
+    if id + 1 < through && eligibility_header(connection, id + 1)?.ledger <= ledger.0 {
         return Err(invalid("hidden eligible projection predecessor"));
     }
     Ok(id)
@@ -482,11 +506,31 @@ pub fn validate_activation_boundary(
     Ok(())
 }
 
-fn activation_content(
+pub fn activation_at(
     connection: &Connection,
     id: ProjectionActivationId,
 ) -> Result<ProjectionActivation, ConversationStoreError> {
     let header = eligibility_header(connection, id.0)?;
+    let event = if header.installation.is_none() {
+        Some(
+            completion_at(connection, header.journal)?
+                .ok_or_else(|| invalid("missing projection completion fact"))?,
+        )
+    } else {
+        if id.0 > inherited_count(connection)? {
+            return Err(invalid("activation is outside immutable inherited prefix"));
+        }
+        None
+    };
+    activation_content(connection, &Publication::verify(header, event)?)
+}
+
+fn activation_content(
+    connection: &Connection,
+    publication: &Publication,
+) -> Result<ProjectionActivation, ConversationStoreError> {
+    let header = &publication.header;
+    let id = ProjectionActivationId(header.id);
     let (json,payload_digest): (Option<String>,Option<String>) = connection.query_row(
         "SELECT CASE WHEN octet_length(activation_json)<=1048576 THEN activation_json END,CASE WHEN octet_length(activation_digest)=64 THEN activation_digest END FROM checkpoint_heads WHERE activation=?1",[seq_to_i64(id.0)?],|r|Ok((r.get(0)?,r.get(1)?)),
     ).map_err(|e|storage(e.to_string()))?;
@@ -506,40 +550,30 @@ fn activation_content(
         || (header.installation.is_none()
             && (activation.origin.completed_journal.0 != header.journal
                 || activation.origin.activation != id))
+        || publication
+            .local_origin
+            .as_ref()
+            .is_some_and(|scope| *scope != activation.origin.conversation_id)
     {
         return Err(invalid("corrupted projection activation coordinates"));
     }
     Ok(activation)
 }
-pub fn activation_at(
-    connection: &Connection,
-    id: ProjectionActivationId,
-) -> Result<ProjectionActivation, ConversationStoreError> {
-    let activation = activation_content(connection, id)?;
-    if activation.destination_installation.is_none() {
-        let journal = activation.origin.completed_journal.0;
-        let event = completion_at(connection, journal)?
-            .ok_or_else(|| invalid("missing projection completion fact"))?;
-        if event.sequence != journal
-            || event.conversation_id != activation.origin.conversation_id
-            || event.activation_id != id
-            || event.checkpoint_id != activation.checkpoint_id
-            || event.generation != id.0
-        {
-            return Err(invalid(
-                "activation disagrees with committed completion fact",
-            ));
-        }
-    } else if id.0 > inherited_count(connection)? {
-        return Err(invalid("activation is outside immutable inherited prefix"));
-    }
-    Ok(activation)
-}
+
 pub(super) fn activated(
     connection: &Connection,
     activation: u64,
 ) -> Result<ProjectionCheckpoint, ConversationStoreError> {
-    let activation = activation_at(connection, ProjectionActivationId(activation))?;
+    load_checkpoint(
+        connection,
+        activation_at(connection, ProjectionActivationId(activation))?,
+    )
+}
+
+pub(super) fn load_checkpoint(
+    connection: &Connection,
+    activation: ProjectionActivation,
+) -> Result<ProjectionCheckpoint, ConversationStoreError> {
     let stored = pages::open(connection, &activation.checkpoint_id)?;
     let candidate = stored.candidate(connection)?;
     validate_position(
@@ -559,7 +593,7 @@ pub(super) fn activated(
 fn validate_position(
     connection: &Connection,
     activation: &ProjectionActivation,
-    cut: &rustx_types::context::resources::ResourceReadCut,
+    cut: &ResourceReadCut,
     base: LedgerFrontier,
 ) -> Result<(), ConversationStoreError> {
     let (position, covered, document): (u64, u64, u64) = connection
@@ -635,18 +669,13 @@ fn trace(
         prefix.base_frontier,
     )?;
     let scope = &prefix.read_cut.conversation_id;
+    let mut resolve =
+        super::compaction_resources::dependencies(connection, scope, &prefix.read_cut);
     let mut messages = Vec::new();
     for item in prefix.items.items {
         let input = match item.message {
             CheckpointMessage::Original(source) => {
-                let dependency = super::compaction_resources::dependency(
-                    connection,
-                    scope,
-                    &prefix.read_cut,
-                    &source,
-                    true,
-                    ResourceLimits::default(),
-                )?;
+                let dependency = resolve(&source, true)?;
                 if dependency.reference != source || dependency.frontier > prefix.base_frontier {
                     return Err(invalid("Trace Original differs from its checkpoint source"));
                 }
@@ -696,11 +725,8 @@ pub fn head(
 pub fn current_checkpoint_id(
     connection: &Connection,
 ) -> Result<Option<CheckpointId>, ConversationStoreError> {
-    let id = journal_frontier(connection, i64::MAX as u64)?;
-    if id == 0 {
-        return Ok(None);
-    }
-    eligibility_header(connection, id).map(|header| Some(CheckpointId::new(header.checkpoint)))
+    Ok(journal_frontier(connection, i64::MAX as u64)?
+        .map(|p| CheckpointId::new(p.header.checkpoint)))
 }
 pub fn checkpoint(
     connection: &Connection,
@@ -946,7 +972,7 @@ pub fn validate_dependencies(
     scope: &ConversationId,
     value: &CheckpointCandidate,
 ) -> Result<(), ConversationStoreError> {
-    super::compaction_resources::validate(
+    let checked = super::compaction_resources::validate(
         connection,
         scope,
         &value.read_cut,
@@ -964,25 +990,18 @@ pub fn validate_dependencies(
         ));
     }
     validate_current_dependencies(connection, scope, value)?;
-    compile_checkpoint(value, |source, body_required| {
-        super::compaction_resources::dependency(
-            connection,
-            scope,
-            &value.read_cut,
-            source,
-            body_required,
-            ResourceLimits::default(),
-        )
+    compile_checkpoint(value, |source, required| {
+        checked.dependency(source, required)
     })?;
     if let Some(metadata) = &value.summary_metadata {
-        validate_summary_metadata(connection, scope, value, metadata)?;
+        validate_summary_metadata(connection, &checked, value, metadata)?;
     }
     Ok(())
 }
 
 fn validate_summary_metadata(
     connection: &Connection,
-    scope: &ConversationId,
+    checked: &super::compaction_resources::ValidatedCut<'_>,
     value: &CheckpointCandidate,
     metadata: &rustx_types::message::types::CompactionSummaryMetadata,
 ) -> Result<(), ConversationStoreError> {
@@ -1012,7 +1031,6 @@ fn validate_summary_metadata(
         Ok(())
     };
 
-    let limits = ResourceLimits::default();
     for item in value.items.iter() {
         let item = item?;
         if let CheckpointMessage::Derived(derived) = &item.message
@@ -1037,14 +1055,7 @@ fn validate_summary_metadata(
                 if !index.original(&source).map_err(failure)? {
                     continue;
                 }
-                let dependency = super::compaction_resources::dependency(
-                    connection,
-                    scope,
-                    &value.read_cut,
-                    &source,
-                    true,
-                    limits,
-                )?;
+                let dependency = checked.dependency(&source, true)?;
                 if dependency.reference != source {
                     return Err(invalid("changed metadata source"));
                 }
@@ -1122,7 +1133,8 @@ pub fn commit(
             return Err(invalid("reactivation changes immutable checkpoint content"));
         }
         let cut = super::compaction_resources::cut(transaction, scope)?;
-        compile_history(transaction, scope, &cut, Some(existing))?;
+        super::compaction_resources::validate(transaction, scope, &cut, ResourceLimits::default())?;
+        compile_history(transaction, scope, cut.ledger, Some(existing))?;
     } else {
         if actual.as_ref().is_some_and(|p| {
             p.activation.activation > input.candidate.read_cut.projection_activation
@@ -1260,19 +1272,33 @@ pub fn selected_history(
     connection: &Connection,
     scope: &ConversationId,
     owner: &super::history_cache::Owner,
-) -> Result<crate::projection::HistoricalModelInput, ConversationStoreError> {
-    let cut = super::compaction_resources::cut(connection, scope)?;
-    selected_history_cut(connection, scope, owner, &cut)
+) -> Result<HistoricalModelInput, ConversationStoreError> {
+    native_history(connection, scope, owner, false).map(|(history, _)| history)
+}
+
+fn current_publication(
+    connection: &Connection,
+    cut: &ResourceReadCut,
+) -> Result<Option<Publication>, ConversationStoreError> {
+    let current = publication_at(connection, i64::MAX as u64)?;
+    if current.as_ref().map_or(0, |p| p.header.id) != cut.projection_activation.0
+        || current
+            .as_ref()
+            .is_some_and(|p| p.header.journal > cut.journal.0 || p.header.ledger > cut.ledger.0)
+    {
+        return Err(invalid("incompatible current projection boundary"));
+    }
+    Ok(current)
 }
 
 fn history_head(
     connection: &Connection,
+    publication: Option<&Publication>,
 ) -> Result<Option<(ProjectionActivation, pages::Stored)>, ConversationStoreError> {
-    let id = journal_frontier(connection, i64::MAX as u64)?;
-    if id == 0 {
+    let Some(publication) = publication else {
         return Ok(None);
-    }
-    let activation = activation_at(connection, ProjectionActivationId(id))?;
+    };
+    let activation = activation_content(connection, publication)?;
     let stored = pages::open(connection, &activation.checkpoint_id)?;
     validate_position(
         connection,
@@ -1283,6 +1309,55 @@ fn history_head(
     Ok(Some((activation, stored)))
 }
 
+pub(super) struct VerifiedOriginals {
+    epoch: u64,
+    fingerprint: String,
+    originals: Arc<crate::projection::CheckpointOriginals>,
+}
+
+pub(super) fn history_originals(
+    connection: &Connection,
+    through: Option<u64>,
+    owner: Option<&super::history_cache::Owner>,
+) -> Result<Option<Arc<crate::projection::CheckpointOriginals>>, ConversationStoreError> {
+    let current = journal_frontier(connection, through.unwrap_or(i64::MAX as u64))?;
+    let Some((activation, stored)) = history_head(connection, current.as_ref())? else {
+        return Ok(None);
+    };
+    if !stored.published {
+        return Err(invalid("unpublished checkpoint"));
+    }
+    let generation = activation.activation.0;
+    let load = || {
+        crate::projection::CheckpointOriginals::verified(&stored.candidate(connection)?, generation)
+    };
+    let Some(owner) = owner else {
+        return load().map(Some);
+    };
+    let Some(epoch) = owner.stable_epoch(connection)? else {
+        return load().map(Some);
+    };
+    let mut slot = owner
+        .originals
+        .lock()
+        .map_err(|_| storage("checkpoint originals owner"))?;
+    if let Some(cached) = slot.as_ref()
+        && cached.epoch == epoch
+        && cached.originals.id == activation.checkpoint_id
+        && cached.originals.generation == generation
+        && cached.fingerprint == stored.fingerprint
+    {
+        return Ok(Some(Arc::clone(&cached.originals)));
+    }
+    let originals = load()?;
+    *slot = Some(VerifiedOriginals {
+        epoch,
+        fingerprint: stored.fingerprint,
+        originals: Arc::clone(&originals),
+    });
+    Ok(Some(originals))
+}
+
 /// Auxiliary reads may run while a primary Tool batch is still executing.
 /// Select the prefix before the earliest unresolved Tail call, using the native
 /// occurrence index in the same snapshot. Primary compilation remains strict.
@@ -1290,76 +1365,85 @@ pub fn auxiliary_history(
     connection: &Connection,
     scope: &ConversationId,
     owner: &super::history_cache::Owner,
-) -> Result<
-    (
-        crate::projection::HistoricalModelInput,
-        rustx_types::context::resources::ResourceReadCut,
-    ),
-    ConversationStoreError,
-> {
+) -> Result<(HistoricalModelInput, ResourceReadCut), ConversationStoreError> {
+    native_history(connection, scope, owner, true)
+}
+
+pub(super) struct CachedHistory {
+    epoch: u64,
+    history: HistoricalModelInput,
+    frozen: FrozenHistory,
+}
+
+fn native_history(
+    connection: &Connection,
+    scope: &ConversationId,
+    owner: &super::history_cache::Owner,
+    auxiliary: bool,
+) -> Result<(HistoricalModelInput, ResourceReadCut), ConversationStoreError> {
     let mut cut = super::compaction_resources::cut(connection, scope)?;
-    let base = history_head(connection)?.map_or(LedgerFrontier(0), |p| p.1.header.base_frontier);
-    let pending = super::canonical::tools::pending(connection, base.0, cut.ledger.0, Some(1))?
+    let current = current_publication(connection, &cut)?;
+    let epoch = owner.capture(connection)?;
+    let mut slot = owner
+        .history
+        .lock()
+        .map_err(|_| storage("native selected history owner"))?;
+    let load = || {
+        let checkpoint = history_head(connection, current.as_ref())?;
+        stored_prefix(connection, scope, checkpoint.as_ref())
+    };
+    let (mut history, mut frozen) = match slot.as_ref() {
+        Some(CachedHistory {
+            epoch: prior,
+            history,
+            frozen,
+        }) if epoch != u64::MAX
+            && *prior == epoch
+            && history.cut.activation == cut.projection_activation
+            && history.cut.ledger <= cut.ledger =>
+        {
+            (history.clone(), frozen.clone())
+        }
+        _ => load()?,
+    };
+    if auxiliary
+        && let Some(&(pending, _, _)) = super::canonical::tools::pending(
+            connection,
+            history.cut.base_frontier.0,
+            cut.ledger.0,
+            Some(1),
+        )?
         .first()
-        .map(|(position, _, _)| *position);
-    if let Some(pending) = pending {
+    {
         cut.ledger = LedgerFrontier(
             pending
                 .checked_sub(1)
                 .ok_or_else(|| invalid("invalid pending Tool ledger"))?,
         );
+        if current
+            .as_ref()
+            .is_some_and(|p| p.header.ledger > cut.ledger.0)
+        {
+            return Err(invalid("incompatible historical projection boundary"));
+        }
+        if history.cut.ledger > cut.ledger {
+            (history, frozen) = load()?;
+        }
     }
-    let history = selected_history_cut(connection, scope, owner, &cut)?;
-    Ok((history, cut))
-}
-
-fn selected_history_cut(
-    connection: &Connection,
-    scope: &ConversationId,
-    owner: &super::history_cache::Owner,
-    cut: &rustx_types::context::resources::ResourceReadCut,
-) -> Result<crate::projection::HistoricalModelInput, ConversationStoreError> {
-    let epoch = owner.capture(connection)?;
-    let published = journal_frontier(connection, i64::MAX as u64)?;
-    let mut slot = owner
-        .history
-        .lock()
-        .map_err(|_| storage("native selected history owner"))?;
-    let cached = slot
-        .as_ref()
-        .filter(|(prior, h)| {
-            epoch != u64::MAX
-                && *prior == epoch
-                && h.cut.activation.0 == published
-                && h.cut.ledger <= cut.ledger
-        })
-        .map(|(_, h)| h.clone());
-    let mut result = if let Some(mut history) = cached {
-        append_history_delta(connection, scope, cut, &mut history, &owner.bodies)?;
-        history
-    } else {
-        compile_history_with_bodies(
-            connection,
-            scope,
-            cut,
-            history_head(connection)?.as_ref(),
-            Some(&owner.bodies),
-        )?
-    };
-    result
-        .input_manifest
-        .certify_selection(owner.id, epoch, result.cut.clone());
-    result.messages = result
-        .input_manifest
-        .messages_with_preparation(&result.messages);
+    append_history_delta(connection, scope, cut.ledger, &mut history, Some(owner))?;
     owner
         .frontier
         .store(cut.ledger.0, std::sync::atomic::Ordering::Release);
     owner
         .journal_frontier
         .store(cut.journal.0, std::sync::atomic::Ordering::Release);
-    *slot = Some((epoch, result.clone()));
-    Ok(result)
+    frozen.extend(&history.input_manifest)?;
+    *slot = Some(CachedHistory {
+        epoch,
+        history: history.clone(),
+        frozen,
+    });
+    Ok((history, cut))
 }
 
 type PendingTailCalls = std::collections::BTreeMap<
@@ -1375,7 +1459,7 @@ type PendingTailCalls = std::collections::BTreeMap<
 >;
 fn append_history_message(
     scope: &ConversationId,
-    history: &mut crate::projection::HistoricalModelInput,
+    history: &mut HistoricalModelInput,
     pending: &mut PendingTailCalls,
     bodies: &rustx_conversation::bodies::CanonicalBodies,
     message: rustx_types::message::types::MessageBlock,
@@ -1452,98 +1536,119 @@ fn append_history_message(
     Ok(())
 }
 
-fn append_history_delta(
+pub(super) fn visit_history_tail(
     connection: &Connection,
-    scope: &ConversationId,
-    cut: &rustx_types::context::resources::ResourceReadCut,
-    history: &mut crate::projection::HistoricalModelInput,
-    bodies: &rustx_conversation::bodies::CanonicalBodies,
+    mut after: LedgerFrontier,
+    through: LedgerFrontier,
+    sql: &str,
+    mut visit: impl FnMut(&rusqlite::Row<'_>) -> Result<(), ConversationStoreError>,
 ) -> Result<(), ConversationStoreError> {
-    super::compaction_resources::validate(connection, scope, cut, ResourceLimits::default())?;
-    let mut after = history.cut.ledger;
-    let mut pending = std::collections::BTreeMap::new();
-    let mut query = connection
-        .prepare_cached(
-            "SELECT message_ordinal, message_id, resolved_message_json FROM canonical_messages
-             WHERE message_ordinal>?1 AND message_ordinal<=?2 ORDER BY message_ordinal",
-        )
-        .map_err(|e| storage(e.to_string()))?;
-    let mut rows = query
-        .query(params![after.0, cut.ledger.0])
-        .map_err(|e| storage(e.to_string()))?;
-    while let Some(row) = rows.next().map_err(|e| storage(e.to_string()))? {
-        let (position, message) = super::compaction_resources::history_message(row)?;
+    if after == through {
+        return Ok(());
+    }
+    let failed = |e: rusqlite::Error| sqlite_error(&e, e.to_string());
+    let mut query = connection.prepare_cached(sql).map_err(failed)?;
+    let mut rows = query.query(params![after.0, through.0]).map_err(failed)?;
+    while let Some(row) = rows.next().map_err(failed)? {
+        let position: u64 = row.get(0).map_err(failed)?;
         if after.0.checked_add(1) != Some(position) {
             return Err(invalid("noncontiguous historical Tail"));
         }
-        if !message.is_aborted_assistant() {
-            append_history_message(scope, history, &mut pending, bodies, message)?;
-        }
+        visit(row)?;
         after = LedgerFrontier(position);
     }
+    if after != through {
+        return Err(invalid("incomplete historical Tail at frozen cut"));
+    }
+    Ok(())
+}
+
+fn append_history_delta(
+    connection: &Connection,
+    scope: &ConversationId,
+    through: LedgerFrontier,
+    history: &mut HistoricalModelInput,
+    cache: Option<&super::history_cache::Owner>,
+) -> Result<(), ConversationStoreError> {
+    let local_bodies;
+    let bodies = if let Some(owner) = cache {
+        &owner.bodies
+    } else {
+        local_bodies = rustx_conversation::bodies::CanonicalBodies::default();
+        &local_bodies
+    };
+    let mut pending = std::collections::BTreeMap::new();
+    visit_history_tail(
+        connection,
+        history.cut.ledger,
+        through,
+        "SELECT message_ordinal, message_id, resolved_message_json FROM canonical_messages
+         WHERE message_ordinal>?1 AND message_ordinal<=?2 ORDER BY message_ordinal",
+        |row| {
+            let (_, message) = super::compaction_resources::history_message(row)?;
+            if !message.is_aborted_assistant() {
+                append_history_message(scope, history, &mut pending, bodies, message)?;
+            }
+            Ok(())
+        },
+    )?;
     if !pending.is_empty() {
         return Err(invalid(
             "canonical Tail ends inside an incomplete Tool batch",
         ));
     }
-    if after != cut.ledger {
-        return Err(invalid("incomplete historical Tail at frozen cut"));
+    if cache.is_some() && (history.cut.ledger != through || history.input_manifest.origin.is_none())
+    {
+        history.input_manifest.certify_selection();
     }
-    history.cut.ledger = after;
+    history.cut.ledger = through;
     history.messages = history
         .input_manifest
         .messages_with_preparation(&history.messages);
     Ok(())
 }
 
-pub fn history_at(
+fn history_at(
     connection: &Connection,
     scope: &ConversationId,
-    expected: Option<&crate::projection::RequestHistoryCut>,
-) -> Result<crate::projection::HistoricalModelInput, ConversationStoreError> {
-    let mut read_cut = super::compaction_resources::cut(connection, scope)?;
-    let checkpoint = history_head(connection)?;
-    if let Some(expected) = expected {
-        if expected.ledger > read_cut.ledger
-            || checkpoint.as_ref().map(|p| &p.0.checkpoint_id) != expected.checkpoint_id.as_ref()
-            || checkpoint
-                .as_ref()
-                .map_or(ProjectionActivationId(0), |p| p.0.activation)
-                != expected.activation
-            || checkpoint
-                .as_ref()
-                .map_or(LedgerFrontier(0), |p| p.1.header.base_frontier)
-                != expected.base_frontier
-        {
-            return Err(invalid(
-                "request history cut disagrees with projection authority",
-            ));
-        }
-        read_cut.ledger = expected.ledger;
+    expected: &crate::projection::RequestHistoryCut,
+) -> Result<(HistoricalModelInput, FrozenHistory), ConversationStoreError> {
+    let mut cut = super::compaction_resources::cut(connection, scope)?;
+    if expected.ledger > cut.ledger || expected.activation != cut.projection_activation {
+        return Err(invalid(
+            "request history cut disagrees with projection authority",
+        ));
     }
-    compile_history_with_bodies(connection, scope, &read_cut, checkpoint.as_ref(), None)
+    cut.ledger = expected.ledger;
+    let current = current_publication(connection, &cut)?;
+    let checkpoint = history_head(connection, current.as_ref())?;
+    if checkpoint.as_ref().map(|p| &p.0.checkpoint_id) != expected.checkpoint_id.as_ref()
+        || checkpoint
+            .as_ref()
+            .map_or(LedgerFrontier(0), |p| p.1.header.base_frontier)
+            != expected.base_frontier
+    {
+        return Err(invalid(
+            "request history cut disagrees with projection authority",
+        ));
+    }
+    let (mut history, frozen) = stored_prefix(connection, scope, checkpoint.as_ref())?;
+    append_history_delta(connection, scope, cut.ledger, &mut history, None)?;
+    Ok((history, frozen))
 }
 
-#[allow(clippy::too_many_lines)]
 fn compile_history(
     connection: &Connection,
     scope: &ConversationId,
-    read_cut: &rustx_types::context::resources::ResourceReadCut,
+    through: LedgerFrontier,
     checkpoint: Option<&ProjectionCheckpoint>,
-) -> Result<crate::projection::HistoricalModelInput, ConversationStoreError> {
+) -> Result<HistoricalModelInput, ConversationStoreError> {
     let selected = checkpoint
         .map(|p| -> Result<_, ConversationStoreError> {
             validate_current_dependencies(connection, scope, &p.candidate)?;
-            let compiled = compile_checkpoint(&p.candidate, |source, required| {
-                super::compaction_resources::dependency(
-                    connection,
-                    scope,
-                    &p.candidate.read_cut,
-                    source,
-                    required,
-                    ResourceLimits::default(),
-                )
-            })?;
+            let resolve =
+                super::compaction_resources::dependencies(connection, scope, &p.candidate.read_cut);
+            let compiled = compile_checkpoint(&p.candidate, resolve)?;
             Ok(CompiledHead {
                 activation: &p.activation,
                 base: p.candidate.base_frontier,
@@ -1553,7 +1658,9 @@ fn compile_history(
             })
         })
         .transpose()?;
-    assemble_history(connection, scope, read_cut, selected, None)
+    let mut history = history_prefix(scope, selected)?;
+    append_history_delta(connection, scope, through, &mut history, None)?;
+    Ok(history)
 }
 
 struct CompiledHead<'a> {
@@ -1564,14 +1671,11 @@ struct CompiledHead<'a> {
     evidence: Option<crate::projection::CheckpointEvidence>,
 }
 
-#[allow(clippy::too_many_lines)]
-fn compile_history_with_bodies(
+fn stored_prefix(
     connection: &Connection,
     scope: &ConversationId,
-    read_cut: &rustx_types::context::resources::ResourceReadCut,
     checkpoint: Option<&(ProjectionActivation, pages::Stored)>,
-    bodies: Option<&rustx_conversation::bodies::CanonicalBodies>,
-) -> Result<crate::projection::HistoricalModelInput, ConversationStoreError> {
+) -> Result<(HistoricalModelInput, FrozenHistory), ConversationStoreError> {
     let selected = checkpoint
         .map(
             |(activation, stored)| -> Result<_, ConversationStoreError> {
@@ -1586,17 +1690,16 @@ fn compile_history_with_bodies(
             },
         )
         .transpose()?;
-    assemble_history(connection, scope, read_cut, selected, bodies)
+    let history = history_prefix(scope, selected)?;
+    let frozen = FrozenHistory::checkpoint(&history)?;
+    Ok((history, frozen))
 }
 
-fn assemble_history(
-    connection: &Connection,
+fn history_prefix(
     scope: &ConversationId,
-    read_cut: &rustx_types::context::resources::ResourceReadCut,
     checkpoint: Option<CompiledHead<'_>>,
-    bodies: Option<&rustx_conversation::bodies::CanonicalBodies>,
-) -> Result<crate::projection::HistoricalModelInput, ConversationStoreError> {
-    use crate::projection::{HistoricalModelInput, RequestHistoryCut};
+) -> Result<HistoricalModelInput, ConversationStoreError> {
+    use crate::projection::RequestHistoryCut;
     let mut input_manifest =
         rustx_types::model::selected_input::SelectedInputManifest::from_messages(
             scope,
@@ -1647,7 +1750,7 @@ fn assemble_history(
         }
         input_manifest = compiled.messages.into_manifest();
     }
-    let mut history = HistoricalModelInput {
+    Ok(HistoricalModelInput {
         evidence,
         tool_associations,
         cut: RequestHistoryCut {
@@ -1659,16 +1762,7 @@ fn assemble_history(
         messages: input_manifest.messages(),
         input_manifest,
         checkpoint_fingerprint,
-    };
-    let local_bodies = rustx_conversation::bodies::CanonicalBodies::default();
-    append_history_delta(
-        connection,
-        scope,
-        read_cut,
-        &mut history,
-        bodies.unwrap_or(&local_bodies),
-    )?;
-    Ok(history)
+    })
 }
 
 pub fn install_lineage(
@@ -1852,143 +1946,121 @@ pub fn at_journal_cut(
     connection: &Connection,
     through: u64,
 ) -> Result<Option<ProjectionCheckpoint>, ConversationStoreError> {
-    let id = journal_frontier(connection, through)?;
-    (id != 0).then(|| activated(connection, id)).transpose()
+    activation_at_journal_cut(connection, through)?
+        .map(|activation| load_checkpoint(connection, activation))
+        .transpose()
 }
 
 fn activation_at_journal_cut(
     connection: &Connection,
     through: u64,
 ) -> Result<Option<ProjectionActivation>, ConversationStoreError> {
-    let id = journal_frontier(connection, through)?;
-    (id != 0)
-        .then(|| activation_at(connection, ProjectionActivationId(id)))
+    journal_frontier(connection, through)?
+        .map(|p| activation_content(connection, &p))
         .transpose()
 }
 
 /// Certifies an unchanged native history plus explicit newly committed Context delta.
 /// Any unsupported edit or mutation evidence uses the full independent validator.
-pub fn validate_warm_selection(
+pub(super) fn validate_warm_selection(
     connection: &Connection,
+    context: &[rustx_types::message::types::MessageBlock],
     scope: &ConversationId,
     snapshot: &crate::model::snapshot::RequestSnapshot,
     owner: &super::history_cache::Owner,
     epoch: u64,
-) -> Result<bool, ConversationStoreError> {
+) -> Result<Option<FrozenHistory>, ConversationStoreError> {
     use rustx_types::model::projected::FrozenModelInput;
-    use rustx_types::model::selected_input::{InputNodeKind, SelectionEdit};
     let Some(origin) = &snapshot.input.origin else {
-        return Ok(false);
+        return Ok(None);
     };
     if owner.epoch.load(std::sync::atomic::Ordering::Acquire) != epoch
-        || origin.owner != owner.id
-        || origin.epoch != epoch
-        || origin.cut != snapshot.history_cut
         || epoch == u64::MAX
         || !snapshot.selected_fingerprint_matches()
     {
-        return Ok(false);
+        return Ok(None);
     }
     let slot = owner
         .history
         .lock()
         .map_err(|_| storage("native selected history owner"))?;
-    let Some((cached_epoch, history)) = slot.as_ref() else {
-        return Ok(false);
+    let Some(CachedHistory {
+        epoch: cached_epoch,
+        history,
+        frozen,
+    }) = slot.as_ref()
+    else {
+        return Ok(None);
     };
-    let same_root = match (&origin.baseline, &history.input_manifest.root) {
-        (None, None) => true,
-        (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
-        _ => false,
+    let Some(baseline) = &history.input_manifest.origin else {
+        return Ok(None);
     };
     if *cached_epoch != epoch
-        || history.cut != origin.cut
-        || !same_root
+        || history.cut != snapshot.history_cut
+        || !Arc::ptr_eq(origin, baseline)
+        || !snapshot
+            .input
+            .shares_frozen_prefix(history.input_manifest.root.as_ref())
         || snapshot.unresolved_output_carryover.is_some()
     {
-        return Ok(false);
+        return Ok(None);
     }
     if (!history.tool_associations.is_empty() || !snapshot.tool_associations.is_empty())
         && !snapshot.tool_associations.certifies(origin, snapshot)
     {
-        return Ok(false);
+        return Ok(None);
     }
-    let mut expected = history.input_manifest.len();
-    let mut seen = std::collections::BTreeSet::new();
-    for edit in &snapshot.input.edits {
-        let SelectionEdit::Append { index, node } = edit;
-        if *index != expected {
-            return Err(invalid("native selected append order"));
+    let start = history.input_manifest.len();
+    if snapshot.input.len() != start + snapshot.contributions.len() {
+        return Ok(None);
+    }
+    for (offset, contribution) in snapshot.contributions.iter().enumerate() {
+        let FrozenModelInput::Original(reference) = &snapshot.input[start + offset] else {
+            return Ok(None);
+        };
+        if contribution.message_id != reference.message_id {
+            return Err(invalid("native selected Context is out of order"));
         }
-        let InputNodeKind::Leaf(value) = &node.kind else {
-            return Ok(false);
-        };
-        let Some(FrozenModelInput::Original(reference)) = value.as_deref() else {
-            return Ok(false);
-        };
-        if !snapshot.request_context_ids.contains(&reference.message_id)
-            && !snapshot
-                .contributions
-                .iter()
-                .any(|c| c.message_id == reference.message_id)
+        let stored;
+        let message = if let Some(message) = context
+            .get(offset)
+            .filter(|m| m.id() == &reference.message_id)
         {
-            return Err(invalid("native selected append is not admitted Context"));
-        }
-        if !seen.insert(reference.message_id.clone()) {
-            return Err(invalid("duplicate native selected Context"));
-        }
-        let message = super::canonical::ledger::load_message(connection, &reference.message_id)?;
+            message
+        } else {
+            stored = super::canonical::ledger::load_message(connection, &reference.message_id)?;
+            &stored
+        };
         if reference.conversation_id != *scope
-            || !reference.matches(&message)
+            || !reference.matches(message)
             || !matches!(message,rustx_types::message::types::MessageBlock::User(user) if matches!(user.kind,rustx_types::message::types::InboundKind::Context(_)))
         {
             return Err(invalid("native selected Context integrity"));
         }
-        expected += 1;
     }
-    if expected != snapshot.input.len() {
-        return Err(invalid("native selected append count"));
-    }
-    for id in snapshot
-        .request_context_ids
-        .iter()
-        .chain(snapshot.contributions.iter().map(|c| &c.message_id))
-    {
-        if !seen.contains(id) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    Ok(Some(frozen.clone()))
 }
 
 /// Validate selection without repeating any dynamic semantic transformation.
 /// The frozen bodies remain Agent-owned; this checks their immutable history origins and order.
 #[allow(clippy::too_many_lines)]
-pub fn validate_request_selection(
+pub(super) fn validate_request_selection(
     connection: &Connection,
     scope: &ConversationId,
     snapshot: &crate::model::snapshot::RequestSnapshot,
-) -> Result<(), ConversationStoreError> {
+) -> Result<Option<FrozenHistory>, ConversationStoreError> {
     use rustx_types::model::{input::ModelInputMessage, projected::FrozenModelInput};
-    let history = history_at(connection, scope, Some(&snapshot.history_cut))?;
+    #[cfg(any(test, feature = "test-hooks"))]
+    let _stage = crate::sqlite::query_work::time_stage("full_validation");
+    let (history, mut frozen) = history_at(connection, scope, &snapshot.history_cut)?;
     let historical_len = history.messages.len();
     let mut expected = history.messages;
-    let mut core_ids = Vec::new();
-    for id in snapshot
-        .contributions
-        .iter()
-        .map(|r| &r.message_id)
-        .chain(snapshot.request_context_ids.iter())
-    {
-        if !core_ids.contains(id) {
-            core_ids.push(id.clone());
-        }
-    }
-    for id in core_ids {
-        if expected.canonical_position(&id).is_some() {
+    for contribution in &snapshot.contributions {
+        let id = &contribution.message_id;
+        if expected.canonical_position(id).is_some() {
             continue;
         }
-        let message = super::canonical::ledger::load_message(connection, &id)?;
+        let message = super::canonical::ledger::load_message(connection, id)?;
         if !matches!(&message,rustx_types::message::types::MessageBlock::User(user) if matches!(user.kind,rustx_types::message::types::InboundKind::Context(_)))
         {
             return Err(invalid(
@@ -2070,7 +2142,12 @@ pub fn validate_request_selection(
             ));
         }
     }
-    Ok(())
+    if super::request::input::exact_prefix(&snapshot.input, &history.input_manifest)? {
+        frozen.extend(&history.input_manifest)?;
+        Ok(Some(frozen))
+    } else {
+        Ok(None)
+    }
 }
 
 /// Original completion or inherited installation selects the actual native head.
@@ -2078,5 +2155,5 @@ pub fn observation_head_id(
     connection: &Connection,
     through: u64,
 ) -> Result<Option<u64>, ConversationStoreError> {
-    journal_frontier(connection, through).map(|id| (id > 0).then_some(id))
+    Ok(journal_frontier(connection, through)?.map(|p| p.header.id))
 }

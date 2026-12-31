@@ -579,6 +579,24 @@ async fn run_agent_bash(
     hard_deadline: Option<std::time::Duration>,
     clock: Arc<dyn rustx::runtime::MonotonicClock>,
 ) -> (Arc<ToolExecutionResult>, String) {
+    run_bash_with_budget(
+        fixture,
+        bash,
+        hard_deadline,
+        clock,
+        std::time::Duration::from_secs(10),
+    )
+    .await
+}
+
+#[cfg(unix)]
+async fn run_bash_with_budget(
+    fixture: &IssueFixture,
+    bash: serde_json::Value,
+    hard_deadline: Option<std::time::Duration>,
+    clock: Arc<dyn rustx::runtime::MonotonicClock>,
+    budget: std::time::Duration,
+) -> (Arc<ToolExecutionResult>, String) {
     let mut policy = support::default_execution_policy();
     if let Some(cap) = hard_deadline {
         policy.tool_deadline_policy =
@@ -667,7 +685,7 @@ async fn run_agent_bash(
         support::full_access_lifecycle(),
     )
     .expect("conversation identity matches the tool runtime");
-    let result = tokio::time::timeout(std::time::Duration::from_secs(10), result.run())
+    let result = tokio::time::timeout(budget, result.run())
         .await
         .expect("Bash returns while the FIFO is blocked");
     assert!(
@@ -1200,4 +1218,161 @@ async fn genuine_artifacts_still_publish_as_file_blocks_in_the_terminal_inbound(
         )),
         "a genuine semantic artifact still publishes as a File block"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_inline_foreground_result_never_allocates_a_session_artifact() {
+    let limit = rustx_execution_protocol::process::BASH_PREVIEW_BYTES;
+    for (command, expected) in [
+        (":".to_owned(), String::new()),
+        (
+            format!("printf '%0{}d' 0", limit - 1),
+            "0".repeat(limit - 1),
+        ),
+        (format!("printf '%0{limit}d' 0"), "0".repeat(limit)),
+        (
+            "awk 'BEGIN {for(i=0;i<2001;i++) print 1}'".into(),
+            "1\n".repeat(2001),
+        ),
+    ] {
+        let fixture = fixture();
+        let (result, _) = run_agent_bash(
+            &fixture,
+            serde_json::json!({"command": format!("{command}; exit 7"), "run_in_background": false}),
+            None,
+            support::default_monotonic_clock(),
+        ).await;
+        assert_eq!(result.exit_code, Some(7));
+        let [rustx::tools::types::ToolResultContent::Json { value }] = result.content.as_slice()
+        else {
+            panic!("expected a complete inline command result");
+        };
+        assert_eq!(value["output"], expected);
+        assert_eq!(value["truncated"], false);
+        assert!(value.get("full_output_path").is_none());
+        assert!(result.managed_output.is_none());
+        assert!(
+            std::fs::read_dir(fixture.runtime.artifacts().root())
+                .unwrap()
+                .next()
+                .is_none()
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "manual execution output measurement"]
+async fn measure_bash_capture_publication() {
+    let size: usize = std::env::var("RUSTX_CAPTURE_BYTES")
+        .expect("capture size")
+        .parse()
+        .unwrap();
+    verify_capture_publication(size).await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_first_byte_past_the_preview_keeps_the_full_original() {
+    verify_capture_publication(rustx_execution_protocol::process::BASH_PREVIEW_BYTES + 1).await;
+}
+
+#[cfg(target_os = "linux")]
+async fn verify_capture_publication(size: usize) {
+    use std::io::Read as _;
+    use std::time::Instant;
+
+    let fixture = fixture();
+    let command = format!("head -c {size} /dev/zero | tr '\\000' x");
+    let before = Instant::now();
+    let (result, _) = run_bash_with_budget(
+        &fixture,
+        serde_json::json!({"command": command, "timeout_seconds": 3600, "run_in_background": false}),
+        None,
+        support::default_monotonic_clock(),
+        std::time::Duration::from_secs(600),
+    )
+    .await;
+    let elapsed = before.elapsed().as_micros();
+    let value = result
+        .content
+        .iter()
+        .find_map(|block| match block {
+            rustx::tools::types::ToolResultContent::Json { value } => Some(value),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("expected Bash result: {result:?}"));
+    assert_eq!(value["exit_code"], 0);
+    let text = value["output"].as_str().expect("command preview");
+    let files = std::fs::read_dir(fixture.runtime.artifacts().root())
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.file_type().unwrap().is_file())
+        .count();
+    let truncated = size > rustx_execution_protocol::process::BASH_PREVIEW_BYTES;
+    assert_eq!(value["truncated"], truncated);
+    eprintln!(
+        "capture_measurement {}",
+        serde_json::json!({"bytes":size,"elapsed_us":elapsed,"artifact_files":files,"preview_bytes":text.len(),"truncated":truncated})
+    );
+    if truncated {
+        let Some(rustx::tools::ManagedOutputContinuation::Complete { locator }) =
+            result.managed_output.as_deref()
+        else {
+            panic!(
+                "missing continuation for {size} bytes: {:?}",
+                result.managed_output
+            )
+        };
+        if std::env::var_os("RUSTX_CAPTURE_REUSE").is_some() {
+            use sha2::{Digest as _, Sha256};
+
+            let mut digest = Sha256::new();
+            let block = vec![b'x'; 64 * 1024];
+            for offset in (0..size).step_by(block.len()) {
+                digest.update(&block[..block.len().min(size - offset)]);
+            }
+            let mut observed = 0;
+            let id = rustx::tools::capture::read_existing(
+                fixture.runtime.artifacts(),
+                locator,
+                size as u64,
+                digest.finalize().into(),
+                true,
+                |bytes| {
+                    assert!(bytes.iter().all(|byte| *byte == b'x'));
+                    observed += bytes.len();
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert!(id.is_some());
+            assert_eq!(observed, size);
+            eprintln!("receipt_measurement {observed}");
+        }
+        let mut reader = rustx::tools::capture::open(
+            fixture.runtime.artifacts(),
+            locator,
+            &execution_cancellation(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(reader.complete);
+        let mut received = 0;
+        let mut bytes = vec![0; 64 * 1024];
+        loop {
+            let n = reader.read(&mut bytes).unwrap();
+            if n == 0 {
+                break;
+            }
+            assert!(bytes[..n].iter().all(|&b| b == b'x'));
+            received += n;
+        }
+        assert_eq!(received, size);
+    } else {
+        assert_eq!(text, "x".repeat(size));
+        assert!(result.managed_output.is_none());
+    }
 }

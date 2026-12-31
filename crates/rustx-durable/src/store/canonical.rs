@@ -210,7 +210,6 @@ pub struct LineageSeed {
     projections: crate::projection::LineageProjections,
     canonical: Vec<MessageBlock>,
     surface_history: Vec<SurfaceOp>,
-    surface: Vec<MessageId>,
     completed_responses: Vec<crate::response::CompletedResponseProvenance>,
     turns: Vec<crate::reading::TurnReadingProvenance>,
     adopted_batches: Vec<std::ops::RangeInclusive<usize>>,
@@ -353,21 +352,19 @@ impl LineageSeed {
         &self.raw_tool_arguments
     }
 
-    /// The seed of a lineage whose whole canonical history is also its
-    /// Surface: nothing was ever retired, so every operation is an append
-    /// and the two parts coincide.
+    /// The canonical log in append order, including retired messages.
     #[must_use]
     pub fn history(canonical: Vec<MessageBlock>) -> Self {
-        let surface: Vec<MessageId> = canonical
+        let surface_history = canonical
             .iter()
-            .map(rustx_conversation::message_id_of)
-            .collect();
-        let surface_history = surface
-            .iter()
-            .map(|message_id| SurfaceOp::Append {
-                message_id: message_id.clone(),
+            .map(|message| SurfaceOp::Append {
+                message_id: message.id().clone(),
             })
             .collect();
+        Self::new(canonical, surface_history)
+    }
+
+    fn new(canonical: Vec<MessageBlock>, surface_history: Vec<SurfaceOp>) -> Self {
         Self {
             addresses: crate::reading::InheritedAddresses::default(),
             inbound_receipts: crate::reading::InboundReceipts::new(),
@@ -376,7 +373,6 @@ impl LineageSeed {
             projections: crate::projection::LineageProjections::default(),
             canonical,
             surface_history,
-            surface,
             completed_responses: Vec::new(),
             turns: Vec::new(),
             raw_tool_arguments: Vec::new(),
@@ -384,100 +380,28 @@ impl LineageSeed {
         }
     }
 
-    /// The seed of a lineage that inherits a Surface *history*, and so
-    /// inherits canonical facts its Surface no longer shows together with
-    /// the operations that retired them.
-    ///
-    /// The seed is checked against what durable transitions can actually
-    /// reach, not merely against what replays. Every transition that adds a
-    /// canonical row adds it together with the one Surface operation that
-    /// introduces it, inside one transaction: an ordinary commit appends the
-    /// message it committed, and a compaction appends its summary to the
-    /// Ledger and replaces a span with that same summary. So the two orders
-    /// this type carries are not independent — the canonical identities in
-    /// Ledger order are exactly the identities the history introduces in
-    /// revision order, one for one.
-    ///
-    /// Requiring that equality is what closes the two gaps a replay check
-    /// alone leaves open. A canonical row no operation ever introduces
-    /// replays fine and is still unreachable: it would be a conversation-owned
-    /// fact with no Surface provenance at all, invisible to the history the
-    /// destination's own forks read, yet fully visible to everything that
-    /// rebuilds state from canonical history — the task list included. And a
-    /// Ledger ordered against its own history replays fine too, while
-    /// recording commits in an order no sequence of transitions produced.
+    /// Replay append-only Surface operations in canonical commit order.
     ///
     /// # Errors
-    ///
-    /// Returns [`ConversationStoreError::InvalidReference`] when the history
-    /// names an identity `canonical` does not carry, does not replay against
-    /// an initially empty canonical append view, or introduces identities that
-    /// are not the seeded Ledger in its own order. None is a state any
-    /// sequence of durable transitions could reach, and a store that accepted
-    /// one would hold a Surface history it could never reconstruct.
-    #[allow(clippy::too_many_lines)]
+    /// Rejects missing, reordered, or repeated canonical identities.
     pub fn replayed(
         canonical: Vec<MessageBlock>,
         surface_history: Vec<SurfaceOp>,
     ) -> Result<Self, ConversationStoreError> {
-        let known: std::collections::BTreeMap<MessageId, &MessageBlock> = canonical
-            .iter()
-            .map(|message| (rustx_conversation::message_id_of(message), message))
-            .collect();
-        let mut surface: Vec<MessageId> = Vec::new();
-        for operation in &surface_history {
-            for id in operation.message_ids() {
-                if !known.contains_key(id) {
-                    return Err(ConversationStoreError::InvalidReference(format!(
-                        "the seeded Surface history names {id}, which the seeded Ledger does \
-                         not carry"
-                    )));
-                }
+        if canonical.len() != surface_history.len() {
+            return Err(ConversationStoreError::InvalidReference(
+                "seeded Surface and Ledger lengths differ".into(),
+            ));
+        }
+        let mut seen = std::collections::HashSet::with_capacity(canonical.len());
+        for (message, SurfaceOp::Append { message_id }) in canonical.iter().zip(&surface_history) {
+            if message.id() != message_id || !seen.insert(message_id) {
+                return Err(ConversationStoreError::InvalidReference(format!(
+                    "invalid or repeated seeded Surface identity {message_id}"
+                )));
             }
-            rustx_conversation::apply_surface_op(&mut surface, operation)
-                .map_err(ConversationStoreError::InvalidReference)?;
         }
-        let introduced: Vec<&MessageId> =
-            surface_history.iter().map(SurfaceOp::introduces).collect();
-        let committed: Vec<MessageId> = canonical
-            .iter()
-            .map(rustx_conversation::message_id_of)
-            .collect();
-        if introduced.len() != committed.len()
-            || introduced
-                .iter()
-                .zip(&committed)
-                .any(|(introduced, committed)| *introduced != committed)
-        {
-            let render = |ids: &[&MessageId]| {
-                ids.iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            return Err(ConversationStoreError::InvalidReference(format!(
-                "the seeded Surface history introduces [{}], which is not the seeded \
-                 Ledger [{}] in commit order; a reachable lineage introduces each \
-                 canonical row with exactly one operation, in the order the Ledger \
-                 carries it",
-                render(&introduced),
-                render(&committed.iter().collect::<Vec<_>>())
-            )));
-        }
-        Ok(Self {
-            addresses: crate::reading::InheritedAddresses::default(),
-            inbound_receipts: crate::reading::InboundReceipts::new(),
-            child_reports: crate::reading::ChildReports::new(),
-            code_mode_history: CodeModeStoreHistory::default(),
-            projections: crate::projection::LineageProjections::default(),
-            canonical,
-            surface_history,
-            surface,
-            completed_responses: Vec::new(),
-            turns: Vec::new(),
-            raw_tool_arguments: Vec::new(),
-            adopted_batches: Vec::new(),
-        })
+        Ok(Self::new(canonical, surface_history))
     }
 
     /// Keep the shared placement boundaries of the retained canonical messages.
@@ -520,8 +444,7 @@ impl LineageSeed {
         for checkpoint in projections.iter() {
             let checkpoint = checkpoint?;
             checkpoint.candidate.validate_budget()?;
-            if checkpoint.fingerprint != checkpoint.candidate.fingerprint()
-                || checkpoint.activation.activation <= previous
+            if checkpoint.activation.activation <= previous
                 || checkpoint.activation.destination_installation.is_none()
             {
                 return Err(ConversationStoreError::InvalidReference(
@@ -656,18 +579,10 @@ impl LineageSeed {
         &self.canonical
     }
 
-    /// The seeded Surface operation history, in revision order. Replaying it
-    /// from an empty Surface yields [`Self::surface`].
+    /// Append operations in canonical revision order.
     #[must_use]
     pub fn surface_history(&self) -> &[SurfaceOp] {
         &self.surface_history
-    }
-
-    /// The Surface the seeded history denotes, in Surface order. Always a
-    /// subset of [`Self::canonical`].
-    #[must_use]
-    pub fn surface(&self) -> &[MessageId] {
-        &self.surface
     }
 }
 

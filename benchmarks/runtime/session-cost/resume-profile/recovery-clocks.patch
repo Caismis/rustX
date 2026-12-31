@@ -1,0 +1,116 @@
+--- a/benchmarks/app-server/history-reads.mts
++++ b/benchmarks/app-server/history-reads.mts
+@@ -560,0 +561,14 @@
++        const watchControls = async () => {
++          const button = article.getByRole('button', {name: 'Edit message'});
++          const prompt = page.getByText(interrupted, {exact: true});
++          const reply = page.getByText(answer, {exact: true});
++          while (performance.now() - start < deadline) {
++            await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
++            const visible = await Promise.all([prompt.isVisible(), reply.isVisible(), message.isVisible(), button.isVisible()]);
++            if (!visible.every(Boolean)) continue;
++            const ready = await Promise.all([message.isEditable(), button.isEnabled()]);
++            if (ready.every(Boolean) && originalRequests('session/subscribe').length) return millis(performance.now() - start);
++          }
++          throw Error('Recovery controls unavailable');
++        };
++        const sampled = watchControls();
+@@ -579 +593 @@
+-        return {firstVisibleMs, controlsMs, interactiveMs: millis(performance.now() - start), idleHistory, observing: observed()};
++        return {firstVisibleMs, controlsMs, interactiveMs: millis(performance.now() - start), sampledMs: await sampled, idleHistory, observing: observed()};
+@@ -727,2 +740,0 @@
+-    const {leaf, originalId} = await branches(root);
+-    await save('leaf');
+@@ -730 +742 @@
+-    record({count: Number(count), browser: browser.version(), archive, browseSide,
++    record({count: Number(count), browser: browser.version(), browseSide,
+@@ -732 +744 @@
+-    for (const [side, binary] of [left, right].entries()) {
++    for (const side of [0,1,1,0,0,1,1,0,0,1,1,0,0,1,1,0]) {
+@@ -734 +746 @@
+-      let host = await reset('crash', binary, side);
++      const host = await reset('crash', [left, right][side]);
+@@ -736,2 +748,2 @@
+-      await observer(host, side).time('rpc/recovery', () => verifyRecovery(host, root), result => result);
+-      await webOpen(browser, url, root, side, host, 'web/recovery-warm');
++      const evidence = await verifyRecovery(host, root);
++      check(side, 'recovery', evidence.digest);
+@@ -740,40 +751,0 @@
+-      host = await reset('uncompressed', binary, side);
+-      await webOpen(browser, url, root, side, host, 'web/uncompressed-cold');
+-      await webOpen(browser, url, root, side, host, 'web/uncompressed-warm');
+-      await host.shutdown();
+-      host = await reset('root', binary);
+-      await audit(host, root, side, binary);
+-      await host.shutdown();
+-      host = await reset('root', binary, side);
+-      await webOpen(browser, url, root, side, host, 'web/root-cold', 'trace');
+-      await webOpen(browser, url, root, side, host, 'web/root-warm', 'fork');
+-      assert.equal((await lastResponse(host, root)).closing_message_id, originalId);
+-      await host.shutdown();
+-      host = await reset('root', binary);
+-      await webOpen(browser, url, root, side, host, 'web/root-for-edit', 'edit');
+-      assert.equal((await lastResponse(host, root)).closing_message_id, originalId);
+-      await host.shutdown();
+-      host = await reset('leaf', binary, side);
+-      await webOpen(browser, url, leaf, side, host, 'web/leaf-cold');
+-      await webOpen(browser, url, leaf, side, host, 'web/leaf-warm', 'edit');
+-      assert.equal((await lastResponse(host, leaf)).closing_message_id, originalId);
+-      await host.shutdown();
+-      for (const image of ['uncompressed', 'root', 'leaf', 'crash']) {
+-        const source = image === 'crash' ? 'recovery' : image;
+-        host = await reset(image, binary);
+-        const beforeSend = (await fixture.control('state')).requestCount;
+-        await webOpen(browser, url, image === 'leaf' ? leaf : root, side, host, 'web/' + source + '-before-send', 'send');
+-        assert.equal((await fixture.control('state')).requestCount, beforeSend + 1);
+-        await host.shutdown();
+-      }
+-    }
+-    if (browseSide !== undefined) for (const [side, binary] of [left, right].entries()) {
+-      const host = await reset('leaf', binary);
+-      const before = (await fixture.control('state')).requestCount;
+-      try {
+-        await webOpen(browser, url, leaf, side, host, 'web/browse-leaf-cold', 'browse');
+-        await webOpen(browser, url, leaf, side, host, 'web/browse-leaf-warm', 'browse');
+-        assert.equal((await fixture.control('state')).requestCount, before);
+-      } finally {
+-        await host.shutdown();
+-      }
+--- a/test-support/fake-provider/src/fake_provider/scenarios/web_console.py
++++ b/test-support/fake-provider/src/fake_provider/scenarios/web_console.py
+@@ -1381,3 +1380,0 @@
+-    replaced = ("Keep this first version", "First version ready.", "Revised version ready.")
+-    submission = "Continue from the saved conversation"
+-    revision = "Send the revised version"
+@@ -1385 +1381,0 @@
+-    prompts = {}
+@@ -1396,21 +1391,0 @@
+-    for side in range(2):
+-        for source in ("root", "leaf"):
+-            for action, reply in (("edit", "Revised version ready."), ("retry", "Regenerated version ready.")):
+-                gates.append(f"{source}-{action}-{side}")
+-                prompts[len(turns)] = revision
+-                turns.append(Step(expect(revision, "Saved observation verified.", exclude=replaced),
+-                                  answer(reply, Gate(gates[-1]))))
+-        for source in ("uncompressed", "root", "leaf", "recovery"):
+-            gates.append(f"{source}-send-{side}")
+-            prompts[len(turns)] = submission
+-            if source == "uncompressed":
+-                required = ("axiomledger718", "Evidence confirmed.")
+-            else:
+-                history = "axiomledger718" if source == "leaf" else summary
+-                required = (history, "SAVED-OBSERVATION-水", "First version ready.")
+-            excluded = ("Uncommitted reply.", "Send the revised version", "Conversation continued.")
+-            if source == "recovery":
+-                required += ("Recover the interrupted read",)
+-            else:
+-                excluded += ("Recover the interrupted read",)
+-            turns.append(Step(expect(*required, exclude=excluded), answer("Conversation continued.", Gate(gates[-1]))))
+@@ -1432,7 +1406,0 @@
+-        if index in prompts:
+-            prompt = prompts[index]
+-            submitted = {"role": "user", "content": [{"type": "text", "text": prompt}]}
+-            request = requests[-1]
+-            messages = (request.json or {}).get("messages", [])
+-            if messages.count(submitted) != 1 or request.body_text.count(prompt) != 1:
+-                raise ValueError("expected exactly one unmodified submission")

@@ -103,3 +103,16 @@ it('same canonical Conversation permits text settlement after reattachment but n
   f.owner.activate('A', content, 'replacement', { ...c1 }); ticket.accepted(accepted);
   expect(f.owner.snapshot()?.text).toBe(''); expect(f.intake.snapshot()).toBe(selections); expect(ticket.outcome).toBe('accepted');
 });
+
+it.each(['new typing', ''])('keeps text edited before a returning branch resolves, including an explicit clear (%s)', text => {
+  const owner = new ComposerDraft();
+  const a = { session_id: 'A', conversation_id: 'original' };
+  const draft = owner.activate('1', [], 'first', a, 'server');
+  owner.edit(draft.incarnation, 'Saved draft');
+  const opening = owner.activate('2', [], 'first', undefined, 'server');
+  owner.edit(opening.incarnation, 'first edit');
+  owner.edit(opening.incarnation, text);
+  expect(owner.activate('2', [], 'first', a, 'server').text).toBe(text);
+  owner.activate('3', [], 'first', undefined, 'server');
+  expect(owner.activate('3', [], 'first', a, 'server').text).toBe(text);
+});

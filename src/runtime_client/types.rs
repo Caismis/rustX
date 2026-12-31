@@ -29,14 +29,10 @@
 //! ```text
 //! request(id, method + typed params)
 //! response(id, result | error)
-//! event(cursor + RuntimeClientEvent payload) — no request id exists
+//! view(RuntimeClientCheckpoint)
 //! ```
 //!
-//! Request ids are scoped to exactly one attachment. Notifications never
-//! fabricate request ids: [`RuntimeClientProtocolEvent`] structurally has
-//! no `id` field. Every concrete protocol method is client-initiated; the
-//! envelope remains structurally capable of peer-initiated requests in a
-//! later protocol version.
+//! Request ids are scoped to one attachment. A subscribed view is unsolicited.
 //!
 //! No transport lives here: the internal JSONL framing belongs to Issue #38.
 //! App Server's stdio JSONL and WebSocket transports consume App Server, not
@@ -51,7 +47,6 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use super::event::RuntimeClientEvent;
 use crate::message::types::UserContentBlock;
 use crate::model::session::SessionModelConfig;
 use crate::observation::transcript::{RuntimeClientTranscriptCursor, RuntimeClientTranscriptPage};
@@ -65,37 +60,12 @@ use crate::runtime::interaction::{InteractionRef, InteractionResponse};
 /// version: representing or changing this version never implies anything about
 /// internal types.
 ///
-/// Version 89 combines cursor-relative projection edits with native asynchronous Compaction inspection.
-/// Version 90 includes native Hook Trace facts, dispositions, and continuation context.
-/// Version 92 removes the itemized historical projection detail read.
-/// Version 93 carries model retry recovery and Code Mode child observations.
-/// Version 95 exposes supervised Jobs, Goal activation and whole-list Todo replacements.
-/// Version 96 carries Code Mode directory edits and reset provenance.
-/// Version 97 adds Session handles to Job observations and supervised controls.
-/// Version 98 expresses timeouts, waits and deadlines in seconds.
-/// Version 99 addresses independent Workflow deliveries by journal sequence.
-/// Version 100 defers checkpoint Trace records until a client requests a page.
-pub const RUNTIME_CLIENT_PROTOCOL_VERSION: u16 = 100;
+/// Version 101 delivers current views and removes model-authored permission metadata.
+pub const RUNTIME_CLIENT_PROTOCOL_VERSION: u16 = 101;
 
-/// The external cursor of the Runtime Client observation stream.
-///
-/// A cursor identifies one position in the externally visible
-/// `RuntimeClientEvent` sequence: cursor `C` means "every Runtime Client
-/// event through event `C` has been applied to the snapshot". It is:
-///
-/// - monotonic within the Runtime Client observation stream;
-/// - **not** an alias of `u64`;
-/// - **not** the mailbox [`InboundSequence`];
-/// - **not** [`RuntimeEventEnvelope::sequence`](crate::events::types::RuntimeEventEnvelope);
-/// - **not** any future Event Journal sequence;
-/// - owned by the runtime observation stream, so it survives attachment
-///   detach/reconnect;
-/// - independent of its numeric representation: protocol versioning never
-///   derives anything from cursor encoding.
-///
-/// Cursor allocation is committed by exactly one linearization owner (the
-/// Runtime Client projection) together with event publication; overflow
-/// fails explicitly and never wraps.
+/// Version of a complete display view within one runtime incarnation.
+/// Versions advance monotonically and may skip intermediate publications.
+/// Only the projection assigns versions. Exhaustion closes observation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 #[derive(schemars::JsonSchema)]
@@ -268,18 +238,14 @@ pub enum RuntimeClientRequest {
         /// Requested page size.
         limit: usize,
     },
-    /// Subscribe to Runtime Client events after a cursor.
-    ///
-    /// A successful subscription observes every subsequently published
-    /// event after `after_cursor`; an unserviceable cursor fails explicitly
-    /// with `resync_required` (the stream never silently jumps).
-    SubscribeEvents {
+    /// Receive the latest view when it advances beyond this version.
+    SubscribeView {
         /// Attachment-scoped request id.
         id: RequestId,
         /// The last cursor the client already observed.
         after_cursor: RuntimeClientCursor,
     },
-    ObserveEvents {
+    ObserveView {
         id: RequestId,
         after_cursor: RuntimeClientCursor,
     },
@@ -291,19 +257,19 @@ pub enum RuntimeClientRequest {
     },
     CheckpointPageGet {
         id: RequestId,
-        cut: crate::observation::cut::CheckpointReadCut,
+        cut: crate::observation::cut::ViewSources,
         domain: String,
         offset: u64,
         limit: usize,
     },
     WorkflowTraceNode {
         id: RequestId,
-        cut: crate::observation::cut::CheckpointReadCut,
+        cut: crate::observation::cut::ViewSources,
         instance: crate::runtime::workflow::WorkflowNodeInstance,
     },
     CheckpointValueRead {
         id: RequestId,
-        cut: crate::observation::cut::CheckpointReadCut,
+        cut: crate::observation::cut::ViewSources,
         domain: String,
         item_offset: u64,
         path: Vec<String>,
@@ -497,7 +463,7 @@ impl RuntimeClientRequest {
             | Self::CompactContext { id, .. }
             | Self::InteractionRespond { id, .. }
             | Self::CheckpointGet { id, .. }
-            | Self::ObserveEvents { id, .. }
+            | Self::ObserveView { id, .. }
             | Self::ContentRead { id, .. }
             | Self::CheckpointPageGet { id, .. }
             | Self::WorkflowTraceNode { id, .. }
@@ -506,7 +472,7 @@ impl RuntimeClientRequest {
             | Self::InteractionValueRead { id, .. }
             | Self::TranscriptPageGet { id, .. }
             | Self::TracePageGet { id, .. }
-            | Self::SubscribeEvents { id, .. }
+            | Self::SubscribeView { id, .. }
             | Self::CapabilityGet { id, .. }
             | Self::ModelCatalogGet { id, .. }
             | Self::ModelGet { id, .. }
@@ -549,7 +515,7 @@ impl RuntimeClientRequest {
             Self::CompactContext { .. } => "compact_context",
             Self::InteractionRespond { .. } => "interaction_respond",
             Self::CheckpointGet { .. } => "checkpoint_get",
-            Self::ObserveEvents { .. } => "observe_events",
+            Self::ObserveView { .. } => "observe_view",
             Self::ContentRead { .. } => "content_read",
             Self::CheckpointPageGet { .. } => "checkpoint_page_get",
             Self::WorkflowTraceNode { .. } => "workflow_trace_node",
@@ -558,7 +524,7 @@ impl RuntimeClientRequest {
             Self::InteractionValueRead { .. } => "interaction_value_read",
             Self::TranscriptPageGet { .. } => "transcript_page_get",
             Self::TracePageGet { .. } => "trace_page_get",
-            Self::SubscribeEvents { .. } => "subscribe_events",
+            Self::SubscribeView { .. } => "subscribe_view",
             Self::CapabilityGet { .. } => "capability_get",
             Self::ModelCatalogGet { .. } => "model_catalog_get",
             Self::ModelGet { .. } => "model_get",
@@ -604,8 +570,8 @@ impl RuntimeClientRequest {
                 | Self::InteractionPageGet { .. }
                 | Self::InteractionValueRead { .. }
                 | Self::ContentRead { .. }
-                | Self::ObserveEvents { .. }
-                | Self::SubscribeEvents { .. }
+                | Self::ObserveView { .. }
+                | Self::SubscribeView { .. }
                 | Self::Detach { .. }
         )
     }
@@ -622,7 +588,7 @@ impl RuntimeClientRequest {
                 | Self::InteractionPageGet { .. }
                 | Self::InteractionValueRead { .. }
                 | Self::AgentStatistics { .. }
-                | Self::ObserveEvents { .. }
+                | Self::ObserveView { .. }
                 | Self::AgentObserve { .. }
                 | Self::AgentTrace { .. }
                 | Self::AgentTraceDetail { .. }
@@ -794,12 +760,10 @@ pub enum RuntimeClientResult {
         next_offset: Option<u64>,
     },
 
-    EventBatch {
-        after_cursor: RuntimeClientCursor,
-        cursor: RuntimeClientCursor,
-        events: Vec<RuntimeClientProtocolEvent>,
+    CurrentView {
+        view: Option<std::sync::Arc<super::checkpoint::RuntimeClientCheckpoint>>,
     },
-    /// `subscribe_events` succeeded.
+    /// `subscribe_view` succeeded.
     Subscribed {
         /// The cursor the subscription resumes after.
         after_cursor: RuntimeClientCursor,
@@ -984,16 +948,6 @@ pub enum RuntimeClientError {
         /// The referenced subagent identity.
         subagent_id: crate::runtime::identity::SubagentId,
     },
-    /// The requested cursor is not serviceable by the bounded projection
-    /// replay buffer; the client must take a fresh snapshot from the runtime
-    /// projection. The durable Event Journal is not represented by this
-    /// cursor.
-    ResyncRequired {
-        /// The cursor the client asked to resume after.
-        after_cursor: RuntimeClientCursor,
-        /// The oldest cursor the runtime can still serve.
-        earliest_serviceable: RuntimeClientCursor,
-    },
     ObservationUnavailable {
         message: String,
     },
@@ -1040,6 +994,7 @@ impl RuntimeClientError {
     pub(crate) fn content_read_error(error: crate::durable::ConversationStoreError) -> Self {
         let result = match error {
             crate::durable::ConversationStoreError::InvalidContentRange => Self::InvalidRange,
+            crate::durable::ConversationStoreError::ObservationCutExpired => Self::ReadCutExpired,
             _ => Self::ContentSourceUnavailable,
         };
         drop(error);
@@ -1102,34 +1057,19 @@ impl RuntimeClientError {
     }
 }
 
-/// One Runtime Client event pushed on the observation stream.
-///
-/// The envelope carries the cursor the event was published at, so a client
-/// resuming after a cursor always knows the exact stream position of every
-/// observation. Notifications structurally carry no request id.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RuntimeClientProtocolEvent {
-    /// The cursor this event was published at.
-    pub cursor: RuntimeClientCursor,
-    /// The typed external event payload.
-    pub event: std::sync::Arc<RuntimeClientEvent>,
-}
-
 pub use crate::runtime_client::snapshot::{RuntimeClientAgent, RuntimeClientJob};
 
 #[cfg(test)]
 mod tests {
     use super::{
         RUNTIME_CLIENT_PROTOCOL_VERSION, RuntimeClientAgent, RuntimeClientCursor,
-        RuntimeClientError, RuntimeClientProtocolEvent, RuntimeClientRequest,
-        RuntimeClientResponse, RuntimeClientResult,
+        RuntimeClientError, RuntimeClientRequest, RuntimeClientResponse, RuntimeClientResult,
     };
     use chrono::{DateTime, Utc};
 
     use crate::message::content::TextBlock;
     use crate::message::types::UserContentBlock;
-    use crate::runtime::identity::{AttemptId, ConversationId, InteractionId, ToolExecutionId};
+    use crate::runtime::identity::{ConversationId, InteractionId, ToolExecutionId};
     use crate::runtime::interaction::{ApprovalDecision, InteractionRef, InteractionResponse};
 
     #[test]
@@ -1201,7 +1141,6 @@ mod tests {
             RuntimeClientError::InvalidRequest { .. }
         ));
     }
-    use crate::runtime_client::event::RuntimeClientEvent;
 
     #[test]
     fn retired_session_catalog_wire_is_rejected() {
@@ -1249,7 +1188,7 @@ mod tests {
 
     #[test]
     fn protocol_version_is_independent_from_internal_event_types() {
-        assert_eq!(RUNTIME_CLIENT_PROTOCOL_VERSION, 100);
+        assert_eq!(RUNTIME_CLIENT_PROTOCOL_VERSION, 101);
         let request = RuntimeClientRequest::Initialize {
             id: super::RequestId::new(1),
             protocol_version: RUNTIME_CLIENT_PROTOCOL_VERSION,
@@ -1389,66 +1328,17 @@ mod tests {
     }
 
     #[test]
-    fn notifications_never_fabricate_request_ids() {
-        let notification = RuntimeClientProtocolEvent {
-            cursor: RuntimeClientCursor::new(5),
-            event: RuntimeClientEvent::AttemptStarted {
-                attempt_id: AttemptId::new("attempt-1"),
-                model: Some(Box::new(attempt_model_view("acme/model-a"))),
-                execution_settings: None,
-            }
-            .into(),
-        };
-        let value = serde_json::to_value(&notification).expect("serialize");
+    fn view_timeout_has_no_request_or_event_payload() {
+        let result = RuntimeClientResult::CurrentView { view: None };
+        let value = serde_json::to_value(&result).unwrap();
+        assert_eq!(value["type"], "current_view");
         assert!(value.get("id").is_none());
-        assert_eq!(value["cursor"], 5);
-        assert_eq!(value["event"]["type"], "attempt_started");
-        let decoded: RuntimeClientProtocolEvent =
-            serde_json::from_value(value).expect("deserialize");
-        assert_eq!(decoded, notification);
+        assert!(value.get("event").is_none());
+        assert_eq!(
+            serde_json::from_value::<RuntimeClientResult>(value).unwrap(),
+            result
+        );
     }
-
-    #[test]
-    fn attempt_started_carries_the_frozen_attempt_model() {
-        let event = RuntimeClientEvent::AttemptStarted {
-            attempt_id: AttemptId::new("attempt-a"),
-            model: Some(Box::new(attempt_model_view("acme/model-a"))),
-            execution_settings: None,
-        };
-        let value = serde_json::to_value(&event).expect("serialize");
-        assert_eq!(value["type"], "attempt_started");
-        assert_eq!(value["model"]["primary"]["model"], "acme/model-a");
-        assert_eq!(value["model"]["summary"]["mode"], "session");
-        let decoded: RuntimeClientEvent = serde_json::from_value(value).expect("deserialize");
-        assert_eq!(decoded, event);
-    }
-
-    fn attempt_model_view(reference: &str) -> crate::model::session::AttemptModelView {
-        use crate::model::catalog::{ModelCapabilities, ModelRef};
-        use crate::model::invocation::{ModelInvocationView, RequestParams};
-        use crate::model::session::{AttemptModelView, AuxiliaryModelView};
-        use crate::model::types::ModelProtocol;
-
-        let capabilities = ModelCapabilities::text_only();
-        let primary = ModelInvocationView {
-            model: ModelRef::parse(reference).expect("a valid model reference"),
-            protocol: ModelProtocol::OpenAiChatCompletions,
-            context_window: 128_000,
-            model_max_output_tokens: 4096,
-            max_output_tokens: 4096,
-            profile: None,
-            request_params: RequestParams::new(),
-            capabilities: capabilities.clone(),
-            declared_capabilities: capabilities,
-        };
-        AttemptModelView {
-            summary: AuxiliaryModelView::Session {
-                effective: Box::new(primary.clone()),
-            },
-            primary,
-        }
-    }
-
     #[test]
     fn typed_errors_round_trip() {
         let cases = [
@@ -1469,9 +1359,8 @@ mod tests {
             RuntimeClientError::UnknownBackgroundExecution {
                 execution_id: ToolExecutionId::new("exec_215a03ee-2332-70b6-8e2d-634da8066f98"),
             },
-            RuntimeClientError::ResyncRequired {
-                after_cursor: RuntimeClientCursor::new(3),
-                earliest_serviceable: RuntimeClientCursor::new(100),
+            RuntimeClientError::ObservationUnavailable {
+                message: "store closed".into(),
             },
             RuntimeClientError::RuntimeShutdown,
         ];

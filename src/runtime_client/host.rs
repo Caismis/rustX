@@ -10,7 +10,7 @@
 //! ConversationRuntime semantic facts/observations
 //!         |
 //!         v
-//! RuntimeClientProjection (snapshot / cursor / replay / subscribers)
+//! RuntimeClientProjection (current view / subscribers)
 //!         |
 //!         v
 //! RuntimeClientHost (attachment / protocol control adapter)
@@ -30,8 +30,7 @@
 //!
 //! - one control attachment plus any number of explicitly read-only
 //!   observation attachments;
-//! - the Runtime Client projection (snapshot read model, cursor allocation,
-//!   bounded replay, subscribers) and its linearization boundary;
+//! - the Runtime Client projection (current view, subscribers) and its linearization boundary;
 //! - the root publication-admission check for child interactions, limited to
 //!   the lifetime of the bound runtime projection, independently of clients;
 //! - protocol adaptation: request dispatch, `model_set`/`shutdown`/
@@ -73,7 +72,6 @@
 //! published seed and perform bounded source reads after releasing that lock.
 //! They never drain queued observations or publish a cursor. Attachment and
 //! registration bookkeeping also acquires only the raw Projection lock.
-//! A checkpoint at C and replay after C share this single cursor authority.
 //!
 //! # The lock-order graph
 //!
@@ -123,7 +121,7 @@
 //! - read: `read` (content/collection/value reads at an exact cut),
 //!   `checkpoint` (pages and off-lock materialization), `history` (Trace,
 //!   transcript, window and request-history reads), `agents` (Agent reads);
-//! - subscription: `subscription` (event observation over the replay ring);
+//! - subscription: `subscription` (current view delivery);
 //! - control: `control` (attachment admission and forwarded control requests).
 
 #[cfg(test)]
@@ -147,6 +145,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg_attr(not(test), allow(unused_imports))]
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
+#[cfg(test)]
 use super::projection::views::background_view;
 use super::projection::{RuntimeClientProjection, SubscriberPoll};
 use crate::durable::{ConversationStore, TRANSCRIPT_PAGE_LIMIT_MAX};
@@ -166,7 +165,7 @@ use crate::runtime::request_history::{RequestHistory, RequestHistoryError};
 use crate::runtime::subagent::InteractionPublicationAuthority;
 use crate::runtime_client::types::{
     AttachmentId, RUNTIME_CLIENT_PROTOCOL_VERSION, RuntimeClientCursor, RuntimeClientError,
-    RuntimeClientProtocolEvent, RuntimeClientResult,
+    RuntimeClientResult,
 };
 
 /// The one Runtime Client host construction failure.
@@ -263,7 +262,8 @@ impl ClientInner {
         let mut turns = self.worker_turns.subscribe();
         loop {
             let requested = self
-                .lock_published_state()
+                .publication_gate
+                .settlement_lock(&self.state)
                 .projection
                 .request_read_domains();
             if requested.is_some_and(|(_, new)| new) {
@@ -275,9 +275,6 @@ impl ClientInner {
                 let _preparation = self
                     .publication_gate
                     .settlement_lock(&self.observation_preparation);
-                let _publication = self
-                    .publication_gate
-                    .settlement_lock(&self.publication_gate.order);
                 let guard = self
                     .state
                     .lock()
@@ -290,7 +287,10 @@ impl ClientInner {
                     Err(RuntimeClientError::ObservationUnavailable { .. }) => "unavailable",
                     Err(_) => "other error",
                 };
-                if pending_settled && read_cut.is_none() && source_status == "ready" {
+                if pending_settled
+                    && (read_cut.is_none() || guard.projection.snapshot_ref().shutting_down)
+                    && source_status == "ready"
+                {
                     return;
                 }
                 *self.publication_gate.settlement_wait.lock().unwrap() = Some(SettlementWait {
@@ -315,11 +315,7 @@ impl ClientInner {
             .observation_preparation
             .lock()
             .expect("test source preparation gate");
-        let _publication = self
-            .publication_gate
-            .order
-            .lock()
-            .expect("test publication gate");
+        let _state = self.lock_published_state();
         self.pending.park();
     }
 
@@ -343,10 +339,11 @@ enum TranscriptFieldSource {
 
 #[derive(Default)]
 struct PublicationGate {
-    order: Mutex<()>,
-    progress: (Mutex<PublicationProgress>, std::sync::Condvar),
+    progress: (Mutex<u64>, std::sync::Condvar),
     #[cfg(test)]
-    encoding_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    before_publish: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(test)]
+    before_install: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(test)]
     preparation_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     #[cfg(test)]
@@ -360,14 +357,6 @@ struct PublicationGate {
     #[cfg(test)]
     diagnostics: Mutex<ProjectionDiagnostics>,
 }
-
-#[derive(Default)]
-struct PublicationProgress {
-    generation: u64,
-    publishing: bool,
-}
-
-struct Publishing<'a>(&'a PublicationGate);
 
 #[cfg(test)]
 #[derive(Default)]
@@ -673,16 +662,24 @@ impl RuntimeClientHost {
         self.inner.respond_interaction(interaction, response).await
     }
 
-    pub(crate) fn published_read_cut(
+    pub(crate) fn published_history(
         &self,
-    ) -> Result<crate::observation::cut::CheckpointReadCut, RuntimeClientError> {
+    ) -> Result<super::history_observation::PublishedHistory, RuntimeClientError> {
         let state = self.inner.state.lock().expect("runtime client state lock");
         state.projection.validate_published_source()?;
-        let cut = state.projection.checkpoint_read_cut();
-        if cut.source_cut.is_none() {
-            return Err(RuntimeClientError::ReadCutExpired);
-        }
-        Ok(cut)
+        let cut = state
+            .projection
+            .checkpoint_read_cut()
+            .source_cut
+            .ok_or(RuntimeClientError::ReadCutExpired)?;
+        let snapshot = state.projection.snapshot_ref_checked()?;
+        Ok(super::history_observation::PublishedHistory {
+            cut,
+            statuses: snapshot.statuses.clone(),
+            needs_controls: !snapshot.workflows.runs.is_empty()
+                || !snapshot.agents.is_empty()
+                || !snapshot.jobs.is_empty(),
+        })
     }
 
     /// # Errors
@@ -716,7 +713,7 @@ impl RuntimeClientHost {
 
     /// Reads one bounded durable transcript page. `before` is exclusive and
     /// means that the returned page contains only older transcript entries.
-    /// This cursor is independent from the live Runtime Client event cursor.
+    /// This cursor is independent from the display version.
     ///
     /// # Errors
     ///
@@ -748,20 +745,18 @@ impl RuntimeClientHost {
         self.inner.reconstruct_request(identity)
     }
 
-    /// Subscribes one attachment to the observation stream after a
-    /// serviceable cursor.
+    /// Follows the current view after the last version installed by this attachment.
     ///
     /// # Errors
     ///
-    /// Returns [`RuntimeClientError::NotAttached`] for an unknown
-    /// attachment identity and [`RuntimeClientError::ResyncRequired`] for
-    /// an unserviceable cursor.
-    pub fn subscribe_events(
+    /// Returns [`RuntimeClientError::NotAttached`] for a detached caller or
+    /// [`RuntimeClientError::InvalidRequest`] for a future version.
+    pub fn subscribe_view(
         &self,
         attachment_id: &AttachmentId,
         after_cursor: RuntimeClientCursor,
-    ) -> Result<(EventSubscription, RuntimeClientResult), RuntimeClientError> {
-        self.inner.subscribe_events(attachment_id, after_cursor)
+    ) -> Result<(ViewSubscription, RuntimeClientResult), RuntimeClientError> {
+        self.inner.subscribe_view(attachment_id, after_cursor)
     }
 
     /// Reads the active capability projection.
@@ -927,40 +922,17 @@ pub struct RuntimeClientHostConfig {
     /// derives its identity, its snapshot seed, and every control outcome
     /// from it.
     pub runtime: ConversationRuntime,
-    /// The bounded projection replay retention; the default is used when
-    /// omitted. This cache is not the durable Event Journal.
-    pub replay_limit: Option<usize>,
 }
 
-/// One delivery of the Runtime Client observation stream.
-///
-/// Delivery is explicit in all four terminal shapes: a client can never
-/// confuse "nothing yet" with "the stream ended" or, critically, with
-/// "events were skipped".
-#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
-pub enum EventDelivery {
-    /// The next event, at its published cursor. Cursors delivered to one
-    /// subscription are strictly contiguous within the retained stream.
-    Event(RuntimeClientProtocolEvent),
-    /// Nothing has been published after the subscription's cursor yet.
-    /// Only [`EventSubscription::try_next`] returns this.
+pub enum ViewDelivery {
+    View(Arc<super::checkpoint::RuntimeClientCheckpoint>),
     Pending,
-    /// The subscription was released (detach, re-subscription, or a
-    /// dropped handle). The stream is over.
     Closed,
-    /// The subscriber fell behind the bounded retention: the events it
-    /// still needed were evicted from the replay ring. This is reported
-    /// explicitly instead of skipping the gap, and it is stable — the
-    /// client must re-subscribe (or take a fresh snapshot) to continue.
-    ResyncRequired {
-        /// The cursor the subscription consumed through.
-        after_cursor: RuntimeClientCursor,
-        /// The oldest cursor the runtime can still serve.
-        earliest_serviceable: RuntimeClientCursor,
-    },
     /// The native source is unavailable; no cursor is consumed or skipped.
-    Unavailable { message: String },
+    Unavailable {
+        message: String,
+    },
     /// The cursor space is exhausted; nothing further will be published.
     Exhausted,
 }
@@ -972,19 +944,9 @@ struct SubscriptionInner {
     notify: Arc<tokio::sync::Notify>,
 }
 
-/// The live delivery handle of one event subscription.
-///
-/// The handle owns **no** event buffer. It is a registration identity plus
-/// a wakeup handle over the projection's one bounded replay ring: reads
-/// pull the next retained event by cursor under the host lock. A stalled
-/// consumer therefore costs one cursor, never a growing queue, and can
-/// never make the runtime drop events silently — falling behind retention
-/// surfaces as [`EventDelivery::ResyncRequired`].
-///
-/// Cloning shares one registration; the registration is released when the
-/// last clone drops.
+/// Clones share a position. Dropping the last handle retires the registration.
 #[derive(Clone)]
-pub struct EventSubscription {
+pub struct ViewSubscription {
     inner: Arc<SubscriptionInner>,
 }
 

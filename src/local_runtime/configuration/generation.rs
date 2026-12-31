@@ -66,9 +66,7 @@ impl ProspectiveSessionConfig {
         ContextBinding {
             configuration: self.runtime_configuration(models),
             project_context_files: self.project_context_files.clone(),
-            skills: Arc::new(crate::skills::SkillSnapshot::from_discovery(
-                self.skill_discovery.clone(),
-            )),
+            skills: Arc::clone(&self.skills),
         }
     }
 
@@ -132,9 +130,7 @@ impl ProspectiveSessionConfig {
         ContextBinding {
             configuration,
             project_context_files: self.project_context_files.clone(),
-            skills: Arc::new(crate::skills::SkillSnapshot::from_discovery(
-                self.skill_discovery.clone(),
-            )),
+            skills: Arc::clone(&self.skills),
         }
     }
 

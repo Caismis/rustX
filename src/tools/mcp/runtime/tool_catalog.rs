@@ -414,12 +414,14 @@ mod tests {
             Step::Complete
         ));
         assert_eq!(catalog.tools.total, 1);
-        let tool = &catalog.tools.declarations(|| false).unwrap()[0];
+        let (tools, widths) = catalog.tools.declarations(|| false).unwrap();
+        let tool = &tools[0];
+        assert_eq!(widths, [serde_json::to_vec(tool).unwrap().len()]);
         assert_eq!(tool.name, declaration["name"]);
         assert_eq!(tool.description, declaration["description"]);
-        assert_eq!(tool.input_schema, declaration["inputSchema"]);
+        assert_eq!(*tool.input_schema, declaration["inputSchema"]);
         assert_eq!(
-            tool.output_schema.as_ref(),
+            tool.output_schema.as_deref(),
             Some(&declaration["outputSchema"])
         );
         assert_eq!(tool.title, None);
@@ -477,7 +479,7 @@ mod tests {
                         icons: vec![],
                         annotations: None,
                         app_uri: None,
-                        input_schema: json!({"type":"object"}),
+                        input_schema: json!({"type":"object"}).into(),
                         output_schema: None,
                     })
                     .unwrap();

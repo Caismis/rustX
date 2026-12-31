@@ -1,8 +1,8 @@
 import { useRef } from 'react';
 import { useReadSnapshot } from '../useReadSnapshot';
 import { isComposedTraceId } from '../../client/trace';
-import { classifyTraceError, isReplacedScopeError, rawTraceErrorDetail, type TraceReadErrorKind } from '../../client/trace-errors';
-import type { TracePage, TraceRecord } from '../../../../protocol/app-server/v107';
+import { classifyTraceError, rawTraceErrorDetail, type TraceReadErrorKind } from '../../client/trace-errors';
+import type { TracePage, TraceRecord } from '../../../../protocol/app-server/v108';
 
 export type TraceSearch = (query: string, before: string | null, current: () => boolean) => Promise<TracePage | undefined>;
 
@@ -37,7 +37,7 @@ export function useTraceSearch(search: TraceSearch | undefined, query: string, e
           loading: false,
         } : { ...state, loading: false });
       }).catch(error => {
-        if (current() && !isReplacedScopeError(error)) {
+        if (current()) {
           emit({ ...state, loading: false, error: rawTraceErrorDetail(error), errorKind: classifyTraceError(error) });
         }
       }).finally(() => { loading = false; });

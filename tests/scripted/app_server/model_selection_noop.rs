@@ -116,7 +116,7 @@ async fn assert_noop(f: &Fixture, stage: Option<&NoopStage>) {
     let (reader, _) = host
         .attach_read_only(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .unwrap();
-    let subscription = reader.subscribe_events(cursor).unwrap();
+    let subscription = reader.subscribe_view(cursor).unwrap();
 
     mark("no-op model selection");
     assert_eq!(
@@ -125,7 +125,7 @@ async fn assert_noop(f: &Fixture, stage: Option<&NoopStage>) {
     );
     assert!(matches!(
         subscription.try_next(),
-        crate::runtime_client::EventDelivery::Pending
+        crate::runtime_client::ViewDelivery::Pending
     ));
     drop(subscription);
     reader.detach();
@@ -216,7 +216,7 @@ async fn identical_explicit_selection_is_inert_during_an_attempt() {
         let (reader, _) = host
             .attach_read_only(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
             .unwrap();
-        let subscription = reader.subscribe_events(baseline.cursor).unwrap();
+        let subscription = reader.subscribe_view(baseline.cursor).unwrap();
         let execution = Arc::new(Gate::default());
         let execution_release = execution.arm_scoped();
         runtime.install_attempt_execution_gate(execution.clone());
@@ -228,7 +228,7 @@ async fn identical_explicit_selection_is_inert_during_an_attempt() {
             .unwrap();
         assert!(runtime.has_current_attempt());
         stage.set("native admitted checkpoint");
-        let crate::runtime_client::EventDelivery::Event(event) = subscription.try_next() else {
+        let crate::runtime_client::ViewDelivery::View(event) = subscription.try_next() else {
             panic!("original admitted attempt publication");
         };
         assert!(event.cursor > baseline.cursor);

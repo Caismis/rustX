@@ -72,7 +72,7 @@ async fn selected_tool_head(
 async fn assert_child_definition(
     host: &crate::runtime_client::RuntimeClientHost,
     agent: &AgentId,
-    cut: &crate::observation::cut::CheckpointReadCut,
+    cut: &crate::observation::cut::ViewSources,
     head: &TraceInspectionHead,
 ) {
     let TraceInspectionContent::Tool {
@@ -112,11 +112,7 @@ async fn assert_child_definition(
         "tool-inspect",
         crate::tools::types::ToolExecutionPolicy::ForegroundOnly,
     );
-    let expected = crate::tools::compile_model_definition(
-        &tool_definition,
-        rustx::runtime::permission::supports_elevation(&tool_definition),
-    )
-    .unwrap();
+    let expected = crate::tools::compile_model_definition(&tool_definition).unwrap();
     assert_eq!(definition["description"]["text"], expected.description);
     assert_eq!(definition["description"]["truncated"], false);
     assert_eq!(

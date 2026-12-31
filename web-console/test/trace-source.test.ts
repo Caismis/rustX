@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import type {AttemptIdentitySource,CheckpointReadCut,TraceFieldSource} from '../../protocol/app-server/v107';
+import type {AttemptIdentitySource,ViewSources,TraceFieldSource} from '../../protocol/app-server/v108';
 import {sameTraceOwner,sameTraceStep,traceAttemptKey,traceOccurrenceKey,traceRequestAccepts} from '../../protocol/app-server/trace-identity';
 import {refreshTrace,replaceTrace,selectTrace,standaloneTraceCut,traceInterestBatches,inlineTraceDetail} from '../src/client/trace';
 import {projectTrajectory} from '../src/app/trajectory/layout';
@@ -9,7 +9,7 @@ import {translator} from '../src/locale/translation';
 const owner:AttemptIdentitySource={type:'journal',domain:'journal.1',field:{sequence:1,path:['attempt_id'],encoded_bytes:9000}};
 const step:TraceFieldSource={type:'value',field:'step_id',domain:'journal.2',item_offset:0,path:['event','turn_id'],encoded_bytes:'9000'};
 const location={attempt_id:null,attempt_id_source:owner,step_id:null,step_id_source:step};
-const cut=(revision:string):CheckpointReadCut=>({conversation_id:'original',revision,through:revision,domain_revisions:{},collection_cuts:{}});
+const cut=(revision:string):ViewSources=>({conversation_id:'original',through:revision,domain_revisions:{},collection_cuts:{}});
 const tx=translator('en');
 
 it('deferred original owners and steps group by exact immutable source while missing aliases never group',()=>{
@@ -47,6 +47,6 @@ it('only actual accepted canonical locator links deferred provisional requests t
  assistant.fields=[];expect(traceRequestAccepts(request,assistant)).toBe(false);
 });
 it('deferred whole detail is never automatically materialized',()=>{
- const page={cursor:'1',domain:'trace.records.1.detail',read_cut:cut('1'),total:'1',items:[{offset:'0',identity:'trace:1',value:{id:'trace:1'},content:[],collections:[],deferred:true}],collections:[]};
+ const page={domain:'trace.records.1.detail',read_cut:cut('1'),total:'1',items:[{offset:'0',identity:'trace:1',value:{id:'trace:1'},content:[],collections:[],deferred:true}],collections:[]};
  expect(inlineTraceDetail(page,'trace:1')).toBeUndefined();
 });

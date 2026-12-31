@@ -25,7 +25,9 @@ fn turn_page_times(turns: usize) -> (Duration, Duration) {
     let measure = |store: &SqliteConversationStore| {
         let start = Instant::now();
         let offset = (turns / 64 - 1) * 64;
-        let page = store.observation_turns(Some(offset as u64), 64).unwrap();
+        let page = store
+            .observation_turns(None, Some(offset as u64), 64)
+            .unwrap();
         let elapsed = start.elapsed();
         assert_eq!(page.turns.len(), 64);
         elapsed

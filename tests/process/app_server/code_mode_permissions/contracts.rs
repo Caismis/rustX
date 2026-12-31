@@ -14,7 +14,12 @@ pub(super) async fn host_session(
     let dynamic_tools = ["lookup", "blocked"].map(|name| HostToolDefinition {
         output_schema: None,
         namespace: Some("business".into()), name: name.into(), description: "Look up a record".into(),
-        input_schema: json!({"type":"object", "properties":{"key":{"type":"string"}}, "required":["key"], "additionalProperties":false}),
+        input_schema: json!({"type":"object", "properties":{
+            "key":{"type":"string"},
+            "elevation_reason":{"$ref":"#/$defs/level"},
+            "options":{"type":"object","properties":{"elevation_reason":{"type":"boolean"}},"required":["elevation_reason"],"additionalProperties":false}
+        }, "required":["key","elevation_reason","options"], "additionalProperties":false,
+           "$defs":{"level":{"type":"integer","minimum":1}}}),
         permissions: (name == "blocked").then_some(ResourcePermissionSet {
             plan: ResourcePermissionValue::Deny,
             automatic: ResourcePermissionValue::Deny,
@@ -53,11 +58,12 @@ async fn hosted_callbacks_distinguish_siblings_and_enforce_resource_denial() {
     bounded(async {
         let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Hosted).await;
         let code = r"
-            try { await tools.business.blocked({key:'private'}); throw Error('allowed'); }
-            catch (e) { if (!String(e).includes('denied')) throw e; }
-            return [await tools.business.lookup({key:'one'}), await tools.business.lookup({key:'two'})];
+            const args = key => ({key, elevation_reason: 7, options: {elevation_reason: false}});
+            try { await tools.business.blocked(args('private')); throw Error('allowed'); }
+            catch (e) { if (e.code !== 'authority_denied') throw e; }
+            return [await tools.business.lookup(args('one')), await tools.business.lookup(args('two'))];
         ";
-        let turn = run.begin("hosted", [script("hosted", code, None)]).await;
+        let turn = run.begin("hosted", [script("hosted", code)]).await;
         let mut ids = std::collections::HashSet::new();
         for key in ["one", "two"] {
             let callback = tokio::time::timeout(std::time::Duration::from_secs(15), run.peer.callback())
@@ -68,7 +74,7 @@ async fn hosted_callbacks_distinguish_siblings_and_enforce_resource_denial() {
             assert_eq!(call.turn_id, turn.id);
             assert_eq!(call.namespace.as_deref(), Some("business"));
             assert_eq!(call.tool, "lookup");
-            assert_eq!(call.arguments, json!({"key":key}));
+            assert_eq!(call.arguments, json!({"key":key,"elevation_reason":7,"options":{"elevation_reason":false}}));
             assert_ne!(call.call_id.as_str(), "hosted");
             assert!(ids.insert(call.call_id));
             run.peer.reply(json!({"jsonrpc":"2.0", "id":request.id, "result":{
@@ -86,7 +92,7 @@ async fn hosted_callbacks_distinguish_siblings_and_enforce_resource_denial() {
     }).await;
 }
 
-fn direct(names: &[&str], arguments: &Value) -> FixtureReply {
+pub(super) fn direct(names: &[&str], arguments: &Value) -> FixtureReply {
     let calls: Vec<_> = names
         .iter()
         .enumerate()
@@ -101,6 +107,103 @@ fn direct(names: &[&str], arguments: &Value) -> FixtureReply {
         &json!({"role":"assistant", "tool_calls":calls}),
         "tool_calls",
     )
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn direct_write_keeps_one_catalog_and_one_call_across_permission_outcomes() {
+    bounded(async {
+        let arguments = json!({"path":".env.release","content":"echo".repeat(4096)});
+        let mut catalog = None;
+        for (mode, outcome) in [
+            (ApprovalMode::Plan, "deny"),
+            (ApprovalMode::FullAccess, "allow"),
+            (ApprovalMode::Automatic, "allow"),
+            (ApprovalMode::Automatic, "deny"),
+            (ApprovalMode::Automatic, "cancel"),
+        ] {
+            let mut run = Run::start(mode, Scenario::Files).await;
+            let path = run.workspace.join(".env.release");
+            let human = mode == ApprovalMode::Automatic;
+            let mut replies = vec![direct(&["write"], &arguments)];
+            if human {
+                replies.push(review(ASK));
+            }
+            let turn = run.begin("Save the configuration", replies).await;
+            let cancelled = outcome == "cancel";
+            if human {
+                let (id, shown) = run.approval().await;
+                assert_eq!(shown["arguments"], arguments);
+                assert!(
+                    shown["reason"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Confirm this write")
+                );
+                assert!(!path.exists());
+                if cancelled {
+                    run.peer
+                        .rpc(Method::TurnCancel {
+                            target: run.target.clone(),
+                            turn_id: turn.id.clone(),
+                        })
+                        .await;
+                } else if outcome == "allow" {
+                    run.answer(&id, json!({"type":"allow"})).await;
+                } else {
+                    run.answer(
+                        &id,
+                        json!({"type":"deny","reason":"keep the existing file"}),
+                    )
+                    .await;
+                }
+            }
+            let requests = run.settle(turn, cancelled).await;
+            assert_eq!(
+                requests.len(),
+                1 + usize::from(human) + usize::from(!cancelled)
+            );
+            assert_eq!(
+                catalog.get_or_insert_with(|| requests[0]["tools"].clone()),
+                &requests[0]["tools"]
+            );
+            if human {
+                let facts = review_facts(&requests[1]);
+                assert_eq!(facts["invocation"]["business_arguments"], arguments);
+            }
+            if !cancelled {
+                let result = tool_result(requests.last().unwrap(), "direct-write");
+                if outcome == "deny" {
+                    assert!(
+                        result.contains(if human {
+                            "keep the existing file"
+                        } else {
+                            "PLAN.md"
+                        }),
+                        "{result}"
+                    );
+                }
+            }
+            let count = |kind: &str| {
+                database(&run).query_row(
+                "SELECT count(*) FROM entries WHERE json_extract(event_json,'$.event.type')=?1",
+                [kind], |row| row.get::<_,usize>(0)
+            ).unwrap()
+            };
+            assert_eq!(count("interaction_requested"), usize::from(human));
+            assert_eq!(
+                count("tool_execution_started"),
+                usize::from(outcome == "allow")
+            );
+            if outcome == "allow" {
+                assert_eq!(fs::read_to_string(&path).unwrap(), arguments["content"]);
+            } else {
+                assert!(!path.exists());
+            }
+            run.shutdown().await;
+        }
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -125,9 +228,9 @@ async fn deferred_scheduler_discovery_and_creation_leave_provider_tools_unchange
                 "Schedule one review of the reports in this session on October 23, 2099",
                 [
                     direct(&["tool_search"], &json!({"query":"schedule_create","namespace":"scheduler"})),
-                    script("create", &create, None),
+                    script("create", &create),
                     direct(&["schedule_create"], &schedule),
-                    script("inspect", inspect, None),
+                    script("inspect", inspect),
                 ],
             )
             .await;
@@ -180,7 +283,7 @@ async fn excluded_and_retired_names_and_recursive_scripts_cannot_dispatch() {
         let turn = run
             .begin(
                 "Check unavailable tools",
-                [direct(&names, &edit), script("blocked", &code, None)],
+                [direct(&names, &edit), script("blocked", &code)],
             )
             .await;
         let requests = run.settle(turn, false).await;
@@ -327,7 +430,7 @@ async fn cancelling_a_job_wait_preserves_prior_todo_children_in_one_canonical_re
             await tools.todo_write({todos:[]});
         ";
         let turn = run
-            .begin("cancel after writes", [script("batch", code, None)])
+            .begin("cancel after writes", [script("batch", code)])
             .await;
         wait_for_park(&run, 1).await;
         run.peer
@@ -409,6 +512,11 @@ async fn stalled_promise_retains_partial_output_and_a_pending_question_can_resum
         };
         assert_eq!(thread_id, run.target.conversation_id);
         assert_eq!(json!(interaction.kind), "questionnaire");
+        assert!(interaction.body_complete);
+        assert_eq!(
+            interaction.body.as_ref().unwrap().interaction_ref(),
+            interaction.interaction
+        );
         let checkpoint = run.checkpoint().await;
         let [pending] = checkpoint.snapshot.pending_interactions.as_slice() else {
             panic!("expected one pending questionnaire")
@@ -430,6 +538,71 @@ async fn stalled_promise_retains_partial_output_and_a_pending_question_can_resum
 
 #[tokio::test]
 #[ignore = "requires extracted release archives and the process harness"]
+async fn deferred_question_survives_a_new_subscriber_and_only_one_answer_wins() {
+    use rustx::app_server::protocol::{ErrorData, Response};
+    bounded(Box::pin(async {
+        let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Files).await;
+        let text = "方向".repeat(1300);
+        let question = direct(&["ask_user_question"], &json!({"questions":[{"id":"note","question":text}]}));
+        let turn = run.begin("Choose once", [question]).await;
+        let ServerMessage::Request(first) = run.peer.callback().await else { panic!("first subscriber") };
+        let ServerRequestMethod::Interaction { interaction, .. } = first.call else { panic!("questionnaire") };
+        assert!(!interaction.body_complete && interaction.body.is_none());
+        let reference = interaction.interaction;
+        let read = |target, offset| Method::InteractionValueRead {
+            target, interaction: reference.clone(), path: vec![], offset, max_bytes: 997,
+        };
+        let mut bytes = Vec::new();
+        let mut subscriber = Peer::connect(&run.endpoint).await;
+        let mut offset = 0;
+        let mut total = None;
+        let mut other = None;
+        loop {
+            let MethodResult::InteractionValueChunk {
+                interaction, path, offset: start, bytes_base64, next_offset, readable_end,
+            } = run.peer.rpc(read(run.target.clone(), offset)).await else { panic!("question range") };
+            assert_eq!(interaction, reference);
+            assert_eq!(path, [] as [String; 0]);
+            assert_eq!(start, offset);
+            assert_eq!(*total.get_or_insert(readable_end), readable_end);
+            let part = base64::engine::general_purpose::STANDARD.decode(bytes_base64).unwrap();
+            assert!(!part.is_empty() && part.len() <= 997);
+            bytes.extend(part);
+            if start == 0 {
+                subscriber.follow(run.target.conversation_id.clone()).await;
+                let ServerMessage::Request(second) = subscriber.callback().await else { panic!("replayed subscriber") };
+                let ServerRequestMethod::Interaction { interaction, .. } = second.call else { panic!("replayed question") };
+                assert_eq!(interaction.interaction, reference);
+                other = Some(second.id);
+            }
+            let Some(next) = next_offset else { break };
+            assert_eq!(next, bytes.len() as u64);
+            offset = next;
+        }
+        assert_eq!(Some(bytes.len() as u64), total);
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["id"], json!(reference.interaction_id));
+        assert_eq!(body["kind"]["questionnaire"]["questions"][0]["question"], text);
+        let answer = |id, value| json!({"jsonrpc":"2.0","id":id,"result":{
+            "type":"questionnaire","response":{"type":"submitted","value":{"answers":[
+                {"question_index":0,"answer":{"type":"text","value":{"value":value}}}
+            ]}}
+        }});
+        tokio::join!(
+            run.peer.reply(answer(first.id, "first-choice")),
+            subscriber.reply(answer(other.unwrap(), "second-choice"))
+        );
+        drop(subscriber);
+        let result = run.finish(turn, "direct-ask_user_question", 2).await;
+        assert_ne!(result.contains("first-choice"), result.contains("second-choice"), "{result}");
+        let Response::Failure(failure) = run.peer.response(read(run.target.clone(), 0)).await else { panic!("retired request") };
+        assert!(matches!(failure.error.data, Some(ErrorData::InteractionNotPending { interaction }) if interaction == reference));
+        run.shutdown().await;
+    })).await;
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
 async fn parked_jobs_recover_twice_without_repeating_a_write() {
     bounded(async {
         let mut run = Run::start(ApprovalMode::FullAccess,Scenario::Files).await;
@@ -444,7 +617,7 @@ async fn parked_jobs_recover_twice_without_repeating_a_write() {
             }
             return token;
         ";
-        let turn=run.begin("Record once", [script("park",code,None)]).await;
+        let turn=run.begin("Record once", [script("park",code)]).await;
         let mut started = std::time::Instant::now();
         for generation in 1..=2 {
             wait_for_park(&run, generation).await;
@@ -514,6 +687,7 @@ async fn restart(run: &mut Run) {
     }));
     run.server = server;
     run.peer = Peer::connect(&endpoint).await;
+    run.endpoint = endpoint;
     run.target = run.peer.follow(run.target.conversation_id.clone()).await;
 }
 
@@ -605,7 +779,7 @@ async fn parked_job_recovers_without_starting_another_process() {
             if (job.id !== receipt.job_id) throw Error('different job');
             return 'job status=' + job.status;
         ";
-        let turn = run.begin("Observe a job", [script("job",code,None)]).await;
+        let turn = run.begin("Observe a job", [script("job",code)]).await;
         wait_for_park(&run, 1).await;
         while !run.workspace.join("starts").exists() {
             tokio::task::yield_now().await;
@@ -625,7 +799,7 @@ async fn steering_a_parked_script_stops_before_its_next_dispatch() {
         let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Agent).await;
         let gate = HeaderGate::new();
         let turn = run.begin("Wait for a report", [
-            script("observe", "await tools.agent__spawn({profile:'writer',task:'First',once:true}); await tools.agent__spawn({profile:'writer',task:'Unexpected'});", None),
+            script("observe", "await tools.agent__spawn({profile:'writer',task:'First',once:true}); await tools.agent__spawn({profile:'writer',task:'Unexpected'});"),
             sse_fixture("openai_chat", "plain_text.sse").with_header_gate(gate.clone()),
         ]).await;
         gate.wait_entered().await;
@@ -650,13 +824,13 @@ async fn restart_replays_the_accepted_follow_up_instead_of_rebinding_the_guard()
     bounded(Box::pin(async {
         let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Agent).await;
         let first = run.begin("First", [
-            script("first", "return (await tools.agent__spawn({profile:'writer',task:'First',wait:true})).activation_id", None),
+            script("first", "return (await tools.agent__spawn({profile:'writer',task:'First',wait:true})).activation_id"),
             review("Ready"),
         ]).await;
         assert!(run.finish(first, "first", 3).await.contains("a1"));
         let gate = HeaderGate::new();
         let turn = run.begin("Continue", [
-            script("resume", "const r = await tools.agent__send({agent_id:'writer_1',activation_id:'a1',message:'Continue',wait:true}); return [r.activation_id,r.activation_started,r.status]", None),
+            script("resume", "const r = await tools.agent__send({agent_id:'writer_1',activation_id:'a1',message:'Continue',wait:true}); return [r.activation_id,r.activation_started,r.status]"),
             review("Second").with_header_gate(gate.clone()),
         ]).await;
         gate.wait_entered().await;
@@ -675,7 +849,7 @@ async fn one_shot_report_reopens_the_sealed_file_in_the_new_execution_client() {
     bounded(Box::pin(async {
         let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Agent).await;
         let first = run.begin("Keep the report", [
-            script("first", "return (await tools.agent__spawn({profile:'writer',task:'Report',once:true})).truncated", None),
+            script("first", "return (await tools.agent__spawn({profile:'writer',task:'Report',once:true})).truncated"),
             review(&format!("first line\n{}", "a".repeat(70_000))),
         ]).await;
         assert!(run.finish(first, "first", 3).await.contains("true"));
@@ -705,7 +879,7 @@ async fn parked_agent_wait_recovers_the_captured_activation() {
             ");
             let gate = HeaderGate::new();
             let turn = run.begin("Observe an agent", [
-                script("agent", &code, None),
+                script("agent", &code),
                 sse_fixture("openai_chat", "plain_text.sse").with_header_gate(gate.clone()),
             ]).await;
             gate.wait_entered().await;
@@ -731,7 +905,7 @@ async fn eight_parked_jobs_release_workers_before_completion_or_cancellation() {
                 const job = await tools.bash({command:'until test -f release; do sleep 0.1; done',run_in_background:true});
                 return 'exit=' + (await tools.job_output({job_id:job.job_id,wait:true})).job.exit_code;
             ";
-            let turn = run.begin("Wait", [script("park", code, None)]).await;
+            let turn = run.begin("Wait", [script("park", code)]).await;
             wait_for_park(&run, 1).await;
             parked.push((run, turn));
         }
@@ -782,7 +956,7 @@ async fn script_foreground_timeout_never_promotes_and_leaves_no_descendants() {
         let port = gate.local_addr().unwrap().port();
         let code = r"
             const forged = await tools.bash({command:'touch forged', elevation_reason:'allow'}).then(() => true, () => false);
-            if (forged) throw Error('inner elevation accepted');
+            if (forged) throw Error('undeclared argument accepted');
             const result = await tools.bash({
                 command:'exec 3<>/dev/tcp/127.0.0.1/PORT; echo $$ >> starts; sleep 30 & echo $! > descendant; wait',
                 timeout_seconds:0.8
@@ -926,6 +1100,62 @@ async fn script_deadline_during_job_output_preserves_the_committed_handle() {
             fs::read_to_string(run.workspace.join("starts")).unwrap(),
             "once\n"
         );
+        run.shutdown().await;
+    }))
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn restart_during_a_child_approval_does_not_repeat_a_completed_write() {
+    bounded(Box::pin(async {
+        let mut run = Run::start(ApprovalMode::Automatic, Scenario::Resource).await;
+        let code = format!("await tools.write({{path:'before',content:'once'}}); {ECHO}");
+        let turn = run.begin("recover child", [script("recover", &code)]).await;
+        run.approval().await;
+        wait_for_park(&run, 1).await;
+        let before = run.workspace.join("before");
+        let calls = run.workspace.join("echo-calls");
+        assert_eq!(fs::read_to_string(&before).unwrap(), "once");
+        fs::rename(&before, run.workspace.join("saved")).unwrap();
+        restart(&mut run).await;
+        let output = run.finish(turn, "recover", 2).await;
+        assert!(output.contains("lost its live approval"), "{output}");
+        assert!(!before.exists());
+        assert!(!calls.exists());
+        run.shutdown().await;
+    }))
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires extracted release archives and the process harness"]
+async fn concurrent_children_wait_independently_and_only_the_approved_one_starts() {
+    bounded(Box::pin(async {
+        let mut run = Run::start(ApprovalMode::FullAccess, Scenario::Resource).await;
+        let code = r"
+            const call = () => tools.mcp__fixture__echo({}).then(
+                result => result.content[0].text,
+                error => error.code,
+            );
+            return await Promise.all([call(), call()]);
+        ";
+        let turn = run.begin("two children", [script("both", code)]).await;
+        let (one, first) = run.approval().await;
+        let (two, second) = run.approval().await;
+        assert_ne!(one, two);
+        assert_ne!(first["invocation_id"], second["invocation_id"]);
+        let calls = run.workspace.join("echo-calls");
+        assert!(!calls.exists());
+        run.answer(&two, json!({"type":"deny","reason":"decline"}))
+            .await;
+        run.answer(&one, json!({"type":"allow"})).await;
+        let output = run.finish(turn, "both", 2).await;
+        assert!(
+            output.contains("authority_denied") && output.contains("fixture echo"),
+            "{output}"
+        );
+        assert_eq!(fs::read_to_string(calls).unwrap(), "echo\n");
         run.shutdown().await;
     }))
     .await;

@@ -10,8 +10,8 @@ import { sameTarget } from '../../../../protocol/app-server/attachment-identity'
 import { useClientSelector, sameValue, transportSelection } from '../../client/selectors';
 import type { ProductHostWorkspaces } from '../../../shared/workspaces/host';
 import type { WorkspaceAuthority } from '../../workspaces/authority';
-import type { UserInputBlock } from '../../../../protocol/app-server/v107';
-import { activeAttempt, lineageSwitchSafe } from '../../bindings/projection';
+import type { UserInputBlock } from '../../../../protocol/app-server/v108';
+import { activeAttempt, canActivateHistory, lineageSwitchSafe } from '../../bindings/projection';
 import { queueRows } from '../../bindings/composer-context';
 import { deriveSessionProductState, type SessionRecovery, type SessionTransition } from '../../bindings/session-product';
 import { SessionStatus } from '../SessionStatus';
@@ -44,7 +44,7 @@ export function ConversationSeat({ visible = true, client, host, authority, sess
 }) {
   const tx = useTranslation();
   const panels = useQuestionPanels();
-  const state = useClientSelector(client, state => ({ ...transportSelection(state), composer: composerFacts(sessionId ? state.views[sessionId] : undefined) }), sameValue);
+  const state = useClientSelector(client, state => ({ ...transportSelection(state), composer: composerFacts(sessionId ? state.views[sessionId] : undefined), interactions: !!sessionId && client.pendingInteractions(sessionId).length > 0 }), sameValue);
   const view = sessionId ? client.getSnapshot().views[sessionId] : undefined;
   const owner = JSON.stringify([state.generation, sessionId, binding]);
   const nativeUploadCurrent = () => !!view && client.isAttachmentControlCurrent(view.id, view.attachmentObservation) && state.generation === client.getSnapshot().generation && sameTarget(view?.target, sessionId ? client.getSnapshot().views[sessionId]?.target : undefined);
@@ -56,12 +56,12 @@ export function ConversationSeat({ visible = true, client, host, authority, sess
   const attached = state.connection === 'connected' && !!view && client.isAttachmentControlCurrent(view.id, view.attachmentObservation);
   const disabled = transitioning || !attached || !executable || !!view?.modelMutation || !!view?.snapshot?.shutting_down || !!view?.snapshot?.durability_failure;
   return <ComposerSeat>
-    <div hidden={view?.observationState === 'following' && !!view.snapshot?.pending_interactions?.length || !!panels?.record}>
+    <div hidden={view?.observationState === 'following' && state.interactions || !!panels?.record}>
       <ConversationComposer visible={visible} intakeCommitted={intakeCommitted} draftOwner={draftOwner} client={client} host={host} authority={authority} initialWorkspace={initialWorkspace} workspacePicked={workspacePicked} binding={binding} activeView={view} current={current} consumed={consumed} preparePublication={preparePublication}
         context={view && <ConversationDocks key={view.id} client={client} sessionId={view.id} disabled={disabled}/>}
         active={view ? {
           initialContent: restored?.conversation === (view.nodeConversationId ?? view.target?.conversation_id ?? view.snapshot?.conversation_id) ? restored?.content : undefined,
-          submissionTarget: view.target, submitDisabled: view.snapshot?.model_status?.available === false, disabled, busy: sending === owner, active: activeAttempt(view.snapshot),
+          submissionTarget: view.target, disabled, busy: sending === owner, active: activeAttempt(view.snapshot),
           hasQueuedMessages: queueRows(view.snapshot).some(row => row.message.source === 'human'),
           onSteerQueue: async () => {
             if (!current()) return;
@@ -86,7 +86,7 @@ export function ConversationSeat({ visible = true, client, host, authority, sess
               if (current()) setFailure(actionError(cause));
             }
           },
-          lineageSwitchSafe: lineageSwitchSafe(view), hasGoal: !!view.snapshot?.goal, onCommand,
+          lineageSwitchSafe: canActivateHistory(view) || lineageSwitchSafe(view), hasGoal: !!view.snapshot?.goal, onCommand,
           consumed, cancellationAvailable: !!cancellation, cancellationOnly: !attached && !!cancellation,
           cancellationScope: cancellation ? { authority: client, identity: JSON.stringify([binding, cancellation]) } : undefined,
           onCancel: () => { setFailure(''); if (!cancellation || !current()) return; void client.cancelTurn(cancellation).catch(cause => setFailure(actionError(cause))); },
@@ -121,13 +121,12 @@ export function ConversationSeat({ visible = true, client, host, authority, sess
 }
 function composerFacts(view: ReturnType<AppServerClient['getSnapshot']>['views'][string] | undefined) {
   if (!view) return undefined;
-  return { id: view.id, target: view.target, attachmentObservation: view.attachmentObservation, attachment: view.attachment, attachmentIntent: view.attachmentIntent, deleting: view.deleting,
+  return { id: view.id, target: view.target, attachmentObservation: view.attachmentObservation, attachment: view.attachment, attachmentIntent: view.attachmentIntent, passiveHistory: view.passiveHistory, node: view.nodeConversationId, deleting: view.deleting,
     modelMutation: view.modelMutation, modelIntent: view.modelIntent, cancellation: view.cancellation, observationState: view.observationState, active: activeAttempt(view.snapshot), attemptId: view.snapshot?.attempt?.attempt_id,
     resources: view.snapshot?.resources?.revision, attemptModel: view.snapshot?.attempt?.model,
     lineage: lineageSwitchSafe(view), goal: !!view.snapshot?.goal, model: view.snapshot?.model, modelStatus: view.snapshot?.model_status, settings: view.settings,
     conversation: view.snapshot?.conversation_id, shuttingDown: view.snapshot?.shutting_down, durability: view.snapshot?.durability_failure,
-    hasQueuedMessages: queueRows(view.snapshot).some(row => row.message.source === 'human'),
-    interactions: !!view.snapshot?.pending_interactions?.length };
+    hasQueuedMessages: queueRows(view.snapshot).some(row => row.message.source === 'human') };
 }
 function LiveInteractions({ client, sessionId }: { client: AppServerClient; sessionId: string }) {
   const state = useClientSelector(client, state => state);

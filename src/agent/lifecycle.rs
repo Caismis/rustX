@@ -84,11 +84,9 @@
 //! - decide the attempt's terminal outcome.
 //!
 //! Both seams are values on one **required** immutable [`AttemptLifecycle`]
-//! configuration. [`AttemptLifecycle::inert`] is the identity configuration:
-//! its policy always enters and it has no registered observers, so no deferred
-//! context is produced. There is no optional/`Option`-shaped branch whose mere
-//! presence changes ordering or cancellation semantics, and there is no hook
-//! chain, middleware, or around-dispatch wrapper.
+//! configuration. The runtime binds its effective permission policy before
+//! the attempt starts. With [`AttemptLifecycle::full_access`], every step enters
+//! and the observer list starts empty.
 //!
 //! # Owners, not a chain
 //!
@@ -160,8 +158,8 @@ use crate::runtime::interaction::{
     QuestionnaireRequester,
 };
 use crate::runtime::permission::{
-    ClassificationHints, ElevationReason, PermissionDecisionKind, PermissionFacts,
-    ResourcePermissionValue, classify_tool_kind, evaluate_permission,
+    ClassificationHints, PermissionDecisionKind, PermissionFacts, ResourcePermissionValue,
+    classify_tool_kind, evaluate_permission,
 };
 use crate::runtime::types::ApprovalMode;
 use crate::tools::types::{ToolExecutionResult, ToolInvocationMode, ToolOrigin};
@@ -316,10 +314,7 @@ pub struct PreToolView<'a> {
     /// before normalization, or Workflow's exact prepared arguments.
     /// This is descriptive evidence, never a policy replacement channel.
     pub audit_arguments: &'a serde_json::Value,
-    /// Snapshot of the callable names and deferred grants for whole-script review.
-    pub script_capabilities: Option<&'a serde_json::Value>,
-    /// Optional runtime-owned elevation reason extracted from invocation metadata.
-    pub elevation_reason: Option<&'a str>,
+    pub(crate) bash_analysis: Option<&'a crate::runtime::permission::BashAnalysis>,
     /// Workspace root for PLAN.md authorization, when known.
     pub workspace_root: Option<&'a std::path::Path>,
     /// Bound Write/Edit mutation target prepared by the native mutation owner
@@ -350,7 +345,6 @@ impl PreToolView<'_> {
             origin: self.origin.clone(),
             mode: self.mode,
             approval_mode,
-            elevation_reason: self.elevation_reason.map(str::to_owned),
             cwd: self.workspace_root.map(|path| path.display().to_string()),
             arguments: self.arguments.clone(),
             audit_arguments: self.audit_arguments.clone(),
@@ -483,27 +477,20 @@ impl ConfiguredApprovalPolicy {
 
 impl ConfiguredApprovalPolicy {
     fn classify(&self, view: &PreToolView<'_>) -> crate::runtime::permission::PermissionDecision {
-        let bash_command = view
-            .arguments
-            .get("command")
-            .and_then(|value| value.as_str())
-            .filter(|_| view.tool_name == "bash");
         let hints = ClassificationHints {
             workspace_root: view.workspace_root,
             mutation_target: view.mutation_target,
-            bash_command,
+            bash: view.bash_analysis,
             goal_action: view
                 .arguments
                 .get("action")
                 .and_then(serde_json::Value::as_str),
         };
-        let (kind, bash) = classify_tool_kind(view.tool_id, view.tool_name, view.origin, &hints);
+        let kind = classify_tool_kind(view.tool_id, view.tool_name, view.origin, &hints);
         let facts = PermissionFacts {
             mode: self.mode,
             kind,
             resource: view.resource_permission,
-            elevation_reason: view.elevation_reason.and_then(ElevationReason::new),
-            bash,
         };
         evaluate_permission(&facts)
     }
@@ -554,10 +541,7 @@ impl PreToolPolicy for ConfiguredApprovalPolicy {
                             }
                         }
                     };
-                    crate::runtime::permission::review::decision_after_review(
-                        verdict,
-                        view.elevation_reason,
-                    )
+                    crate::runtime::permission::review::decision_after_review(verdict)
                 }
             })
         })
@@ -588,10 +572,7 @@ impl PreToolPolicy for ConfiguredApprovalPolicy {
 ///   identity question (`tool_id` + `origin`); an MCP or Python tool publicly
 ///   named `read` must never be classified as the native rustX Read
 ///   capability, and leaving the name out makes that structural.
-/// - The **raw provider payload**. `arguments` is the stripped, schema-
-///   validated business argument value: the reserved `__rustx_*` invocation
-///   metadata has already been removed by preflight, and no wire-format
-///   envelope is exposed.
+/// - The **raw provider payload**. `arguments` contains the validated business object.
 ///
 /// [`PreparedInvocation`]: crate::tools::executor::PreparedInvocation
 #[derive(Debug, Clone, PartialEq)]
@@ -606,8 +587,7 @@ pub struct ObservedToolInvocation {
     /// background dispatch**, not the completion of the detached work. An
     /// observer must not infer an external side effect from it.
     pub mode: ToolInvocationMode,
-    /// The stripped business arguments, exactly as validated against the
-    /// canonical schema before execution.
+    /// Business arguments validated against the canonical schema.
     pub arguments: serde_json::Value,
 }
 
@@ -649,8 +629,7 @@ pub struct ToolResultObservation<'a> {
     /// resolution.
     ///
     /// `None` means the call never produced a canonical invocation: preflight
-    /// rejected it (invalid reserved invocation metadata or a business schema
-    /// violation) and its result slot is the deterministic rejection. A
+    /// rejected invalid arguments and filled the result slot. A
     /// rejected call therefore exposes no invocation arguments, because none
     /// were ever validated — `tool_id` and `origin` above still identify the
     /// resolved capability.
@@ -757,14 +736,7 @@ impl RegisteredToolResultObserver {
     }
 }
 
-/// The one required immutable lifecycle configuration of an attempt.
-///
-/// Every `AgentExecution` is constructed with exactly one of these. The
-/// identity configuration ([`AttemptLifecycle::inert`]) preserves the
-/// pre-#56 behavior exactly: every batch enters and no deferred context is
-/// produced. Because the configuration is required and total, no code path
-/// branches on "is a hook attached?", so attaching a seam cannot change
-/// ordering, cancellation, or settlement semantics.
+/// The immutable policies and observers bound to one attempt.
 #[derive(Clone)]
 pub struct AttemptLifecycle {
     pre_step: Arc<dyn PreStepPolicy>,
@@ -789,27 +761,18 @@ impl core::fmt::Debug for AttemptLifecycle {
     }
 }
 
-impl Default for AttemptLifecycle {
-    fn default() -> Self {
-        Self::inert()
-    }
-}
-
 impl AttemptLifecycle {
-    /// The identity configuration: enter every step, defer no context, and
-    /// authorize with Full Access until a caller applies an explicit mode.
-    ///
-    /// Production attempt construction always chains
-    /// `Self::with_approval_mode_and_reviewer`. Direct fixture construction
-    /// that needs Plan or Automatic must opt in; freezing Plan here made
-    /// non-interactive suites hang on Elevate Ask despite Full Access
-    /// reminder policy on `crate::agent::execution::AgentExecutionRuntimePolicy`.
+    /// Full Access with no interaction provider or observers.
     #[must_use]
-    pub fn inert() -> Self {
+    pub fn full_access() -> Self {
+        Self::from_policy(ConfiguredApprovalPolicy::new(ApprovalMode::FullAccess))
+    }
+
+    pub(crate) fn from_policy(policy: ConfiguredApprovalPolicy) -> Self {
         Self {
             pre_step: Arc::new(AlwaysEnter),
-            pre_tool: Arc::new(ConfiguredApprovalPolicy::new(ApprovalMode::FullAccess)),
-            approval_mode: ApprovalMode::FullAccess,
+            approval_mode: policy.mode,
+            pre_tool: Arc::new(policy),
             interaction: InteractionBinding::Unavailable,
             tool_results: Vec::new(),
         }
@@ -831,23 +794,6 @@ impl AttemptLifecycle {
     #[must_use]
     pub fn with_pre_tool_policy(mut self, policy: Arc<dyn PreToolPolicy>) -> Self {
         self.pre_tool = policy;
-        self
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_approval_mode(mut self, mode: ApprovalMode) -> Self {
-        self.approval_mode = mode;
-        self.pre_tool = Arc::new(ConfiguredApprovalPolicy::new(mode));
-        self
-    }
-
-    pub(crate) fn with_approval_mode_and_reviewer(
-        mut self,
-        mode: ApprovalMode,
-        reviewer: Arc<dyn crate::runtime::permission::review::PermissionReviewPort>,
-    ) -> Self {
-        self.approval_mode = mode;
-        self.pre_tool = Arc::new(ConfiguredApprovalPolicy::new(mode).with_reviewer(reviewer));
         self
     }
 
@@ -1014,7 +960,7 @@ mod tests {
         arguments: &'a serde_json::Value,
     ) -> PreToolView<'a> {
         PreToolView {
-            script_capabilities: None,
+            bash_analysis: None,
             task: None,
             conversation_id,
             execution: crate::runtime::interaction::InteractionExecution::Attempt {
@@ -1028,7 +974,6 @@ mod tests {
             mode: ToolInvocationMode::Foreground,
             arguments,
             audit_arguments: arguments,
-            elevation_reason: None,
             workspace_root: None,
             mutation_target: None,
             resource_permission: ResourcePermissionValue::Default,
@@ -1137,8 +1082,8 @@ mod tests {
             ConfiguredApprovalPolicy::new(ApprovalMode::Automatic)
                 .evaluate(&write, &cancellation)
                 .await
-                .expect("automatic write without reviewer fails closed"),
-            PreToolDecision::Deny { .. }
+                .expect("automatic write without a reviewer requires a human decision"),
+            PreToolDecision::Ask { reason } if reason.contains("review unavailable")
         ));
         let scripted = std::sync::Arc::new(
             crate::runtime::permission::review::ScriptedPermissionReviewer {
@@ -1185,7 +1130,7 @@ mod tests {
                 .evaluate(&large_write, &cancellation)
                 .await
                 .unwrap(),
-            PreToolDecision::Deny { .. }
+            PreToolDecision::Ask { reason } if reason.contains("review unavailable")
         ));
     }
 }

@@ -453,7 +453,7 @@ chat_reasoning_replay = "omit"
             CapabilityRevision::new(1),
             Arc::new(registry),
             Arc::new(available),
-            Arc::new(SkillSnapshot::new(Vec::new())),
+            Arc::new(SkillSnapshot::default()),
             ToolEnvironment::new(),
             Arc::new(McpRuntimeLeaseAuthority::empty()),
             Arc::new(std::collections::BTreeMap::new()),

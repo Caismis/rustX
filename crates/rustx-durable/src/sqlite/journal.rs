@@ -67,7 +67,7 @@ pub(super) fn read_tail(
         .map_err(|error| crate::sqlite::sqlite_error(&error, format!("reserve Journal entry: {error}")))
 }
 
-fn decode_journal_row(
+pub(super) fn decode_journal_row(
     row: &rusqlite::Row<'_>,
     conversation_id: &ConversationId,
 ) -> Result<RuntimeEventEnvelope, ConversationStoreError> {
@@ -435,7 +435,7 @@ impl JournalStore for SqliteConversationStore {
                     }
                     let shared = observation_receipt::workflow_terminal(
                         transaction,
-                        &store.conversation_id,
+                        &store,
                         &persisted_terminal.event,
                         &persisted_output.event,
                     )
@@ -851,6 +851,7 @@ pub(super) fn persist_event_tx_with_requests(
     } else {
         validate_event_reference_with_requests(
             requests,
+            Some(&guard.history),
             &event,
             canonical.as_ref().map(|entry| entry.message.message),
         )?;
@@ -962,7 +963,6 @@ pub(super) fn persist_event_tx_with_requests(
         event_insert::prepared(
             guard,
             transaction,
-            conversation_id,
             &mut event,
             &json,
             prepare_observation,

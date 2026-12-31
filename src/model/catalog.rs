@@ -1505,13 +1505,14 @@ mod tests {
                 state.read_source().catalog_source(),
             )),
         ));
-        let cut = crate::observation::cut::CheckpointReadCut {
+        let cut = crate::observation::cut::ViewSources {
             canonical_foreground: None,
             conversation_id: crate::runtime::identity::ConversationId::new(
                 "conv_01900000-0000-7000-8000-000000000011",
             ),
             activation_id: None,
-            revision: 0,
+
+            live: None,
             through: 0,
             source_cut: None,
             domain_revisions: crate::observation::metadata::MetadataFragment::default(),

@@ -195,7 +195,7 @@ pub(super) fn assert_reminder_activation_refresh(
 fn assert_started_permission_reminder(
     after: &rustx::model::snapshot::RequestSnapshot,
     request: &ModelRequest,
-) {
+) -> u64 {
     let owner = rustx::runtime::identity::ContextContributorIdentity::Native(
         rustx::runtime::identity::NativeContextContributor::PermissionReminder,
     );
@@ -231,14 +231,15 @@ fn assert_started_permission_reminder(
         user.kind,
         InboundKind::Context(ContextKind::NativeEnvironment)
     );
+    let [UserContentBlock::Text(reminder)] = user.content.as_slice() else {
+        panic!("expected one permission reminder");
+    };
     assert_eq!(
-        user.content,
-        vec![UserContentBlock::Text(TextBlock {
-            text: format!(
-                "<system-reminder>\n{}\n</system-reminder>",
-                rustx::runtime::permission::permission_reminder_text(after.permission_mode)
-            ),
-        })]
+        reminder.text,
+        format!(
+            "<system-reminder>\n{}\n</system-reminder>",
+            rustx::runtime::permission::permission_reminder_text(after.permission_mode)
+        )
     );
     assert_eq!(
         after
@@ -247,6 +248,7 @@ fn assert_started_permission_reminder(
             .count(),
         0
     );
+    u64::try_from(reminder.text.len()).unwrap()
 }
 
 fn done(reason: ModelFinishReason) -> ModelEvent {
@@ -618,7 +620,7 @@ async fn run_continuation_case(
             crate::scripted_suites::support::default_execution_policy(),
             runtime,
             &tool_runtime,
-            rustx::agent::AttemptLifecycle::inert(),
+            rustx::agent::AttemptLifecycle::full_access(),
         )
         .expect("conversation identity matches the tool runtime")
         .run()
@@ -809,7 +811,7 @@ async fn proactive_compaction_accounts_for_frozen_extension_system_sections() {
             crate::scripted_suites::support::default_execution_policy(),
             runtime,
             &tool_runtime,
-            rustx::agent::AttemptLifecycle::inert(),
+            rustx::agent::AttemptLifecycle::full_access(),
         )
         .expect("conversation identity matches the tool runtime")
         .run()
@@ -923,7 +925,7 @@ async fn proactive_compaction_before_the_next_turn() {
             crate::scripted_suites::support::default_execution_policy(),
             runtime,
             &tool_runtime,
-            rustx::agent::AttemptLifecycle::inert(),
+            rustx::agent::AttemptLifecycle::full_access(),
         )
         .expect("conversation identity matches the tool runtime")
         .run()
@@ -1041,7 +1043,8 @@ async fn proactive_compaction_before_the_next_turn() {
         "first request carries the initial history"
     );
     assert_eq!(requests[1].messages.len(), 4);
-    assert_started_permission_reminder(&result.snapshot_history()[1], &requests[1]);
+    let reminder_bytes =
+        assert_started_permission_reminder(&result.snapshot_history()[1], &requests[1]);
     let limits = engine(230, 0, 5, estimator.clone());
     let hard_limit = limits.admissible_input_limit(1).unwrap();
     let proactive_limit = limits.proactive_input_limit(1).unwrap();
@@ -1061,7 +1064,16 @@ async fn proactive_compaction_before_the_next_turn() {
         &requests[1].effective_system_prompt,
         &requests[1].tools,
     );
-    assert_eq!(prospective_minimum, 216);
+    let summary_and_tool_pair = estimator.estimate_input(
+        &minimum_retaining_pair[..3],
+        &requests[1].effective_system_prompt,
+        &requests[1].tools,
+    );
+    assert_eq!(summary_and_tool_pair, 156);
+    assert_eq!(
+        prospective_minimum,
+        summary_and_tool_pair + reminder_bytes.div_ceil(4)
+    );
     assert!(prospective_minimum <= hard_limit);
     assert_eq!(
         requests[1]
@@ -1166,7 +1178,7 @@ async fn below_threshold_runs_without_compaction() {
             crate::scripted_suites::support::default_execution_policy(),
             runtime,
             &tool_runtime,
-            rustx::agent::AttemptLifecycle::inert(),
+            rustx::agent::AttemptLifecycle::full_access(),
         )
         .expect("conversation identity matches the tool runtime")
         .run()
@@ -1224,7 +1236,7 @@ async fn overflow_compact_and_retry_succeeds() {
             crate::scripted_suites::support::default_execution_policy(),
             runtime,
             &tool_runtime,
-            rustx::agent::AttemptLifecycle::inert(),
+            rustx::agent::AttemptLifecycle::full_access(),
         )
         .expect("conversation identity matches the tool runtime")
         .run()
@@ -1395,7 +1407,7 @@ async fn cancellation_before_overflow_retry_start_stops_the_retry() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime,
         &tool_runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        rustx::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime");
     execution.install_start_boundary_pause(pause);
@@ -1506,7 +1518,7 @@ async fn cancellation_after_preparation_compaction_keeps_it_and_discards_staged_
         crate::scripted_suites::support::default_execution_policy(),
         runtime,
         &tool_runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        rustx::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime");
     execution.install_start_boundary_pause(pause);
@@ -1637,7 +1649,7 @@ async fn overflow_retry_reuses_the_admitted_context_generation() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime,
         &tool_runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        rustx::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime");
     execution.observe(&publication);
@@ -1840,7 +1852,7 @@ async fn overflow_retry_preserves_pending_fresh_inbound_and_context_generation()
             crate::scripted_suites::support::default_execution_policy(),
             runtime,
             &tool_runtime,
-            rustx::agent::AttemptLifecycle::inert().with_pre_step_policy(Arc::new(
+            rustx::agent::AttemptLifecycle::full_access().with_pre_step_policy(Arc::new(
                 CountingPreStepPolicy {
                     evaluations: Arc::clone(&evaluations),
                 },
@@ -1969,7 +1981,7 @@ async fn overflow_retry_exhausted_after_one_retry() {
             crate::scripted_suites::support::default_execution_policy(),
             runtime,
             &tool_runtime,
-            rustx::agent::AttemptLifecycle::inert(),
+            rustx::agent::AttemptLifecycle::full_access(),
         )
         .expect("conversation identity matches the tool runtime")
         .run()
@@ -2043,7 +2055,7 @@ async fn overflow_retry_keeps_failed_partial_out_of_model_input() {
             crate::scripted_suites::support::default_execution_policy(),
             runtime,
             &tool_runtime,
-            rustx::agent::AttemptLifecycle::inert(),
+            rustx::agent::AttemptLifecycle::full_access(),
         )
         .expect("conversation identity matches the tool runtime")
         .run()
@@ -2119,7 +2131,7 @@ async fn overflow_retry_keeps_failed_tool_proposal_out_of_execution() {
             crate::scripted_suites::support::default_execution_policy(),
             runtime,
             &tool_runtime,
-            rustx::agent::AttemptLifecycle::inert(),
+            rustx::agent::AttemptLifecycle::full_access(),
         )
         .expect("conversation identity matches the tool runtime")
         .run()
@@ -2210,7 +2222,7 @@ async fn overflow_retry_budget_is_per_model_turn() {
             crate::scripted_suites::support::default_execution_policy(),
             runtime,
             &tool_runtime,
-            rustx::agent::AttemptLifecycle::inert(),
+            rustx::agent::AttemptLifecycle::full_access(),
         )
         .expect("conversation identity matches the tool runtime")
         .run()
@@ -2284,7 +2296,7 @@ async fn invalid_summary_fails_without_commit_or_retry() {
                 crate::scripted_suites::support::default_execution_policy(),
                 runtime,
                 &tool_runtime,
-                rustx::agent::AttemptLifecycle::inert(),
+                rustx::agent::AttemptLifecycle::full_access(),
             )
             .expect("conversation identity matches the tool runtime")
             .run()
@@ -2355,7 +2367,7 @@ async fn compaction_failure_after_overflow_preserves_the_overflow() {
             crate::scripted_suites::support::default_execution_policy(),
             runtime,
             &tool_runtime,
-            rustx::agent::AttemptLifecycle::inert(),
+            rustx::agent::AttemptLifecycle::full_access(),
         )
         .expect("conversation identity matches the tool runtime")
         .run()
@@ -2479,7 +2491,7 @@ async fn expired_proactive_compaction_budget_preserves_later_overflow() {
                 None,
             ),
             &tool_runtime,
-            rustx::agent::AttemptLifecycle::inert(),
+            rustx::agent::AttemptLifecycle::full_access(),
         )
         .unwrap()
         .run()
@@ -2561,7 +2573,7 @@ async fn summary_model_cannot_fit_leaves_execution_uncommitted() {
             crate::scripted_suites::support::default_execution_policy(),
             runtime,
             &tool_runtime,
-            rustx::agent::AttemptLifecycle::inert(),
+            rustx::agent::AttemptLifecycle::full_access(),
         )
         .expect("conversation identity matches the tool runtime")
         .run()
@@ -2637,7 +2649,7 @@ async fn a_rejected_summary_request_replans_against_a_smaller_budget() {
             crate::scripted_suites::support::default_execution_policy(),
             runtime,
             &tool_runtime,
-            rustx::agent::AttemptLifecycle::inert(),
+            rustx::agent::AttemptLifecycle::full_access(),
         )
         .expect("conversation identity matches the tool runtime")
         .run()
@@ -2716,7 +2728,7 @@ async fn failing_status_module_is_quarantined_not_preparation_failure() {
                 CompactionBudgets::new(1, 1, 1_000_000),
             ),
             &tool_runtime,
-            rustx::agent::AttemptLifecycle::inert(),
+            rustx::agent::AttemptLifecycle::full_access(),
         )
         .expect("conversation identity matches the tool runtime")
         .run()
@@ -2819,7 +2831,7 @@ async fn proactive_compaction_failure_continues_with_the_frozen_request() {
                 CompactionBudgets::new(1, 1, 1_000_000),
             ),
             &tool_runtime,
-            rustx::agent::AttemptLifecycle::inert(),
+            rustx::agent::AttemptLifecycle::full_access(),
         )
         .expect("conversation identity matches the tool runtime")
         .run()
@@ -2885,7 +2897,7 @@ async fn no_progress_compaction_fails_without_retry() {
             crate::scripted_suites::support::default_execution_policy(),
             runtime,
             &tool_runtime,
-            rustx::agent::AttemptLifecycle::inert(),
+            rustx::agent::AttemptLifecycle::full_access(),
         )
         .expect("conversation identity matches the tool runtime")
         .run()
@@ -2975,7 +2987,7 @@ async fn cancellation_observed_by_compaction_budget_preserves_the_attempt_reason
                 policy,
                 context,
                 &tool_runtime,
-                rustx::agent::AttemptLifecycle::inert(),
+                rustx::agent::AttemptLifecycle::full_access(),
             )
             .unwrap()
             .run()
@@ -3081,7 +3093,7 @@ async fn cancellation_winning_summary_admission_is_not_a_compaction_failure() {
                 policy,
                 context,
                 &tool_runtime,
-                rustx::agent::AttemptLifecycle::inert(),
+                rustx::agent::AttemptLifecycle::full_access(),
             )
             .unwrap();
             let gate = Arc::new(crate::runtime::conversation_runtime::Gate::default());
@@ -3203,7 +3215,7 @@ async fn cancel_before_proactive_compaction() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime,
         &tool_runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        rustx::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime");
     let controller_cancellation = cancellation.clone();
@@ -3258,7 +3270,7 @@ async fn cancel_while_summary_generation_is_pending() {
         crate::scripted_suites::support::default_execution_policy(),
         runtime,
         &tool_runtime,
-        rustx::agent::AttemptLifecycle::inert(),
+        rustx::agent::AttemptLifecycle::full_access(),
     )
     .expect("conversation identity matches the tool runtime");
     let mut parked = parked;
@@ -3417,7 +3429,7 @@ async fn model_backed_summarizer_does_not_contaminate_the_execution() {
             crate::scripted_suites::support::default_execution_policy(),
             runtime,
             &tool_runtime,
-            rustx::agent::AttemptLifecycle::inert(),
+            rustx::agent::AttemptLifecycle::full_access(),
         )
         .expect("conversation identity matches the tool runtime")
         .run()
@@ -3471,7 +3483,7 @@ async fn m4_projection_contains_drained_batch_before_request() {
             crate::scripted_suites::support::default_execution_policy(),
             runtime,
             &tool_runtime,
-            rustx::agent::AttemptLifecycle::inert(),
+            rustx::agent::AttemptLifecycle::full_access(),
         )
         .expect("conversation identity matches the tool runtime")
         .run()
@@ -3548,7 +3560,7 @@ async fn m4_compaction_after_drain_preserves_canonical_inbound() {
             crate::scripted_suites::support::default_execution_policy(),
             runtime,
             &tool_runtime,
-            rustx::agent::AttemptLifecycle::inert(),
+            rustx::agent::AttemptLifecycle::full_access(),
         )
         .expect("conversation identity matches the tool runtime")
         .run()
@@ -3714,7 +3726,7 @@ async fn m4_drain_retains_continuation_without_compaction() {
             crate::scripted_suites::support::default_execution_policy(),
             runtime,
             &tool_runtime,
-            rustx::agent::AttemptLifecycle::inert(),
+            rustx::agent::AttemptLifecycle::full_access(),
         )
         .expect("conversation identity matches the tool runtime")
         .run()
@@ -3796,7 +3808,7 @@ async fn committed_checkpoint_hot_reconciliation_never_starts_from_stale_input()
                 crate::scripted_suites::support::default_execution_policy(),
                 context,
                 &tool_runtime,
-                rustx::agent::AttemptLifecycle::inert(),
+                rustx::agent::AttemptLifecycle::full_access(),
             )
             .unwrap()
             .run()
@@ -3898,7 +3910,7 @@ async fn n1_incomplete_search_settles_once_as_runtime_failure_even_after_real_ov
                 support::default_execution_policy(),
                 context,
                 &tool_runtime,
-                rustx::agent::AttemptLifecycle::inert(),
+                rustx::agent::AttemptLifecycle::full_access(),
             )
             .unwrap()
             .run()
@@ -3993,7 +4005,7 @@ async fn n1_default_middle_candidate_commits_and_freezes_the_subsequent_primary_
             support::default_execution_policy(),
             context,
             &tool_runtime,
-            rustx::agent::AttemptLifecycle::inert(),
+            rustx::agent::AttemptLifecycle::full_access(),
         )
         .unwrap()
         .run()
@@ -4069,7 +4081,7 @@ async fn n1_cancellation_during_exact_query_settles_without_summary_commit_or_re
             support::default_execution_policy(),
             context,
             &tool_runtime,
-            rustx::agent::AttemptLifecycle::inert(),
+            rustx::agent::AttemptLifecycle::full_access(),
         )
         .unwrap()
         .run()
@@ -4332,7 +4344,7 @@ async fn production_media_middle_candidate(image: bool, upload: bool) {
             support::default_execution_policy(),
             context,
             &tool_runtime,
-            rustx::agent::AttemptLifecycle::inert(),
+            rustx::agent::AttemptLifecycle::full_access(),
         )
         .unwrap()
         .run()
@@ -4517,7 +4529,7 @@ async fn production_media_failures_and_cancelled_resolution_start_no_request_or_
                 support::default_execution_policy(),
                 context,
                 &tool_runtime,
-                rustx::agent::AttemptLifecycle::inert(),
+                rustx::agent::AttemptLifecycle::full_access(),
             )
             .unwrap()
             .run()
@@ -4636,7 +4648,7 @@ async fn mandatory_adapter_preflight_rejects_native_history_without_continuation
                 support::default_execution_policy(),
                 runtime_with(100_000, 0, 0, weighted(1, 1, 0), summarizer),
                 &tool_runtime,
-                rustx::agent::AttemptLifecycle::inert(),
+                rustx::agent::AttemptLifecycle::full_access(),
             )
             .unwrap()
             .run()
@@ -4696,7 +4708,7 @@ async fn mandatory_preflight_validates_once_for_frozen_transient_retries() {
                 FakeContextSummarizer::new(vec![]),
             ),
             &tools,
-            rustx::agent::AttemptLifecycle::inert(),
+            rustx::agent::AttemptLifecycle::full_access(),
         )
         .unwrap()
         .run()
@@ -4780,7 +4792,7 @@ async fn mandatory_preflight_rejects_retained_native_history_after_successful_co
             support::default_execution_policy(),
             context,
             &tools,
-            rustx::agent::AttemptLifecycle::inert(),
+            rustx::agent::AttemptLifecycle::full_access(),
         )
         .unwrap()
         .run()

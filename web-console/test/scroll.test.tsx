@@ -4,7 +4,7 @@ import { TurnNavigator } from '../src/app/agent/TurnNavigator';
 import { ConversationLive } from '../src/app/agent/ConversationLive';
 import { Server, snapshot } from './fixture';
 import { turnAnchor } from '../src/client/transcript';
-import type { RuntimeClientTranscriptEntry, TurnProcessView } from '../../protocol/app-server/v107';
+import type { RuntimeClientTranscriptEntry, TurnProcessView } from '../../protocol/app-server/v108';
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ChatViewport } from '../src/presentation/layout/ChatViewport';
@@ -379,7 +379,7 @@ it('an older page prepends above the reading position and clipped ownership come
   try {
     await act(async () => { v.server.snapshots.set('A', { ...snapshot(), transcript: { entries: v.entries.slice(2), next_cursor: '120' } }); await v.server.client.refresh('A'); });
     await v.server.client.readTurns('A');
-    v.server.held.add('session/transcript');
+    v.server.held.add('session/history');
     const ui = await act(async () => render(<ConversationLive client={v.server.client} sessionId="A" mode="chat" disabled={false} onHistorical={() => {}}/>));
     const viewport = ui.container.querySelector<HTMLElement>('.conversation-scroll')!;
     Object.defineProperties(viewport, { scrollHeight: { value: 2200 }, clientHeight: { value: 200 } });
@@ -392,10 +392,10 @@ it('an older page prepends above the reading position and clipped ownership come
     v.flush(); viewport.scrollTop = 400; readerScroll(viewport); v.flush();
     const current = () => [...ui.container.querySelectorAll('[data-turn-id][aria-current="true"]')].map(mark => mark.getAttribute('data-turn-id'));
     expect(current()).toEqual([turnAnchor(v.b).slice(5)]);
-    const older = v.server.client.loadEarlier('A'), read = await v.server.waitFor('session/transcript', 1);
+    const older = v.server.client.loadEarlier('A'), read = await v.server.waitForWindow(1);
     expect(read.params).toMatchObject({ limit: 32 }); expect(read.params).toHaveProperty('at', { type: 'older', before: '120', cut: null });
     await act(async () => {
-      v.server.socket.success(read, { type: 'transcript_window', window: { cut: { conversation_id: 'conversation-A', through: '1000', journal: '1000', transcript: '1000', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, page: { entries: v.entries.slice(0, 2), next_cursor: null } } });
+      v.server.socket.success(read, { type: 'session_history', conversation_id: 'conversation-A', window: { cut: { conversation_id: 'conversation-A', through: '1000', journal: '1000', transcript: '1000', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, page: { entries: v.entries.slice(0, 2), next_cursor: null } } });
       await older;
     });
     v.flush();
@@ -562,7 +562,7 @@ for (const when of ['before reply', 'before layout'] as const) it(`real viewport
  vi.spyOn(v.server.client, 'loadInitialHistory').mockResolvedValue();
  try {
   await act(async()=>{v.server.snapshots.set('A',{...snapshot(),transcript:{entries:v.entries.slice(2),next_cursor:'120'}});await v.server.client.refresh('A');});
-  v.server.held.add('session/transcript');
+  v.server.held.add('session/history');
   const ui=await act(async()=>render(<ConversationLive client={v.server.client} sessionId="A" mode="chat" disabled={false} onHistorical={()=>{}}/>));
   const viewport=ui.container.querySelector<HTMLElement>('.conversation-scroll')!;
   Object.defineProperties(viewport,{scrollHeight:{value:2200},clientHeight:{value:200}});
@@ -575,8 +575,8 @@ for (const when of ['before reply', 'before layout'] as const) it(`real viewport
   const before=v.server.client.getSnapshot().views.A.history;
   fireEvent.click(ui.getByRole('button',{name:'Jump to turn 1'}));
   const intent=v.server.client.getSnapshot().views.A.turnNavigation!.intent;
-  const read=await v.server.waitFor('session/transcript',1);
-  const respond=()=>v.server.socket.success(read,{type:'transcript_window',window:{cut:v.cut,target:{conversation_id:v.a.conversation_id,attempt_id:v.a.attempt_id,attempt_id_source:v.a.attempt_id_source},target_cursor:'90',page:{entries:[{...v.entries[0],cursor:'90'},...v.entries]}}});
+  const read=await v.server.waitForWindow(1);
+  const respond=()=>v.server.socket.success(read,{type: 'session_history', conversation_id: 'conversation-A',window:{cut:v.cut,target:{conversation_id:v.a.conversation_id,attempt_id:v.a.attempt_id,attempt_id_source:v.a.attempt_id_source},target_cursor:'90',page:{entries:[{...v.entries[0],cursor:'90'},...v.entries]}}});
   if(when==='before layout')await act(async()=>respond());
   const valid=v.server.client.getSnapshot().views.A.history;
   viewport.scrollTop=1400;readerScroll(viewport);

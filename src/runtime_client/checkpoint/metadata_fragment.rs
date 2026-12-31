@@ -98,17 +98,10 @@ impl<T: Serialize + schemars::JsonSchema> ArrayCache<T> {
 
 #[derive(Clone, Default)]
 pub(crate) struct MetadataArrays(Arc<Mutex<LatestMetadata>>);
-pub(crate) type BindingFragments = Fragments<ContentBinding>;
 #[derive(Default)]
 struct LatestMetadata {
     content: ArrayCache<ContentBinding>,
     collections: ArrayCache<CollectionFrontier>,
-    evidence: Option<PreparedEvidence>,
-}
-struct PreparedEvidence {
-    prefix: usize,
-    heads: Vec<BindingFragments>,
-    merged: Vec<MetadataFragment<ContentBinding>>,
 }
 pub(crate) struct PreparedMetadata {
     content: Arc<PreparedArray<ContentBinding>>,
@@ -118,7 +111,7 @@ pub(crate) struct PreparedMetadata {
 impl MetadataArrays {
     pub(crate) fn prepare_capture(
         &self,
-        read_cut: &crate::observation::cut::CheckpointReadCut,
+        read_cut: &crate::observation::cut::ViewSources,
         content: Vec<MetadataFragment<ContentBinding>>,
         collections: Vec<MetadataFragment<CollectionFrontier>>,
     ) -> PreparedMetadata {
@@ -138,57 +131,11 @@ impl MetadataArrays {
             metadata.collections.as_ref().clone(),
         )
     }
-
-    pub(crate) fn append_evidence(
-        &self,
-        output: &mut Vec<MetadataFragment<ContentBinding>>,
-        heads: Vec<BindingFragments>,
-    ) {
-        let mut latest = self.0.lock().expect("immutable metadata cache");
-        if let Some(previous) = &latest.evidence
-            && previous.prefix == output.len()
-            && previous.heads.len() == heads.len()
-            && previous
-                .heads
-                .iter()
-                .zip(&heads)
-                .all(|(a, b)| Arc::ptr_eq(a, b))
-            && previous.merged[..previous.prefix]
-                .iter()
-                .zip(&*output)
-                .all(|(a, b)| a.same_owner(b))
-        {
-            output.extend(previous.merged[previous.prefix..].iter().cloned());
-            return;
-        }
-        #[cfg(test)]
-        EVIDENCE_WORK.with(|work| work.set(work.get() + 1));
-        let prefix = output.len();
-        let mut paths = output
-            .iter()
-            .map(|binding| binding.path.as_slice())
-            .collect::<std::collections::BTreeSet<_>>();
-        let mut appended = Vec::new();
-        for head in &heads {
-            for binding in head.iter() {
-                if paths.insert(binding.path.as_slice()) {
-                    appended.push(binding.clone());
-                }
-            }
-        }
-        drop(paths);
-        output.extend(appended);
-        latest.evidence = Some(PreparedEvidence {
-            prefix,
-            heads,
-            merged: output.clone(),
-        });
-    }
 }
 impl PreparedMetadata {
     pub(crate) fn metadata(
         &self,
-        read_cut: crate::observation::cut::CheckpointReadCut,
+        read_cut: crate::observation::cut::ViewSources,
     ) -> ProjectionMetadata {
         ProjectionMetadata {
             read_cut,
@@ -233,55 +180,6 @@ impl ProjectionMetadata {
             .checked_add("content".len() + 5)?
             .checked_add(content?)
     }
-
-    fn exact_length(&self, arrays: Option<&PreparedMetadata>) -> Option<usize> {
-        let read_cut = arrays.map_or_else(
-            || self.read_cut.size().exact,
-            |arrays| arrays.read_cut.exact,
-        )?;
-        b"{\"read_cut\":,\"collections\":,\"content\":}"
-            .len()
-            .checked_add(read_cut)?
-            .checked_add(arrays.map_or_else(
-                || array_size(&self.collections).exact,
-                |arrays| arrays.collections.size.exact,
-            )?)?
-            .checked_add(arrays.map_or_else(
-                || array_size(&self.content).exact,
-                |arrays| arrays.content.size.exact,
-            )?)
-    }
-}
-
-pub(crate) fn transition_length(
-    event: &crate::runtime_client::event::RuntimeClientEvent,
-    event_budget: Option<usize>,
-    prepared_budget: Option<usize>,
-    limit: usize,
-    arrays: Option<&PreparedMetadata>,
-) -> Option<usize> {
-    if prepared_budget.is_none_or(|budget| budget > limit) {
-        return crate::observation::bounded::bounded_structural_len_with_budget(
-            event,
-            limit,
-            prepared_budget,
-        );
-    }
-    let crate::runtime_client::event::RuntimeClientEvent::ProjectionTransition { events, metadata } =
-        event
-    else {
-        return crate::observation::bounded::bounded_structural_len_with_budget(event, limit, None);
-    };
-    let events = crate::observation::bounded::bounded_structural_len_with_budget(
-        events,
-        limit,
-        event_budget.or(prepared_budget),
-    )?;
-    let length = b"{\"type\":\"projection_transition\",\"events\":,\"metadata\":}"
-        .len()
-        .checked_add(events)?
-        .checked_add(metadata.exact_length(arrays)?)?;
-    (length <= limit).then_some(length)
 }
 
 #[cfg(test)]
@@ -289,11 +187,4 @@ thread_local! { static ARRAY_WORK: std::cell::Cell<[usize; 3]> = const { std::ce
 #[cfg(test)]
 pub(crate) fn take_array_work() -> [usize; 3] {
     ARRAY_WORK.with(|work| work.replace([0; 3]))
-}
-
-#[cfg(test)]
-thread_local! {static EVIDENCE_WORK:std::cell::Cell<usize>=const {std::cell::Cell::new(0)};}
-#[cfg(test)]
-pub(crate) fn take_evidence_work() -> usize {
-    EVIDENCE_WORK.with(|work| work.replace(0))
 }

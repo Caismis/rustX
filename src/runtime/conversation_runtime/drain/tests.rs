@@ -202,7 +202,6 @@ async fn shutdown_propagates_existing_user_cancellation_to_pending_interaction()
 
     let host = RuntimeClientHost::new(RuntimeClientHostConfig {
         runtime: runtime.clone(),
-        replay_limit: None,
     })
     .expect("Runtime Client host");
     let (attachment, initialized) = host
@@ -213,7 +212,7 @@ async fn shutdown_propagates_existing_user_cancellation_to_pending_interaction()
         other => panic!("unexpected initialization result: {other:?}"),
     };
     let subscription = attachment
-        .subscribe_events(cursor)
+        .subscribe_view(cursor)
         .expect("Runtime Client subscription");
 
     runtime.activate();
@@ -230,18 +229,12 @@ async fn shutdown_propagates_existing_user_cancellation_to_pending_interaction()
 
     let pending = loop {
         match subscription.next().await {
-            EventDelivery::Event(event) => {
-                if let Some(interaction) = event.event.facts().iter().find_map(|fact| {
-                    if let RuntimeClientEvent::InteractionPending { interaction } = fact {
-                        Some((*interaction).clone())
-                    } else {
-                        None
-                    }
-                }) {
-                    break interaction;
+            ViewDelivery::View(view) => {
+                if let Some(request) = view.snapshot.pending_interactions.first() {
+                    break request.clone();
                 }
             }
-            EventDelivery::Pending => unreachable!("next never returns Pending"),
+            ViewDelivery::Pending => unreachable!("next never returns Pending"),
             delivery => panic!("pending interaction stream ended: {delivery:?}"),
         }
     };
@@ -309,34 +302,14 @@ async fn shutdown_propagates_existing_user_cancellation_to_pending_interaction()
     );
     assert_eq!(runtime.inner.interaction.pending_count(), 0);
 
-    let settled_outcome = loop {
-        match subscription.next().await {
-            EventDelivery::Event(event) => {
-                if let Some(outcome) = event.event.facts().iter().find_map(|fact| {
-                    if let RuntimeClientEvent::InteractionSettled {
-                        interaction,
-                        outcome,
-                    } = fact
-                        && *interaction == pending.interaction
-                    {
-                        Some((*outcome).clone())
-                    } else {
-                        None
-                    }
-                }) {
-                    break outcome;
-                }
-            }
-            EventDelivery::Pending => unreachable!("next never returns Pending"),
-            delivery => panic!("settled interaction stream ended: {delivery:?}"),
+    loop {
+        let ViewDelivery::View(view) = subscription.next().await else {
+            panic!("settled view")
+        };
+        if view.snapshot.shutting_down && view.snapshot.pending_interactions.is_empty() {
+            break;
         }
-    };
-    assert_eq!(
-        settled_outcome,
-        InteractionOutcome::Cancelled {
-            reason: CancellationReason::UserRequested
-        }
-    );
+    }
     let (snapshot, _) = host
         .checkpoint()
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
@@ -420,13 +393,24 @@ async fn shutdown_propagates_existing_user_cancellation_to_pending_interaction()
         attempt_cancel_reasons,
         vec![CancellationReason::UserRequested]
     );
-    assert_eq!(
-        settled_outcome,
-        InteractionOutcome::Cancelled {
-            reason: CancellationReason::UserRequested
-        },
-        "no RuntimeShutdown interaction terminal exists for this attempt"
-    );
+    let settlements = journal
+        .iter()
+        .filter_map(|entry| match &entry.event {
+            crate::events::types::RuntimeEvent::InteractionSettled {
+                interaction_id,
+                settlement,
+            } if interaction_id == &pending.request_id => Some(settlement),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(matches!(
+        settlements.as_slice(),
+        [
+            crate::events::interaction::InteractionSettlement::Cancelled {
+                reason: CancellationReason::UserRequested
+            }
+        ]
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1883,7 +1867,6 @@ async fn runtime_shutdown_rejects_unproven_child_physical_settlement() {
         headless_runtime_over_store_with_subagents(&dir, conversation.as_str(), store, None).await;
     let host = RuntimeClientHost::new(RuntimeClientHostConfig {
         runtime: runtime.clone(),
-        replay_limit: None,
     })
     .expect("Runtime Client host");
     let (attachment, initialized) = host
@@ -1894,7 +1877,7 @@ async fn runtime_shutdown_rejects_unproven_child_physical_settlement() {
     };
     let cursor = attachment.checkpoint().unwrap().cursor;
     let subscription = attachment
-        .subscribe_events(cursor)
+        .subscribe_view(cursor)
         .expect("subscribe before the owner transition");
     runtime.activate();
     let (mut staged, mut peer) = stage_runtime_test_child(&dir.path().join("unproven-child"));
@@ -1964,30 +1947,15 @@ async fn runtime_shutdown_rejects_unproven_child_physical_settlement() {
     );
     let streamed = loop {
         match subscription.next().await {
-            EventDelivery::Event(event) => {
-                if let Some(agent) = event.event.facts().iter().find_map(|fact| match fact {
-                    RuntimeClientEvent::AgentUpdated { agent, .. }
-                        if agent.agent_id == admitted.child_agent_id
-                            && agent.activation_state.is_terminal() =>
-                    {
-                        Some((*agent).clone())
-                    }
-                    RuntimeClientEvent::CheckpointAdvanced { checkpoint, .. } => checkpoint
-                        .snapshot
-                        .agents
-                        .iter()
-                        .find(|agent| {
-                            agent.agent_id == admitted.child_agent_id
-                                && agent.activation_state.is_terminal()
-                        })
-                        .cloned()
-                        .map(Box::new),
-                    _ => None,
+            ViewDelivery::View(view) => {
+                if let Some(agent) = view.snapshot.agents.iter().find(|agent| {
+                    agent.agent_id == admitted.child_agent_id
+                        && agent.activation_state.is_terminal()
                 }) {
-                    break agent;
+                    break agent.clone();
                 }
             }
-            EventDelivery::Pending => unreachable!("next never returns Pending"),
+            ViewDelivery::Pending => unreachable!("next never returns Pending"),
             delivery => panic!("terminal Agent stream ended: {delivery:?}"),
         }
     };
@@ -1999,7 +1967,7 @@ async fn runtime_shutdown_rejects_unproven_child_physical_settlement() {
         .agent_snapshot_with_activation(&admitted.child_agent_id)
         .expect("fresh owner snapshot");
     let expected = crate::runtime_client::projection::views::agent_view(&owner, &activation);
-    assert_eq!(*streamed, expected);
+    assert_eq!(streamed, expected);
     let status = attachment.handle_request(RuntimeClientRequest::AgentStatus {
         id: RequestId::new(1),
         agent_id: admitted.child_agent_id.clone(),

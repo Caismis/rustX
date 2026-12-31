@@ -115,7 +115,6 @@ async fn release_review_prepares_only_git_and_passes_evidence_to_the_child() {
                         script(
                             "release",
                             "return await tools.workflow__release_check({pr:'42'});",
-                            None,
                         ),
                         review("Check rollback and failure handling."),
                         review("Missing rollback tests."),

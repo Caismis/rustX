@@ -141,14 +141,27 @@ fn hex_lower(bytes: &[u8]) -> String {
     out
 }
 
-pub(crate) fn fits_token_budget<T: Serialize>(
+struct JsonSize(usize);
+
+impl io::Write for JsonSize {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 = self.0.saturating_add(bytes.len());
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+pub(super) fn fits_token_budget<T: Serialize>(
     value: &T,
     token_budget: usize,
 ) -> Result<bool, String> {
-    let bytes = serde_json::to_vec(value).map_err(|error| error.to_string())?;
-    let len = bytes.len();
-    Ok(len <= MAX_MODEL_TOOL_RESULT_BYTES
-        && bytes_to_tokens(len as u64) <= u64::try_from(token_budget).unwrap_or(u64::MAX))
+    let mut bytes = JsonSize(0);
+    serde_json::to_writer(&mut bytes, value).map_err(|error| error.to_string())?;
+    Ok(bytes.0 <= MAX_MODEL_TOOL_RESULT_BYTES
+        && bytes_to_tokens(bytes.0 as u64) <= u64::try_from(token_budget).unwrap_or(u64::MAX))
 }
 
 pub(crate) fn format_timestamp_ms(timestamp_ms: i64) -> String {
@@ -176,24 +189,18 @@ pub(crate) fn sanitize_display_text(raw: &str) -> String {
         .collect()
 }
 
-pub(crate) fn truncate_chars_utf8(text: &str, max_chars: usize) -> String {
-    if max_chars == 0 || text.is_empty() {
-        return String::new();
+pub(super) fn truncate_chars_utf8(text: &mut String, max_chars: usize) {
+    if max_chars == 0 {
+        text.clear();
+        return;
     }
-    if text.chars().count() <= max_chars {
-        return text.to_owned();
+    let mut chars = text.char_indices();
+    if let Some((cut, _)) = chars.nth(max_chars - 1)
+        && chars.next().is_some()
+    {
+        text.truncate(cut);
+        text.push(ELLIPSIS);
     }
-    if max_chars == 1 {
-        return ELLIPSIS.to_string();
-    }
-    let cut = text
-        .char_indices()
-        .nth(max_chars - 1)
-        .map_or(text.len(), |(idx, _)| idx);
-    let mut out = String::with_capacity(cut + ELLIPSIS.len_utf8());
-    out.push_str(&text[..cut]);
-    out.push(ELLIPSIS);
-    out
 }
 
 pub(crate) struct ToolSpillPayload {
@@ -368,8 +375,8 @@ fn render_assistant_blocks(blocks: &[AssistantContentBlock], aborted: bool) -> S
             }
             AssistantContentBlock::ToolCall(call) => {
                 let args = serde_json::to_string(&call.arguments).unwrap_or_default();
-                let clean_args =
-                    truncate_chars_utf8(&sanitize_display_text(&args), MAX_TOOL_CALL_ARGS_CHARS);
+                let mut clean_args = sanitize_display_text(&args);
+                truncate_chars_utf8(&mut clean_args, MAX_TOOL_CALL_ARGS_CHARS);
                 parts.push(format!(
                     "[tool_call {} ({})]: {clean_args}",
                     sanitize_display_text(&call.name),

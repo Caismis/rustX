@@ -346,6 +346,7 @@ impl SharedTranscript {
         }
         self.next_cursor = transcript.next_cursor;
     }
+    #[cfg(test)]
     pub(crate) fn owned(&self) -> RuntimeClientTranscriptPage {
         RuntimeClientTranscriptPage {
             model_recovery: self.model_recovery.clone(),
@@ -376,7 +377,7 @@ impl PartialEq<RuntimeClientTranscriptPage> for SharedTranscript {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct SharedTrace {
-    pub(crate) read_cut: Option<crate::observation::cut::CheckpointReadCut>,
+    pub(crate) read_cut: Option<crate::observation::cut::ViewSources>,
     pub(crate) records: CowDomain<Vec<crate::observation::trace::TraceRecord>>,
     pub(crate) updates: CowDomain<Vec<crate::observation::trace::TraceLifecycle>>,
     pub(crate) next_cursor: Option<crate::observation::trace::TraceCursor>,
@@ -430,7 +431,7 @@ impl PartialEq<crate::observation::trace::TracePage> for SharedTrace {
 }
 
 impl SharedTrace {
-    pub(super) fn stamp_cut(&mut self, cut: &crate::observation::cut::CheckpointReadCut) {
+    pub(super) fn stamp_cut(&mut self, cut: &crate::observation::cut::ViewSources) {
         if self.read_cut.is_none() && (!self.records.is_empty() || !self.updates.is_empty()) {
             self.read_cut = Some(cut.clone());
         }

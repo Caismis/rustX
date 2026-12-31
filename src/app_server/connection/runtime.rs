@@ -268,24 +268,6 @@ pub(super) async fn dispatch_runtime(
         Method::TraceLocateTool { locator, .. } => {
             native_result(authority.trace_locate_tool(locator).await)
         }
-        Method::Transcript {
-            target: _,
-            at,
-            limit,
-        } => Ok(MethodResult::TranscriptWindow {
-            window: authority
-                .conversation_window(&at, limit)
-                .map_err(client_error)?,
-        }),
-        Method::ConversationTurns {
-            target: _,
-            offset,
-            limit,
-        } => Ok(MethodResult::ConversationTurns {
-            page: authority
-                .conversation_turns(offset, limit)
-                .map_err(client_error)?,
-        }),
         Method::Goal {
             control: crate::goal::GoalControl::Show,
             ..
@@ -436,6 +418,17 @@ pub(super) async fn dispatch_runtime(
                 next_offset,
             })
         }
+        Method::InteractionValueRead {
+            interaction,
+            path,
+            offset,
+            max_bytes,
+            ..
+        } => native_result(
+            authority
+                .interaction_value_read_async(&interaction, &path, (offset, max_bytes))
+                .await,
+        ),
         Method::ConversationCheckpointValueRead {
             target: _,
             agent_id,
@@ -608,9 +601,10 @@ pub(super) async fn dispatch_runtime(
                 || {
                     route
                         .attachment
-                        .subscribe_events(after_cursor)
+                        .subscribe_view(after_cursor)
                         .map_err(client_error)
                 },
+                #[cfg(test)]
                 after_cursor,
             )?;
             changed.notify_one();
@@ -802,8 +796,22 @@ pub(super) fn native_result(
         RuntimeClientResult::CheckpointValueChunk { chunk } => {
             MethodResult::CheckpointValueChunk { chunk }
         }
-        RuntimeClientResult::InteractionFields { .. }
-        | RuntimeClientResult::InteractionValueChunk { .. } => {
+        RuntimeClientResult::InteractionValueChunk {
+            interaction,
+            path,
+            offset,
+            bytes_base64,
+            readable_end,
+            next_offset,
+        } => MethodResult::InteractionValueChunk {
+            interaction,
+            path,
+            offset,
+            bytes_base64,
+            readable_end,
+            next_offset,
+        },
+        RuntimeClientResult::InteractionFields { .. } => {
             return Err(domain(ErrorData::OperationFailed));
         }
         RuntimeClientResult::ContextCompacted { compaction } => {
@@ -891,7 +899,7 @@ async fn resolve_runtime_run_snapshot(
     authority: &Arc<crate::runtime_client::host::ClientInner>,
     workflow_documents: &Arc<crate::app_server::workflow_documents::WorkflowDocuments>,
     agent_id: Option<crate::runtime::identity::AgentId>,
-    cut: Option<crate::observation::cut::CheckpointReadCut>,
+    cut: Option<crate::observation::cut::ViewSources>,
     run_id: crate::runtime::workflow::WorkflowRunId,
 ) -> Result<
     Option<(

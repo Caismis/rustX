@@ -3,7 +3,7 @@ import { afterEach, expect, it } from 'vitest';
 import { ConversationTotals } from '../src/app/agent/ConversationLive';
 import { Server, snapshot } from './fixture';
 import { agentMetrics } from './agent-statistics-fixture';
-import type { RuntimeClientSnapshot } from '../../protocol/app-server/v107';
+import type { RuntimeClientSnapshot } from '../../protocol/app-server/v108';
 
 let server: Server;
 afterEach(() => { cleanup(); server?.client.disconnect(); });
@@ -35,7 +35,7 @@ it('the composer reserves its totals row without displaying stale readings acros
   expect(view.attachment).toBe('attached');
   expect(view.observationState).toBe('checkpointLoading');
   expect(view.snapshot).toBeUndefined();
-  expect(view.checkpoint?.snapshot.conversation_id).toBe(view.target?.conversation_id);
+  expect(view.checkpoint).toBeUndefined();
   expect(dock()?.getAttribute('aria-hidden')).toBe('true');
   expect(dock()?.textContent).toBe('');
   await act(async () => {
@@ -48,7 +48,7 @@ it('the composer reserves its totals row without displaying stale readings acros
   expect(dock()?.textContent).toContain('10%');
 });
 
-it('a different Conversation never lends its retained checkpoint totals', async () => {
+it('a branch change releases the old checkpoint before rendering the next totals', async () => {
   server = new Server();
   server.snapshots.set('A', measured('A'));
   server.nodeSnapshots.set('right', measured('right'));
@@ -64,7 +64,7 @@ it('a different Conversation never lends its retained checkpoint totals', async 
   await act(async () => {});
   const view = server.client.getSnapshot().views.A;
   expect(view.target?.conversation_id).toBe('conversation-right');
-  expect(view.checkpoint?.snapshot.conversation_id).toBe('conversation-A');
+  expect(view.checkpoint).toBeUndefined();
   expect(view.snapshot).toBeUndefined();
   expect(dock()?.getAttribute('aria-hidden')).toBe('true');
   expect(dock()?.textContent).toBe('');

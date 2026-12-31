@@ -45,13 +45,7 @@ async fn compiled_kimi_tools_expose_flat_business_fields() {
         "Update the task list",
     );
     let tool = rustx::tools::native::todo_tool_definition();
-    request.tools = vec![
-        rustx::tools::schema::compile_model_definition(
-            &tool,
-            rustx::runtime::permission::supports_elevation(&tool),
-        )
-        .unwrap(),
-    ];
+    request.tools = vec![rustx::tools::schema::compile_model_definition(&tool).unwrap()];
     let events = collect_events(&adapter(&server), request).await;
     assert_normal_completion(&events);
     let bodies = server.request_bodies();

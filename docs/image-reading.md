@@ -170,7 +170,7 @@ authoritative shell-source projection, without duplicating unbounded commands.
 The description is never passed to the process runner, used to choose Tool
 identity or execution options, or treated as an authorization decision. Existing
 command, timeout, environment, cwd, approval and settlement owners are unchanged.
-A separate `elevation_reason` requests review under the [permission policy](permission-modes.md).
+The [permission policy](permission-modes.md) decides whether the operation requires approval.
 
 TUI and Web cards may show description collapsed and always retain command in
 expanded details. Missing descriptions use command-based presentation. TUI

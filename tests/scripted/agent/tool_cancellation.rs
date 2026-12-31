@@ -418,10 +418,11 @@ async fn issue136_canonical_call_cancelled_before_executor_start() {
 
     let (entered, mut entered_rx) = watch::channel(false);
     let (release, release_rx) = watch::channel(false);
-    let lifecycle = AttemptLifecycle::inert().with_pre_tool_policy(Arc::new(GatedPreToolPolicy {
-        entered,
-        release: release_rx,
-    }));
+    let lifecycle =
+        AttemptLifecycle::full_access().with_pre_tool_policy(Arc::new(GatedPreToolPolicy {
+            entered,
+            release: release_rx,
+        }));
     let cancellation = AgentCancellation::new(CancellationReason::UserRequested);
     let controller_cancellation = cancellation.clone();
     let controller = tokio::spawn(async move {
@@ -499,7 +500,7 @@ async fn issue136_running_call_is_cancelled_during_execution() {
     let audit = run(
         &model,
         tools,
-        AttemptLifecycle::inert(),
+        AttemptLifecycle::full_access(),
         &cancellation,
         &NoopObserver,
     )
@@ -545,7 +546,7 @@ async fn issue136_completion_wins_before_cancellation() {
     let audit = run(
         &model,
         tools,
-        AttemptLifecycle::inert(),
+        AttemptLifecycle::full_access(),
         &cancellation,
         &observer,
     )
@@ -615,7 +616,7 @@ async fn run_cancellation_winner_with_late_executor_outcome(
     let audit = Box::pin(run_with_tool_cancellation_settlement_pause(
         &model,
         tools,
-        AttemptLifecycle::inert(),
+        AttemptLifecycle::full_access(),
         &cancellation,
         &NoopObserver,
         cancellation_settlement_pause,
@@ -754,7 +755,7 @@ async fn issue136_physical_result_winner_freezes_executor_cancellation_reason() 
     let audit = Box::pin(run_with_tool_physical_settlement_pause(
         &model,
         tools,
-        AttemptLifecycle::inert(),
+        AttemptLifecycle::full_access(),
         &cancellation,
         &NoopObserver,
         physical_settlement_pause,
@@ -834,7 +835,7 @@ async fn issue136_mixed_batch_preserves_order_and_phases() {
     let audit = run(
         &model,
         tools,
-        AttemptLifecycle::inert(),
+        AttemptLifecycle::full_access(),
         &cancellation,
         &observer,
     )
@@ -929,7 +930,7 @@ async fn issue136_incomplete_proposal_has_no_tool_execution_authority() {
     let audit = run(
         &model,
         tools,
-        AttemptLifecycle::inert(),
+        AttemptLifecycle::full_access(),
         &cancellation,
         &NoopObserver,
     )

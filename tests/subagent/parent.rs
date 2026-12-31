@@ -199,7 +199,7 @@ impl Parent {
             matches!(initialized, Ok(MethodResult::Initialized { .. })),
             "{initialized:?}"
         );
-        let Ok(MethodResult::Session { session }) = self
+        let Ok(MethodResult::Session { session, .. }) = self
             .call(Method::SessionRead {
                 session_id: self.session_id.clone(),
             })
@@ -309,7 +309,7 @@ impl Parent {
     pub(crate) async fn selected_value(
         &mut self,
         agent_id: Option<rustx::runtime::identity::AgentId>,
-        cut: &rustx::observation::cut::CheckpointReadCut,
+        cut: &rustx::observation::cut::ViewSources,
         domain: &str,
         item_offset: u64,
         path: &[String],
@@ -397,7 +397,9 @@ impl Parent {
         );
     }
 
-    pub(crate) async fn next_event(&mut self) -> rustx::runtime_client::event::RuntimeClientEvent {
+    pub(crate) async fn next_view(
+        &mut self,
+    ) -> std::sync::Arc<rustx::runtime_client::checkpoint::RuntimeClientCheckpoint> {
         loop {
             let notification = match self.notifications.pop_front() {
                 Some(notification) => notification,
@@ -406,8 +408,8 @@ impl Parent {
                     Record::Response(response) => panic!("uncorrelated response: {response:?}"),
                 },
             };
-            if let NotificationMethod::Event { event, .. } = notification {
-                return std::sync::Arc::unwrap_or_clone(event);
+            if let NotificationMethod::View { view, .. } = notification {
+                return view;
             }
         }
     }

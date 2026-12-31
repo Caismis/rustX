@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import type { RuntimeClientTranscriptEntry } from '../../protocol/app-server/v107';
+import { RpcFailure } from '../src/client/errors';
+import type { RuntimeClientTranscriptEntry } from '../../protocol/app-server/v108';
 import { Server } from './fixture';
 
 let server: Server;
@@ -62,4 +63,64 @@ it('hydrates the same initial durable window before a slow cold resume completes
   expect(server.requests.filter(item => item.request.method === 'session/history')).toHaveLength(2);
   expect(server.requests.filter(item => item.request.method === 'thread/resume')).toHaveLength(1);
   void opening.catch(() => {});
+});
+
+it('keeps one durable history reader when capacity refusal lands before the first page', async () => {
+  server = new Server();
+  await server.connect();
+  server.held.add('session/history');
+  server.handlers.set('session/history', () => historyOf([row(70)], null));
+  server.handlers.set('thread/resume', () => {
+    throw new RpcFailure({ code: -32000, message: 'Operation rejected', data: { kind: 'attachment_capacity' } });
+  });
+
+  const opening = server.client.attach('A');
+  const latest = await server.waitFor('session/history', 1);
+  await expect(opening).rejects.toThrow('Operation rejected');
+  server.reply(latest);
+  await vi.waitFor(() => expect(server.client.getSnapshot().views.A.preview?.history.loading).toBe(false));
+  expect(server.client.getSnapshot().views.A.preview?.history.page.entries).toEqual([row(70)]);
+  expect(server.requests.filter(item => item.request.method === 'session/history')).toHaveLength(1);
+});
+
+it('rejects a read-only selection revoked during native node lookup', async () => {
+  server = new Server();
+  await server.connect();
+  server.idleHistory.add('A');
+  server.held.add('session/read');
+  const opening = server.client.browseHistory('A', () => true);
+  const selected = await server.waitFor('session/read', 1);
+  const releasing = server.client.release('A');
+  server.reply(selected);
+  await releasing;
+  await expect(opening).resolves.toBe(false);
+  expect(server.client.getSnapshot().views.A.passiveHistory).toBeUndefined();
+  expect(server.requests.filter(item => ['session/history', 'thread/resume'].includes(item.request.method))).toEqual([]);
+});
+
+it('keeps the first read cut, drops revoked pages and refreshes an explicit browse without activation', async () => {
+  server = new Server();
+  await server.connect();
+  server.idleHistory.add('A');
+  let authorized = true;
+  server.client.setSessionAdmission(async (_id, current) => ({ current: () => authorized && current(), validate: async () => authorized }));
+  const latest = historyOf([row(70)], '70');
+  server.handlers.set('session/history', request => request.method === 'session/history' && request.params.at.type === 'older'
+    ? historyOf([row(69)], null) : latest);
+  server.held.add('session/history');
+  await expect(server.client.browseHistory('A', () => true)).resolves.toBe(true);
+  server.reply(await server.waitFor('session/history', 1));
+  const page = await server.waitFor('session/history', 2);
+  expect(page.params).toMatchObject({ at: { type: 'older', before: '70', cut: latest.window.cut } });
+  authorized = false;
+  server.reply(page);
+  const preview = () => server.client.getSnapshot().views.A.preview?.history;
+  await vi.waitFor(() => expect(preview()?.loading).toBe(false));
+  expect(preview()?.page.entries).toEqual([row(70)]);
+  authorized = true;
+  server.held.delete('session/history');
+  server.handlers.set('session/history', () => historyOf([row(71)], null));
+  await server.client.browseHistory('A', () => true);
+  await vi.waitFor(() => expect(preview()?.page.entries).toEqual([row(71)]));
+  expect(server.requests.filter(item => ['thread/resume', 'session/checkpoint', 'session/statistics'].includes(item.request.method))).toEqual([]);
 });

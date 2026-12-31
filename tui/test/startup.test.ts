@@ -1,5 +1,5 @@
 import {threadFor,summaryFor} from '../../protocol/app-server/testing.ts';
-import { followAttachment } from './support/app-server-peer.ts';
+import { followAttachment, notification } from './support/app-server-peer.ts';
 import { checkpoint } from "./support/fixtures.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -34,10 +34,10 @@ const rows = [SESSION_A, SESSION_B].map((id) => ({ id, name: `Session ${id}`, cw
 
 async function connected(authority = 'fixture-app-server-authority') {
   const transport = new FakeTransport();
-  transport.scriptedReply=request=>request.method==='inbound/submissionLookup'?{type:'inbound_submission',acceptance:null}:undefined;
+  transport.scriptedReply=request=>request.method==='session/detach'?{type:'detached'}:request.method==='inbound/submissionLookup'?{type:'inbound_submission',acceptance:null}:undefined;
   const pending = AppServerClient.initialize({ transport });
   const [request] = await transport.log.awaitMethod("initialize");
-  transport.respond(request!.id, { type: "initialized", authority_id: authority, protocol_version: 107, capabilities: SERVER_CAPABILITIES });
+  transport.respond(request!.id, { type: "initialized", authority_id: authority, protocol_version: 108, capabilities: SERVER_CAPABILITIES });
   return { transport, host: new AppServerHost({ client: await pending, ownership: "external" }) };
 }
 async function catalog(transport: FakeTransport, sessions = rows, count = 1) {
@@ -72,11 +72,7 @@ async function attachment(transport: FakeTransport, id: string, count = 1, initi
   return request;
 }
 
-async function finishFocus(transport: FakeTransport, initial = snapshot(), releaseIntent?: () => void) {
-  const repair = await transport.nextPending("session/checkpoint");
-  transport.respond(repair.id, {type:'checkpoint', checkpoint:checkpoint(initial,"0")});
-  const subscribe = await transport.nextPending("session/subscribe");
-  transport.respond(subscribe.id, { type: "subscribed", after_cursor: "0" });
+async function finishFocus(transport: FakeTransport, releaseIntent?: () => void) {
   await tick();
   releaseIntent?.();
   await finishFocusMetadata(transport);
@@ -155,7 +151,9 @@ async function reconnectInputSurface(t: TestContext, initial = snapshot()) {
     const install = async () => {
       next.transport.respond(pending.id, { type: 'attached', target, configuration_revision: '0', attachment_kind: 'writable', observation_source: 'live' });
       await followAttachment(next.transport, target, initial, '0');
+      next.transport.notify(notification('session/observationUnavailable', { target, message:'Source interrupted during selection' }));
       const repair = await next.transport.nextPending('session/checkpoint');
+      await tick();
       const finish = async () => {
         next.transport.respond(repair.id, { type: 'checkpoint', checkpoint: checkpoint(initial, '0') });
         const subscribe = await next.transport.nextPending('session/subscribe');
@@ -215,7 +213,7 @@ async function resumeByKeyboard(h: ReturnType<typeof appFor>, host: AppServerHos
       .filter(request => ["thread/resume", "session/checkpoint", "session/subscribe", "session/history"].includes(request.method)), [],
     "healthy resident focus must not wait for another history or observation read");
   } else {
-    await finishFocus(transport, {...initial,conversation_id:target.conversation_id});
+    await finishFocus(transport);
   }
   return target;
 }
@@ -262,7 +260,7 @@ async function uploadedReconnectDraft(t: TestContext, tail: string, prefix = 'pr
     const target = { ...previous.target, attachment_id: `structured-reconnect-${next.transport.log.count('thread/resume')}`, runtime_incarnation: '2' };
     next.transport.respond(request.id, { type: 'attached', target, configuration_revision: '0', attachment_kind: 'writable', observation_source: 'live' });
     await followAttachment(next.transport, target, snapshot(), '0');
-    await finishFocus(next.transport, snapshot(), releaseIntent);
+    await finishFocus(next.transport, releaseIntent);
     return target;
   };
   const sendConnecting = async () => {
@@ -390,7 +388,7 @@ for (const boundary of ['ready controls', 'held repair'] as const) for (const ge
       target = recovery.target;
       finish = repair.finish;
       assert.equal(transport.answered.has(recovery.pending.id), true, 'replacement Attach already succeeded');
-      assert.equal(transport.answered.has(repair.repair.id), false, 'the additional focus repair alone is held');
+      assert.equal(transport.answered.has(repair.repair.id), false, 'repair of the observed gap is held');
       assert.equal(transport.log.count('session/subscribe'), 1, 'the initial checkpoint and registration already succeeded');
     }
     assert.ok(s.h.editor instanceof ComposerEditor);
@@ -430,7 +428,9 @@ for (const tail of ['queued tail after selected file', '']) for (const order of 
     const target = { session_id: SESSION_A, conversation_id: initial.conversation_id, attachment_id: 'structured-queue-reconnect', runtime_incarnation: '2' };
     s.next.transport.respond(s.pending.id, { type: 'attached', target, configuration_revision: '0', attachment_kind: 'writable', observation_source: 'live' });
     await followAttachment(s.next.transport, target, initial, '0');
+    s.next.transport.notify(notification('session/observationUnavailable', { target, message:'Source interrupted during selection' }));
     const repair = await s.next.transport.nextPending('session/checkpoint');
+    await tick();
     assert.equal(s.next.transport.answered.has(s.pending.id), true);
     assert.equal(s.next.transport.log.count('session/subscribe'), 1);
     assert.equal(s.next.transport.answered.has(repair.id), false);
@@ -1031,7 +1031,7 @@ for (const outcome of ["ready", "withdraw", "disconnect", "rejection", "intent-r
     } else {
       if (outcome === "withdraw") h.input("\x1b");
       await attachment(transport, SESSION_A);
-      await finishFocus(transport, snapshot(), outcome === "ready" ? () => {
+      await finishFocus(transport, outcome === "ready" ? () => {
         assert.equal(transport.log.count('turn/start'), 0, 'a held intent ACK cannot dispatch retained text');
         transport.respond(intent!.id, { type: 'submission_intent_accepted' });
       } : undefined);
@@ -1105,7 +1105,7 @@ for (const outcome of ['ready', 'withdraw', 'intent-rejection', 'attachment-reje
       const target = { ...previous.target, attachment_id: 'cold-reconnect-attachment', runtime_incarnation: '2' };
       next.transport.respond(pending.id, { type: 'attached', target, configuration_revision: '0', attachment_kind: 'writable', observation_source: 'live' });
       await followAttachment(next.transport, target, snapshot(), '0');
-      await finishFocus(next.transport, snapshot(), () => {
+      await finishFocus(next.transport, () => {
         assert.equal(next.transport.log.count('turn/start'), 0, 'held intent acknowledgement fences forwarding');
         if (outcome === 'ready' || outcome === 'authority') next.transport.respond(intent.id, { type: 'submission_intent_accepted' });
       });
@@ -1169,7 +1169,7 @@ for (const edit of ['send P', 'replace with Q and send', 'clear without Send', '
     const target = { ...previous.target, attachment_id: 'draft-reconnect-attachment', runtime_incarnation: '2' };
     next.transport.respond(pending.id, { type: 'attached', target, configuration_revision: '0', attachment_kind: 'writable', observation_source: 'live' });
     await followAttachment(next.transport, target, snapshot(), '0');
-    await finishFocus(next.transport, snapshot(), () => {
+    await finishFocus(next.transport, () => {
       assert.equal(next.transport.log.count('turn/start'), 0, 'Attach cannot forward a queued input before its intent ACK');
       if (edit === 'send then type a newer draft') assert.equal(h.editor.getText(), newer, 'Attach preserves typing after the captured Send');
       if (intent) next.transport.respond(intent.id, { type: 'submission_intent_accepted' });
@@ -1340,7 +1340,7 @@ for (const boundary of ['metadata', 'Attach'] as const) for (const input of ['ty
     const target = { session_id: SESSION_B, conversation_id: 'conv_01900000-0000-7000-8000-000000002002', attachment_id: 'focus-metadata-B', runtime_incarnation: '1' };
     transport.respond(pending.id, { type: 'attached', target, configuration_revision: '0', attachment_kind: 'writable', observation_source: 'live' });
     await followAttachment(transport, target, snapshot({ conversation_id: target.conversation_id }), '0');
-    await finishFocus(transport, snapshot({ conversation_id: target.conversation_id }));
+    await finishFocus(transport);
     assert.equal(transport.log.count('turn/start'), 0, 'focus and repair never execute either draft');
     h.editor.handleInput('\r');
     const sentB = await transport.nextPending('turn/start');
@@ -1358,7 +1358,7 @@ for (const boundary of ['metadata', 'Attach'] as const) for (const input of ['ty
     assert.equal(transport.log.count('session/uploadPrepare'), uploaded ? 1 : 0);
     assert.equal(transport.log.count('session/uploadStatus'), uploaded ? 1 : 0);
     assert.equal(transport.log.count('session/submissionIntent'), 0);
-    assert.equal(transport.log.count('session/detach'), 0);
+    assert.equal(transport.log.count('session/detach'), 2);
     assert.equal(transport.log.count('session/unload'), 0);
   });
 }
@@ -1423,7 +1423,7 @@ it('focus metadata draft ownership: failed reconnect cannot carry its bound rece
   const targetY = { ...s.previous.target, conversation_id: 'conv_01900000-0000-7000-8000-000000004004', attachment_id: 'newly-selected-Y', runtime_incarnation: '3' };
   s.next.transport.respond(pendingY.id, { type: 'attached', target: targetY, configuration_revision: '0', attachment_kind: 'writable', observation_source: 'live' });
   await followAttachment(s.next.transport, targetY, snapshot({ conversation_id: targetY.conversation_id }), '0');
-  await finishFocus(s.next.transport, snapshot({ conversation_id: targetY.conversation_id }));
+  await finishFocus(s.next.transport);
   assert.equal(s.h.editor.getExpandedText(), 'Only newly selected Y input.', 'a draft previously bound to X cannot become Y editor content');
   assert.equal(s.next.transport.log.count('turn/start'), 0, 'the rejected input cannot replay into Y');
   s.h.editor.handleInput('\r');
@@ -1505,7 +1505,7 @@ for (const outcome of ['same Conversation', 'same Conversation with queued Q', '
     const target = { ...oldB, conversation_id: outcome === 'different Conversation' ? 'conv_01900000-0000-7000-8000-000000003003' : oldB.conversation_id, attachment_id: 'B-replacement', runtime_incarnation: '3' };
     transport.respond(pending.id, { type: 'attached', target, configuration_revision: '0', attachment_kind: 'writable', observation_source: 'live' });
     await followAttachment(transport, target, snapshot({ conversation_id: target.conversation_id }), '0');
-    await finishFocus(transport, snapshot({ conversation_id: target.conversation_id }));
+    await finishFocus(transport);
     const cached: UserInputBlock[] = [{ type: 'text', text: prefix }, { type: 'upload', ...receipt }, { type: 'text', text: tail }];
     if (!queued) h.editor.handleInput('\r');
     const sent = await transport.nextPending('turn/start');
@@ -1587,7 +1587,9 @@ async function heldReceiptReturn(t: TestContext, captured: boolean, laterReplace
   const target = { ...original, attachment_id: 'prepared-before-final-repair', runtime_incarnation: '3' };
   s.next.transport.respond(attach.id, { type: 'attached', target, configuration_revision: '0', attachment_kind: 'writable', observation_source: 'live' });
   await followAttachment(s.next.transport, target, snapshot(), '0');
+  s.next.transport.notify(notification('session/observationUnavailable', { target, message:'Source interrupted during selection' }));
   const repair = await s.next.transport.nextPending('session/checkpoint');
+  await tick();
   assert.equal(s.next.transport.log.count('turn/start'), 0);
   return { ...s, target, repair, textQ, textR, content: [...s.expected, ...(captured ? [{ type: 'text' as const, text: textQ }, { type: 'text' as const, text: textR }] : [{ type: 'text' as const, text: textQ + textR }])] };
 }
@@ -1682,13 +1684,16 @@ for (const { boundary, withdrawal } of [
     };
     if (boundary === 'before attachment') await withdraw();
     const target = { ...original, attachment_id: 'ordered-queue-return-A', runtime_incarnation: '3' };
+    let selected = target;
     s.next.transport.respond(attach.id, { type: 'attached', target, configuration_revision: '0', attachment_kind: 'writable', observation_source: 'live' });
     await followAttachment(s.next.transport, target, snapshot(), '0');
+    s.next.transport.notify(notification('session/observationUnavailable', { target, message:'Source interrupted during selection' }));
     const repair = await s.next.transport.nextPending('session/checkpoint');
+    await tick();
     if (boundary === 'held final repair') await withdraw(repair.id);
     if (withdrawal === 'repair refusal') {
       assert.match(s.h.feedback.at(-1)!, /could not open Session/);
-      await resumeByKeyboard(s.h, s.next.host, s.next.transport, SESSION_A, s.node);
+      selected = await resumeByKeyboard(s.h, s.next.host, s.next.transport, SESSION_A, s.node);
     } else {
       s.next.transport.respond(repair.id, { type: 'checkpoint', checkpoint: checkpoint(snapshot(), '0') });
       const subscribe = await s.next.transport.nextPending('session/subscribe');
@@ -1699,7 +1704,7 @@ for (const { boundary, withdrawal } of [
     }
     s.h.editor.handleInput('\r');
     const sent = await s.next.transport.nextPending('turn/start');
-    assert.deepEqual(paramsOf(sent, 'turn/start'), {inputId: paramsOf(sent, 'turn/start').inputId, target, content: [...s.expected, { type: 'text', text: textQ }, { type: 'text', text: textR }] });
+    assert.deepEqual(paramsOf(sent, 'turn/start'), {inputId: paramsOf(sent, 'turn/start').inputId, target: selected, content: [...s.expected, { type: 'text', text: textQ }, { type: 'text', text: textR }] });
     s.next.transport.respond(sent.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: 'ordered-P-Q-R', inbound_sequence: '1' });
     await tick();
     assert.equal(s.h.editor.getExpandedText(), '');
@@ -1740,19 +1745,20 @@ for (const subscription of ['accepted', 'refused then reselected'] as const) for
       h.editor.handleInput(textR);
     }
     const target = { ...oldB, attachment_id: 'prepared-B-subscription', runtime_incarnation: '3' };
+    let selected = target;
     transport.respond(pending.id, { type: 'attached', target, configuration_revision: '0', attachment_kind: 'writable', observation_source: 'live' });
     if (subscription === 'accepted') {
       await followAttachment(transport, target, snapshot({ conversation_id: target.conversation_id }), '0');
-      await finishFocus(transport, snapshot({ conversation_id: target.conversation_id }));
+      await finishFocus(transport);
     } else {
       const read = await transport.nextPending('session/checkpoint');
       transport.respond(read.id, { type: 'checkpoint', checkpoint: checkpoint(snapshot({ conversation_id: target.conversation_id }), '0') });
       const subscribe = await transport.nextPending('session/subscribe');
       transport.respondError(subscribe.id, { code: -32000, message: 'subscription explicitly refused' });
       await tick();
-      assert.ok(host.attachment(SESSION_B), 'the Host retains the physical prepared attachment before subscription acknowledgement');
+      assert.equal(host.attachment(SESSION_B), undefined, 'a refused subscription releases its prepared attachment');
       assert.equal(transport.log.count('turn/start'), 0);
-      await resumeByKeyboard(h, host, transport, SESSION_B, node);
+      selected = await resumeByKeyboard(h, host, transport, SESSION_B, node);
     }
     const automatic = subscription === 'accepted' && queued;
     if (!automatic) h.editor.handleInput('\r');
@@ -1760,7 +1766,7 @@ for (const subscription of ['accepted', 'refused then reselected'] as const) for
     const expected = automatic ? [{ type: 'text', text: textQ }] : [
       { type: 'text', text: textP }, { type: 'text', text: textQ }, ...(queued ? [{ type: 'text', text: textR }] : []),
     ];
-    assert.deepEqual(paramsOf(sent, 'turn/start'), {inputId: paramsOf(sent, 'turn/start').inputId, target, content: expected }, 'pending input remains owned until it is actually merged or dispatched');
+    assert.deepEqual(paramsOf(sent, 'turn/start'), {inputId: paramsOf(sent, 'turn/start').inputId, target: selected, content: expected }, 'pending input remains owned until it is actually merged or dispatched');
     transport.respond(sent.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: 'prepared-B-preserved-input', inbound_sequence: '1' });
     await tick();
     assert.equal(transport.log.count('turn/interrupt'), 0, 'restored pasted Q remains message content');
@@ -1773,7 +1779,8 @@ for (const subscription of ['accepted', 'refused then reselected'] as const) for
     }
     await resumeByKeyboard(h, host, transport, SESSION_A, node, true);
     assert.equal(h.editor.getExpandedText(), 'Independent A draft.');
-    assert.equal(transport.log.count('thread/resume'), 3, 'reselection of the prepared attachment never allocates another physical attachment');
+    assert.equal(transport.log.count('thread/resume'), subscription === 'accepted' ? 5 : 6);
+    assert.deepEqual(host.attached.map(session => session.sessionId), [SESSION_A]);
   });
 }
 
@@ -1828,6 +1835,7 @@ for (const { refused, edited, tail } of [
     s.next.transport.respond(metadata.id, { type: 'session', session: sessionView({ id: SESSION_A, active_node: s.node }) });
     const pending = await nextAttach(s.next.transport);
     const target = { ...original, attachment_id: 'joined-raw-draft-A', runtime_incarnation: '3' };
+    let selected = target;
     s.next.transport.respond(pending.id, { type: 'attached', target, configuration_revision: '0', attachment_kind: 'writable', observation_source: 'live' });
     if (refused) {
       const read = await s.next.transport.nextPending('session/checkpoint');
@@ -1835,9 +1843,9 @@ for (const { refused, edited, tail } of [
       const subscribe = await s.next.transport.nextPending('session/subscribe');
       s.next.transport.respondError(subscribe.id, { code: -32000, message: 'subscription explicitly refused before draft transfer' });
       await tick();
-      assert.ok(s.next.host.attachment(SESSION_A));
+      assert.equal(s.next.host.attachment(SESSION_A), undefined);
       assert.equal(s.next.transport.log.count('turn/start'), 0);
-      await resumeByKeyboard(s.h, s.next.host, s.next.transport, SESSION_A, s.node);
+      selected = await resumeByKeyboard(s.h, s.next.host, s.next.transport, SESSION_A, s.node);
     } else {
       await followAttachment(s.next.transport, target, snapshot(), '0');
       await finishFocus(s.next.transport);
@@ -1854,7 +1862,7 @@ for (const { refused, edited, tail } of [
     }
     const sent = await s.next.transport.nextPending('turn/start');
     const expected = edited && !tail ? [{ type: 'text', text: baseline + ' edited' }, ...s.expected.slice(1)] : s.expected;
-    assert.deepEqual(paramsOf(sent, 'turn/start'), {inputId: paramsOf(sent, 'turn/start').inputId, target, content: [...expected, { type: 'text', text: textQ }] });
+    assert.deepEqual(paramsOf(sent, 'turn/start'), {inputId: paramsOf(sent, 'turn/start').inputId, target: selected, content: [...expected, { type: 'text', text: textQ }] });
     s.next.transport.respond(sent.id, { type: "turn_input_accepted", turnId: "a1", disposition: "started", message_id: 'retained-receipt-P-and-Q', inbound_sequence: '1' });
     await tick();
     assert.equal(s.h.editor.getExpandedText(), '');
@@ -1895,19 +1903,21 @@ it('ordinary A to B to A focus restores each cached Session draft without execut
   await finishFocus(transport);
   assert.equal(h.editor.getText(), '', 'a first visit to B cannot borrow A input');
   h.editor.setText(draftB);
-  const beforeReturns = transport.log.requests.length;
   await select(SESSION_A, 2);
+  await attachment(transport, SESSION_A, 3);
   await finishFocusMetadata(transport);
   assert.equal(h.editor.getText(), draftA, 'returning to A restores only its cached draft');
   await select(SESSION_B, 3);
+  await attachment(transport, SESSION_B, 4);
   await finishFocusMetadata(transport);
   assert.equal(h.editor.getText(), draftB, 'returning to B preserves its independent cached draft too');
-  assert.deepEqual(transport.log.requests.slice(beforeReturns)
-    .filter(request => ["session/checkpoint", "session/subscribe", "session/history"].includes(request.method)), []);
-  assert.deepEqual(host.attached.map(session => session.sessionId), [SESSION_A, SESSION_B]);
-  assert.equal(transport.log.count('thread/resume'), 2, 'ordinary refocus reuses each confirmed attachment');
-  for (const method of ['session/submissionIntent', 'turn/start', 'turn/interrupt', 'session/detach', 'session/unload']) {
-    assert.equal(transport.log.count(method), 0, 'focus alone owns no execution or retirement');
+  assert.deepEqual(host.attached.map(session => session.sessionId), [SESSION_B]);
+  assert.equal(transport.log.count('thread/resume'), 4);
+  assert.equal(transport.log.count('session/checkpoint'), 4);
+  assert.equal(transport.log.count('session/subscribe'), 4);
+  assert.equal(transport.log.count('session/detach'), 3);
+  for (const method of ['session/submissionIntent', 'turn/start', 'turn/interrupt', 'session/unload']) {
+    assert.equal(transport.log.count(method), 0);
   }
 });
 
@@ -2000,3 +2010,26 @@ for (const outcome of ['ready', 'rejected', 'unknown'] as const) {
     }
   });
 }
+
+it('reconnect refreshes background approvals without resuming their displays', async t => {
+  const s = await reconnectInputSurface(t);
+  const threadId = 'conv_01900000-0000-7000-8000-000000002002';
+  const summary = summaryFor(rows[1]!, threadId);
+  const listing = s.first.host.listSessions();
+  const request = await s.first.transport.nextPending('session/list');
+  const approval = { threadId, status: { type: 'active' as const, activeFlags: ['waitingOnApproval' as const] }, revision: '12', runtimeIncarnation: '1' };
+  s.first.transport.respond(request.id, { type: 'sessions', sessions: [{ ...summary, thread_status: approval }] });
+  await listing;
+  assert.equal(s.first.host.threadStatusLabel(threadId), 'Waiting for approval');
+  const reconnect = await s.reconnect();
+  const install = await reconnect.install();
+  await install.finish();
+  const read = await s.next.transport.nextPending('thread/status/read');
+  assert.deepEqual(paramsOf(read, 'thread/status/read').threadIds, [threadId]);
+  s.next.transport.respond(read.id, { type: 'thread_statuses', data: [approval] });
+  await tick();
+  assert.equal(s.next.host.threadStatusLabel(threadId), 'Waiting for approval');
+  s.next.transport.notify(notification('thread/status/changed', { ...approval, revision: '13', status: { type: 'idle' } }));
+  assert.equal(s.next.host.threadStatusLabel(threadId), 'Idle');
+  assert.equal(s.next.transport.log.count('thread/resume'), 1);
+});

@@ -217,11 +217,13 @@ impl ConversationRuntime {
 
     pub(crate) fn input_target(&self) -> Option<AttemptId> {
         self.inner
-            .lock_state()
-            .foreground
-            .slot
-            .as_attempt()
-            .map(|active| active.attempt_id.clone())
+            .mailbox
+            .steering
+            .lock()
+            .expect("steering admission")
+            .target
+            .active()
+            .cloned()
     }
 
     pub(crate) fn vet_human<'a>(

@@ -3765,7 +3765,6 @@ async fn abandoned_workflow_publication_keeps_inspection_on_retained_history() {
     .await;
     let host = RuntimeClientHost::new(RuntimeClientHostConfig {
         runtime: runtime.clone(),
-        replay_limit: None,
     })
     .unwrap();
     let (attachment, _) = host.attach(RUNTIME_CLIENT_PROTOCOL_VERSION).unwrap();

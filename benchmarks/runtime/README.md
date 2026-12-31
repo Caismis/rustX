@@ -260,6 +260,10 @@ it is not an exclusive runtime profile or an allocation count.
 
 ## Native App Server capacity probe
 
+The [multi-session workload](session-cost/README.md) varies the number of
+open views and active turns independently. It includes the browser, terminal
+protocol client and a diagnostic build with SQLite and display counters.
+
 `app-server-capacity.py` uses the authenticated WebSocket API and the existing
 local provider to measure the native server PID, separately from driver/provider
 processes. It requires the Python `websockets` package (measured with 10.4).

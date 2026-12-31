@@ -103,8 +103,7 @@ pub fn is_unsafe_windows_unc_path(value: &str) -> bool {
 }
 
 #[must_use]
-pub fn strip_safe_command_wrappers(argv: &[String]) -> Vec<String> {
-    let mut stripped = argv.to_vec();
+pub fn strip_safe_command_wrappers(mut stripped: &[String]) -> &[String] {
     loop {
         match stripped.first().map(String::as_str) {
             Some("command") => {
@@ -120,7 +119,7 @@ pub fn strip_safe_command_wrappers(argv: &[String]) -> Vec<String> {
                 {
                     return stripped;
                 }
-                stripped = stripped[index..].to_vec();
+                stripped = &stripped[index..];
             }
             Some("builtin") => {
                 let index = if stripped.get(1).map(String::as_str) == Some("--") {
@@ -131,13 +130,13 @@ pub fn strip_safe_command_wrappers(argv: &[String]) -> Vec<String> {
                 if index >= stripped.len() {
                     return stripped;
                 }
-                stripped = stripped[index..].to_vec();
+                stripped = &stripped[index..];
             }
             Some("noglob") => {
                 if stripped.len() <= 1 {
                     return stripped;
                 }
-                stripped = stripped[1..].to_vec();
+                stripped = &stripped[1..];
             }
             _ => return stripped,
         }

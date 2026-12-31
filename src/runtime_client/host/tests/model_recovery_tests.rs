@@ -6,11 +6,8 @@ use crate::observation::transcript::RuntimeClientTranscriptItem;
 use crate::runtime::types::CancellationReason;
 use crate::runtime_client::RuntimeClientOutcome;
 
-fn retry_page(event: &RuntimeClientProtocolEvent) -> Option<&ModelRecoveryView> {
-    let RuntimeClientEvent::ReadDomainsUpdated { transcript, .. } = event.event.as_ref() else {
-        return None;
-    };
-    transcript.model_recovery.as_deref()
+fn retry_page(view: &RuntimeClientCheckpoint) -> Option<&ModelRecoveryView> {
+    view.snapshot.transcript.model_recovery.as_deref()
 }
 
 fn timeout(delay: u64) -> GatedStep {
@@ -33,23 +30,20 @@ async fn retry_during_backoff_matches_snapshot_replay_and_history_then_closes_on
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .unwrap();
     let cursor = fixture.host.checkpoint().unwrap().cursor;
-    let subscription = attachment.subscribe_events(cursor).unwrap();
+    let subscription = attachment.subscribe_view(cursor).unwrap();
     fixture
         .runtime
         .submit_inbound(submit_content("retry once"))
         .await
         .unwrap();
     receive_until(&subscription, |event| retry_page(event).is_some()).await;
-    let (replay_attachment, _) = fixture
+    let (resumed_attachment, _) = fixture
         .host
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .unwrap();
-    let replay_subscription = replay_attachment.subscribe_events(cursor).unwrap();
-    let replay = receive_until(&replay_subscription, |event| retry_page(event).is_some()).await;
-    let replay = replay.last().unwrap();
-    let RuntimeClientEvent::ReadDomainsUpdated { transcript, .. } = complete_transition(&replay.event).facts().iter().find(|event| {
-        matches!(event, RuntimeClientEvent::ReadDomainsUpdated { transcript, .. } if transcript.model_recovery.is_some())
-    }).unwrap() else { unreachable!() };
+    let resumed_subscription = resumed_attachment.subscribe_view(cursor).unwrap();
+    let resumed = receive_until(&resumed_subscription, |event| retry_page(event).is_some()).await;
+    let transcript = &resumed.snapshot.transcript;
     let snapshot = fixture.host.checkpoint().unwrap().snapshot;
     assert_eq!(
         snapshot.transcript.model_recovery,
@@ -117,7 +111,7 @@ async fn successful_retry_closes_while_foreground_tool_is_still_running() {
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .unwrap();
     let subscription = attachment
-        .subscribe_events(fixture.host.checkpoint().unwrap().cursor)
+        .subscribe_view(fixture.host.checkpoint().unwrap().cursor)
         .unwrap();
     fixture
         .runtime
@@ -132,16 +126,7 @@ async fn successful_retry_closes_while_foreground_tool_is_still_running() {
         })
     })
     .await;
-    let live = complete_transition(&events.last().unwrap().event)
-        .facts()
-        .iter()
-        .find_map(|fact| match fact {
-            RuntimeClientEvent::ReadDomainsUpdated { transcript, .. } => {
-                transcript.model_recovery.as_deref()
-            }
-            _ => None,
-        })
-        .unwrap();
+    let live = retry_page(&events).unwrap();
     let snapshot = fixture.host.checkpoint().unwrap().snapshot;
     assert!(matches!(
         snapshot.attempt.unwrap().phase,
@@ -163,13 +148,7 @@ async fn successful_retry_closes_while_foreground_tool_is_still_running() {
         &live.chains[0].entries[0].failed_request_id
     );
     release.send(true).unwrap();
-    receive_until(&subscription, |event| {
-        matches!(
-            event.event.as_ref(),
-            RuntimeClientEvent::AttemptSettled { .. }
-        )
-    })
-    .await;
+    receive_until(&subscription, settled).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -197,22 +176,16 @@ async fn visible_timeout_draft_is_superseded_after_the_retry_succeeds() {
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .unwrap();
     let subscription = attachment
-        .subscribe_events(fixture.host.checkpoint().unwrap().cursor)
+        .subscribe_view(fixture.host.checkpoint().unwrap().cursor)
         .unwrap();
     fixture
         .runtime
         .submit_inbound(submit_content("retry the draft"))
         .await
         .unwrap();
-    receive_until(&subscription, |event| matches!(event.event.as_ref(), RuntimeClientEvent::BlockContentAdvanced { kind, .. } if kind == "text")).await;
+    receive_until(&subscription, streaming).await;
     release.send(true).unwrap();
-    receive_until(&subscription, |event| {
-        matches!(
-            event.event.as_ref(),
-            RuntimeClientEvent::AttemptSettled { .. }
-        )
-    })
-    .await;
+    receive_until(&subscription, settled).await;
     let snapshot = fixture.host.checkpoint().unwrap().snapshot;
     let attempt = snapshot.attempt.unwrap();
     assert!(matches!(
@@ -253,14 +226,14 @@ async fn manually_cancelled_visible_draft_has_user_cancelled_provenance() {
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .unwrap();
     let subscription = attachment
-        .subscribe_events(fixture.host.checkpoint().unwrap().cursor)
+        .subscribe_view(fixture.host.checkpoint().unwrap().cursor)
         .unwrap();
     fixture
         .runtime
         .submit_inbound(submit_content("produce a draft"))
         .await
         .unwrap();
-    receive_until(&subscription, |event| matches!(event.event.as_ref(), RuntimeClientEvent::BlockContentAdvanced { kind, .. } if kind == "text")).await;
+    receive_until(&subscription, streaming).await;
     let response = attachment.handle_request(RuntimeClientRequest::CancelCurrentAttempt {
         id: crate::runtime_client::RequestId::new(1),
     });

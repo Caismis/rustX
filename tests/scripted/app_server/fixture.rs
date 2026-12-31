@@ -135,7 +135,12 @@ impl Fixture {
         let mut phases = FixturePhase::new("Session fixture construction");
         phases.enter("provider listener");
         let automatic_fleet = tool == Some("fleet_automatic");
-        let tool = if automatic_fleet { Some("fleet") } else { tool };
+        let scheduled_automatic = tool == Some("scheduled_automatic");
+        let tool = match tool {
+            Some("fleet_automatic") => Some("fleet"),
+            Some("scheduled_automatic") => None,
+            other => other,
+        };
         let gates = [HeaderGate::new(), HeaderGate::new()];
         let server_gates = gates.clone();
         let startup_echo_sent = [const { std::sync::atomic::AtomicBool::new(false) }; 2];
@@ -157,7 +162,7 @@ impl Fixture {
             } else {
                 usize::from(body.contains("request-B"))
             };
-            if tool == Some("fleet") && let Some(reply) = fleet_reply(&request, automatic_fleet) {
+            if tool == Some("fleet") && let Some(reply) = fleet_reply(&request) {
                 return reply.with_header_gate(server_gates[0].clone());
             }
             if tool == Some("session") && let Some(reply) = session_reply(&request) {
@@ -324,11 +329,16 @@ impl Fixture {
             .as_table_mut()
             .unwrap()
             .insert("local/b".into(), alternate);
-        if tool.is_some() {
-            catalog.as_table_mut().unwrap().insert(
-                "approval_mode".into(),
-                toml::Value::String("full_access".into()),
-            );
+        if scheduled_automatic || tool.is_some() {
+            let mode = if scheduled_automatic {
+                "automatic"
+            } else {
+                "full_access"
+            };
+            catalog
+                .as_table_mut()
+                .unwrap()
+                .insert("approval_mode".into(), toml::Value::String(mode.into()));
         }
         documents[0] = toml::to_string(&catalog).unwrap().into_bytes();
         crate::local_runtime::initialization::initialize(&host, &documents);
@@ -639,14 +649,10 @@ fn session_reply(request: &serde_json::Value) -> Option<FixtureReply> {
     None
 }
 
-fn fleet_reply(request: &serde_json::Value, automatic: bool) -> Option<FixtureReply> {
+fn fleet_reply(request: &serde_json::Value) -> Option<FixtureReply> {
     use crate::local_runtime::fleet::BoardTarget;
     let script = |id: &str, name: &str, arguments: &str| {
-        let mut call =
-            serde_json::json!({"code": format!("return await tools.{name}({arguments})")});
-        if automatic {
-            call["elevation_reason"] = "Review the proposed script".into();
-        }
+        let call = serde_json::json!({"code": format!("return await tools.{name}({arguments})")});
         tool_call_reply(id, "codemode", &call.to_string())
     };
     let messages = request["messages"].as_array()?;

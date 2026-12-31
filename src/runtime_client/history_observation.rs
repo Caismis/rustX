@@ -1,7 +1,36 @@
-use super::{RuntimeClientCursor, RuntimeClientError};
+use super::RuntimeClientError;
 use crate::durable::ConversationStore;
-use crate::observation::cut::{CheckpointPageItem, CheckpointReadCut};
+use crate::observation::cut::{CheckpointPageItem, ViewSources};
 use crate::runtime_client::checkpoint::{CheckpointPage, CheckpointValueChunk};
+
+pub(crate) struct PublishedHistory {
+    pub cut: crate::durable::observation::ObservationReadCut,
+    pub statuses: super::projection::shared_snapshot::CowDomain<
+        Vec<crate::observation::status::AgentStatusView>,
+    >,
+    pub needs_controls: bool,
+}
+
+pub(crate) fn window(
+    store: &dyn ConversationStore,
+    at: &crate::durable::reading::ConversationWindowAt,
+    limit: usize,
+) -> Result<super::snapshot::ConversationWindow, crate::durable::ConversationStoreError> {
+    let read = store.read_window_headers(
+        at,
+        limit.min(crate::observation::bounded::CHECKPOINT_PAGE_ITEMS),
+    )?;
+    let mut page = crate::observation::transcript::transcript_header_view(read.page);
+    super::response::decorate_window(store, &mut page, read.cut.read.journal)?;
+    Ok(super::snapshot::ConversationWindow {
+        cut: read.cut.read,
+        statuses: Vec::new(),
+        page,
+        newer_cursor: read.newer_cursor.map(Into::into),
+        target: read.target,
+        target_cursor: read.target_cursor.map(Into::into),
+    })
+}
 
 fn locator(
     value: &str,
@@ -39,7 +68,7 @@ fn value_as_position(value: &str) -> Result<u64, RuntimeClientError> {
 
 pub(crate) fn page(
     store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     offset: u64,
     limit: usize,
@@ -77,7 +106,7 @@ pub(crate) fn page(
         let next = offset + items.len() as u64;
         return Ok(CheckpointPage {
             read_cut: cut.clone(),
-            cursor: RuntimeClientCursor::new(cut.revision),
+
             domain: domain.into(),
             total,
             items,
@@ -87,6 +116,8 @@ pub(crate) fn page(
     }
     let (total, items, next_offset, collections) = if domain == "messages" {
         message_page(store, native, offset, limit)?
+    } else if domain == "projections" {
+        projection_page(store, native, offset, limit)?
     } else if domain == "transcript.entries" {
         transcript_page(store, native, cut.through, offset, limit)?
     } else if let Some(identity) = domain
@@ -113,7 +144,7 @@ pub(crate) fn page(
     };
     Ok(CheckpointPage {
         read_cut: cut.clone(),
-        cursor: RuntimeClientCursor::new(cut.revision),
+
         domain: domain.into(),
         total,
         items,
@@ -133,7 +164,7 @@ pub(crate) fn code_mode_selection(
 }
 
 fn native_cut(
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
 ) -> Result<&crate::durable::observation::ObservationReadCut, RuntimeClientError> {
     cut.source_cut
         .as_ref()
@@ -175,6 +206,78 @@ type PageComponents = (
     Option<u64>,
     Vec<crate::observation::cut::CollectionFrontier>,
 );
+fn projection_page(
+    store: &dyn ConversationStore,
+    native: &crate::durable::observation::ObservationReadCut,
+    offset: u64,
+    limit: usize,
+) -> Result<PageComponents, RuntimeClientError> {
+    use crate::context::checkpoint::ProjectionActivationId;
+    use crate::observation::trace::bounds::TRACE_PAGE_BYTES;
+
+    let through = native.read.journal;
+    let Some(head) = store
+        .observation_projection_head(through)
+        .map_err(source_error)?
+    else {
+        return Ok((0, Vec::new(), None, Vec::new()));
+    };
+    if head.activation_ledger.0 > native.ledger_through {
+        return Err(RuntimeClientError::ReadCutExpired);
+    }
+    let total = head.activation_id.0;
+    let last = total.saturating_sub(offset);
+    if last == 0 {
+        return Ok((total, Vec::new(), None, Vec::new()));
+    }
+    let count = usize::try_from(last).unwrap_or(limit).min(limit);
+    let timeline = store
+        .projection_timeline_at_journal_cut(
+            through,
+            ProjectionActivationId(last - count as u64),
+            count,
+        )
+        .map_err(source_error)?;
+    if timeline.records.len() != count {
+        return Err(RuntimeClientError::ReadCutExpired);
+    }
+    let mut items = Vec::with_capacity(limit);
+    let mut remaining = TRACE_PAGE_BYTES;
+    for record in timeline.records.into_iter().rev() {
+        let id = record.activation.activation;
+        let detail = if id == head.activation_id
+            && !head.summary_preview.as_ref().is_some_and(|v| v.truncated)
+        {
+            head.clone()
+        } else {
+            store
+                .observation_projection_activation(id)
+                .map_err(source_error)?
+        };
+        let Some((bytes, value)) = crate::observation::bounded::bounded_item(
+            &crate::observation::structural_json::encoded(&detail),
+            remaining,
+        ) else {
+            if items.is_empty() {
+                return Err(RuntimeClientError::ObservationCapacityExceeded);
+            }
+            break;
+        };
+        remaining -= bytes.len();
+        items.push(CheckpointPageItem {
+            offset: total - id.0,
+            identity: id.0.to_string(),
+            value: Some(value),
+            content: Vec::new(),
+            deferred: false,
+            body_complete: None,
+            key: None,
+        });
+    }
+    let next = offset + items.len() as u64;
+    Ok((total, items, (next < total).then_some(next), Vec::new()))
+}
+
 fn message_page(
     store: &dyn ConversationStore,
     native: &crate::durable::observation::ObservationReadCut,
@@ -321,7 +424,7 @@ fn block_page(
 }
 pub(crate) fn value_read(
     store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     item_offset: u64,
     path: &[String],
@@ -349,13 +452,13 @@ pub(crate) fn value_read(
         let chunk = source
             .read(path, range.0, range.1)
             .map_err(super::domain::source_error)?;
-        return Ok(super::pending_observation::checkpoint_chunk(
+        return Ok(super::domain::chunk_result(
+            chunk,
             cut,
             domain,
             item_offset,
             path,
             range.0,
-            (chunk.bytes, chunk.readable_end, chunk.next_offset),
         ));
     }
     if crate::runtime_client::delivery::selection(domain).is_some() {
@@ -388,19 +491,20 @@ pub(crate) fn value_read(
         }
         return super::response::identity_read(store, cut, domain, cursor, item_offset, range);
     }
-    if let Some((sequence, selected)) = super::trace_observation::selection(domain) {
-        return super::trace_observation::field_read(
+    if domain.starts_with("trace.records.") {
+        return super::trace_observation::history_value_read(
             store,
             cut,
             domain,
-            sequence,
-            &selected,
-            (item_offset, path),
+            item_offset,
+            path,
             range,
         );
     }
-    if super::state_observation::selection(domain).is_some() {
-        return super::state_observation::read(store, cut, domain, item_offset, path, range);
+    if super::state_observation::owner(domain).is_some() {
+        return super::state_observation::StateSource::resolve(store, cut, domain)?
+            .ok_or(RuntimeClientError::ReadCutExpired)?
+            .read(item_offset, path, range);
     }
     Err(RuntimeClientError::ObservationUnavailable {
         message:

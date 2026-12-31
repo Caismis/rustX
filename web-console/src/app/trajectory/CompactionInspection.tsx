@@ -1,11 +1,10 @@
 import { useRef, useState } from 'react';
 import { useReadSnapshot } from '../useReadSnapshot';
-import type { CheckpointReadCut, TraceInspectionCompactionCall, TraceInspectionCompactionCalls, RuntimeClientProjectionHeadView } from '../../../../protocol/app-server/v107';
-import { checkpointReadCutKey } from '../../../../protocol/app-server/content-identity';
+import type { ViewSources, TraceInspectionCompactionCall, TraceInspectionCompactionCalls, RuntimeClientProjectionHeadView } from '../../../../protocol/app-server/v108';
+import { traceSourceKey } from '../../../../protocol/app-server/content-identity';
 import { compactionCallsPage, compactionPageOffset, compactionRequestsPage, type CompactionPhysicalRequest } from '../../client/compaction-inspection';
-import { runWithCutRecovery } from '../../client/trace-content';
 import { traceReaderIdentity, traceReaderScope, type TraceFieldReader } from '../../client/trace';
-import { classifyTraceError, isReplacedScopeError, rawTraceErrorDetail, type TraceReadErrorKind } from '../../client/trace-errors';
+import { classifyTraceError, rawTraceErrorDetail, type TraceReadErrorKind } from '../../client/trace-errors';
 import { useTranslation } from '../../locale/react';
 import { Button } from '@/components/ui/button';
 import { MarkdownText } from '../../presentation/markdown/MarkdownText';
@@ -16,11 +15,11 @@ interface CallView { identity: string; items: TraceInspectionCompactionCall[]; n
 /** One selected native operation and one frozen read family; all actions read. */
 export function CompactionInspection({ initial, checkpoint, cut, reader, accepted, onRetryDetail }: {
   initial: TraceInspectionCompactionCalls; checkpoint?: RuntimeClientProjectionHeadView | null;
-  cut: CheckpointReadCut; reader: TraceFieldReader; accepted?: number;
+  cut: ViewSources; reader: TraceFieldReader; accepted?: number;
   onRetryDetail?: () => void;
 }) {
   const tx = useTranslation();
-  const identity = JSON.stringify([traceReaderIdentity(reader), checkpointReadCutKey(cut), initial]);
+  const identity = JSON.stringify([traceReaderIdentity(reader), traceSourceKey(cut), initial]);
   const owner = JSON.stringify([traceReaderScope(reader), cut.conversation_id, cut.activation_id, initial.domain]);
   const [selection, select] = useState<{ owner: string; call: TraceInspectionCompactionCall }>();
   const [more, setMore] = useState<CallView>();
@@ -38,19 +37,12 @@ export function CompactionInspection({ initial, checkpoint, cut, reader, accepte
     if (!needsLookup || !selectedId || !selection) return;
     const current = () => !signal.aborted && latest.current.identity === identity && latest.current.reader === reader && latest.current.selectedId === selectedId;
     const after = (BigInt(selection.call.started_sequence) - 1n).toString();
-    void runWithCutRecovery(
-      { cut, reader },
-      current,
-      async ({ cut: activeCut, reader: activeReader }) => {
-        const page = await activeReader.page(activeCut, initial.domain, compactionPageOffset(after), current);
-        const selected = compactionCallsPage(page, activeCut, initial, after).items.find(item => item.call_id === selectedId);
-        if (!selected) throw Error('Selected native Compaction Call is unavailable at this cut.');
-        return selected;
-      },
-    ).then(({ result: selected }) => {
+    void reader.page(cut, initial.domain, compactionPageOffset(after), current).then(page => {
+      const selected = compactionCallsPage(page, cut, initial, after).items.find(item => item.call_id === selectedId);
+      if (!selected) throw Error('Selected native Compaction Call is unavailable at this cut.');
       if (current()) publish({ identity, call: selected });
     }).catch(error => {
-      if (current() && !isReplacedScopeError(error)) {
+      if (current()) {
         publish({ identity, error: rawTraceErrorDetail(error), errorKind: classifyTraceError(error) });
       }
     });
@@ -65,29 +57,18 @@ export function CompactionInspection({ initial, checkpoint, cut, reader, accepte
     const current = () => mountedRef.current && latest.current.identity === identity && latest.current.reader === reader;
     setMore({ ...collection, busy: true, error: undefined, errorKind: undefined });
     try {
-      const { result: next } = await runWithCutRecovery(
-        { cut, reader },
-        current,
-        async ({ cut: activeCut, reader: activeReader }) => {
-          const page = await activeReader.page(activeCut, initial.domain, compactionPageOffset(collection.next!), current);
-          const parsed = compactionCallsPage(page, activeCut, initial, collection.next!);
-          if (parsed.items.some(item => collection.items.some(previous => previous.call_id === item.call_id))) {
-            throw Error('Compaction Call page repeated an identity.');
-          }
-          const loaded = BigInt(collection.items.length + parsed.items.length);
-          if (loaded > BigInt(initial.total) || parsed.next_offset == null && loaded !== BigInt(initial.total)) {
-            throw Error('Compaction Call page omitted native entries.');
-          }
-          return parsed;
-        },
-      );
+    const page = await reader.page(cut, initial.domain, compactionPageOffset(collection.next), current);
+    const next = compactionCallsPage(page, cut, initial, collection.next);
+    if (next.items.some(item => collection.items.some(previous => previous.call_id === item.call_id))) {
+      throw Error('Compaction Call page repeated an identity.');
+    }
+    const loaded = BigInt(collection.items.length + next.items.length);
+    if (loaded > BigInt(initial.total) || next.next_offset == null && loaded !== BigInt(initial.total)) {
+      throw Error('Compaction Call page omitted native entries.');
+    }
       if (current()) setMore({ identity, items: [...collection.items, ...next.items], next: next.next_offset });
     } catch (error) {
       if (!current()) return;
-      if (isReplacedScopeError(error)) {
-        setMore({ ...collection, busy: false });
-        return;
-      }
       setMore({ ...collection, busy: false, error: rawTraceErrorDetail(error), errorKind: classifyTraceError(error) });
     }
   };
@@ -149,13 +130,13 @@ interface PhysicalRequestState {
 
 function PhysicalRequests({ call, cut, reader, owner, onRetryDetail }: {
   call: TraceInspectionCompactionCall;
-  cut: CheckpointReadCut;
+  cut: ViewSources;
   reader: TraceFieldReader;
   owner: string;
   onRetryDetail?: () => void;
 }) {
   const tx = useTranslation();
-  const identity = JSON.stringify([checkpointReadCutKey(cut), call]);
+  const identity = JSON.stringify([traceSourceKey(cut), call]);
   const requestOwner = JSON.stringify([owner, call.call_id]);
   const latest = useRef({ identity, reader, requestOwner });
   latest.current = { identity, reader, requestOwner };
@@ -177,14 +158,8 @@ function PhysicalRequests({ call, cut, reader, owner, onRetryDetail }: {
     const priorRanges = sameIdentity ? previous.ranges : undefined;
     const priorNext = sameIdentity ? previous.next : undefined;
     publish({ identity, owner: requestOwner, busy: true, ranges: priorRanges, items: priorItems, next: priorNext });
-    void runWithCutRecovery(
-      { cut, reader },
-      current,
-      async ({ cut: activeCut, reader: activeReader }) => {
-        const page = await activeReader.page(activeCut, call.requests_domain, compactionPageOffset(activePage.offset), current);
-        return compactionRequestsPage(page, activeCut, call, activePage.offset);
-      },
-    ).then(({ result: requests }) => {
+    void reader.page(cut, call.requests_domain, compactionPageOffset(activePage.offset), current).then(page => {
+      const requests = compactionRequestsPage(page, cut, call, activePage.offset);
       if (!current()) return;
       const nextRanges: PhysicalRequestRange[] = activePage.append && priorRanges
         ? [...priorRanges.filter(range => range.offset !== activePage.offset), { offset: activePage.offset, items: requests.items }]
@@ -198,10 +173,6 @@ function PhysicalRequests({ call, cut, reader, owner, onRetryDetail }: {
       });
     }).catch(error => {
       if (!current()) return;
-      if (isReplacedScopeError(error)) {
-        publish({ identity, owner: requestOwner, ranges: priorRanges, items: priorItems, next: priorNext });
-        return;
-      }
       publish({
         identity,
         owner: requestOwner,

@@ -21,7 +21,7 @@
  *
  * Pure and browser-safe: generated types only.
  */
-import type { Request1 } from './v107.ts';
+import type { Request1 } from './v108.ts';
 
 export type MethodName = Request1['method'];
 export type MethodEffect = 'read' | 'side_effecting' | 'connection_local';
@@ -70,13 +70,13 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'auxiliary/cancel': { effect: 'side_effecting', lane: 'control' },
   'auxiliary/discard': { effect: 'side_effecting' },
   'session/switchNode': { effect: 'side_effecting' },
-  'session/transcript': { effect: 'read' },
   'session/history': { effect: 'read' },
   'session/historyContentRead': { effect: 'read' },
   'session/historyPage': { effect: 'read' },
   'session/historyValueRead': { effect: 'read' },
   'session/statistics': { effect: 'read' },
   'session/traceHistory': { effect: 'read' },
+  'session/traceHistoryLocateTool': { effect: 'read' },
   'session/traceSearch': { effect: 'read' },
   'session/traceHistoryDetail': { effect: 'read' },
   'session/tracePage': { effect: 'read' },
@@ -182,9 +182,11 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'session/exportPrepare': { effect: 'connection_local' },
   'session/summary': { effect: 'read' },
   'thread/tools/stage': { effect: 'connection_local', lane: 'metadata' },
+  'thread/tools/provide': { effect: 'connection_local', lane: 'metadata' },
   'thread/tools/abort': { effect: 'connection_local', lane: 'metadata' },
   'thread/tools/read': { effect: 'read', lane: 'metadata' },
   'thread/read': {effect:'read',lane:'metadata'},
+  'thread/status/read': {effect:'read',lane:'metadata'},
   'thread/loaded/list': {effect:'read',lane:'metadata'},
   'thread/list': {effect:'read',lane:'metadata'},
   'thread/name/set': {effect:'side_effecting',lane:'metadata'},
@@ -200,8 +202,8 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'session/boundaries': { effect: 'read' },
   'session/messageBoundary': { effect: 'read' },
   'session/messageVersions': { effect: 'read' },
-  'thread/fork': { effect: 'side_effecting' },
-  'session/branch': { effect: 'side_effecting' },
+  'thread/fork': { effect: 'side_effecting', unbounded: true },
+  'session/branch': { effect: 'side_effecting', unbounded: true },
   'session/deletePreview': { effect: 'read' },
   'session/delete': { effect: 'side_effecting' },
   'session/recoverDeletion': { effect: 'side_effecting' },
@@ -216,6 +218,7 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'session/editorRead': { effect: 'read' },
   'conversation/contentRead': { effect: 'read' },
   'conversation/checkpointPage': { effect: 'read' },
+  'item/interaction/valueRead': { effect: 'read' },
   'conversation/checkpointValueRead': { effect: 'read' },
   'conversation/workflowRunSnapshotHeader': { effect: 'read' },
   'conversation/workflowRunSnapshotChunk': { effect: 'read' },

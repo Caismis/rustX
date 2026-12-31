@@ -2,7 +2,7 @@ import { parseObservedValue } from '../../../../protocol/app-server/domain-obser
 import { readTraceCollection, readTraceValue } from '../../client/trace-content';
 import type { TraceFieldReader } from '../../client/trace';
 import { readEditor } from '../../../../protocol/app-server/editor';
-import type { CompletedResponseView, AttachmentTarget, SessionUserMessageBoundaryObservation, CanonicalContentLocator, UserInputBlock } from '../../../../protocol/app-server/v107';
+import type { CompletedResponseView, AttachmentTarget, SessionUserMessageBoundaryObservation, CanonicalContentLocator, UserInputBlock } from '../../../../protocol/app-server/v108';
 import { AppServerClient } from '../../client/app-server';
 import { sameTarget } from '../../../../protocol/app-server/attachment-identity';
 import { selectSessionModel } from '../model-preference';
@@ -49,19 +49,18 @@ export class CommandSession {
   private requireCurrent() { if (!this.current()) throw new Error('Obsolete command view. Inspect current authoritative state.'); }
   async models() {
     this.requireCurrent();
-    const [current, catalog] = await Promise.all([
-      this.client.reads.modelRead(this.target,this.current),
-      this.client.reads.modelCatalogRead(this.target,this.current),
-    ]);
+    const mutation = this.client.getSnapshot().views[this.sessionId]?.modelMutation;
+    const current = mutation
+      ? (await this.client.repairAgentModel(this.sessionId))?.model
+      : await this.client.reads.modelRead(this.target, this.current);
     this.requireCurrent();
-    if (this.client.getSnapshot().views[this.sessionId]?.modelMutation) await this.client.repairAgentModel(this.sessionId);
+    if (!current) throw new Error('Reread native model state before continuing.');
+    const catalog = await this.client.reads.modelCatalogRead(this.target, this.current);
     this.requireCurrent(); return { current, catalog: catalog.catalog, page:catalog.page };
   }
   async setModel(model: string, profile?: string) {
     this.requireCurrent();
     await selectSessionModel(this.client, this.sessionId, { model, ...(profile === undefined ? {} : { profile }) });
-    if (!this.current()) return;
-    await this.client.repairAgentModel(this.sessionId);
     if (this.current()) return this.models();
   }
   async boundaries(offset = 0) {
@@ -178,7 +177,7 @@ export class CommandSession {
       value.revision = parseObservedValue((await readTraceValue(reader, cut, { domain: page.domain, item_offset: 0, path: ['revision'] }, this.current)).text);
     }
     for (const field of fields) {
-      if (!/^capabilities\.(configured_tools|tools|available_tools|skills|sources)$/.test(field.domain)) throw Error('Tool directory field changed.');
+      if (!/^capabilities\.(tools|available_tools|skills|sources)$/.test(field.domain)) throw Error('Tool directory field changed.');
       if (item.value != null && !item.deferred && field.next_offset == null) continue;
       const rows = await readTraceCollection(reader, cut, field, this.current);
       const values: unknown[] = [];

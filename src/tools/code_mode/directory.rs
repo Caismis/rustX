@@ -35,11 +35,6 @@ pub(crate) struct Directory {
     agent_store: Option<Arc<SqliteConversationStore>>,
 }
 
-pub(crate) enum PlanTarget<'a> {
-    Known(&'a ToolRegistration),
-    PendingMcp(Option<crate::runtime::permission::ResourcePermissionSet>),
-}
-
 struct Source {
     namespace: String,
     grant: Arc<Grant>,
@@ -314,15 +309,7 @@ impl Directory {
         Catalog { tools, namespaces }
     }
 
-    pub(crate) fn review_capabilities(&self) -> serde_json::Value {
-        self.capabilities(|_| true)
-    }
-
     pub(crate) fn resumable_capabilities(&self) -> serde_json::Value {
-        self.capabilities(|tool| tool.namespace != "session")
-    }
-
-    fn capabilities(&self, include: impl Fn(&Tool) -> bool) -> serde_json::Value {
         let catalog = self.catalog();
         let pending: BTreeMap<_, _> = catalog
             .namespaces
@@ -334,22 +321,9 @@ impl Directory {
             })
             .collect();
         serde_json::json!({
-            "tools": catalog.tools.into_iter().filter(|tool| include(tool)).map(|tool| &tool.id).collect::<Vec<_>>(),
+            "tools": catalog.tools.into_iter().filter(|tool| tool.namespace != "session").map(|tool| &tool.id).collect::<Vec<_>>(),
             "pending_mcp": pending,
         })
-    }
-
-    pub(crate) fn resolve_plan(
-        &self,
-        path: &[String],
-    ) -> Result<Option<PlanTarget<'_>>, HostError> {
-        Ok(self
-            .catalog()
-            .lookup(&path.join("__"))?
-            .map(|found| match found {
-                Lookup::Known(tool) => PlanTarget::Known(tool.registration()),
-                Lookup::Pending(_, permissions) => PlanTarget::PendingMcp(permissions),
-            }))
     }
 
     pub(crate) async fn resolve(
@@ -359,7 +333,7 @@ impl Directory {
     ) -> Result<(ToolRegistration, ProgrammaticToolDisplay), HostError> {
         let name = path.join("__");
         let mut found = self.catalog().lookup(&name)?;
-        if let Some(Lookup::Pending(source, _)) = found {
+        if let Some(Lookup::Pending(source)) = found {
             self.bind(source, cancellation).await?;
             found = self.catalog().lookup(&name)?;
         }

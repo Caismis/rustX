@@ -50,14 +50,8 @@ impl ProjectionStore for SqliteConversationStore {
         limits: crate::context_resources::ResourceLimits,
     ) -> Result<rustx_types::context::checkpoint::CanonicalDependency, ConversationStoreError> {
         self.read_transaction(|transaction| {
-            compaction_resources::dependency(
-                transaction,
-                &self.conversation_id,
-                cut,
-                source,
-                body_required,
-                limits,
-            )
+            compaction_resources::validate(transaction, &self.conversation_id, cut, limits)?
+                .dependency(source, body_required)
         })
     }
     fn compaction_trajectory_page(
@@ -163,6 +157,8 @@ impl ProjectionStore for SqliteConversationStore {
     fn projected_history(
         &self,
     ) -> Result<crate::projection::HistoricalModelInput, ConversationStoreError> {
+        #[cfg(any(test, feature = "test-hooks"))]
+        let _stage = crate::sqlite::query_work::time_stage("projected_history");
         self.read_transaction(|transaction| {
             #[cfg(any(test, feature = "test-hooks"))]
             if Self::consume(&self.fail_projection_history_remaining)
@@ -200,6 +196,22 @@ impl ProjectionStore for SqliteConversationStore {
         })
     }
 
+    fn projection_activation(
+        &self,
+        through: Option<u64>,
+    ) -> Result<rustx_types::context::checkpoint::ProjectionActivationId, ConversationStoreError>
+    {
+        self.read_transaction(|transaction| {
+            let originals = projection::history_originals(
+                transaction,
+                through,
+                Some(&self.conn.history_cache),
+            )?;
+            Ok(originals.map_or_else(Default::default, |head| {
+                rustx_types::context::checkpoint::ProjectionActivationId(head.generation)
+            }))
+        })
+    }
     fn projection_at_journal_cut(
         &self,
         through: u64,

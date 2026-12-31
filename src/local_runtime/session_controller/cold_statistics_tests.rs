@@ -118,26 +118,33 @@ async fn t08_t12_t14_t19_cold_statistics_model_reads_keep_the_original_cut_witho
 async fn cold_statistics_read_model(
     controller: &SessionController,
     session: &SessionSnapshot,
-    cut: &crate::observation::cut::CheckpointReadCut,
+    cut: &crate::observation::cut::ViewSources,
     domain: &str,
 ) -> String {
     use base64::Engine;
+    let reader = crate::durable::sqlite::TraceReader::default();
     let mut bytes = Vec::new();
     let mut offset = 0;
     loop {
         let source_cut = cut.clone();
         let selected = domain.to_owned();
         let (_, chunk) = controller
-            .read_trace_observation(&session.id, Some(&session.active_node), move |store| {
-                crate::runtime_client::trace_observation::history_value_read(
-                    store,
-                    &source_cut,
-                    &selected,
-                    0,
-                    &[],
-                    (offset, 65_536),
-                )
-            })
+            .read_trace_observation(
+                reader.clone(),
+                &session.id,
+                Some(&session.active_node),
+                crate::runtime_client::trace_observation::needs_predecessor(domain),
+                move |store| {
+                    crate::runtime_client::trace_observation::history_value_read(
+                        store,
+                        &source_cut,
+                        &selected,
+                        0,
+                        &[],
+                        (offset, 65_536),
+                    )
+                },
+            )
             .await
             .unwrap();
         let chunk = chunk.unwrap();

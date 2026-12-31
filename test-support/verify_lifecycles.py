@@ -29,6 +29,8 @@ CASES = {
         "transient_and_overflow_recovery_share_ordinal_and_budgets",
         "cancellation_at_retry_start_frontier_uses_normal_arbitration",
         "three_consecutive_malformed_batches_terminate_with_the_limit",
+        "a_committed_attempt_accepts_the_next_input_before_slot_release",
+        "direct_turn_steer_reports_steer_unavailable_non_admission_while_inbound_steer_stays_strict",
     ]),
     "McpLifecycle": ("mcp-lifecycle", [
         "dropped_mcp_preparation_still_owes_physical_settlement",

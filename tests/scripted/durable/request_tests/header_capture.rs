@@ -7,6 +7,7 @@ use crate::durable::{
 };
 use chrono::Utc;
 use rusqlite::Connection;
+use rustx_durable::store::observation::RequestFieldSource;
 use rustx_types::message::content::TextBlock;
 use rustx_types::message::types::AssistantMessageBlock;
 use rustx_types::message::types::{AssistantContentBlock, MessageBlock};
@@ -34,13 +35,10 @@ pub(super) fn header_capture_fixture() -> (SqliteConversationStore, RequestSnaps
     (store, snapshot)
 }
 pub(super) fn captured_header_rows(connection: &Connection, sequence: u64) -> Vec<Vec<u8>> {
-    let count: u64 = connection
-        .query_row(
-            "SELECT json_array_length(content,'$.input') FROM request_documents WHERE wire_sequence=?1",
-            [sequence],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let count =
+        observation_request::page_at(connection, sequence, sequence, &["messages".into()], 0, 1)
+            .unwrap()
+            .total;
     (0..count)
         .map(|ordinal| {
             let header = observation_request::field_header_at(
@@ -212,7 +210,7 @@ fn t08_t12_t19_request_headers_already_inline_complete_text_and_retain_deferred_
     let current = captured_header_rows(&store.lock().unwrap(), started.sequence);
     let first = store
         .request_field_header_at(
-            started.sequence,
+            RequestFieldSource::Frozen(started.sequence),
             started.sequence,
             &["messages".into(), "0".into()],
         )
@@ -237,7 +235,7 @@ fn t08_t12_t19_request_headers_already_inline_complete_text_and_retain_deferred_
     );
     let assistant = store
         .request_field_header_at(
-            started.sequence,
+            RequestFieldSource::Frozen(started.sequence),
             started.sequence,
             &["messages".into(), "2".into()],
         )
@@ -307,7 +305,11 @@ pub(super) fn assert_deferred_text_remains_original(
     use base64::Engine as _;
     use rustx_types::observation::content::ContentRepresentation;
     let field = store
-        .request_field_header_at(start, start, &["messages".into(), "1".into()])
+        .request_field_header_at(
+            RequestFieldSource::Frozen(start),
+            start,
+            &["messages".into(), "1".into()],
+        )
         .unwrap();
     assert!(field.deferred);
     assert_eq!(
@@ -336,7 +338,7 @@ pub(super) fn assert_deferred_text_remains_original(
     assert!(chunk.complete && chunk.next_offset.is_none());
     let path = ["messages", "1", "blocks", "0", "text", "text"].map(str::to_owned);
     let body = store
-        .request_value_read_at(start, start, &path, 0, 65_536)
+        .request_value_read_at(RequestFieldSource::Frozen(start), start, &path, 0, 65_536)
         .unwrap();
     assert!(body.next_offset.is_none());
     assert_eq!(serde_json::from_slice::<String>(&body.bytes).unwrap(), text);

@@ -16,7 +16,7 @@ use super::invocation::McpCallIdentity;
 use super::names::PluginAliasTable;
 use super::result::{failed_mcp, mcp_empty_terminal};
 use super::runtime::McpServerRuntime;
-use super::{McpError, bound_error, connection, identity};
+use super::{McpError, connection, identity};
 
 /// A canonicalized MCP tool definition at the adapter boundary.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
@@ -35,9 +35,9 @@ pub struct CanonicalMcpTool {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub annotations: Option<McpToolAnnotations>,
     /// Canonical JSON schema.
-    pub input_schema: serde_json::Value,
+    pub input_schema: Arc<serde_json::Value>,
     /// The declared schema of the tool's `structuredContent`, when it has one.
-    pub output_schema: Option<serde_json::Value>,
+    pub output_schema: Option<Arc<serde_json::Value>>,
     /// UI resource declared by this tool on its own server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_uri: Option<String>,
@@ -45,7 +45,7 @@ pub struct CanonicalMcpTool {
 
 impl CanonicalMcpTool {
     pub(crate) fn programmatic_schema(&self) -> serde_json::Value {
-        super::result_schema::envelope(self.output_schema.as_ref())
+        super::result_schema::envelope(self.output_schema.as_deref())
     }
 }
 
@@ -57,8 +57,7 @@ impl TryFrom<rmcp::model::Tool> for CanonicalMcpTool {
         if name.is_empty() {
             return Err(McpError::Discovery("MCP tool name is empty".to_owned()));
         }
-        let input_schema = serde_json::to_value(tool.input_schema)
-            .map_err(|error| McpError::Discovery(bound_error(&error.to_string())))?;
+        let schema = |value| Arc::new(serde_json::Value::Object(Arc::unwrap_or_clone(value)));
         Ok(Self {
             name,
             description: tool
@@ -76,10 +75,8 @@ impl TryFrom<rmcp::model::Tool> for CanonicalMcpTool {
                 .filter(|a| *a != McpToolAnnotations::default()),
             app_uri: super::apps::resource_uri(tool.meta.as_ref()),
             icons: super::catalog::display_icons(tool.icons.as_deref()),
-            input_schema,
-            output_schema: tool
-                .output_schema
-                .map(|schema| serde_json::Value::Object((*schema).clone())),
+            input_schema: schema(tool.input_schema),
+            output_schema: tool.output_schema.map(schema),
         })
     }
 }
@@ -285,7 +282,7 @@ pub fn definitions(
                 id,
                 name: tool.name.clone(),
                 description: tool.description,
-                input_schema: tool.input_schema.into(),
+                input_schema: tool.input_schema,
                 execution_policy: policy.execution,
                 replay_policy: ToolReplayPolicy::Never,
                 origin: ToolOrigin::Mcp {
@@ -330,7 +327,7 @@ pub(crate) fn definitions_owned(
                 id,
                 name: exposed,
                 description: tool.description,
-                input_schema: tool.input_schema.into(),
+                input_schema: tool.input_schema,
                 execution_policy: policy.execution,
                 replay_policy: ToolReplayPolicy::Never,
                 origin: ToolOrigin::Mcp {

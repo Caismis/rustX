@@ -22,7 +22,7 @@ it('keeps the complete Workflow snapshot during a bounded refresh and publishes 
     ui.rerender({ view: { ...view, snapshot: next, checkpoint: check } });
     const request = await server.waitFor('conversation/checkpointPage', 1);
     expect(ui.result.current.snapshot).toBe(s.workflows);
-    await act(async () => server.socket.success(request, { type: 'checkpoint_page', page: { domain: 'workflows.runs', cursor: check.read_cut.revision, read_cut: check.read_cut, total: '1', items: [{ offset: '0', identity: 'run', value: replacement as never, deferred: false, content: [] }], next_offset: null, collections: [] } }));
+    await act(async () => server.socket.success(request, { type: 'checkpoint_page', page: { domain: 'workflows.runs', read_cut: check.read_cut, total: '1', items: [{ offset: '0', identity: 'run', value: replacement as never, deferred: false, content: [] }], next_offset: null, collections: [] } }));
     expect(ui.result.current.snapshot?.revision).toBe('2');
     expect(ui.result.current.snapshot?.runs[0].instances).toEqual(replacement.instances);
     const empty = { ...s, workflows: { revision: '3', runs: [], omitted_runs: 0 } };
@@ -43,7 +43,7 @@ it('keeps a manually expanded completed Workflow open while deferred nodes hydra
     const ui = render(<Panel/>), request = await server.waitFor('conversation/checkpointPage', 1);
     const toggle = ui.container.querySelector('[data-workflow-run-id] [data-disclosure-row]')!; fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    await act(async () => server.socket.success(request, { type: 'checkpoint_page', page: { domain: 'workflows.runs', cursor: check.read_cut.revision, read_cut: check.read_cut, total: '1', items: [{ offset: '0', identity: 'run', value: original as never, deferred: false, content: [] }], next_offset: null, collections: [] } }));
+    await act(async () => server.socket.success(request, { type: 'checkpoint_page', page: { domain: 'workflows.runs', read_cut: check.read_cut, total: '1', items: [{ offset: '0', identity: 'run', value: original as never, deferred: false, content: [] }], next_offset: null, collections: [] } }));
     await waitFor(() => expect(toggle.textContent).toContain('Nodes 2'));
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
   } finally { server.client.dispose(); }
@@ -60,7 +60,7 @@ it('reads all retained nodes beyond the finite display header at one cut and ret
       { domain: 'workflows.runs.@0.instances', revision: '1', total: '40', loaded: '32', next_offset: '32' },
     ];
     const view = { ...server.client.getSnapshot().views.A, snapshot: s, checkpoint: check };
-    server.handlers.set('conversation/checkpointPage', () => ({ type: 'checkpoint_page', page: { domain: 'workflows.runs', cursor: check.read_cut.revision, read_cut: check.read_cut, total: '1', items: [{ offset: '0', identity: 'run', value: original as never, deferred: false, content: [] }], next_offset: null, collections: [] } }));
+    server.handlers.set('conversation/checkpointPage', () => ({ type: 'checkpoint_page', page: { domain: 'workflows.runs', read_cut: check.read_cut, total: '1', items: [{ offset: '0', identity: 'run', value: original as never, deferred: false, content: [] }], next_offset: null, collections: [] } }));
     const ui = renderHook(({ view, active }) => useWorkflowContent(server.client, view, active), { initialProps: { view, active: true } });
     await waitFor(() => expect(ui.result.current.snapshot?.runs[0].instances).toHaveLength(40));
     const request = server.requests.find(row => row.request.method === 'conversation/checkpointPage')!.request;
@@ -119,7 +119,7 @@ it('keeps workflows.runs.@0.instances unhydrated in closed Chat, suppresses stal
       type: 'checkpoint_page',
       page: {
         domain: 'workflows.runs',
-        cursor: check.read_cut.revision,
+
         read_cut: check.read_cut,
         total: '1',
         items: [{ offset: '0', identity: 'run', value: s.workflows.runs[0] as never, deferred: false, content: [] }],
@@ -147,7 +147,7 @@ it('keeps workflows.runs.@0.instances unhydrated in closed Chat, suppresses stal
       type: 'checkpoint_page',
       page: {
         domain: 'workflows.runs',
-        cursor: check2.read_cut.revision,
+
         read_cut: check2.read_cut,
         total: '1',
         items: [{ offset: '0', identity: 'run', value: settledRun as never, deferred: false, content: [] }],
@@ -168,7 +168,7 @@ it('keeps workflows.runs.@0.instances unhydrated in closed Chat, suppresses stal
       type: 'checkpoint_page',
       page: {
         domain: 'workflows.runs.@0.instances',
-        cursor: check.read_cut.revision,
+
         read_cut: check.read_cut,
         total: '40',
         items: allInstances.slice(32).map((inst, idx) => ({

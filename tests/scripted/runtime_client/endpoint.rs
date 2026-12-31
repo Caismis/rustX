@@ -4,8 +4,8 @@ use rustx::message::types::MessageBlock;
 use rustx::model::event::ModelEvent;
 use rustx::model::finish::ModelFinishReason;
 use rustx::runtime_client::{
-    EventDelivery, RUNTIME_CLIENT_PROTOCOL_VERSION, RuntimeClientEndpoint, RuntimeClientHost,
-    RuntimeClientRequest, RuntimeClientResponse,
+    RUNTIME_CLIENT_PROTOCOL_VERSION, RuntimeClientEndpoint, RuntimeClientHost,
+    RuntimeClientRequest, RuntimeClientResponse, ViewDelivery,
 };
 
 use support::audit::assert_permission_reminder;
@@ -56,8 +56,8 @@ impl FramingAdapter {
     }
 
     async fn notification(&self) -> Option<serde_json::Value> {
-        match self.endpoint.next_event().await {
-            EventDelivery::Event(event) => {
+        match self.endpoint.next_view().await {
+            ViewDelivery::View(event) => {
                 let encoded = serde_json::to_string(&event).expect("the event encodes");
                 Some(serde_json::from_str(&encoded).expect("the event frame is JSON"))
             }
@@ -76,58 +76,12 @@ fn framed_checkpoint(
     else {
         panic!("independent bounded checkpoint");
     };
-    assert_eq!(checkpoint.read_cut.revision, checkpoint.cursor.get());
+
     assert_eq!(
         &checkpoint.read_cut.conversation_id,
         checkpoint.snapshot.conversation_id()
     );
     checkpoint
-}
-
-fn assert_event_cut(event: &rustx::runtime_client::RuntimeClientProtocolEvent) {
-    match event.event.as_ref() {
-        rustx::runtime_client::RuntimeClientEvent::ProjectionTransition { metadata, .. } => {
-            assert_eq!(metadata.read_cut.revision, event.cursor.get());
-        }
-        rustx::runtime_client::RuntimeClientEvent::ProjectionDelta { metadata, .. } => {
-            assert_eq!(metadata.read_cut.revision, event.cursor.get());
-            assert_eq!(metadata.base_cursor.get() + 1, event.cursor.get());
-        }
-        rustx::runtime_client::RuntimeClientEvent::CheckpointAdvanced { checkpoint, .. } => {
-            assert_eq!(checkpoint.cursor, event.cursor);
-            assert_eq!(checkpoint.read_cut.revision, event.cursor.get());
-        }
-        _ => panic!("whole native publication required"),
-    }
-}
-
-fn assert_read_suffix(
-    event: &rustx::runtime_client::RuntimeClientProtocolEvent,
-    terminal: &rustx::runtime::identity::AttemptId,
-) {
-    match event.event.as_ref() {
-        rustx::runtime_client::RuntimeClientEvent::CheckpointAdvanced { checkpoint, .. } => {
-            let attempt = checkpoint
-                .snapshot
-                .attempt
-                .as_ref()
-                .expect("retained native Attempt");
-            assert_eq!(attempt.attempt_id.as_ref(), Some(terminal));
-            assert!(matches!(
-                attempt.phase,
-                rustx::runtime_client::RuntimeClientAttemptPhase::Settled { .. }
-            ));
-        }
-        _ => assert!(
-            event.event.facts().iter().all(|fact| matches!(
-                fact,
-                rustx::runtime_client::RuntimeClientEvent::ReadDomainsUpdated { .. }
-                    | rustx::runtime_client::RuntimeClientEvent::ReadDomainsPatched { .. }
-                    | rustx::runtime_client::RuntimeClientEvent::TraceChanged
-            )),
-            "only a read-domain suffix follows the native terminal"
-        ),
-    }
 }
 
 async fn receive_terminal(
@@ -144,36 +98,21 @@ async fn receive_terminal(
             frame.get("id").is_none(),
             "notifications never fabricate request ids"
         );
-        let event: rustx::runtime_client::RuntimeClientProtocolEvent =
-            serde_json::from_value(frame).expect("complete native event frame");
-        expected += 1;
-        assert_eq!(event.cursor.get(), expected);
-        assert_event_cut(&event);
-        for fact in event.event.facts() {
-            if let rustx::runtime_client::RuntimeClientEvent::AttemptSettled {
-                attempt_id, ..
-            } = fact
-            {
-                assert!(
-                    terminal.replace(attempt_id.clone()).is_none(),
-                    "exactly one terminal settlement"
-                );
-            }
-        }
-        if let rustx::runtime_client::RuntimeClientEvent::CheckpointAdvanced { checkpoint, .. } =
-            event.event.as_ref()
-            && let Some(attempt) = &checkpoint.snapshot.attempt
+        let view: rustx::runtime_client::checkpoint::RuntimeClientCheckpoint =
+            serde_json::from_value(frame).expect("complete current view");
+        assert!(view.cursor.get() > expected);
+        expected = view.cursor.get();
+        assert_eq!(
+            &view.read_cut.conversation_id,
+            view.snapshot.conversation_id()
+        );
+        if let Some(attempt) = view.snapshot.attempt
             && matches!(
                 attempt.phase,
                 rustx::runtime_client::RuntimeClientAttemptPhase::Settled { .. }
             )
         {
-            terminal = Some(
-                attempt
-                    .attempt_id
-                    .clone()
-                    .expect("normal native execution identity"),
-            );
+            terminal = attempt.attempt_id;
         }
     }
     (expected, terminal.expect("actual recorded terminal"))
@@ -186,17 +125,14 @@ async fn drain_read_suffix(
     terminal: &rustx::runtime::identity::AttemptId,
 ) -> u64 {
     while expected < through {
-        let event: rustx::runtime_client::RuntimeClientProtocolEvent = serde_json::from_value(
-            adapter
-                .notification()
-                .await
-                .expect("derived native publication suffix"),
-        )
-        .expect("whole native frame");
-        expected += 1;
-        assert_eq!(event.cursor.get(), expected);
-        assert_event_cut(&event);
-        assert_read_suffix(&event, terminal);
+        let view: rustx::runtime_client::checkpoint::RuntimeClientCheckpoint =
+            serde_json::from_value(adapter.notification().await.unwrap()).unwrap();
+        assert!(view.cursor.get() > expected);
+        assert_eq!(
+            view.snapshot.attempt.as_ref().unwrap().attempt_id.as_ref(),
+            Some(terminal)
+        );
+        expected = view.cursor.get();
     }
     assert_eq!(expected, through);
     expected
@@ -266,7 +202,6 @@ async fn initialize_alone_establishes_the_attachment() {
         independent.snapshot.conversation_id().as_str(),
         "conv_bec42b36-775e-75ba-95e2-701564095b4a"
     );
-    assert_eq!(independent.read_cut.revision, independent.cursor.get());
     assert_eq!(
         host.endpoint().attachment_id(),
         None,
@@ -379,7 +314,7 @@ async fn a_full_session_needs_no_out_of_band_semantic_operation() {
     let initial = framed_checkpoint(adapter.exchange(r#"{"method":"checkpoint_get","id":10}"#));
     let cursor = initial.cursor;
     let response = adapter.exchange(
-        &serde_json::json!({"method":"subscribe_events","id":2,"after_cursor":cursor}).to_string(),
+        &serde_json::json!({"method":"subscribe_view","id":2,"after_cursor":cursor}).to_string(),
     );
     assert_eq!(response["result"]["type"], "subscribed");
     assert_eq!(
@@ -439,7 +374,7 @@ async fn a_full_session_needs_no_out_of_band_semantic_operation() {
     );
     assert_eq!(adapter.initialize(8)["result"]["type"], "initialized");
     let reattached = framed_checkpoint(adapter.exchange(r#"{"method":"checkpoint_get","id":12}"#));
-    let receipt = adapter.exchange(&serde_json::json!({"method":"subscribe_events","id":9,"after_cursor":rustx::runtime_client::RuntimeClientCursor::new(expected)}).to_string());
+    let receipt = adapter.exchange(&serde_json::json!({"method":"subscribe_view","id":9,"after_cursor":rustx::runtime_client::RuntimeClientCursor::new(expected)}).to_string());
     assert_eq!(receipt["result"]["type"], "subscribed");
     expected = drain_read_suffix(&adapter, expected, reattached.cursor.get(), &terminal).await;
     assert_eq!(
@@ -447,7 +382,6 @@ async fn a_full_session_needs_no_out_of_band_semantic_operation() {
         reattached.cursor.get(),
         "complete drain reaches the actual reattached frontier"
     );
-    assert_eq!(expected, reattached.read_cut.revision);
     assert_eq!(
         reattached.snapshot.messages.len(),
         4,

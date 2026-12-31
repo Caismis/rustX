@@ -29,13 +29,13 @@ for (const width of [1440, 390]) test(`native history completion keeps existing 
   const before = await question.boundingBox();
   await question.evaluate(el => (window as any).savedHistoryQuestion = el);
   await page.evaluate(() => (window as any).startupFixture.advanceHistory());
-  await expect.poll(() => page.evaluate(() => (window as any).startupFixture.requests().filter((request: any) => request.method === 'session/transcript').length)).toBe(1);
+  await expect.poll(() => page.evaluate(() => (window as any).startupFixture.requests().filter((request: any) => request.method === 'session/history' && request.params.at.type === 'message').length)).toBe(1);
   await expect(chat).not.toContainText('History was refreshed');
   await expect(chat.getByRole('button', { name: /Load earlier|Loading earlier/ })).toHaveCount(0);
   await expect(question).toBeVisible();
   expect(await question.evaluate(el => el === (window as any).savedHistoryQuestion)).toBe(true);
   expect(Math.abs((await question.boundingBox())!.y - before!.y)).toBeLessThanOrEqual(1);
-  await page.evaluate(() => (window as any).startupFixture.release('session/transcript'));
+  await page.evaluate(() => (window as any).startupFixture.release('session/history'));
   await expect.poll(() => page.evaluate(() => (window as any).startupFixture.history().page.entries.find((entry: any) => entry.cursor === '2').tool_calls[0].state.type)).toBe('settled');
   expect(await question.evaluate(el => el === (window as any).savedHistoryQuestion)).toBe(true);
   await expect(chat.getByText('The native task has finished.', { exact: true })).toBeAttached();

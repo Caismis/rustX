@@ -3,22 +3,26 @@ use super::prepared_attempt;
 use super::prepared_capture;
 use super::{
     Arc, CheckpointSeed, ForegroundToolExecution, ForegroundToolState, InFlightBlock, MessageBlock,
-    RuntimeClientContextView, RuntimeClientCursor, RuntimeClientError, RuntimeClientSnapshot,
-    bounded_diagnostic, bounded_outcome, deferred_live_block, inline_block_bytes,
+    RuntimeClientContextView, RuntimeClientError, RuntimeClientSnapshot, bounded_diagnostic,
+    bounded_outcome, deferred_live_block, inline_block_bytes,
 };
 use super::{ReadDomainValues, deferred_foreground_tool, merge_source_frontiers};
 
 impl CheckpointSeed {
     pub(crate) fn live_workflows_at(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
     ) -> Option<&crate::observation::workflow_source::WorkflowReadSource> {
-        (self.read_cut == *cut)
-            .then_some(self.workflow_source.as_ref())
-            .flatten()
+        if cut.domain_revision("workflows") != self.read_cut.domain_revision("workflows") {
+            return None;
+        }
+        match self.domain_sources.get("workflows")?.as_ref() {
+            super::super::domain::DomainSource::Workflow(value) => Some(value.value()),
+            _ => None,
+        }
     }
 
-    pub(super) fn checkpoint_read_cut(&self) -> crate::observation::cut::CheckpointReadCut {
+    pub(super) fn checkpoint_read_cut(&self) -> crate::observation::cut::ViewSources {
         self.read_cut.clone()
     }
     pub(crate) fn retain_foreground_progress(
@@ -62,8 +66,7 @@ impl CheckpointSeed {
     }
 
     pub(super) fn domain_revision(&self, domain: &str) -> u64 {
-        let owner = domain.split('.').next().unwrap_or(domain);
-        self.domain_revisions.get(owner).copied().unwrap_or(0)
+        self.read_cut.domain_revision(domain)
     }
     pub(super) fn capture_context(
         &self,
@@ -215,14 +218,13 @@ impl CheckpointSeed {
             trace_total,
             ..
         } = cut
-            .read_checkpoint(store)
+            .read_checkpoint(store, &|| false)
             .map_err(RuntimeClientError::observation_store_error)?;
         let mut seed = self.clone();
         let mut frontier = super::trace::checkpoint_frontier(trace_total, 0, None);
         frontier.next_offset = (trace_total > 0).then_some(0);
         seed.source_frontiers
             .insert("trace.records".into(), frontier);
-        seed.transcript_bindings = transcript.content.clone().into();
         seed.snapshot.transcript = (transcript).into();
         seed.transcript_head = transcript_rows;
         seed.snapshot.context.occupancy = occupancy;
@@ -339,7 +341,7 @@ impl CheckpointSeed {
         let mut transcript_budget = prepared_capture::FitBudget::new();
         transcript_budget.value("model_recovery", &source.transcript.model_recovery);
         transcript_budget.value("source_cut", &source.transcript.source_cut);
-        transcript_budget.field("content", self.transcript_bindings.budget());
+        transcript_budget.field("content", source.transcript.content.size().budget);
         transcript_budget.value("collections", &source.transcript.collections);
         transcript_budget.field("deferred_entries", deferred_budget);
         transcript_budget.value("inherited_through", &source.transcript.inherited_through);
@@ -407,7 +409,7 @@ impl CheckpointSeed {
                 counts: todos.counts,
             }
         }));
-        self.capture_evidence(&messages, &mut capture);
+        self.capture_collection_frontiers(&mut capture);
         let read_cut = self.checkpoint_read_cut();
         let prepared_metadata = self.metadata_arrays.prepare_capture(
             &read_cut,
@@ -420,7 +422,6 @@ impl CheckpointSeed {
         complete_budget.field("snapshot", budget.finish());
         complete_budget.value("cursor", &self.cursor);
         Ok(prepared_capture::CapturedCheckpoint {
-            prepared_metadata,
             snapshot: move || {
                 #[cfg(test)]
                 crate::observation::capture::record_capture_work(4);
@@ -470,9 +471,9 @@ impl CheckpointSeed {
             },
             metadata,
             cursor: self.cursor,
+            #[cfg(test)]
             evicted: capture.evicted,
             fit_budget: complete_budget.finish(),
-            metadata_budget,
         })
     }
 
@@ -573,7 +574,7 @@ impl CheckpointSeed {
         if let Some(status) = &mut snapshot.model_status {
             status.body_deferred = snapshot.model.is_none();
         }
-        self.capture_evidence(&snapshot.messages, &mut capture);
+        self.capture_collection_frontiers(&mut capture);
         Ok((
             RuntimeClientCheckpoint {
                 snapshot,
@@ -676,37 +677,15 @@ impl CheckpointSeed {
         }
     }
 
-    pub(super) fn capture_evidence(
-        &self,
-        messages: &[MessageBlock],
-        capture: &mut crate::observation::capture::Capture,
-    ) {
-        let heads = messages
-            .iter()
-            .enumerate()
-            .filter_map(|(index, message)| {
-                self.head_bindings
-                    .get(message.id())
-                    .map(|bindings| bindings.message(index))
-            })
-            .chain(std::iter::once(self.transcript_bindings.transcript()))
-            .collect::<Vec<_>>();
-        if heads.iter().any(|head| !head.is_empty()) {
-            self.metadata_arrays
-                .append_evidence(&mut capture.content, heads);
-        }
-        merge_source_frontiers(&self.source_frontiers, &mut capture.collections);
-        self.capture_collection_frontiers(capture);
-    }
-
     pub(super) fn capture_collection_frontiers(
         &self,
         capture: &mut crate::observation::capture::Capture,
     ) {
+        merge_source_frontiers(&self.source_frontiers, &mut capture.collections);
         self.resolve_captured_content(&mut capture.content);
         for frontier in &mut capture.collections {
             frontier.revision = self.domain_revision(&frontier.domain);
-            if let Some(cut) = self.collection_cuts.get(frontier.domain.as_str()) {
+            if let Some(cut) = self.read_cut.collection_cuts.get(frontier.domain.as_str()) {
                 frontier.total = cut.total;
                 frontier.next_offset =
                     (frontier.loaded < frontier.total).then_some(frontier.loaded);
@@ -754,7 +733,7 @@ impl CheckpointSeed {
         {
             frontier.total = ["pending_primary", "pending_children"]
                 .iter()
-                .filter_map(|owner| self.collection_cuts.get(*owner))
+                .filter_map(|owner| self.read_cut.collection_cuts.get(*owner))
                 .map(|cut| cut.total)
                 .sum();
             frontier.next_offset = (frontier.loaded < frontier.total).then(|| {
@@ -1082,7 +1061,7 @@ impl CheckpointSeed {
 
     pub(crate) fn checkpoint_page(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         domain: &str,
         offset: u64,
         limit: usize,
@@ -1090,27 +1069,14 @@ impl CheckpointSeed {
         use super::super::checkpoint::page;
         if cut.conversation_id != self.snapshot.conversation_id
             || cut.activation_id != self.read_cut.activation_id
-            || cut
-                .domain_revisions
-                .get(domain.split('.').next().unwrap_or(domain))
-                .copied()
-                .unwrap_or(0)
-                != self.domain_revision(domain)
+            || cut.domain_revision(domain) != self.domain_revision(domain)
         {
             return Err(RuntimeClientError::ReadCutExpired);
         }
         let source = &self.snapshot;
         macro_rules! list {
             ($items:expr,$identity:expr) => {
-                page(
-                    domain,
-                    cut.clone(),
-                    RuntimeClientCursor::new(cut.revision),
-                    $items,
-                    offset,
-                    limit,
-                    $identity,
-                )
+                page(domain, cut.clone(), $items, offset, limit, $identity)
             };
         }
         match domain {
@@ -1178,7 +1144,7 @@ impl CheckpointSeed {
     }
     pub(super) fn checkpoint_attempt_page(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         domain: &str,
         offset: u64,
         limit: usize,
@@ -1189,7 +1155,6 @@ impl CheckpointSeed {
                 super::super::checkpoint::page(
                     domain,
                     cut.clone(),
-                    RuntimeClientCursor::new(cut.revision),
                     $items,
                     offset,
                     limit,
@@ -1229,7 +1194,7 @@ impl CheckpointSeed {
 
     pub(super) fn checkpoint_messages_page(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         domain: &str,
         offset: u64,
         limit: usize,
@@ -1238,7 +1203,6 @@ impl CheckpointSeed {
         let mut result = super::super::checkpoint::page(
             domain,
             cut.clone(),
-            RuntimeClientCursor::new(cut.revision),
             &source.messages,
             offset,
             limit,
@@ -1269,7 +1233,7 @@ impl CheckpointSeed {
 
     pub(super) fn checkpoint_pending_page(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         domain: &str,
         offset: u64,
         limit: usize,
@@ -1278,7 +1242,6 @@ impl CheckpointSeed {
         let mut result = super::super::checkpoint::page(
             domain,
             cut.clone(),
-            RuntimeClientCursor::new(cut.revision),
             &source.pending_interactions,
             offset,
             limit,
@@ -1291,29 +1254,13 @@ impl CheckpointSeed {
                 [usize::try_from(item.offset).expect("validated interaction offset")];
             item.body_complete = Some(header.body_complete);
             item.deferred = !header.body_complete;
-            if header.kind
-                == crate::observation::interaction::RuntimeClientInteractionKind::Approval
-            {
-                result
-                    .collections
-                    .push(crate::observation::cut::CollectionFrontier {
-                        domain: format!(
-                            "pending_interactions.{}.request.kind.arguments",
-                            item.offset
-                        ),
-                        revision: self.domain_revision("pending_interactions"),
-                        total: 1,
-                        loaded: 0,
-                        next_offset: Some(0),
-                    });
-            }
         }
         Ok(result)
     }
 
     pub(super) fn checkpoint_auxiliary_page(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         domain: &str,
         offset: u64,
         limit: usize,
@@ -1322,26 +1269,12 @@ impl CheckpointSeed {
         let source = &self.snapshot;
         macro_rules! list {
             ($items:expr,$identity:expr) => {
-                page(
-                    domain,
-                    cut.clone(),
-                    RuntimeClientCursor::new(cut.revision),
-                    $items,
-                    offset,
-                    limit,
-                    $identity,
-                )
+                page(domain, cut.clone(), $items, offset, limit, $identity)
             };
         }
         match domain {
             "capabilities.tools" => list!(
                 &source.capabilities.tools,
-                |tool: &crate::observation::capability_source::RuntimeClientTool| tool
-                    .id
-                    .to_string()
-            ),
-            "capabilities.configured_tools" => list!(
-                &source.capabilities.configured_tools,
                 |tool: &crate::observation::capability_source::RuntimeClientTool| tool
                     .id
                     .to_string()

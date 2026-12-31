@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { waitFor as waitIdle } from 'xstate';
-import type { RuntimeClientTranscriptEntry, TraceRecord } from '../../protocol/app-server/v107';
+import type { RuntimeClientTranscriptEntry, TraceRecord } from '../../protocol/app-server/v108';
 import { isDurableColdRead } from '../src/client/cold-reads';
 import { RpcFailure } from '../src/client/errors';
 import { deriveSessionProductState } from '../src/bindings/session-product';
@@ -12,7 +12,7 @@ import { HISTORY_PAGE_SIZE } from '../src/client/transcript';
 import { checkpoint, Server, snapshot, traceReceipt } from './fixture';
 import { nativeTraceFixture } from './native-trace-fixture';
 import { routeFixture } from './shell-navigation-fixture';
-import { requestDetail, traceRecord } from './trace-fixture';
+import { requestDetail, traceRecord, traceTool } from './trace-fixture';
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
@@ -42,7 +42,7 @@ it.each(['residency_capacity', 'attachment_capacity'] as const)('%s leaves the s
   await expect(server.client.attach('A')).rejects.toThrow(/Operation rejected/);
   await vi.waitFor(() => expect(server.client.getSnapshot().views.A.preview?.history.page.entries?.map(entry => entry.cursor)).toEqual(['1', '2']));
   const view = server.client.getSnapshot().views.A;
-  expect(view).toMatchObject({ passiveHistory: true, attachment: 'detached', attachmentIntent: 'wanted', error: undefined });
+  expect(view).toMatchObject({ passiveHistory: 'capacity', attachment: 'detached', attachmentIntent: 'wanted', error: undefined });
   expect(view.target).toBeUndefined();
   expect(view.snapshot).toBeUndefined();
   expect(mutations(server)).toEqual(['thread/resume']);
@@ -53,8 +53,35 @@ it.each(['residency_capacity', 'attachment_capacity'] as const)('%s leaves the s
   server.socket.close();
   await server.connect();
   expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(1);
-  expect(server.client.getSnapshot().views.A.passiveHistory).toBe(true);
+  expect(server.client.getSnapshot().views.A.passiveHistory).toBe('capacity');
   expect(server.client.getSnapshot().views.A.target).toBeUndefined();
+  server.client.disconnect();
+});
+
+it('returns from an evicted tail to the latest history without activating', async () => {
+  const server = new Server();
+  server.idleHistory.add('A');
+  await server.connect();
+  server.handlers.set('session/history', request => {
+    if (request.method !== 'session/history') throw Error('history');
+    const at = request.params.at;
+    const before = at.type === 'older' ? Number(at.before) : 1001;
+    const start = before - HISTORY_PAGE_SIZE;
+    return historyOf(Array.from({ length: HISTORY_PAGE_SIZE }, (_, i) =>
+      message(String(start + i), `Answer ${start + i}`)), String(start));
+  });
+  await server.client.browseHistory('A', () => true);
+  const history = () => server.client.getSnapshot().views.A.preview?.history;
+  const last = () => history()?.page.entries?.at(-1)?.cursor;
+  await vi.waitFor(() => expect(history()?.loading).toBe(false));
+  expect(last()).toBe('1000');
+  await server.client.loadEarlierPreview('A');
+  expect(history()?.window).toBeDefined();
+  expect(last()).not.toBe('1000');
+  server.client.returnToLatest('A');
+  await vi.waitFor(() => expect(last()).toBe('1000'));
+  expect(history()?.window).toBeUndefined();
+  expect(mutations(server)).toEqual([]);
   server.client.disconnect();
 });
 
@@ -251,7 +278,7 @@ it.each(['residency_capacity', 'attachment_capacity'] as const)('%s supports pas
   server.client.disconnect();
 });
 
-it('passive Trajectory UI loads initial trace, paginates, selects and opens details without repeated thread/resume', async () => {
+it.each([true, false])('passive Trajectory loads, paginates and opens details without extra activation (idle history %s)', async idleHistory => {
   vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(360);
   vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(800);
   vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(360);
@@ -291,6 +318,7 @@ it('passive Trajectory UI loads initial trace, paginates, selects and opens deta
     return { type: 'checkpoint_value_chunk', chunk: native.original.value(request.params.cut, request.params, request.params.offset, () => true) };
   });
 
+  if (idleHistory) server.idleHistory.add('B');
   const navigation = routeFixture(server.client, server.workspaceHost);
   navigation.actor.send({ type: 'OPEN', destination: { kind: 'session', sessionId: 'B', sidebar: false } });
   await waitIdle(navigation.actor, snapshot => snapshot.matches('idle'));
@@ -317,7 +345,7 @@ it('passive Trajectory UI loads initial trace, paginates, selects and opens deta
   await waitFor(() => expect(ui.getByRole('complementary', { name: 'Event details' }).textContent).toContain('openai_chat_completions'));
   expect(server.client.getSnapshot().views.B.tracePreview?.cache.selection?.id).toBe('trace:70');
   expect(server.client.getSnapshot().views.B.tracePreview?.cache.details['trace:70']?.page).toEqual(native.page);
-  expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(1);
+  expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(idleHistory ? 0 : 1);
 
   await act(async () => { server.socket.close(); });
   expect(server.client.getSnapshot().views.B.tracePreview?.cache.details['trace:70']).toBeUndefined();
@@ -325,7 +353,7 @@ it('passive Trajectory UI loads initial trace, paginates, selects and opens deta
   await waitFor(() => expect(server.requests.filter(row => row.request.method === 'session/traceHistoryDetail' && row.socket === server.socket)).toHaveLength(1));
   await waitFor(() => expect(ui.getByRole('complementary', { name: 'Event details' }).textContent).toContain('openai_chat_completions'));
   expect(server.client.getSnapshot().views.B.tracePreview?.cache.selection?.id).toBe('trace:70');
-  expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(1);
+  expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(idleHistory ? 0 : 1);
   server.client.disconnect();
 });
 
@@ -340,16 +368,14 @@ it('defers Trace across attach, native publication and reconnect until the first
   const ui = await act(async () => render(conversation('chat')));
   const published = checkpoint(snapshot(), '1');
   await act(async () => {
-    server.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: {
-      target: server.target('A'), cursor: '1', event: {
-        type: 'projection_transition', events: [{ type: 'trace_changed' }],
-        metadata: { read_cut: published.read_cut, content: published.content, collections: published.collections },
-      },
-    } });
+    server.socket.view(server.target('A'), published);
   });
   expect(server.client.getSnapshot().views.A.cursor).toBe('1');
+  const rejoined = checkpoint(snapshot(), '2');
+  rejoined.snapshot.trace = { records: [], next_cursor: null };
+  server.handlers.set('session/checkpoint', () => ({ type: 'checkpoint', checkpoint: rejoined }));
   await act(async () => { await server.connect(); await server.client.attach('A'); });
-  expect(server.client.getSnapshot().views.A).toMatchObject({ cursor: '1', observationState: 'following' });
+  expect(server.client.getSnapshot().views.A).toMatchObject({ cursor: '2', observationState: 'following' });
   const reads = () => server.requests.filter(row => row.request.method.startsWith('session/trace'));
   expect(reads()).toHaveLength(0);
   const page = { read_cut: published.read_cut, records: [traceRecord(11, { has_detail: false })], next_cursor: null };
@@ -359,4 +385,86 @@ it('defers Trace across attach, native publication and reconnect until the first
   expect(reads().map(row => row.request.method)).toEqual(['session/trace']);
   expect(server.client.getSnapshot().views.A.trace?.page).toEqual(page);
   expect(server.client.getSnapshot().views.A.trace?.readCuts?.['trace:11']).toEqual(published.read_cut);
+});
+
+it('a late capacity refusal leaves Trace available after a preview closes', async () => {
+  const server = new Server();
+  await server.connect();
+  server.idleHistory.add('A');
+  await server.client.browseHistory('A', () => true);
+  server.held.add('thread/resume');
+  server.handlers.set('thread/resume', () => { throw refusal('attachment_capacity'); });
+  let visible = true;
+  const opening = server.client.ensureAttached('A', () => visible);
+  const resume = await server.waitFor('thread/resume', 1);
+  visible = false;
+  server.reply(resume);
+  await expect(opening).rejects.toThrow(/Operation rejected/);
+  await server.client.loadInitialTrace('A');
+  expect(server.client.getSnapshot().views.A.passiveHistory).toBe('capacity');
+  expect(server.requests.filter(row => row.request.method === 'session/traceHistory')).toHaveLength(1);
+  expect(mutations(server)).toEqual(['thread/resume']);
+});
+
+it('a passive history window can page forward again after replacing a full cache', async () => {
+  const server = new Server();
+  await server.connect();
+  server.handlers.set('thread/resume', () => { throw refusal('attachment_capacity'); });
+  server.handlers.set('session/history', request => {
+    if (request.method !== 'session/history') throw Error('history');
+    const { at, limit } = request.params;
+    const start = at.type === 'newer' ? Number(at.after) + 1 : Number(at.type === 'older' ? at.before : 993) - limit;
+    const rows = Array.from({ length: limit }, (_, index) => message(String(start + index), 'Body', 'user'));
+    const result = historyOf(rows, String(start));
+    return { ...result, window: { ...result.window, newer_cursor: start === 961 ? null : String(start + limit - 1) } };
+  });
+  await expect(server.client.attach('A')).rejects.toThrow(/Operation rejected/);
+  const history = () => server.client.getSnapshot().views.A.preview?.history;
+  await vi.waitFor(() => expect(history()?.loading).toBe(false));
+  expect(history()?.page.entries).toHaveLength(512);
+  await server.client.loadEarlierPreview('A');
+  expect(history()?.window?.newer_cursor).toBe('480');
+  await server.client.loadLaterPreview('A');
+  expect(history()?.page.entries?.at(-1)?.cursor).toBe('512');
+  expect(history()?.window?.newer_cursor).toBe('512');
+  server.client.disconnect();
+});
+
+it('opens Tool inspection from a passive transcript and returns to the latest Trace without resuming', async () => {
+  const server = new Server();
+  server.idleHistory.add('A');
+  const saved = server.snapshots.get('A')!;
+  const occurrence = { locator: { type: 'by_message_id' as const, message_id: 'assistant-7' }, block_index: 0 };
+  saved.transcript.entries = [message('1', 'Run a tool', 'user'), {
+    cursor: '2',
+    item: { type: 'message', message: { role: 'assistant', id: 'assistant-7', content: [
+      { type: 'tool_call', id: 'call-7', tool_id: 'tool-bash', name: 'example-tool', arguments: {} },
+    ] } },
+    tool_calls: [{ committed_result_deferred: false, occurrence, assembly_complete: true, message_id: 'assistant-7', block_index: 0,
+      call_id: 'call-7', tool_id: 'tool-bash', name: 'example-tool',
+      state: { type: 'settled', arguments: '{}', result: { status: { type: 'success' }, duration_ms: '1' } },
+    }],
+  }];
+  server.handlers.set('session/traceHistoryLocateTool', request => {
+    expect(request.params).toEqual({ session_id: 'A', node_id: 'node-A', locator: { occurrence, call_id: 'call-7', tool_id: 'tool-bash' } });
+    return { type: 'trace_tool_location', location: { record_id: 'trace:7', page: traceHistoryOf([traceTool(7)], null).page } };
+  });
+  server.handlers.set('session/traceHistory', () => traceHistoryOf([traceRecord(10)], null));
+  await server.connect();
+  await server.client.browseHistory('A', () => true);
+  const onMode = vi.fn();
+  const conversation = (mode: 'chat' | 'trajectory') =>
+    <ConversationLive client={server.client} sessionId="A" mode={mode} disabled={false} onMode={onMode} onHistorical={() => {}}/>;
+  const ui = await act(async () => render(conversation('chat')));
+  fireEvent.click(await ui.findByRole('button', { name: /example-tool/ }));
+  fireEvent.click(await ui.findByRole('button', { name: 'Inspect' }));
+  await waitFor(() => expect(onMode).toHaveBeenCalledWith('trajectory'));
+  await act(async () => ui.rerender(conversation('trajectory')));
+  const cache = () => server.client.getSnapshot().views.A.tracePreview?.cache;
+  expect(cache()?.selection?.id).toBe('trace:7');
+  fireEvent.click(await ui.findByRole('button', { name: 'Return to latest' }));
+  await waitFor(() => expect(cache()?.page.records[0]?.id).toBe('trace:10'));
+  expect(cache()?.located).toBeUndefined();
+  expect(mutations(server)).toEqual([]);
+  server.client.disconnect();
 });

@@ -31,6 +31,9 @@ if (new URL(location.href).searchParams.has('navigation')) {
 server.snapshots.set('C', snapshot('C'));
 server.snapshots.get('A')!.attempt = { attempt_id: 'attempt-A', phase: { type: 'running' }, turn: 1 };
 server.snapshots.get('B')!.pending_interactions = [interaction('approval', 'B')];
+server.loaded.add('B');
+server.residentConversations.set('B', 'conversation-B');
+server.coldLoads.set('B', 1);
 server.snapshots.get('A')!.messages = [{ role: 'assistant', id: 'message-A', content: [{ type: 'text', text: 'The presentation shell is ready. Sessions and execution remain owned by the rustX App Server.' }] }];
 server.snapshots.get('A')!.transcript = { entries: [{ cursor: '1', item: { type: 'message', message: server.snapshots.get('A')!.messages[0] } }] };
 if (new URL(location.href).searchParams.has('fork')) {
@@ -99,11 +102,11 @@ if (cold) {
   server.snapshots.get('A')!.trace = { records: [traceRecord(1)] };
   server.held.add('thread/resume'); server.held.add('turn/start');
   await server.connect();
-} else await server.attached('A', 'B');
+} else await server.attached('A');
 localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint, openViews: ['A', 'B'], route: { kind: 'session', sessionId: 'A' } }));
 
 // Isolated fixture controls, never reachable from the production application.
-let replacedAttach: { socket: typeof server.socket; response: import('../../../protocol/app-server/v107').Response } | undefined;
+let replacedAttach: { socket: typeof server.socket; response: import('../../../protocol/app-server/v108').Response } | undefined;
 let backgroundCheckpoint: Promise<unknown> | undefined;
 let navigationCurrent = () => true;
 window.sessionFixture = {
@@ -133,27 +136,28 @@ window.sessionFixture = {
   requests: () => server.requests.map(row => row.request),
   settingsTargets: () => settingsTargets.slice(),
   waitForNavigation: () => server.client.waitForAttachment('C', () => true).catch(() => {}),
-  captureNavigation: () => { const view = server.client.getSnapshot().views.A, observation = view?.attachmentObservation; navigationCurrent = () => server.client.isAttachmentControlCurrent('A', observation); },
+  captureNavigation: (id = 'A') => { const view = server.client.getSnapshot().views[id], observation = view?.attachmentObservation; navigationCurrent = () => server.client.isAttachmentControlCurrent(id, observation); },
   navigationCurrent: () => navigationCurrent(),
   navigationFacts: () => ({ generation: server.client.getSnapshot().generation, claims: server.claims(), views: Object.fromEntries(Object.entries(server.client.getSnapshot().views).map(([id, view]) => [id, { attachment: view.attachment, nodeId: view.nodeId, intent: view.attachmentIntent, target: view.target, authoritative: server.client.isAttachmentControlCurrent(id, view.attachmentObservation) }])) }),
   holdBackgroundCheckpoint: async () => {
     server.held.add('session/checkpoint');
     const count = server.requests.filter(row => row.request.method === 'session/checkpoint').length;
     // An independent read neither retires Following nor installs another cut.
-    backgroundCheckpoint = server.client.request({ method: 'session/checkpoint', params: { target: server.client.target('B'), trace_records: [] } }, 'checkpoint');
+    backgroundCheckpoint = server.client.request({ method: 'session/checkpoint', params: { target: server.client.target('A'), trace_records: [] } }, 'checkpoint');
     void backgroundCheckpoint.catch(() => {});
     await server.waitFor('session/checkpoint', count + 1);
+    server.held.delete('session/checkpoint');
   },
   holdSnapshot: async () => { server.held.add('session/checkpoint'); const count = server.requests.filter(row => row.request.method === 'session/checkpoint').length; void server.client.refresh('B'); await server.waitFor('session/checkpoint', count + 1); },
-  settleSnapshot: async () => { server.held.delete('session/checkpoint'); const row = server.requests.filter(row => row.request.method === 'session/checkpoint' && row.request.params.target.session_id === 'B').at(-1)!; server.reply(row.request, row.socket); await backgroundCheckpoint; backgroundCheckpoint = undefined; },
-  staleDestination: async () => { server.handlers.set('session/checkpoint', () => { throw new RpcFailure({ code: -32000, message: 'Stale fixture observation', data: { kind: 'operation_failed' } }); }); await server.client.refresh('B').catch(() => {}); server.handlers.delete('session/checkpoint'); },
-  replaceConnection: async () => { const row = server.requests.find(row => row.request.method === 'thread/resume' && server.sessionForThread(row.request.params.threadId) === 'C')!; replacedAttach = { socket: row.socket, response: server.commit(row.request, row.socket) }; await server.client.disconnect(); server.held.delete('thread/resume'); await server.connect(); },
+  settleSnapshot: async () => { server.held.delete('session/checkpoint'); const row = server.requests.filter(row => row.request.method === 'session/checkpoint' && row.request.params.target.session_id === (backgroundCheckpoint ? 'A' : 'B')).at(-1)!; server.reply(row.request, row.socket); await backgroundCheckpoint?.catch(() => {}); backgroundCheckpoint = undefined; },
+  staleDestination: async () => { await server.client.attach('B'); server.handlers.set('session/checkpoint', () => { throw new RpcFailure({ code: -32000, message: 'Stale fixture observation', data: { kind: 'operation_failed' } }); }); await server.client.refresh('B').catch(() => {}); server.handlers.delete('session/checkpoint'); },
+  replaceConnection: async () => { const row = server.requests.find(row => row.request.method === 'thread/resume' && server.sessionForThread(row.request.params.threadId) === 'C')!; replacedAttach = { socket: row.socket, response: server.commit(row.request, row.socket) }; await server.client.disconnect(); server.heldThread = undefined; await server.connect(); },
   readyNavigation: async () => { const next = structuredClone(server.snapshots.get('B')!); next.pending_interactions = []; await server.update('B', next); },
-  holdAttach: () => { server.held.add('thread/resume'); },
+  holdAttach: () => { server.heldThread = 'conversation-C'; },
   settleAttach: (success: boolean, sessionId?: string) => {
     if (replacedAttach) { replacedAttach.socket.deliver(replacedAttach.response); replacedAttach = undefined; return; }
-    const row = server.requests.filter(row => row.request.method === 'thread/resume' && (!sessionId || server.sessionForThread(row.request.params.threadId) === sessionId)).at(-1)!;
-    server.held.delete('thread/resume');
+    const row = server.requests.filter(row => row.request.method === 'thread/resume' && server.sessionForThread(row.request.params.threadId) === (sessionId ?? 'C')).at(-1)!;
+    server.heldThread = undefined;
     if (success) server.reply(row.request, row.socket);
     else row.socket.deliver({ jsonrpc: '2.0', id: row.request.id, error: { code: -32000, message: 'Navigation fixture rejected', data: { kind: 'operation_failed' } } });
   },
@@ -187,6 +191,7 @@ window.sessionFixture = {
     if (mode === 'delete') server.handlers.set('session/deletePreview', () => ({ type: 'deletion', result: { status: 'preview', preview: { session_id: 'A', target_revision: '9007199254740999', owned_node_count: 3, owned_conversation_count: 3, owned_child_count: 1 } } }));
     if (mode === 'other-uncertain') {
       server.snapshots.get('B')!.pending_interactions = [];
+      await server.client.attach('B');
       server.held.add('turn/start');
       const lost = server.client.send('B', 'Verify this operation', [], 'send').catch(() => {});
       await server.waitFor('turn/start', 1);
@@ -216,4 +221,4 @@ window.sessionFixture = {
 if (new URL(location.href).searchParams.get('initial') === 'other-uncertain') await window.sessionFixture.presentation('other-uncertain');
 createRoot(document.getElementById('root')!).render(<App client={server.client} workspaceHost={server.workspaceHost} />);
 
-declare global { interface Window { sessionFixture: { setHistoryRunning(id: string, running: boolean): void; holdInput(): void; settleInput(): Promise<void>; wireBarrier(): Promise<void>; holdSearch(): void; settleSearch(query: string): Promise<void>; uncertainUpload(): void; resolveUpload(): void; settingsTargets(): string[]; waitForNavigation(): Promise<void>; captureNavigation(): void; navigationCurrent(): boolean; navigationFacts(): { generation: number; claims: import('../../../protocol/app-server/v107').AttachmentTarget[]; views: Record<string, { attachment: string; nodeId?: string; intent: string; target?: import('../../../protocol/app-server/v107').AttachmentTarget; authoritative: boolean }> }; holdBackgroundCheckpoint(): Promise<void>; holdSnapshot(): Promise<void>; settleSnapshot(): Promise<void>; staleDestination(): Promise<void>; replaceConnection(): Promise<void>; readyNavigation(): Promise<void>; holdAttach(): void; settleAttach(success: boolean, sessionId?: string): void; requests(): import("../../../protocol/app-server/v107").Request[]; releaseCold(): Promise<number>; activity(id: string, timestamp: string): Promise<void>; releaseAssociations(): void; stream(text: string): Promise<void>; state(mode: 'idle' | 'queued' | 'stopping' | 'reconnect' | 'uncertain'): Promise<void>; presentation(mode: 'empty' | 'preview' | 'named' | 'delete' | 'other-uncertain' | 'many'): Promise<void> } } }
+declare global { interface Window { sessionFixture: { setHistoryRunning(id: string, running: boolean): void; holdInput(): void; settleInput(): Promise<void>; wireBarrier(): Promise<void>; holdSearch(): void; settleSearch(query: string): Promise<void>; uncertainUpload(): void; resolveUpload(): void; settingsTargets(): string[]; waitForNavigation(): Promise<void>; captureNavigation(id?: string): void; navigationCurrent(): boolean; navigationFacts(): { generation: number; claims: import('../../../protocol/app-server/v108').AttachmentTarget[]; views: Record<string, { attachment: string; nodeId?: string; intent: string; target?: import('../../../protocol/app-server/v108').AttachmentTarget; authoritative: boolean }> }; holdBackgroundCheckpoint(): Promise<void>; holdSnapshot(): Promise<void>; settleSnapshot(): Promise<void>; staleDestination(): Promise<void>; replaceConnection(): Promise<void>; readyNavigation(): Promise<void>; holdAttach(): void; settleAttach(success: boolean, sessionId?: string): void; requests(): import("../../../protocol/app-server/v108").Request[]; releaseCold(): Promise<number>; activity(id: string, timestamp: string): Promise<void>; releaseAssociations(): void; stream(text: string): Promise<void>; state(mode: 'idle' | 'queued' | 'stopping' | 'reconnect' | 'uncertain'): Promise<void>; presentation(mode: 'empty' | 'preview' | 'named' | 'delete' | 'other-uncertain' | 'many'): Promise<void> } } }

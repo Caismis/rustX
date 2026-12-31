@@ -75,7 +75,7 @@ pub(super) fn native_context(
     let agent = current.execution_context(capability, start.id.clone());
     let services = Arc::new(crate::tools::invocation::NativeInvocationServices {
         task: None,
-        lifecycle: crate::agent::AttemptLifecycle::default(),
+        lifecycle: crate::agent::AttemptLifecycle::full_access(),
         runtime: crate::tools::runtime::ConversationToolRuntime::new(
             current.binding.conversation_id.clone(),
             snapshot.workspace_root(),

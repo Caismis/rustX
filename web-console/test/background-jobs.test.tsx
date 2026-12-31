@@ -1,7 +1,7 @@
 import { jobResultItems } from '../src/bindings/jobs';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { RuntimeClientJob } from '../../protocol/app-server/v107';
+import type { RuntimeClientJob } from '../../protocol/app-server/v108';
 import { BackgroundJobsSection } from '../src/app/agent/BackgroundJobs';
 import { SessionPanel } from '../src/app/agent/SessionPanel';
 import { SessionPanelToggle } from '../src/app/agent/SessionPanelToggle';
@@ -298,6 +298,8 @@ it('keeps deferred task output during refresh and rejects a late read after sour
     expect(screen.queryByRole('button', { name: 'Load task details' })).toBeNull();
     server.held.add('conversation/checkpointValueRead');
     await act(async () => server.update('A', { ...snapshot(), jobs: [structuredClone(header)] }));
+    expect(reads).toBe(2);
+    await act(async () => server.update('A', { ...snapshot(), jobs: [{ ...header, deferred_fields: [['result'], ['bash']] }] }));
     expect(screen.getByText(/Retained output Retained output/)).toBeTruthy();
     expect(document.querySelector('[data-session-panel]')!.textContent).not.toContain('Loading');
     const pending = await server.waitFor('conversation/checkpointValueRead', 2);
@@ -405,7 +407,7 @@ it('streams live job output with gap/error notices and reveals the hover card wi
     server.handlers.set('job/output', () => {
       call += 1;
       if (call === 1) return { type: 'job_output', result: { job: { id: 'stream', owner_agent_id: 'root', kind: 'bash', label: 'stream', status: 'running', started_at: null }, output: 'streamed-line\n', truncated: true, timed_out: false } };
-      throw new RpcFailure({ code: -32000, message: 'stream interrupted' });
+      throw new RpcFailure({ code: -32000, message: 'stream interrupted', data: { kind: 'read_cut_expired' } });
     });
     const job = running('stream');
     server.snapshots.set('A', { ...snapshot(), jobs: [job] });
@@ -433,6 +435,7 @@ it('streams live job output with gap/error notices and reveals the hover card wi
     expect(screen.getByText('streamed-line')).toBeTruthy();
     expect(screen.getByText('… earlier output dropped …')).toBeTruthy();
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(call).toBe(2);
     expect(screen.getByRole('alert').textContent).toContain('live output stream interrupted');
     expect(screen.getByText('streamed-line')).toBeTruthy();
   } finally { server.client.disconnect(); }

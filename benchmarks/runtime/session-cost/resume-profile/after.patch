@@ -1,0 +1,256 @@
+diff --git a/crates/rustx-durable/src/recovery.rs b/crates/rustx-durable/src/recovery.rs
+--- a/crates/rustx-durable/src/recovery.rs
++++ b/crates/rustx-durable/src/recovery.rs
+@@ -241,0 +242,2 @@
++    let _diag_reconstruct_recovery = crate::sqlite::session_profile::stage("reconstruct_recovery");
++
+@@ -1278,0 +1281,2 @@
++    let _diag_reconcile_recovery = crate::sqlite::session_profile::stage("reconcile_recovery");
++
+@@ -1770,0 +1775,2 @@
++    let _diag_recover_owned = crate::sqlite::session_profile::stage("recover_owned");
++
+diff --git a/crates/rustx-durable/src/sqlite/canonical.rs b/crates/rustx-durable/src/sqlite/canonical.rs
+--- a/crates/rustx-durable/src/sqlite/canonical.rs
++++ b/crates/rustx-durable/src/sqlite/canonical.rs
+@@ -162,0 +163,2 @@
++    let _diag_initialize = crate::sqlite::session_profile::stage("initialize");
++
+@@ -187,0 +190 @@
++                crate::sqlite::session_profile::BOOTSTRAP.fetch_add(messages.len() as u64,std::sync::atomic::Ordering::Relaxed);
+@@ -221,0 +225,2 @@
++    let _diag_load_seed_provenance = crate::sqlite::session_profile::stage("load_seed_provenance");
++
+@@ -242,0 +248,2 @@
++    let _diag_validate_fork_bootstrap = crate::sqlite::session_profile::stage("validate_fork_bootstrap");
++
+@@ -302,0 +310 @@
++    crate::sqlite::session_profile::BOOTSTRAP.fetch_add(seen as u64,std::sync::atomic::Ordering::Relaxed);
+@@ -464,0 +473,2 @@
++    let _diag_initialize_lineage = crate::sqlite::session_profile::stage("initialize_lineage");
++
+@@ -655,0 +666,2 @@
++    let _diag_load_bootstrap_history = crate::sqlite::session_profile::stage("load_bootstrap_history");
++
+@@ -772,0 +785,2 @@
++    let _diag_load_messages = crate::sqlite::session_profile::stage("load_messages");
++
+diff --git a/crates/rustx-durable/src/sqlite/canonical/ledger.rs b/crates/rustx-durable/src/sqlite/canonical/ledger.rs
+--- a/crates/rustx-durable/src/sqlite/canonical/ledger.rs
++++ b/crates/rustx-durable/src/sqlite/canonical/ledger.rs
+@@ -96,0 +97,2 @@
++    let _diag_head_frontier = crate::sqlite::session_profile::stage("head_frontier");
++
+@@ -265,0 +268,2 @@
++    let _diag_validate_head = crate::sqlite::session_profile::stage("validate_head");
++
+@@ -311,0 +316,2 @@
++    let _diag_validate_append_identities = crate::sqlite::session_profile::stage("validate_append_identities");
++
+@@ -911,0 +918,2 @@
++    let _diag_load_surface_history = crate::sqlite::session_profile::stage("load_surface_history");
++
+@@ -953 +961 @@
+-    Ok(history)
++    crate::sqlite::session_profile::SURFACE.fetch_add(history.len() as u64,std::sync::atomic::Ordering::Relaxed);Ok(history)
+diff --git a/crates/rustx-durable/src/sqlite/canonical/ledger/seed_copy.rs b/crates/rustx-durable/src/sqlite/canonical/ledger/seed_copy.rs
+--- a/crates/rustx-durable/src/sqlite/canonical/ledger/seed_copy.rs
++++ b/crates/rustx-durable/src/sqlite/canonical/ledger/seed_copy.rs
+@@ -199,0 +200,2 @@
++    let _diag_copy_seed = crate::sqlite::session_profile::stage("copy_seed");
++
+diff --git a/crates/rustx-durable/src/sqlite/canonical/transcript.rs b/crates/rustx-durable/src/sqlite/canonical/transcript.rs
+--- a/crates/rustx-durable/src/sqlite/canonical/transcript.rs
++++ b/crates/rustx-durable/src/sqlite/canonical/transcript.rs
+@@ -26,0 +27,2 @@
++    let _diag_load_canonical_through = crate::sqlite::session_profile::stage("load_canonical_through");
++
+@@ -84 +86 @@
+-    let message: MessageBlock = decode(text(1)?, "Ledger message")?;
++    crate::sqlite::session_profile::CANONICAL_DECODED.fetch_add(1,std::sync::atomic::Ordering::Relaxed);let message: MessageBlock = decode(text(1)?, "Ledger message")?;
+diff --git a/crates/rustx-durable/src/sqlite/forks.rs b/crates/rustx-durable/src/sqlite/forks.rs
+--- a/crates/rustx-durable/src/sqlite/forks.rs
++++ b/crates/rustx-durable/src/sqlite/forks.rs
+@@ -161,0 +162,2 @@
++    let _diag_shared_history = crate::sqlite::session_profile::stage("shared_history");
++
+@@ -189,0 +192,2 @@
++    let _diag_parent_history = crate::sqlite::session_profile::stage("parent_history");
++
+diff --git a/crates/rustx-durable/src/sqlite/history.rs b/crates/rustx-durable/src/sqlite/history.rs
+--- a/crates/rustx-durable/src/sqlite/history.rs
++++ b/crates/rustx-durable/src/sqlite/history.rs
+@@ -117,0 +118,2 @@
++    let _diag_load_ledger_segments = crate::sqlite::session_profile::stage("load_ledger_segments");
++
+diff --git a/crates/rustx-durable/src/sqlite/lineage.rs b/crates/rustx-durable/src/sqlite/lineage.rs
+--- a/crates/rustx-durable/src/sqlite/lineage.rs
++++ b/crates/rustx-durable/src/sqlite/lineage.rs
+@@ -64,0 +65,2 @@
++    let _diag_read_at_cut = crate::sqlite::session_profile::stage("read_at_cut");
++
+@@ -208,0 +211,2 @@
++    let _diag_inbound_receipts = crate::sqlite::session_profile::stage("inbound_receipts");
++
+@@ -230,0 +235,2 @@
++    let _diag_child_reports = crate::sqlite::session_profile::stage("child_reports");
++
+@@ -254,0 +261,2 @@
++    let _diag_code_mode_history = crate::sqlite::session_profile::stage("code_mode_history");
++
+@@ -313,0 +322,2 @@
++    let _diag_native_adopted_batches = crate::sqlite::session_profile::stage("native_adopted_batches");
++
+@@ -339,0 +350,2 @@
++    let _diag_selected_projections = crate::sqlite::session_profile::stage("selected_projections");
++
+@@ -410,0 +423,2 @@
++    let _diag_responses = crate::sqlite::session_profile::stage("responses");
++
+diff --git a/crates/rustx-durable/src/sqlite/observation/store.rs b/crates/rustx-durable/src/sqlite/observation/store.rs
+--- a/crates/rustx-durable/src/sqlite/observation/store.rs
++++ b/crates/rustx-durable/src/sqlite/observation/store.rs
+@@ -1382,0 +1383,2 @@
++    let _diag_observation_read_cut = crate::sqlite::session_profile::stage("observation_read_cut");
++
+@@ -1398,0 +1401,2 @@
++    let _diag_message_header_page = crate::sqlite::session_profile::stage("message_header_page");
++
+diff --git a/crates/rustx-durable/src/sqlite/projection.rs b/crates/rustx-durable/src/sqlite/projection.rs
+--- a/crates/rustx-durable/src/sqlite/projection.rs
++++ b/crates/rustx-durable/src/sqlite/projection.rs
+@@ -576,0 +577,2 @@
++    let _diag_load_checkpoint = crate::sqlite::session_profile::stage("load_checkpoint");
++
+@@ -790,0 +793,2 @@
++    let _diag_timeline_page = crate::sqlite::session_profile::stage("timeline_page");
++
+@@ -974,0 +979,2 @@
++    let _diag_validate_dependencies = crate::sqlite::session_profile::stage("validate_dependencies");
++
+@@ -1275,0 +1282,2 @@
++    let _diag_selected_history = crate::sqlite::session_profile::stage("selected_history");
++
+@@ -1322,0 +1331,2 @@
++    let _diag_history_originals = crate::sqlite::session_profile::stage("history_originals");
++
+@@ -1383,0 +1394,2 @@
++    let _diag_native_history = crate::sqlite::session_profile::stage("native_history");
++
+@@ -1615,0 +1628,2 @@
++    let _diag_history_at = crate::sqlite::session_profile::stage("history_at");
++
+@@ -1869,0 +1884,2 @@
++    let _diag_verify_lineage = crate::sqlite::session_profile::stage("verify_lineage");
++
+@@ -1887,0 +1904,2 @@
++    let _diag_validate_current_dependencies = crate::sqlite::session_profile::stage("validate_current_dependencies");
++
+diff --git a/crates/rustx-durable/src/sqlite/projection/store.rs b/crates/rustx-durable/src/sqlite/projection/store.rs
+--- a/crates/rustx-durable/src/sqlite/projection/store.rs
++++ b/crates/rustx-durable/src/sqlite/projection/store.rs
+@@ -159,0 +160,2 @@
++    let _diag_projected_history = crate::sqlite::session_profile::stage("projected_history");
++
+@@ -203,0 +206,2 @@
++    let _diag_projection_activation = crate::sqlite::session_profile::stage("projection_activation");
++
+@@ -289,0 +294,2 @@
++    let _diag_projection_head = crate::sqlite::session_profile::stage("projection_head");
++
+@@ -309,0 +316,2 @@
++    let _diag_projection_timeline = crate::sqlite::session_profile::stage("projection_timeline");
++
+diff --git a/crates/rustx-durable/src/sqlite/reading.rs b/crates/rustx-durable/src/sqlite/reading.rs
+--- a/crates/rustx-durable/src/sqlite/reading.rs
++++ b/crates/rustx-durable/src/sqlite/reading.rs
+@@ -1075,0 +1076,2 @@
++    let _diag_lineage_turns = crate::sqlite::session_profile::stage("lineage_turns");
++
+diff --git a/crates/rustx-durable/src/sqlite/request.rs b/crates/rustx-durable/src/sqlite/request.rs
+--- a/crates/rustx-durable/src/sqlite/request.rs
++++ b/crates/rustx-durable/src/sqlite/request.rs
+@@ -366,0 +367,2 @@
++    let _diag_load_request_permission_state = crate::sqlite::session_profile::stage("load_request_permission_state");
++
+diff --git a/crates/rustx-durable/src/sqlite/session_profile.rs b/crates/rustx-durable/src/sqlite/session_profile.rs
+--- a/crates/rustx-durable/src/sqlite/session_profile.rs
++++ b/crates/rustx-durable/src/sqlite/session_profile.rs
+@@ -44 +44,9 @@
+-            TraceEvent::Profile(..) => {
++            TraceEvent::Profile(stmt, elapsed) => {
++                if elapsed.as_millis()>=14 && let Some(log)=std::env::var_os("RUSTX_DIAG_SQL") {
++                    use std::io::Write;
++                    if let Ok(mut log)=std::fs::OpenOptions::new().append(true).create(true).open(log) {
++                        let sql=stmt.sql();
++                        let label=sql.split_whitespace().take(52).collect::<Vec<_>>().join(" ");
++                        let _=writeln!(log,"{} | {}",elapsed.as_millis(),label.chars().take(395).collect::<String>());
++                    }
++                }
+@@ -57 +65 @@
+-    serde_json::json!({
++    let mut counters=serde_json::json!({
+@@ -70 +78,10 @@
+-    })
++    });
++    for (k,(calls,us)) in STAGES.lock().unwrap().iter() {
++        counters[format!("resume_{k}_n")]=(*calls).into();
++        counters[format!("resume_{k}_us")]=(*us).into();
++    }
++    counters["resume_canonical_decoded"]=CANONICAL_DECODED.load(Relaxed).into();
++    counters["resume_surface_rows"]=SURFACE.load(Relaxed).into();
++    counters["resume_bootstrap_rows"]=BOOTSTRAP.load(Relaxed).into();
++    counters["resume_startup_lines"]=STARTUP_LINES.load(Relaxed).into();
++    counters
+@@ -71,0 +89,17 @@
++
++pub static CANONICAL_DECODED:AtomicU64=AtomicU64::new(0);
++pub static SURFACE: AtomicU64=AtomicU64::new(0);
++pub static BOOTSTRAP: AtomicU64=AtomicU64::new(0);
++pub static STARTUP_LINES:AtomicU64=AtomicU64::new(0);
++static STAGES:std::sync::Mutex<std::collections::BTreeMap<&'static str,(u64,u64)>>=std::sync::Mutex::new(std::collections::BTreeMap::new());
++pub struct Timer(&'static str,std::time::Instant);
++pub fn stage(key:&'static str)->Timer {Timer(key,std::time::Instant::now())}
++impl Drop for Timer {
++    fn drop(&mut self){
++        let micros=self.1.elapsed().as_micros() as u64;
++        let mut map=STAGES.lock().unwrap();
++        let (calls,us)=map.entry(self.0).or_default();
++        *calls+=1;
++        *us+=micros;
++    }
++}
+diff --git a/src/app_server/connection.rs b/src/app_server/connection.rs
+--- a/src/app_server/connection.rs
++++ b/src/app_server/connection.rs
+@@ -1342,0 +1343,2 @@
++    let _diag_attach = rustx_durable::sqlite::session_profile::stage("attach");
++
+diff --git a/src/local_runtime/composition.rs b/src/local_runtime/composition.rs
+--- a/src/local_runtime/composition.rs
++++ b/src/local_runtime/composition.rs
+@@ -719,0 +720,2 @@
++    let _diag_compose_access = rustx_durable::sqlite::session_profile::stage("compose_access");
++
+diff --git a/src/local_runtime/session_runtime_manager/lifecycle.rs b/src/local_runtime/session_runtime_manager/lifecycle.rs
+--- a/src/local_runtime/session_runtime_manager/lifecycle.rs
++++ b/src/local_runtime/session_runtime_manager/lifecycle.rs
+@@ -260,0 +261,2 @@
++    let _diag_manager = rustx_durable::sqlite::session_profile::stage("manager");
++
+@@ -587,0 +590,2 @@
++    let _diag_manager_compose = rustx_durable::sqlite::session_profile::stage("manager_compose");
++
+diff --git a/src/runtime/conversation_runtime/bootstrap.rs b/src/runtime/conversation_runtime/bootstrap.rs
+--- a/src/runtime/conversation_runtime/bootstrap.rs
++++ b/src/runtime/conversation_runtime/bootstrap.rs
+@@ -183,0 +184,2 @@
++    let _diag_bridge = rustx_durable::sqlite::session_profile::stage("bridge");
++
+@@ -570,0 +573,2 @@
++    let _diag_runtime_init = rustx_durable::sqlite::session_profile::stage("runtime_init");
++
+@@ -731,0 +736 @@
++        let _diag_permission=rustx_durable::sqlite::session_profile::stage("permission_restore");
+@@ -787,0 +793 @@
++        drop(_diag_permission);

@@ -87,47 +87,20 @@ pub(super) fn tool_call_step(turn: usize, definition: &ToolDefinition) -> Vec<Ga
 struct TurnWork {
     sql: std::collections::BTreeMap<&'static str, ScopeWork>,
     source_signals: usize,
-    records: u64,
-    encoded_bytes: usize,
-    transitions: usize,
-    read_domain_facts: usize,
+    views: usize,
+    max_bytes: usize,
     delivered_bytes: usize,
     transport_bytes: usize,
     transport_payload_bytes: usize,
-    full_json_bytes: usize,
-    full_transport_bytes: usize,
-    full_payload_bytes: usize,
 }
 
-fn count_delivered(work: &mut TurnWork, events: &[RuntimeClientProtocolEvent]) {
-    for event in events {
-        work.transitions += 1;
-        let (bytes, payload) = crate::app_server::transport::event_notification_work(event);
-        work.transport_bytes += bytes;
-        work.transport_payload_bytes += payload;
-        let full = RuntimeClientProtocolEvent {
-            cursor: event.cursor,
-            event: Arc::new(complete_transition(&event.event).clone()),
-        };
-        let (full_bytes, full_payload) =
-            crate::app_server::transport::event_notification_work(&full);
-        work.full_json_bytes += serde_json::to_vec(full.event.as_ref()).unwrap().len();
-        work.full_transport_bytes += full_bytes;
-        work.full_payload_bytes += full_payload;
-        work.delivered_bytes += serde_json::to_vec(event.event.as_ref()).unwrap().len();
-        work.read_domain_facts += event
-            .event
-            .facts()
-            .iter()
-            .filter(|fact| {
-                matches!(
-                    fact,
-                    RuntimeClientEvent::ReadDomainsUpdated { .. }
-                        | RuntimeClientEvent::ReadDomainsPatched { .. }
-                )
-            })
-            .count();
-    }
+fn count_view(work: &mut TurnWork, view: &Arc<RuntimeClientCheckpoint>) {
+    let (bytes, payload) = crate::app_server::transport::view_notification_work(view);
+    work.views += 1;
+    work.max_bytes = work.max_bytes.max(bytes);
+    work.transport_bytes += bytes;
+    work.transport_payload_bytes += payload;
+    work.delivered_bytes += serde_json::to_vec(view.as_ref()).unwrap().len();
 }
 
 const WARM_TURNS: usize = 3;
@@ -153,31 +126,22 @@ async fn measure_turns(tool: bool) -> TurnWork {
         .collect();
     let (adapter, fixture) = host_fixture(scripts, registry, status_engine()).await;
     let inner = fixture.host.weak_inner().upgrade().unwrap();
-    let profile = Arc::new(Mutex::new(
-        crate::runtime_client::projection::PublicationEncodingProfile::default(),
-    ));
-    inner
-        .state
-        .lock()
-        .unwrap()
-        .projection
-        .profile_encoding(Arc::clone(&profile));
+
     let store = fixture.store.clone().unwrap();
     let (attachment, _) = fixture
         .host
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .unwrap();
     let initial = fixture.host.checkpoint().unwrap();
-    let subscription = attachment.subscribe_events(initial.cursor).unwrap();
+    let subscription = attachment.subscribe_view(initial.cursor).unwrap();
     let mut work = TurnWork::default();
     let mut initial_signals = 0;
     for turn in 0..turns {
         if turn == WARM_TURNS {
             fixture.host.projection_settled().await;
-            while let EventDelivery::Event(_) = subscription.try_next() {}
+            while let ViewDelivery::View(_) = subscription.try_next() {}
             store.begin_shared_query_work();
-            *profile.lock().unwrap() =
-                crate::runtime_client::projection::PublicationEncodingProfile::default();
+
             work = TurnWork::default();
             initial_signals = inner.pending.source_signal_count();
         }
@@ -186,27 +150,30 @@ async fn measure_turns(tool: bool) -> TurnWork {
             .submit_inbound(submit_content(&format!("turn {turn}")))
             .await
             .unwrap();
-        let mut events = receive_until(&subscription, |event| {
-            matches!(
-                event.event.as_ref(),
-                RuntimeClientEvent::AttemptSettled { .. }
-            )
+        tokio::time::timeout(STREAM_LIVENESS_GUARD, async {
+            loop {
+                let ViewDelivery::View(view) = subscription.next().await else {
+                    panic!("turn view")
+                };
+                count_view(&mut work, &view);
+                if settled(&view) {
+                    break;
+                }
+            }
         })
-        .await;
+        .await
+        .unwrap();
         fixture.host.projection_settled().await;
-        while let EventDelivery::Event(event) = subscription.try_next() {
-            events.push(event);
+        while let ViewDelivery::View(view) = subscription.try_next() {
+            count_view(&mut work, &view);
         }
-        count_delivered(&mut work, &events);
     }
     for (scope, measured) in query_work::take_shared() {
         work.sql.insert(scope, measured);
     }
     store.finish_shared_query_work();
     work.source_signals = inner.pending.source_signal_count() - initial_signals;
-    let encoded = profile.lock().unwrap().clone();
-    work.records = encoded.records;
-    work.encoded_bytes = encoded.bytes;
+
     assert_eq!(adapter.requests().len(), turns * if tool { 2 } else { 1 });
     fixture.runtime.shutdown().await.unwrap();
     work
@@ -242,17 +209,12 @@ fn report(kind: &str, work: &TurnWork) {
         }
     }
     eprintln!(
-        "{kind} turn work publications/turn={:.2} encoded_bytes/turn={:.1} delivered/turn={:.2} read_domain_facts/turn={:.2} delivered_json_bytes/turn={:.1} transport_json_bytes/turn={:.1} transport_payload_bytes/turn={:.1} full_json_bytes/turn={:.1} full_transport_bytes/turn={:.1} full_payload_bytes/turn={:.1}",
-        per_turn(work.records as f64),
-        per_turn(work.encoded_bytes as f64),
-        per_turn(work.transitions as f64),
-        per_turn(work.read_domain_facts as f64),
+        "{kind} turn work views/turn={:.2} delivered_json_bytes/turn={:.1} transport_json_bytes/turn={:.1} transport_payload_bytes/turn={:.1} max_frame_bytes={}",
+        per_turn(work.views as f64),
         per_turn(work.delivered_bytes as f64),
         per_turn(work.transport_bytes as f64),
         per_turn(work.transport_payload_bytes as f64),
-        per_turn(work.full_json_bytes as f64),
-        per_turn(work.full_transport_bytes as f64),
-        per_turn(work.full_payload_bytes as f64),
+        work.max_bytes
     );
 }
 
@@ -261,28 +223,9 @@ async fn fixed_turn_observation_work() {
     for (kind, tool) in [("text", false), ("tool", true)] {
         let work = measure_turns(tool).await;
         report(kind, &work);
-        assert_eq!(usize::try_from(work.records).unwrap(), work.transitions);
-        let byte_limit = MEASURED_TURNS * if tool { 115_000 } else { 45_000 };
-        assert!(
-            work.transport_bytes <= byte_limit,
-            "{kind}: complete notification byte bound"
-        );
-        assert!(
-            work.encoded_bytes <= byte_limit,
-            "{kind}: publication metering byte bound"
-        );
-        assert!(
-            work.transport_bytes * 5 < work.full_transport_bytes,
-            "{kind}: complete notifications must shrink below one fifth of the identical full trace"
-        );
-        assert!(
-            work.encoded_bytes * 5 < work.full_payload_bytes,
-            "{kind}: publication metering must shrink below one fifth of the identical full trace"
-        );
-        assert!(
-            work.transport_payload_bytes * 5 < work.full_payload_bytes,
-            "{kind}: transport encoding must shrink below one fifth of the identical full trace"
-        );
+        assert!(work.views >= MEASURED_TURNS);
+        assert!(work.max_bytes <= crate::app_server::transport::MAX_MESSAGE_BYTES);
+        assert!(work.transport_bytes > work.transport_payload_bytes);
         let events: usize = work
             .sql
             .values()

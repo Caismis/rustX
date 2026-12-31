@@ -1,7 +1,7 @@
 use crate::durable::ConversationStore;
 use crate::durable::observation::{WorkflowNodeTraceState, WorkflowTraceNode};
-use crate::observation::cut::{CheckpointPageItem, CheckpointReadCut, CollectionFrontier};
-use crate::runtime_client::{RuntimeClientCursor, RuntimeClientError, checkpoint::CheckpointPage};
+use crate::observation::cut::{CheckpointPageItem, CollectionFrontier, ViewSources};
+use crate::runtime_client::{RuntimeClientError, checkpoint::CheckpointPage};
 
 pub(crate) fn workflow_selection(domain: &str) -> Option<u64> {
     domain
@@ -13,7 +13,7 @@ pub(crate) fn workflow_selection(domain: &str) -> Option<u64> {
 }
 pub(crate) fn workflow_page(
     store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     domain: &str,
     offset: u64,
     limit: usize,
@@ -48,7 +48,7 @@ pub(crate) fn workflow_page(
         .collect::<Result<Vec<_>, RuntimeClientError>>()?;
     Ok(CheckpointPage {
         domain: domain.into(),
-        cursor: RuntimeClientCursor::new(cut.revision),
+
         read_cut: cut.clone(),
         total: page.total,
         collections: vec![CollectionFrontier {
@@ -84,7 +84,7 @@ fn repair_live(
 }
 
 fn validate_source_cut(
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
 ) -> Result<&crate::durable::observation::ObservationReadCut, RuntimeClientError> {
     cut.source_cut
         .as_ref()
@@ -96,7 +96,7 @@ fn validate_source_cut(
 
 pub(crate) fn workflow_node(
     store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     instance: &crate::runtime::workflow::WorkflowNodeInstance,
     live: Option<&crate::observation::workflow_source::WorkflowReadSource>,
 ) -> Result<Option<WorkflowTraceNode>, RuntimeClientError> {
@@ -117,16 +117,14 @@ pub(crate) fn workflow_node(
 
 pub(crate) fn history_workflow_node(
     store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     instance: &crate::runtime::workflow::WorkflowNodeInstance,
 ) -> Result<Option<WorkflowTraceNode>, RuntimeClientError> {
-    super::with_immutable_history_cut(store, cut, |effective| {
-        workflow_node(store, effective, instance, None)
-    })
+    workflow_node(store, cut, instance, None)
 }
 
 fn validate_snapshot_source_cut<'a>(
-    cut: &'a CheckpointReadCut,
+    cut: &'a ViewSources,
     run_id: &crate::runtime::workflow::WorkflowRunId,
 ) -> Result<&'a crate::durable::observation::ObservationReadCut, RuntimeClientError> {
     if run_id.conversation_id != cut.conversation_id {
@@ -139,25 +137,18 @@ fn validate_snapshot_source_cut<'a>(
 
 pub(crate) fn history_workflow_run_snapshot_header(
     store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     run_id: &crate::runtime::workflow::WorkflowRunId,
 ) -> Result<Option<crate::runtime::workflow::WorkflowRunSnapshotHeader>, RuntimeClientError> {
-    if run_id.conversation_id != cut.conversation_id {
-        return Err(RuntimeClientError::InvalidRequest {
-            message: "workflow run belongs to another conversation".into(),
-        });
-    }
-    super::with_immutable_history_cut(store, cut, |effective| {
-        let native = validate_snapshot_source_cut(effective, run_id)?;
-        store
-            .observation_workflow_run_snapshot_header(native, run_id)
-            .map_err(RuntimeClientError::observation_store_error)
-    })
+    let native = validate_snapshot_source_cut(cut, run_id)?;
+    store
+        .observation_workflow_run_snapshot_header(native, run_id)
+        .map_err(RuntimeClientError::observation_store_error)
 }
 
 pub(crate) fn history_workflow_run_snapshot_document(
     store: &dyn ConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     run_id: &crate::runtime::workflow::WorkflowRunId,
 ) -> Result<
     Option<(
@@ -166,17 +157,10 @@ pub(crate) fn history_workflow_run_snapshot_document(
     )>,
     RuntimeClientError,
 > {
-    if run_id.conversation_id != cut.conversation_id {
-        return Err(RuntimeClientError::InvalidRequest {
-            message: "workflow run belongs to another conversation".into(),
-        });
-    }
-    super::with_immutable_history_cut(store, cut, |effective| {
-        let native = validate_snapshot_source_cut(effective, run_id)?;
-        store
-            .observation_workflow_run_snapshot_document(native, run_id)
-            .map_err(RuntimeClientError::observation_store_error)
-    })
+    let native = validate_snapshot_source_cut(cut, run_id)?;
+    store
+        .observation_workflow_run_snapshot_document(native, run_id)
+        .map_err(RuntimeClientError::observation_store_error)
 }
 
 #[cfg(test)]

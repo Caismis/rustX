@@ -24,7 +24,7 @@ pub mod surface;
 pub use ledger::{LedgerAccess, LedgerError, MessageLedger, message_id_of};
 pub use surface::{
     ConversationSurface, ConversationSurfaceHead, SurfaceAccess, SurfaceError, SurfaceOp,
-    SurfaceRevision, apply_surface_op,
+    SurfaceRevision,
 };
 
 use std::collections::BTreeSet;

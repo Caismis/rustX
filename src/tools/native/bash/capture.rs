@@ -141,7 +141,7 @@ where
         }
         capture.lock().expect("preview lock").push(&text);
         combined_tx
-            .send((stream_id, text))
+            .send((stream_id, text.into_owned()))
             .await
             .map_err(|_| CaptureFailure::ConsumerClosed(name))?;
     }

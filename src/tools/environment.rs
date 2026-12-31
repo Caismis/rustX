@@ -542,8 +542,8 @@ mod tests {
         ] {
             let command = format!("git {}", args.join(" "));
             assert!(matches!(
-                crate::runtime::permission::analyze_bash_readonly(&command).class,
-                crate::runtime::permission::BashReadonlyClass::Unproven { .. }
+                crate::runtime::permission::analyze_bash(&command).class,
+                crate::runtime::permission::BashClass::Routine
             ));
             let result = fixture.run(&args);
             assert!(
@@ -588,8 +588,8 @@ mod tests {
         ] {
             let command = format!("git {}", args.join(" "));
             assert!(matches!(
-                crate::runtime::permission::analyze_bash_readonly(&command).class,
-                crate::runtime::permission::BashReadonlyClass::Unproven { .. }
+                crate::runtime::permission::analyze_bash(&command).class,
+                crate::runtime::permission::BashClass::Routine
             ));
             let result = fixture.run(&args);
             assert!(

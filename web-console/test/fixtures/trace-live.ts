@@ -1,10 +1,9 @@
 import {traceRefreshed} from '../fixture';
-import type { Request } from '../../../protocol/app-server/v107';
+import type { Request } from '../../../protocol/app-server/v108';
 import { checkpoint, type Server } from '../fixture';
 import { nativeTraceFixture } from '../native-trace-fixture';
 import { requestDetail, traceRecord, traceTool } from '../trace-fixture';
 
-/** Native tool location followed by TraceChanged-only tail publications. */
 export function traceFollowing(server: Server, historical = false) {
   const tool = traceTool(7, { state: 'running', has_detail: false });
   const records = [traceRecord(6, { kind: 'user', request: null, has_detail: false, preview: { text: 'Run the command and report the result', truncated: false } }), tool];
@@ -32,7 +31,7 @@ export function traceFollowing(server: Server, historical = false) {
       records[1] = { ...tool, state: 'completed' };
       records.push(traceRecord(records.length + 6, { kind: 'assistant', request: null, has_detail: false, preview: { text, truncated: false } }));
       revision++;
-      server.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: server.target('A'), cursor: String(++server.cursor), event: { type: 'trace_changed' } } });
+      server.advanceJournal(String(server.cursor+1n));
     },
   };
 }
@@ -44,10 +43,10 @@ export function liveTrace(server: Server) {
   const make = (model: string) => {
     const detail = requestDetail(4); detail.request!.model = model;
     detail.request!.options = Array.from({ length: 40 }, (_, n) => ({ name: `native_option_${n}`, value: { value: `Original frozen value ${n}`, truncated: false } }));
-    return nativeTraceFixture(record, detail, { ...checkpoint(server.snapshots.get('A')!).read_cut, revision: String(revision) });
+    return nativeTraceFixture(record, detail, { ...checkpoint(server.snapshots.get('A')!).read_cut, through: String(revision) });
   };
   let native = make('ORIGINAL_MODEL');
-  const sources = new Map([[native.page.read_cut.revision, native]]);
+  const sources = new Map([[native.page.read_cut.through, native]]);
   const saved = server.snapshots.get('A')!;
   saved.trace = { records: [record], next_cursor: null };
   saved.attempt = { attempt_id: 'attempt-a', phase: { type: 'running' }, turn: 1, execution_settings: { resource_revision: '1', approval_mode: 'plan' } };
@@ -55,11 +54,11 @@ export function liveTrace(server: Server) {
   server.handlers.set('session/trace', request => ({refreshed:traceRefreshed(request), type: 'trace', page: { read_cut: native.page.read_cut, records: [record], next_cursor: null } }));
   server.handlers.set('session/tracePage', request => {
     if (request.method !== 'session/tracePage') throw Error('page');
-    return { type: 'checkpoint_page', page: sources.get(request.params.cut.revision)!.original.page(request.params.cut, request.params.domain, request.params.offset, () => true) };
+    return { type: 'checkpoint_page', page: sources.get(request.params.cut.through)!.original.page(request.params.cut, request.params.domain, request.params.offset, () => true) };
   });
   server.handlers.set('session/traceValueRead', request => {
     if (request.method !== 'session/traceValueRead') throw Error('value');
-    return { type: 'checkpoint_value_chunk', chunk: sources.get(request.params.cut.revision)!.original.value(request.params.cut, request.params, request.params.offset, () => true) };
+    return { type: 'checkpoint_value_chunk', chunk: sources.get(request.params.cut.through)!.original.value(request.params.cut, request.params, request.params.offset, () => true) };
   });
   const publish = () => server.update('A', { ...server.snapshots.get('A')!, trace: { records: [record], next_cursor: null } });
   const pending = new Set<Request>();
@@ -71,7 +70,7 @@ export function liveTrace(server: Server) {
   window.traceLiveFixture = {
     holdSummary() {
       older = record; hold('session/trace');
-      server.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: server.target('A'), cursor: String(++server.cursor), event: { type: 'trace_changed' } } });
+      server.advanceJournal(String(server.cursor+1n));
     },
     releaseSummary() {
       server.held.delete('session/trace');
@@ -87,7 +86,7 @@ export function liveTrace(server: Server) {
     async change() {
       hold('session/traceHistoryDetail');
       record = { ...record, preview: { text: 'Native content changed', truncated: false } };
-      revision++; native = make('UPDATED_MODEL'); sources.set(native.page.read_cut.revision, native);
+      revision++; native = make('UPDATED_MODEL'); sources.set(native.page.read_cut.through, native);
       await publish();
     },
     releaseHeader() {

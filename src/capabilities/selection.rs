@@ -1022,7 +1022,7 @@ selection = ["run_python", "inspect_dataframe"]
                 &[],
                 &BTreeMap::new(),
                 &policy,
-                &crate::skills::SkillSnapshot::new(Vec::new()),
+                &crate::skills::SkillSnapshot::default(),
                 &availability,
             )
             .unwrap();
@@ -1039,7 +1039,7 @@ selection = ["run_python", "inspect_dataframe"]
                 &[extension],
                 &BTreeMap::new(),
                 &policy,
-                &crate::skills::SkillSnapshot::new(Vec::new()),
+                &crate::skills::SkillSnapshot::default(),
                 &availability,
             )
             .unwrap_err();

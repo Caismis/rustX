@@ -1,11 +1,11 @@
 import { validateCanonicalInspectionPage } from '../../../../../protocol/app-server/trace-inspection';
 import type {
-  CheckpointReadCut,
+  ViewSources,
   TraceRecord,
   WorkflowFileDocument,
   WorkflowRunId,
   WorkflowTraceNode,
-} from '../../../../../protocol/app-server/v107';
+} from '../../../../../protocol/app-server/v108';
 import { workflowKey } from '../../../bindings/workflow-children';
 import type { TraceFieldReader } from '../../../client/trace';
 import type { WorkflowRunSnapshotHeader, WorkflowRunSnapshotLoadResult, WorkflowRunSnapshotTransport } from './contract';
@@ -52,7 +52,7 @@ function isValidTraceNode(value: unknown): value is WorkflowTraceNode {
  * pulling unbounded history merely to display a graph. */
 export async function readBoundedTraceWorkflowNodes(
   reader: TraceFieldReader,
-  cut: CheckpointReadCut,
+  cut: ViewSources,
   root: TraceRecord,
   current: () => boolean,
   maxNodes = DEFAULT_MAX_TRACE_NODES,

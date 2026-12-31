@@ -1,6 +1,6 @@
 import { createActor } from 'xstate';
 import { observationCurrent, controlCurrent, sessionLifecycleMachine, type Command, type LifecycleActor, type LifecycleContext, type LifecycleEvent } from './machine';
-import type { AttachmentTarget, RuntimeClientSessionDeletionResult } from '../../../../protocol/app-server/v107';
+import type { AttachmentTarget, RuntimeClientSessionDeletionResult } from '../../../../protocol/app-server/v108';
 import { emptyFacts, type Observation, type SessionLifecyclePort } from './port';
 
 /** Registry and work bound only. All Session decisions belong to the machine. */
@@ -80,7 +80,13 @@ export class SessionLifecycles {
     return work;
   }
   reconnect() {
-    for (const id of this.actors.keys()) void this.command(id, { kind: 'open', current: () => true }, false, true).catch(() => {});
+    for (const [id, actor] of this.actors) {
+      const { facts, active, generation } = actor.getSnapshot().context;
+      if (active?.generation === generation && active.command.kind === 'open') continue;
+      if (facts.deleting || facts.attachmentIntent === 'wanted') {
+        void this.command(id, { kind: 'open', current: () => true }, false, true).catch(() => {});
+      }
+    }
   }
   waitForOpen(id: string) {
     const c = this.get(id);
@@ -89,7 +95,22 @@ export class SessionLifecycles {
   transport(generation: number, connected: boolean) {
     for (const actor of this.actors.values()) actor.send({ type: 'TRANSPORT', generation, connected });
   }
-  restore(id: string) { this.actor(id).send({ type: 'RESTORE_INTENT' }); }
+  *background(visible?: string, preparing?: string) {
+    for (const [id, actor] of this.actors) {
+      if (id === visible || id === preparing) continue;
+      const { facts, active, queue } = actor.getSnapshot().context;
+      if (facts.deleting || facts.attachment === 'error' && !facts.target && !active && !queue.length) continue;
+      if (facts.attachmentIntent === 'wanted' || facts.target && active?.command.kind !== 'release' && !queue.some(op => op.command.kind === 'release')) yield id;
+    }
+  }
+  discardReleased(id: string) {
+    const actor = this.actors.get(id);
+    if (!actor) return;
+    const c = actor.getSnapshot().context;
+    if (c.active || c.queue.length || c.unresolved || c.facts.target || c.facts.deleting || c.facts.attachmentIntent !== 'released') return;
+    actor.stop();
+    this.actors.delete(id);
+  }
   /** Acknowledging disconnected browser diagnostics is not native settlement. */
   forget(id: string) {
     const actor = this.actors.get(id); if (!actor) return;

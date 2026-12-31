@@ -1,72 +1,15 @@
 import { CODE_MODE_TOOL_ID } from '../../../protocol/app-server/code-mode';
-import type { CheckpointPage, CheckpointPageItem, CheckpointReadCut, CollectionFrontier, CanonicalContentLocator, ContentBinding, TraceContentBlock, TraceFieldSource, TraceInspectionMessage, TraceInspectionMessages, TraceToolSource, RuntimeClientToolOccurrence } from '../../../protocol/app-server/v107';
-import { checkpointReadCutKey, messageSource } from '../../../protocol/app-server/content-identity';
+import type { CheckpointPage, CheckpointPageItem, ViewSources, CollectionFrontier, CanonicalContentLocator, ContentBinding, TraceContentBlock, TraceFieldSource, TraceInspectionMessage, TraceInspectionMessages, TraceToolSource, RuntimeClientToolOccurrence } from '../../../protocol/app-server/v108';
+import { viewSourcesKey, messageSource } from '../../../protocol/app-server/content-identity';
 import { ContentCache } from '../../../protocol/app-server/content-cache';
 import { readTraceFieldWindow, readTraceSelectedWindow, type TraceValueField, type TraceValueSelector } from '../../../protocol/app-server/trace-field';
 import { validateCanonicalInspectionPage, traceInspectionMessage } from '../../../protocol/app-server/trace-inspection';
-import { parseJson } from '../presentation/primitives/json';
+import { parseJson } from '../../../protocol/app-server/json';
 import { PagedOriginal, readContentText, STRUCTURED_BYTES, textPage } from './content-text';
 import { TraceScopeReplacedError } from './errors';
-import { isReadCutExpiredError } from './trace-errors';
 import type { TraceFieldReader } from './trace';
 
-export const MAX_CUT_RECOVERY_ATTEMPTS = 2;
-
-/** Restart a read-only request at its head. Never replay a control operation. */
-export async function readFreshCut<T>(current: () => boolean, read: (retry: boolean) => Promise<T>): Promise<T> {
-  for (let attempt = 0; ; attempt++) {
-    try { return await read(attempt > 0); }
-    catch (error) {
-      if (!isReadCutExpiredError(error) || attempt >= MAX_CUT_RECOVERY_ATTEMPTS || !current()) throw error;
-    }
-  }
-}
-
-export interface CutReadState {
-  readonly cut: CheckpointReadCut;
-  readonly reader: TraceFieldReader;
-  readonly page?: CheckpointPage;
-}
-
-/**
- * Runs a trace read against one coherent cut. If the server reports
- * `read_cut_expired` at any page, value, chunk offset, or content read,
- * discards all partial state from the expired cut, recovers a fresh cut
- * through the reader, and restarts cleanly from offset 0 (bounded by
- * {@link MAX_CUT_RECOVERY_ATTEMPTS}).
- */
-export async function runWithCutRecovery<T>(
-  initial: CutReadState,
-  current: () => boolean,
-  read: (state: CutReadState) => Promise<T>,
-  recordId?: string,
-): Promise<{ result: T; state: CutReadState }> {
-  let state = initial;
-  for (let attempt = 0; ; attempt++) {
-    if (!current()) throw new TraceScopeReplacedError('Trace content view was replaced.');
-    try {
-      const result = await read(state);
-      return { result, state };
-    } catch (error) {
-      if (!isReadCutExpiredError(error) || attempt >= MAX_CUT_RECOVERY_ATTEMPTS || !current()) {
-        throw error;
-      }
-      const recovered = state.reader.recover
-        ? await state.reader.recover(state.cut, current)
-        : recordId && state.reader.recoverRecord
-          ? await state.reader.recoverRecord(recordId, state.cut, current)
-          : undefined;
-      if (!recovered || !current()) throw error;
-      state = {
-        cut: recovered.cut,
-        reader: recovered.reader,
-        page: recovered.page ?? state.page,
-      };
-    }
-  }
-}
-
-export async function readTraceValue(reader: Pick<TraceFieldReader, 'value'>, cut: CheckpointReadCut, field: TraceValueField | TraceValueSelector, current: () => boolean) {
+export async function readTraceValue(reader: Pick<TraceFieldReader, 'value'>, cut: ViewSources, field: TraceValueField | TraceValueSelector, current: () => boolean) {
   const range = (at: number, owns: () => boolean, end?: number) => {
     const read = (offset: number) => reader.value(cut, field, offset, owns);
     return 'encoded_bytes' in field ? readTraceFieldWindow(field, cut, at, read, owns)
@@ -82,13 +25,13 @@ export async function readTraceValue(reader: Pick<TraceFieldReader, 'value'>, cu
   if (end > STRUCTURED_BYTES) throw source;
   return { text: await textPage(source, 0, current, STRUCTURED_BYTES), representation };
 }
-export function originalBinding(reader: Pick<TraceFieldReader, 'content'>, cut: CheckpointReadCut, binding: ContentBinding) {
+export function originalBinding(reader: Pick<TraceFieldReader, 'content'>, cut: ViewSources, binding: ContentBinding) {
   const cache = new ContentCache((ref, offset, _max, owned) => reader.content(cut, ref, offset, owned), 0);
   const ref = binding.content_ref;
   return new PagedOriginal((at, current) => cache.read(ref, at, current), ref.readable_end, ref.representation === 'binary_bytes');
 }
 
-export async function readBinding(reader: Pick<TraceFieldReader, 'content'>, cut: CheckpointReadCut, binding: ContentBinding, current: () => boolean): Promise<unknown> {
+export async function readBinding(reader: Pick<TraceFieldReader, 'content'>, cut: ViewSources, binding: ContentBinding, current: () => boolean): Promise<unknown> {
   const cache = new ContentCache((ref, offset, _max, owned) => reader.content(cut, ref, offset, owned));
   try {
     const text = await readContentText(cache, binding.content_ref, current);
@@ -101,13 +44,13 @@ export async function readBinding(reader: Pick<TraceFieldReader, 'content'>, cut
     return selected;
   } finally { cache.clear(); }
 }
-export async function readTraceSource(reader: TraceFieldReader, cut: CheckpointReadCut, field: TraceFieldSource, current: () => boolean): Promise<unknown> {
+export async function readTraceSource(reader: TraceFieldReader, cut: ViewSources, field: TraceFieldSource, current: () => boolean): Promise<unknown> {
   if (field.type === 'content') return readBinding(reader, cut, field.binding, current);
   const value = await readTraceValue(reader, cut, field, current);
   return value.representation === 'utf8_text' ? value.text : parseJson(value.text);
 }
 /** Workflow I/O is retained as JSON text in the original Journal value. */
-export async function readWorkflowNodeBody(reader: TraceFieldReader, cut: CheckpointReadCut, field: TraceFieldSource, current: () => boolean): Promise<unknown> {
+export async function readWorkflowNodeBody(reader: TraceFieldReader, cut: ViewSources, field: TraceFieldSource, current: () => boolean): Promise<unknown> {
   const value = await readTraceSource(reader, cut, field, current);
   if (typeof value !== 'string') throw Error('Original Workflow node body is unavailable.');
   return parseJson(value);
@@ -115,11 +58,11 @@ export async function readWorkflowNodeBody(reader: TraceFieldReader, cut: Checkp
 export type TraceDisplayBlock = TraceContentBlock & { nativeOccurrence?: RuntimeClientToolOccurrence };
 const object = (value: unknown): Record<string, unknown> => value != null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const text = (value: string) => ({ text: value, truncated: false });
-function checkPage(page: CheckpointPage, cut: CheckpointReadCut, domain: string) {
-  if (page.domain !== domain || page.cursor !== cut.revision || checkpointReadCutKey(page.read_cut) !== checkpointReadCutKey(cut)
+function checkPage(page: CheckpointPage, cut: ViewSources, domain: string) {
+  if (page.domain !== domain || viewSourcesKey(page.read_cut) !== viewSourcesKey(cut)
     || !Array.isArray(page.items) || page.items.length > 32 || new TextEncoder().encode(JSON.stringify(page)).length > 786432) throw Error('Original Trace content page changed.');
 }
-export async function readTracePage(reader: TraceFieldReader, cut: CheckpointReadCut, domain: string, offset: number, current: () => boolean) {
+export async function readTracePage(reader: TraceFieldReader, cut: ViewSources, domain: string, offset: number, current: () => boolean) {
   const page = await reader.page(cut, domain, offset, current);
   checkPage(page, cut, domain);
   validateCanonicalInspectionPage(page, offset, page.total, offset !== 0);
@@ -142,7 +85,7 @@ export class CollectionView {
   }
 }
 
-export async function readTraceCollection(reader: Pick<TraceFieldReader, 'page'>, cut: CheckpointReadCut, frontier: Pick<CollectionFrontier, 'domain' | 'total'>, current: () => boolean, first?: CheckpointPage, start = 0, view?: CollectionView) {
+export async function readTraceCollection(reader: Pick<TraceFieldReader, 'page'>, cut: ViewSources, frontier: Pick<CollectionFrontier, 'domain' | 'total'>, current: () => boolean, first?: CheckpointPage, start = 0, view?: CollectionView) {
   const items: CheckpointPageItem[] = []; let offset = start;
   do {
     if (!current()) throw new TraceScopeReplacedError('Trace content view was replaced.');
@@ -160,7 +103,7 @@ export async function readTraceCollection(reader: Pick<TraceFieldReader, 'page'>
   throw new TraceScopeReplacedError('Trace content view was replaced.');
 }
 /** Read the original canonical blocks once; a tools frontier is an index of the same calls. */
-export async function readTraceBlocks(reader: TraceFieldReader, cut: CheckpointReadCut, collections: readonly CollectionFrontier[], current: () => boolean, first?: CheckpointPage, owner?: CanonicalContentLocator, view = new CollectionView()): Promise<TraceDisplayBlock[] | undefined> {
+export async function readTraceBlocks(reader: TraceFieldReader, cut: ViewSources, collections: readonly CollectionFrontier[], current: () => boolean, first?: CheckpointPage, owner?: CanonicalContentLocator, view = new CollectionView()): Promise<TraceDisplayBlock[] | undefined> {
   if (owner?.type === 'by_workflow_delivery') throw Error('A workflow delivery has no message blocks.');
   const frontier = collections.find(collection => /^messages\.ledger:[1-9][0-9]*\.blocks$/.test(collection.domain));
   if (!frontier) return;
@@ -171,7 +114,7 @@ export async function readTraceBlocks(reader: TraceFieldReader, cut: CheckpointR
 }
 
 /** Code Mode receipts are the first JSON block. Never follow the script output continuation here. */
-export async function readTraceJsonHeader(reader: TraceFieldReader, cut: CheckpointReadCut, collections: readonly CollectionFrontier[], current: () => boolean) {
+export async function readTraceJsonHeader(reader: TraceFieldReader, cut: ViewSources, collections: readonly CollectionFrontier[], current: () => boolean) {
   const frontier = collections.find(collection => /^messages\.ledger:[1-9][0-9]*\.blocks$/.test(collection.domain));
   if (!frontier || frontier.total === '0') return;
   const page = await readTracePage(reader, cut, frontier.domain, 0, current);
@@ -180,7 +123,7 @@ export async function readTraceJsonHeader(reader: TraceFieldReader, cut: Checkpo
   return decodeTraceBlocks(reader, cut, [first], current, undefined, new CollectionView());
 }
 
-async function decodeTraceBlocks(reader: TraceFieldReader, cut: CheckpointReadCut, rows: CheckpointPageItem[], current: () => boolean, owner: CanonicalContentLocator | undefined, view: CollectionView) {
+async function decodeTraceBlocks(reader: TraceFieldReader, cut: ViewSources, rows: CheckpointPageItem[], current: () => boolean, owner: CanonicalContentLocator | undefined, view: CollectionView) {
   const blocks: TraceDisplayBlock[] = [];
   for (const row of rows) {
     const oversized = row.content.filter(binding => binding.content_ref.representation !== 'binary_bytes' && binding.content_ref.readable_end > STRUCTURED_BYTES);
@@ -212,7 +155,7 @@ async function decodeTraceBlocks(reader: TraceFieldReader, cut: CheckpointReadCu
   }
   return blocks;
 }
-export async function readTraceMessages(reader: TraceFieldReader, cut: CheckpointReadCut, head: TraceInspectionMessages, current: () => boolean, view = new CollectionView()) {
+export async function readTraceMessages(reader: TraceFieldReader, cut: ViewSources, head: TraceInspectionMessages, current: () => boolean, view = new CollectionView()) {
   const start = view.start(head.domain, String(head.total));
   const messages: TraceInspectionMessage[] = start ? [] : [...head.items]; let next = start || head.next_offset;
   while (next != null && (!messages.length || BigInt(head.total) <= 32n)) {
@@ -233,7 +176,7 @@ export async function readTraceMessages(reader: TraceFieldReader, cut: Checkpoin
   return { messages, blocks, source: messages[0]?.source, attachments: messages.flatMap(message => message.attachments) };
 }
 /** Request fields retain the native child ordinals and original value windows. */
-export async function readRequestField(reader: TraceFieldReader, cut: CheckpointReadCut, domain: string, current: () => boolean, view = new CollectionView()): Promise<unknown> {
+export async function readRequestField(reader: TraceFieldReader, cut: ViewSources, domain: string, current: () => boolean, view = new CollectionView()): Promise<unknown> {
   const start = view.start(domain);
   let offset = start, total: string | undefined; const rows: CheckpointPageItem[] = [];
   do {

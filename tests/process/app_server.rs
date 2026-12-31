@@ -195,7 +195,7 @@ async fn expect_clean_stdio_shutdown(mut child: Child) {
     );
 }
 
-const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":107,"client":{"name":"boundary","version":"1"},"presentation":{"images":false,"questionnaires":false,"reviews":false}}}"#;
+const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":108,"client":{"name":"boundary","version":"1"},"presentation":{"images":false,"questionnaires":false,"reviews":false}}}"#;
 
 #[tokio::test]
 async fn detached_stdio_drains_when_its_owner_dies_without_signalling() {
@@ -914,7 +914,7 @@ exec '{}' --offline "$@"
                 assert_eq!(std::fs::read_to_string(&builds).unwrap(), "lock\nsync\n");
                 let installed = std::fs::read_dir(&packages).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
                 let [package] = installed.as_slice() else { panic!("one published Environment: {installed:?}") };
-                let generation = current_python_generation(&package.path());
+                let (generation, _) = current_python_installation(&package.path());
                 let metadata = generation.metadata().unwrap();
                 let identity = (generation, metadata.dev(), metadata.ino());
                 if let Some(original) = &first_install {
@@ -936,10 +936,16 @@ exec '{}' --offline "$@"
 }
 
 #[cfg(feature = "mcp-fixture")]
-fn current_python_generation(package: &std::path::Path) -> std::path::PathBuf {
+fn current_python_installation(
+    package: &std::path::Path,
+) -> (std::path::PathBuf, std::path::PathBuf) {
     let current: serde_json::Value =
         serde_json::from_slice(&std::fs::read(package.join("current")).unwrap()).unwrap();
-    package.join(current["generation"].as_str().unwrap())
+    let generation = package.join(current["generation"].as_str().unwrap());
+    let source = generation
+        .join("source")
+        .join(current["snapshot"].as_str().unwrap());
+    (generation, source)
 }
 
 #[cfg(all(target_os = "linux", feature = "mcp-fixture"))]
@@ -1068,7 +1074,14 @@ export XDG_DATA_HOME="$HOME/.local/share"
             .partition(|entry| entry.file_name().to_string_lossy().starts_with(".rustx-domain-stage-"));
         assert_eq!(staging.len(), usize::from(!isolated_mount));
         let [installed]: [std::fs::DirEntry; 1] = installed.try_into().unwrap();
-        let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(current_python_generation(&installed.path()).join("manifest.json")).unwrap()).unwrap();
+        let (generation, source) = current_python_installation(&installed.path());
+        let assert_published = || {
+            let (published, snapshot) = current_python_installation(&installed.path());
+            assert_eq!(published, generation);
+            assert_eq!(snapshot, source);
+            assert_eq!(std::fs::read(source.join("common.py")).unwrap(), b"answer = 'isolated-managed-python-result'\n");
+        };
+        let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(generation.join("manifest.json")).unwrap()).unwrap();
         assert_eq!(manifest["fastmcp"], "4.0.3");
         assert_eq!(manifest["package"], "echo");
         assert!(!fixture.root.path().join("home/.local/share/rustx/environments/python-tools").exists());
@@ -1086,7 +1099,7 @@ export XDG_DATA_HOME="$HOME/.local/share"
         for stage in &staging {
             assert!(stage.path().exists(), "Session deletion leaves the machine's staging root live");
         }
-        assert!(installed.path().join("source/common.py").is_file());
+        assert_published();
         assert_eq!(std::fs::read(physical.join("managed-calls")).unwrap(), b"echo\necho\n");
         peer.close().await;
         detach_then_shutdown(&mut server).await;
@@ -1095,7 +1108,7 @@ export XDG_DATA_HOME="$HOME/.local/share"
         for stage in staging {
             assert!(!stage.path().exists(), "machine revocation confirmed staging removal");
         }
-        assert!(installed.path().join("source/common.py").is_file());
+        assert_published();
     })).await;
 }
 
@@ -1238,8 +1251,8 @@ async fn http_mcp_output(case: HttpMcpOutput) {
         let attempt = start_turn(&client, &target, "overflow through a machine Workspace").await;
         loop {
             match client.next_notification().await.notification {
-                NotificationMethod::Event { target: owner, event, .. } if owner == target => {
-                    let outcome = event.facts().iter().find_map(|fact| settlement_outcome(fact, &attempt));
+                NotificationMethod::View { target: owner, view, .. } if owner == target => {
+                    let outcome = settlement_outcome(&view, &attempt);
                     if let Some(outcome) = outcome {
                         assert!(matches!(outcome, RuntimeClientOutcome::Completed { .. }), "{outcome:?}");
                         break;
@@ -1247,8 +1260,7 @@ async fn http_mcp_output(case: HttpMcpOutput) {
                 }
                 NotificationMethod::ObservationUnavailable { target: owner, message, .. }
                     if owner == target => panic!("HTTP MCP settlement source is unavailable: {message}"),
-                NotificationMethod::ResyncRequired { target: owner, reason, .. }
-                    if owner == target => panic!("HTTP MCP settlement subscription requires recovery: {reason:?}"),
+
                 _ => {}
             }
         }
@@ -4566,9 +4578,9 @@ async fn app_server_websocket_authentication_framing_and_protocol_errors() {
         );
         for offer in [
             None,
-            Some("rustx.app-server.v107"),
+            Some("rustx.app-server.v108"),
             Some(old_offer.as_str()),
-            Some("rustx.app-server.v107, rustx-token.wrong"),
+            Some("rustx.app-server.v108, rustx-token.wrong"),
         ] {
             let mut request = url.as_str().into_client_request().unwrap();
             if let Some(offer) = offer {
@@ -5190,7 +5202,7 @@ async fn driver_fails_pending_requests_with_the_transport_cause() {
                     |_: &Upgrade, mut response: Response| {
                         response.headers_mut().insert(
                             "sec-websocket-protocol",
-                            "rustx.app-server.v107".parse().unwrap(),
+                            "rustx.app-server.v108".parse().unwrap(),
                         );
                         Ok(response)
                     },
@@ -5304,6 +5316,37 @@ async fn result(
         response @ rustx::app_server::protocol::Response::Failure(_) => {
             panic!("unexpected response: {response:?}")
         }
+    }
+}
+
+async fn attach_for_model_selection(
+    client: &driver::Driver,
+    session: SessionId,
+    id: i64,
+) -> rustx::app_server::protocol::AttachmentTarget {
+    use app_server_conformance::AppServerConformanceDriver as _;
+    use rustx::app_server::protocol::NotificationMethod;
+    use rustx::local_runtime::configuration::application::UnitApplication;
+
+    let target = attach(client, session, id).await;
+    'updates: loop {
+        let NotificationMethod::ConfigurationChanged { application } =
+            client.next_notification().await.notification
+        else {
+            continue;
+        };
+        if application.scope != target.session_id.as_str() {
+            continue;
+        }
+        let view = application.inline.expect("small fixture configuration");
+        for (unit, state) in view.units {
+            match state {
+                UnitApplication::Applied => {}
+                UnitApplication::Preparing | UnitApplication::Ready => continue 'updates,
+                other => panic!("initial {unit:?} failed to apply: {other:?}"),
+            }
+        }
+        return target;
     }
 }
 
@@ -5562,11 +5605,11 @@ async fn app_server_concurrent_sessions_finish_across_external_disconnect() {
             ) {
                 continue;
             }
-            let NotificationMethod::Event { target, event, .. } = notification else {
+            let NotificationMethod::View { target, view, .. } = notification else {
                 panic!("unexpected invalidation")
             };
             assert!(target == a || target == b);
-            let rendered = serde_json::to_string(&event).unwrap();
+            let rendered = serde_json::to_string(&view).unwrap();
             assert!(!rendered.contains(if target == a {
                 "B answered"
             } else {
@@ -5576,28 +5619,15 @@ async fn app_server_concurrent_sessions_finish_across_external_disconnect() {
                 .as_str()
                 .expect("B's authoritative settled attempt identity");
             if target == b
-                && event.facts().iter().any(|fact| {
-                    use rustx::runtime_client::{
-                        event::RuntimeClientEvent, snapshot::RuntimeClientAttemptPhase,
-                    };
-                    match fact {
-                        RuntimeClientEvent::AttemptSettled { attempt_id, .. } => {
-                            attempt_id.as_str() == expected_attempt
-                        }
-                        RuntimeClientEvent::CheckpointAdvanced { checkpoint, .. } => {
-                            checkpoint.snapshot.attempt.as_ref().is_some_and(|attempt| {
-                                attempt
-                                    .attempt_id
-                                    .as_ref()
-                                    .is_some_and(|id| id.as_str() == expected_attempt)
-                                    && matches!(
-                                        attempt.phase,
-                                        RuntimeClientAttemptPhase::Settled { .. }
-                                    )
-                            })
-                        }
-                        _ => false,
-                    }
+                && view.snapshot.attempt.as_ref().is_some_and(|attempt| {
+                    attempt
+                        .attempt_id
+                        .as_ref()
+                        .is_some_and(|id| id.as_str() == expected_attempt)
+                        && matches!(
+                            attempt.phase,
+                            rustx::runtime_client::RuntimeClientAttemptPhase::Settled { .. }
+                        )
                 })
             {
                 break;
@@ -5696,7 +5726,7 @@ async fn app_server_current_sources_and_persisted_selection_survive_process_reco
         let (mut child, url, _stderr) = f.ws().await;
         let client = driver::websocket(&url).await;
         initialize_client(&client).await;
-        let a = attach(&client, f.sessions[0].clone(), 2).await;
+        let a = attach_for_model_selection(&client, f.sessions[0].clone(), 2).await;
         let mut selected: rustx::model::session::SessionModelConfig = serde_json::from_value(
             checkpoint_state(&client, &a).await["model"]["configured"].clone(),
         )
@@ -5846,7 +5876,7 @@ async fn app_server_reference_host_two_users_and_external_crash_recovery() {
             let session = user.sessions[0].clone();
             assert_ne!(session, other.id);
             result(&client, Method::SessionName { session_id: session.clone(), name: format!("user-{identity}-private") }).await;
-            let target = attach(&client, session, 2).await;
+            let target = attach_for_model_selection(&client, session, 2).await;
             processes.push(child); clients.push(client); targets.push(target);
         }
         assert_ne!(processes[0].id(), processes[1].id());
@@ -6373,7 +6403,7 @@ async fn app_server_retired_persisted_model_attaches_unavailable_without_rewriti
         let mut child = f.command("stdio").spawn().unwrap();
         let client = driver::jsonl(child.stdout.take().unwrap(), child.stdin.take().unwrap());
         initialize_client(&client).await;
-        let target = attach(&client, f.sessions[0].clone(), 2).await;
+        let target = attach_for_model_selection(&client, f.sessions[0].clone(), 2).await;
         let Response::Success(success) = rpc(
             &client,
             3,
@@ -6503,7 +6533,7 @@ async fn app_server_ordinary_clients_have_equal_delivery_eligibility() {
             driver::try_socket(
                 &url,
                 &format!(
-                    "rustx.app-server.v107, {}, rustx-delivery-access.obsolete",
+                    "rustx.app-server.v108, {}, rustx-delivery-access.obsolete",
                     driver::credential_offer(driver::TOKEN)
                 )
             )

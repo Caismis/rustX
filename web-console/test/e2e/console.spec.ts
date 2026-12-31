@@ -3,7 +3,7 @@ import { selectedSessionId, selectedTarget, selectedCheckpoint } from './shell-a
 import { openQuestionnaire } from './source-reading';
 import { createBoundSession, openEmptySession, openExistingSession } from './shell-actions';
 import { connectRemote } from './shell-actions';
-import { closeSessionView } from './shell-actions';
+import { closeSessionView, expectOpenedSession, inspectSessionTree } from './shell-actions';
 import {
   choose, returnHome, connectionAction, openSettingsPage, openWorkspaceSettings, selectedSettingsPage,
 } from './shell-actions';
@@ -15,7 +15,7 @@ import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { wireProbe } from './wire-probe';
 
 test('two real rustX Sessions, browser loss, native interactions, raw wire, and cold configuration resolution', async ({ page }, testInfo) => {
-  const fixture = await startDogfood();
+  const fixture = await startDogfood('web_console_dogfood', undefined, { approvalMode: 'automatic' });
   const wire = await wireProbe(page);
   const closeView = async (id: string) => {
     const requestOffset = wire.requests.length;
@@ -34,9 +34,11 @@ test('two real rustX Sessions, browser loss, native interactions, raw wire, and 
     await connectRemote(page, `${fixture.endpoint}/`, fixture.token);
     await expect(page.getByLabel('Access token')).toBeHidden();
   };
-  const openSession = async (id: string) => {
+  const openSession = async (id: string, running = false) => {
     await page.locator(`button[data-session-id="${id}"]`).click();
     await expect(page.locator(`button[data-session-id="${id}"]`)).toHaveAttribute('aria-current', 'page');
+    await expectOpenedSession(page);
+    if (!running && await page.locator('#session-view[data-shell-route="session-draft"]').isVisible()) await inspectSessionTree(page);
     await expect(page.locator('#session-view')).toHaveAttribute('data-shell-route', 'session');
   };
   const send = async (text: string) => { await page.getByRole('textbox', { name: 'Message', exact: true }).fill(text); await page.getByRole('button', { name: 'Send', exact: true }).click(); };
@@ -93,7 +95,7 @@ test('two real rustX Sessions, browser loss, native interactions, raw wire, and 
     await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeEnabled();
     await remote.shutdown(); remote = undefined;
 
-    await openSession(idA);
+    await openSession(idA, true);
     await connectionAction(page, 'Disconnect');
     await expect(page.locator('button[data-phase=disconnected]')).toBeVisible();
     await connectionAction(page, 'Reconnect');
@@ -192,7 +194,7 @@ test('two real rustX Sessions, browser loss, native interactions, raw wire, and 
     await expect(page.getByLabel('Session title')).toHaveText('New session');
     await expect.poll(() => selectedSessionId(page)).toBe(idA);
     expect(readFileSync(`${fixture.workspaceA}/console-effect`, 'utf8')).toBe('x');
-    expect((await fixture.control('requests')).requests).toHaveLength(8);
+    expect((await fixture.control('requests')).requests).toHaveLength(9);
     expect(errors).toEqual([]); passed = true;
   } catch (error) { console.error(fixture.diagnostics(), await page.locator('.notice').allTextContents(), wire.responses); throw error; }
   finally { try { await remote?.shutdown(); } finally { await stopDogfoodPage(page, fixture, passed); } }

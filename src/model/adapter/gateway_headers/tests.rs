@@ -512,7 +512,7 @@ async fn run_main_agent_turn(
         crate::scripted_suites::support::default_execution_policy(),
         context_runtime,
         &tool_runtime,
-        crate::agent::AttemptLifecycle::inert(),
+        crate::agent::AttemptLifecycle::full_access(),
     )
     .expect("agent execution")
     .run()
@@ -602,7 +602,7 @@ async fn run_permission_review_sideband(
     let origin = ToolOrigin::Builtin;
     let arguments = serde_json::json!({ "command": "cat Cargo.toml" });
     let view = PreToolView {
-        script_capabilities: None,
+        bash_analysis: None,
         task: Some(&task),
         conversation_id,
         execution: InteractionExecution::Attempt {
@@ -616,7 +616,6 @@ async fn run_permission_review_sideband(
         mode: ToolInvocationMode::Foreground,
         arguments: &arguments,
         audit_arguments: &arguments,
-        elevation_reason: None,
         workspace_root: Some(workspace_root),
         mutation_target: None,
         resource_permission: ResourcePermissionValue::Default,

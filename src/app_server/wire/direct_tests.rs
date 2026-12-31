@@ -43,12 +43,12 @@ fn notification_tag_probe_work() {
     use crate::observation::{
         content::ContentRef, cut::ContentBinding, transcript::RuntimeClientTranscriptPage,
     };
-    use crate::runtime_client::RuntimeClientEvent;
+
     let template = super::super::schema::fixtures()
         .into_iter()
         .find_map(|fixture| match fixture {
             ProtocolMessage::Notification(value)
-                if matches!(value.notification, NotificationMethod::Event { .. }) =>
+                if matches!(value.notification, NotificationMethod::View { .. }) =>
             {
                 Some(value)
             }
@@ -57,7 +57,7 @@ fn notification_tag_probe_work() {
         .unwrap();
     for count in [4, 16] {
         let mut notification = template.clone();
-        if let NotificationMethod::Event { target, event, .. } = &mut notification.notification {
+        if let NotificationMethod::View { target, view, .. } = &mut notification.notification {
             let reference = std::sync::Arc::new(ContentRef::configuration_instructions(
                 target.conversation_id.clone(),
                 12,
@@ -75,20 +75,14 @@ fn notification_tag_probe_work() {
                     .into(),
                 ..Default::default()
             };
-            *event = std::sync::Arc::new(RuntimeClientEvent::ReadDomainsUpdated {
-                projection_head: None,
-                transcript: Box::new(page),
-                trace: None,
-                occupancy: None,
-                todos: None,
-            });
+            std::sync::Arc::make_mut(view).snapshot.transcript = page;
         }
         take_native_passes();
         let bytes =
             super::super::transport::serialize_record(&bounded_envelope(&notification)).unwrap();
         let passes = take_native_passes();
         let decoded: Value = serde_json::from_str(&bytes).unwrap();
-        let page = &decoded["params"]["event"]["transcript"];
+        let page = &decoded["params"]["view"]["snapshot"]["transcript"];
         assert!(page.is_object());
         assert!(page["content"][0]["content_ref"].is_object());
         assert_eq!(passes, 1);
@@ -124,29 +118,31 @@ fn direct_wire_matches_legacy_flattened_envelopes_and_nested_checkpoint() {
     let mut checkpoint = crate::runtime_client::projection::RuntimeClientProjection::new(
         crate::runtime::identity::ConversationId::new("conv_77621431-ad5b-7155-9eca-9f21014c0bc9"),
         Vec::new(),
-        serde_json::from_value(serde_json::json!({"configured_tools":[],"revision":1})).unwrap(),
+        serde_json::from_value(serde_json::json!({"revision":1})).unwrap(),
         None,
-        64,
     )
     .checkpoint_candidate()
     .unwrap();
     checkpoint.read_cut.through = u64::MAX;
-    checkpoint.read_cut.revision = u64::MAX;
+    checkpoint.cursor = crate::runtime_client::RuntimeClientCursor::new(u64::MAX);
     assert_wire(&Response::Success(Box::new(protocol::Success {
         jsonrpc: JsonRpcVersion::V2,
         id: RequestId::String("checkpoint".into()),
         result: protocol::MethodResult::Checkpoint {
-            checkpoint: Box::new(checkpoint),
+            checkpoint: Box::new(checkpoint.clone()),
         },
     })));
+    let mut bytes = Vec::new();
+    crate::observation::structural_json::to_writer(&mut bytes, &checkpoint).unwrap();
+    let view: Value = serde_json::from_slice(&bytes).unwrap();
     for notification in [
         serde_json::json!({"jsonrpc":"2.0","method":"configuration/sourceRepairChanged",
             "params":{"target":{"kind":"user"},"receipt":null,"sequence":u64::MAX.to_string()}}),
-        serde_json::json!({"jsonrpc":"2.0","method":"session/event","params":{
+        serde_json::json!({"jsonrpc":"2.0","method":"session/view","params":{
             "registration_id":"r", "target": {"session_id":"ses_00000000-0000-7000-8000-000000000001",
                 "conversation_id":"conv_00000000-0000-7000-8000-000000000001",
                 "runtime_incarnation":u64::MAX.to_string(),"attachment_id":"a"},
-            "cursor":u64::MAX.to_string(),"event":{"type":"trace_changed"}}}),
+                "view":view}}),
     ] {
         let value: protocol::Notification = serde_json::from_value(notification).unwrap();
         assert_wire(&value);

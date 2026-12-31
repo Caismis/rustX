@@ -2,13 +2,13 @@ import { test, expect } from '@playwright/test';
 import { startDogfood, stopDogfoodPage } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
 import { choose, connectRemote, createBoundSession, openExistingSession } from './shell-actions';
-import type { RuntimeClientEvent } from '../../../protocol/app-server/v107';
+
 import { wireProbe } from './wire-probe';
 
 for (const [width, locale, theme] of [[1440, 'en', 'light'], [390, 'zh', 'dark']] as const) {
   test(`DSH Stop preserves interrupted output and disclosures ${width} ${locale} ${theme}`, async ({ page }) => {
     page.setDefaultTimeout(15000);
-    const fixture = await startDogfood('web_stop');
+    const fixture = await startDogfood('web_stop', undefined, { approvalMode: 'automatic' });
     const wire = await wireProbe(page);
     let passed = false;
     const errors: string[] = [];
@@ -46,7 +46,6 @@ for (const [width, locale, theme] of [[1440, 'en', 'light'], [390, 'zh', 'dark']
       await expect(markers).toHaveCount(0);
       await expect(page.getByText('Abandoned empty response.', { exact: true })).toHaveCount(0);
 
-      const beforePartialOutput = wire.notifications.length;
       await send('Stop during reasoning'); await fixture.gate('stop-reasoning');
       const reasoning = page.getByRole('button', { name: zh ? /^思考/ : /^Reasoning/ });
       await reasoning.click();
@@ -62,9 +61,9 @@ for (const [width, locale, theme] of [[1440, 'en', 'light'], [390, 'zh', 'dark']
       await stop(3); await fixture.release('stop-text');
       expect(await headingElement!.evaluate(element => element.isConnected)).toBe(true);
       await expect(heading).toHaveCount(1); await expect(markers).toHaveCount(2);
-      const events: RuntimeClientEvent[] = wire.notifications.slice(beforePartialOutput)
-        .flatMap(note => note.method === 'session/event' ? note.params.event.events ?? [note.params.event] : []);
-      expect(events.filter(event => event.type === 'assistant_message_discarded')).toEqual([]);
+      const target = wire.requests.find(row => row.method === 'turn/start')!.params.target;
+      await expect.poll(() => wire.projection(target)?.attempt?.phase.type).toBe('settled');
+      expect(wire.projection(target)?.attempt?.in_flight).toBeFalsy();
       const markerStyle = await markers.last().evaluate(element => ({ width: element.getBoundingClientRect().width, height: element.getBoundingClientRect().height, gap: getComputedStyle(element).marginTop }));
       expect(markerStyle.width).toBeLessThan(100); expect(markerStyle.height).toBe(18); expect(markerStyle.gap).toBe('16px');
       await expect(page.getByText('fn unfinished() {', { exact: true })).toBeVisible();
@@ -104,11 +103,13 @@ for (const [width, locale, theme] of [[1440, 'en', 'light'], [390, 'zh', 'dark']
       await expect(page.getByText(/Abandoned .* response\./)).toHaveCount(0);
       await expect(controls).toHaveCount(6); await expect(markers).toHaveCount(4);
 
-      // Credentials are memory-only; restore the real attachment after reload.
+      await expect.poll(() => wire.projection(target)?.attempt?.phase.type).toBe('settled');
       await page.evaluate(() => localStorage.setItem('rustx-locale-v1', 'en'));
       const beforeRestore = wire.responses.length;
+      const beforeRequests = wire.requests.length;
       await page.reload(); await connectRemote(page, fixture.endpoint, fixture.token);
-      await expect.poll(() => wire.responses.slice(beforeRestore).some(row => row.method === 'session/subscribe')).toBe(true);
+      await expect.poll(() => wire.responses.slice(beforeRestore).some(row =>
+        row.method === 'session/history' && row.result?.conversation_id === target.conversation_id)).toBe(true);
       await expect(page.getByText('The conversation continued after all stops.', { exact: true })).toBeVisible();
       await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeEnabled();
       await localize();
@@ -126,6 +127,7 @@ for (const [width, locale, theme] of [[1440, 'en', 'light'], [390, 'zh', 'dark']
       await expect(page.locator('vite-error-overlay')).toHaveCount(0);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       if (await page.locator('[data-chat-latest]').isVisible()) await page.locator('[data-chat-latest]').click();
+      expect(wire.requests.slice(beforeRequests).filter(row => ['thread/resume', 'session/subscribe', 'turn/start'].includes(row.method))).toEqual([]);
       await page.screenshot({ path: `/tmp/rustx-stop-history-${width}.png` });
       await page.getByRole('button', { name: zh ? '在新会话中分支' : 'Branch into a new Session', exact: true }).last().click();
       await expect.poll(() => wire.responses.some(row => row.method === 'thread/fork' && row.result?.session?.id)).toBe(true);

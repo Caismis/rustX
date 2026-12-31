@@ -642,6 +642,8 @@ mod continuation_work_tests {
 
     #[test]
     fn continuation_validation_is_incremental_across_calls_and_appends() {
+        use crate::model::selected_input::{PreparationReads, take_preparation_visits};
+
         let mut request = crate::model::snapshot::tests::simple_request(
             ModelProtocol::AnthropicMessages,
             "fixture",
@@ -683,7 +685,16 @@ mod continuation_work_tests {
         request
             .messages
             .push(ModelInputMessage::Canonical(output.clone()));
-        assert_eq!(request.continuation_boundary().unwrap(), Some(129));
+        take_preparation_visits();
+        {
+            let _reads = PreparationReads::new();
+            assert_eq!(request.continuation_boundary().unwrap(), Some(129));
+        }
+        let visits = take_preparation_visits();
+        assert!(
+            visits <= 3,
+            "the accepted suffix revisited {visits} messages"
+        );
         take_hash_work();
         assert_eq!(request.continuation_boundary().unwrap(), Some(129));
         let one_call = take_hash_work();

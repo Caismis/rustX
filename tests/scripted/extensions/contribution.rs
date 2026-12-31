@@ -417,7 +417,7 @@ async fn issue383_duplicate_native_registration_rejects_attempt_before_start() {
             support::default_execution_policy(),
             context_runtime(&model, &composition),
             &runtime,
-            rustx::agent::AttemptLifecycle::inert()
+            rustx::agent::AttemptLifecycle::full_access()
         )
         .is_err()
     );

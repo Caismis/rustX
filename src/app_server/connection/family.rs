@@ -51,8 +51,6 @@ impl Family<'_> {
             | Method::TraceLocateTool { target, .. }
             | Method::TraceLocateWorkflow { target, .. }
             | Method::AgentTraceLocateWorkflow { target, .. }
-            | Method::Transcript { target, .. }
-            | Method::ConversationTurns { target, .. }
             | Method::Goal { target, .. }
             | Method::SupervisedJobs { target, .. }
             | Method::JobOutput { target, .. }
@@ -81,6 +79,7 @@ impl Family<'_> {
             | Method::ConversationChanges { target, .. }
             | Method::ConversationChangeDiff { target, .. }
             | Method::ConversationCheckpointPage { target, .. }
+            | Method::InteractionValueRead { target, .. }
             | Method::ConversationCheckpointValueRead { target, .. }
             | Method::ConversationWorkflowRunSnapshotHeader { target, .. }
             | Method::ConversationWorkflowRunSnapshotChunk { target, .. }
@@ -125,10 +124,12 @@ impl Family<'_> {
             | Method::SessionDetach { .. }
             | Method::SessionAttachmentStatus { .. } => Family::Attachment,
             Method::ThreadToolsRead { .. }
+            | Method::ThreadToolsProvide { .. }
             | Method::ThreadToolsStage { .. }
             | Method::ThreadToolsAbort { .. }
             | Method::ThreadRead { .. }
             | Method::ThreadList { .. }
+            | Method::ThreadStatusRead { .. }
             | Method::ThreadLoadedList { .. }
             | Method::ThreadName { .. }
             | Method::ThreadArchive { .. }
@@ -162,11 +163,13 @@ impl Family<'_> {
             | Method::SessionDelete { .. }
             | Method::SessionRecoverDeletion { .. } => Family::Catalog,
             Method::SessionHistory { .. }
+            | Method::ConversationTurns { .. }
             | Method::SessionMessageBoundary { .. }
             | Method::SessionMessageVersions { .. }
             | Method::SessionNodeOriginHistory { .. }
             | Method::SessionTraceHistory { .. }
             | Method::SessionTraceSearch { .. }
+            | Method::SessionTraceHistoryLocateTool { .. }
             | Method::SessionTraceHistoryDetail { .. }
             | Method::SessionTracePage { .. }
             | Method::SessionTraceValueRead { .. }

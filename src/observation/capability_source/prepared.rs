@@ -57,7 +57,6 @@ impl<T: Serialize + DeserializeOwned + Clone> PreparedPage<T> {
 #[derive(Debug)]
 struct PreparedCapability {
     revision: crate::runtime::identity::CapabilityRevision,
-    configured: PreparedPage<RuntimeClientTool>,
     tools: PreparedPage<RuntimeClientTool>,
     available: PreparedPage<RuntimeClientTool>,
     skills: PreparedPage<RuntimeClientSkill>,
@@ -71,7 +70,6 @@ impl PreparedCapabilityHead {
     pub(crate) fn new(header: &CapabilityView, frontiers: Vec<CollectionFrontier>) -> Self {
         Self(Arc::new(PreparedCapability {
             revision: header.revision,
-            configured: PreparedPage::new(&header.configured_tools),
             tools: PreparedPage::new(&header.tools),
             available: PreparedPage::new(&header.available_tools),
             skills: PreparedPage::new(&header.skills),
@@ -82,7 +80,6 @@ impl PreparedCapabilityHead {
     pub(crate) fn header(&self) -> CapabilityView {
         CapabilityView {
             revision: self.0.revision,
-            configured_tools: self.0.configured.header(),
             tools: self.0.tools.header(),
             available_tools: self.0.available.header(),
             skills: self.0.skills.header(),
@@ -92,10 +89,6 @@ impl PreparedCapabilityHead {
     pub(crate) fn capture(&self, capture: &mut Capture) -> CapabilityView {
         CapabilityView {
             revision: self.0.revision,
-            configured_tools: self
-                .0
-                .configured
-                .capture("capabilities.configured_tools", capture),
             tools: self.0.tools.capture("capabilities.tools", capture),
             available_tools: self
                 .0
@@ -110,8 +103,7 @@ impl PreparedCapabilityHead {
     }
     #[cfg(test)]
     pub(crate) fn metadata_entries(&self) -> usize {
-        self.0.configured.items.len()
-            + self.0.tools.items.len()
+        self.0.tools.items.len()
             + self.0.available.items.len()
             + self.0.skills.items.len()
             + self.0.sources.items.len()

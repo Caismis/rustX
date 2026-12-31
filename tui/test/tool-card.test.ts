@@ -1031,11 +1031,12 @@ it("renders flat business fields without unwrapping a nested arguments property"
   const flat = card({ toolId: "tool-bash", name: "bash", argumentsText: '{"command":"printf flat"}' });
   assert.match(flat, /Bash \$ printf flat/);
   const generic = card({ toolId: "mcp-search", name: "search", argumentsText: JSON.stringify({
-    arguments: { query: "preserved", elevation_reason: "business reason" }, elevation_reason: "runtime reason",
+    arguments: { query: "preserved", elevation_reason: "business reason" }, elevation_reason: 17,
   }) }, expanded);
   assert.match(generic, /"arguments"/);
   assert.match(generic, /"query": "preserved"/);
   assert.match(generic, /business reason/);
+  assert.match(generic, /"elevation_reason": 17/);
 });
 
 it('separates peer delivery, empty windows and input attribution', () => {

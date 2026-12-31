@@ -1,27 +1,36 @@
 import { createContext, useContext, useCallback, useRef, type ReactNode } from 'react';
-import type { AttachmentTarget, CheckpointReadCut, ObservationReadCut, ContentRef, ContentBinding, MessageBlock, RuntimeClientTranscriptPage } from '../../../../protocol/app-server/v107';
-import { entryReadCut, messageSource } from '../../../../protocol/app-server/content-identity';
+import type { AttachmentTarget, ViewSources, ObservationReadCut, ContentRef, ContentBinding, MessageBlock, RuntimeClientTranscriptPage } from '../../../../protocol/app-server/v108';
+import { messageSource, sameContentRef } from '../../../../protocol/app-server/content-identity';
+import { committedFields } from '../../client/trace-fields';
 import type { AppServerClient } from '../../client/app-server';
 
-type Source = { collections?: import('../../../../protocol/app-server/v107').CollectionFrontier[]; client: AppServerClient; cut: () => CheckpointReadCut | undefined; owned: () => boolean; epoch?: number; historyFrozen?: boolean; content?: ContentBinding[]; messages?: MessageBlock[]; transcript?: RuntimeClientTranscriptPage; history?: RuntimeClientTranscriptPage } & (
-  { target: AttachmentTarget; agentId?: string } | { sessionId: string; nodeId?: string | null; historyCut?: ObservationReadCut }
+type Source = { collections?: import('../../../../protocol/app-server/v108').CollectionFrontier[]; client: AppServerClient; cut: () => ViewSources | undefined; owned: () => boolean; epoch?: number; historyFrozen?: boolean; content?: ContentBinding[]; messages?: MessageBlock[]; transcript?: RuntimeClientTranscriptPage; history?: RuntimeClientTranscriptPage } & (
+  { target: AttachmentTarget; agentId?: string; nodeId?: string | null } | { sessionId: string; nodeId?: string | null; historyCut?: ObservationReadCut }
 );
 export function observationSourceIdentity(source?: Source) {
   const cut = source?.cut();
-  return source && ('target' in source ? [source.target, source.agentId, source.agentId ? cut?.conversation_id : undefined, source.agentId ? cut?.activation_id : undefined, source.epoch] : [source.sessionId, source.nodeId, source.epoch]);
+  return source && ('target' in source ? [source.target, source.nodeId, source.agentId, source.agentId ? cut?.conversation_id : undefined, source.agentId ? cut?.activation_id : undefined, source.epoch] : [source.sessionId, source.nodeId, source.epoch]);
 }
-/** Freeze a Child read at its selected durable window, independently of the live tail. */
-export function childHistoryReadCut(source: Source, history: ObservationReadCut): CheckpointReadCut {
-  const live = source.cut();
-  if (!('target' in source) || !source.agentId || !live?.activation_id || live.conversation_id !== history.read.conversation_id) throw Error('Original child history owner is unavailable.');
-  return { conversation_id: live.conversation_id, activation_id: live.activation_id, revision: '0', through: history.read.journal,
-    source_cut: history, domain_revisions: {}, collection_cuts: {} };
-}
-/** The advertised field stays in its native live or historical owner domain. */
-export async function readObservationValue(source: Source, cut: CheckpointReadCut, domain: string, path: string[], offset: number, current: () => boolean) {
-  return 'target' in source
-    ? source.client.request({ method: 'conversation/checkpointValueRead', params: { target: source.target, agent_id: source.agentId ?? null, cut, domain, item_offset: 0, path, offset, max_bytes: 65_536 } }, 'checkpoint_value_chunk', undefined, current)
-    : source.client.request({ method: 'session/traceValueRead', params: { session_id: source.sessionId, node_id: source.nodeId ?? null, cut, domain, item_offset: 0, path, offset, max_bytes: 65_536 } }, 'checkpoint_value_chunk', undefined, current);
+export function committedSource(source: Source, history?: ObservationReadCut, selected = source.cut()) {
+  const request = source.client.request.bind(source.client);
+  const entry = 'historyCut' in source ? source.historyCut : history;
+  const agent = 'target' in source && source.agentId;
+  if (agent && (!selected?.activation_id || entry && entry.read.conversation_id !== selected.conversation_id)) {
+    throw Error('Original child history owner is unavailable.');
+  }
+  const cut: ViewSources | undefined = entry ? {
+    conversation_id: entry.read.conversation_id, activation_id: agent ? selected?.activation_id : null,
+    through: entry.read.journal, source_cut: entry, domain_revisions: {}, collection_cuts: {},
+  } : selected;
+  if (!cut || !source.owned() || 'target' in source && !agent && cut.conversation_id !== source.target.conversation_id) {
+    throw Error('Original observation source is unavailable.');
+  }
+  const owner = 'target' in source
+    ? source.agentId
+      ? { target: source.target, agent_id: source.agentId, activation_id: cut.activation_id! }
+      : { session_id: source.target.session_id, node_id: source.nodeId ?? null, entry }
+    : { session_id: source.sessionId, node_id: source.nodeId ?? null, entry };
+  return { cut, reader: committedFields(request, owner, cut.conversation_id, source.owned) };
 }
 const JournalSource = createContext<Source | undefined>(undefined);
 type Presentation = Pick<Source, 'content' | 'messages' | 'transcript' | 'history'> & { owner?: symbol };
@@ -40,11 +49,13 @@ export function useContentSource() {
   const read = useCallback(async (content_ref: ContentRef, offset: number, current: () => boolean) => {
     const captured = latest.current;
     if (!captured || !captured.owned()) throw Error('Content source is unavailable.');
-    if ('target' in captured) return captured.client.reads.readContent(captured.target, captured.agentId, content_ref, offset, current);
-    if (captured.historyCut) return (await captured.client.request({ method: 'session/historyContentRead', params: { session_id: captured.sessionId, node_id: captured.nodeId ?? null, cut: entryReadCut(captured.historyCut), content_ref, offset, max_bytes: 65_536 } }, 'content_chunk', undefined, current)).chunk;
-    const cut = captured.cut();
-    if (!cut) throw Error('Content source is unavailable.');
-    return (await captured.client.request({ method: 'session/traceContentRead', params: { session_id: captured.sessionId, node_id: captured.nodeId ?? null, cut, content_ref, offset, max_bytes: 65_536 } }, 'content_chunk', undefined, current)).chunk;
+    if ('target' in captured && content_ref.source.type === 'live_publication_prefix') {
+      return captured.client.reads.readContent(captured.target, captured.agentId, content_ref, offset, current);
+    }
+    const history = captured.historyFrozen && captured.history?.content?.some(binding => sameContentRef(binding.content_ref, content_ref))
+      ? captured.history.source_cut : undefined;
+    const { cut, reader } = committedSource(captured, history ?? undefined);
+    return reader.content(cut, content_ref, offset, current);
   }, [identity, source?.client]);
   return { source, read, presentation };
 }

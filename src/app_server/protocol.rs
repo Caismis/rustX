@@ -37,7 +37,7 @@ mod job_timeout {
 
 /// Independent of crate, journal, manifest and local stdio protocol versions.
 /// One version identifies the complete mandatory method vocabulary. No compatibility mode.
-pub const APP_SERVER_PROTOCOL_VERSION: u16 = 107;
+pub const APP_SERVER_PROTOCOL_VERSION: u16 = 108;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum JsonRpcVersion {
@@ -392,6 +392,14 @@ pub enum Method {
     },
     #[serde(rename = "thread/tools/abort")]
     ThreadToolsAbort { catalog: HostCatalog },
+    #[serde(rename = "thread/tools/provide")]
+    ThreadToolsProvide {
+        #[serde(rename = "threadId")]
+        thread_id: ConversationId,
+        #[serde(rename = "runtimeIncarnation")]
+        runtime_incarnation: crate::local_runtime::session_runtime_manager::RuntimeIncarnationId,
+        enabled: bool,
+    },
     #[serde(rename = "thread/tools/read")]
     ThreadToolsRead {
         #[serde(rename = "threadId")]
@@ -403,6 +411,11 @@ pub enum Method {
     ThreadRead {
         #[serde(rename = "threadId")]
         thread_id: ConversationId,
+    },
+    #[serde(rename = "thread/status/read")]
+    ThreadStatusRead {
+        #[serde(rename = "threadIds")]
+        thread_ids: Vec<ConversationId>,
     },
     #[serde(rename = "thread/loaded/list")]
     ThreadLoadedList { offset: usize, limit: usize },
@@ -610,16 +623,10 @@ pub enum Method {
         target: AttachmentTarget,
         locator: crate::runtime_client::trace::TraceToolLocator,
     },
-    #[serde(rename = "session/transcript")]
-    Transcript {
-        target: AttachmentTarget,
-        at: crate::durable::reading::ConversationWindowAt,
-        #[schemars(range(min = 1, max = 32))]
-        limit: usize,
-    },
     #[serde(rename = "session/turns")]
     ConversationTurns {
-        target: AttachmentTarget,
+        session_id: SessionId,
+        node_id: Option<SessionNodeId>,
         /// Absent selects the newest native outline page.
         offset: Option<usize>,
         #[schemars(range(min = 1, max = 64))]
@@ -953,6 +960,13 @@ pub enum Method {
         before: Option<crate::observation::trace::TraceCursor>,
         limit: usize,
     },
+    /// Locate one executed Tool occurrence within the selected node's retained lineage.
+    #[serde(rename = "session/traceHistoryLocateTool")]
+    SessionTraceHistoryLocateTool {
+        session_id: SessionId,
+        node_id: SessionNodeId,
+        locator: crate::runtime_client::trace::TraceToolLocator,
+    },
     #[serde(rename = "session/traceSearch")]
     SessionTraceSearch {
         session_id: SessionId,
@@ -971,7 +985,7 @@ pub enum Method {
     SessionTracePage {
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
-        cut: crate::observation::cut::CheckpointReadCut,
+        cut: crate::observation::cut::ViewSources,
         domain: String,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         offset: u64,
@@ -982,7 +996,7 @@ pub enum Method {
     SessionTraceValueRead {
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
-        cut: crate::observation::cut::CheckpointReadCut,
+        cut: crate::observation::cut::ViewSources,
         domain: String,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         item_offset: u64,
@@ -997,7 +1011,7 @@ pub enum Method {
     SessionTraceContentRead {
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
-        cut: crate::observation::cut::CheckpointReadCut,
+        cut: crate::observation::cut::ViewSources,
         content_ref: crate::observation::content::ContentRef,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         offset: u64,
@@ -1008,14 +1022,14 @@ pub enum Method {
     SessionWorkflowRunSnapshotHeader {
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
-        cut: crate::observation::cut::CheckpointReadCut,
+        cut: crate::observation::cut::ViewSources,
         run_id: crate::runtime::workflow::WorkflowRunId,
     },
     #[serde(rename = "session/workflowRunSnapshotChunk")]
     SessionWorkflowRunSnapshotChunk {
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
-        cut: crate::observation::cut::CheckpointReadCut,
+        cut: crate::observation::cut::ViewSources,
         run_id: crate::runtime::workflow::WorkflowRunId,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         offset: u64,
@@ -1026,7 +1040,7 @@ pub enum Method {
     SessionWorkflowTraceNode {
         session_id: SessionId,
         node_id: Option<SessionNodeId>,
-        cut: crate::observation::cut::CheckpointReadCut,
+        cut: crate::observation::cut::ViewSources,
         instance: crate::runtime::workflow::WorkflowNodeInstance,
     },
     #[serde(rename = "session/historyContentRead")]
@@ -1213,11 +1227,22 @@ pub enum Method {
         #[schemars(range(min = 1, max = 65_536))]
         max_bytes: u32,
     },
+    #[serde(rename = "item/interaction/valueRead")]
+    InteractionValueRead {
+        target: AttachmentTarget,
+        interaction: InteractionRef,
+        #[schemars(length(max = 32))]
+        path: Vec<String>,
+        #[schemars(range(max = 9_007_199_254_740_991_u64))]
+        offset: u64,
+        #[schemars(range(min = 1, max = 65_536))]
+        max_bytes: u32,
+    },
     #[serde(rename = "conversation/checkpointValueRead")]
     ConversationCheckpointValueRead {
         target: AttachmentTarget,
         agent_id: Option<crate::runtime::identity::AgentId>,
-        cut: crate::observation::cut::CheckpointReadCut,
+        cut: crate::observation::cut::ViewSources,
         domain: String,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         item_offset: u64,
@@ -1233,7 +1258,7 @@ pub enum Method {
         target: AttachmentTarget,
         #[serde(default)]
         agent_id: Option<crate::runtime::identity::AgentId>,
-        cut: crate::observation::cut::CheckpointReadCut,
+        cut: crate::observation::cut::ViewSources,
         domain: String,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         offset: u64,
@@ -1245,7 +1270,7 @@ pub enum Method {
         #[serde(default)]
         agent_id: Option<crate::runtime::identity::AgentId>,
         #[serde(default)]
-        cut: Option<crate::observation::cut::CheckpointReadCut>,
+        cut: Option<crate::observation::cut::ViewSources>,
         run_id: crate::runtime::workflow::WorkflowRunId,
     },
     #[serde(rename = "conversation/workflowRunSnapshotChunk")]
@@ -1254,7 +1279,7 @@ pub enum Method {
         #[serde(default)]
         agent_id: Option<crate::runtime::identity::AgentId>,
         #[serde(default)]
-        cut: Option<crate::observation::cut::CheckpointReadCut>,
+        cut: Option<crate::observation::cut::ViewSources>,
         run_id: crate::runtime::workflow::WorkflowRunId,
         #[schemars(range(max = 9_007_199_254_740_991_u64))]
         offset: u64,
@@ -1266,7 +1291,7 @@ pub enum Method {
         target: AttachmentTarget,
         #[serde(default)]
         agent_id: Option<crate::runtime::identity::AgentId>,
-        cut: crate::observation::cut::CheckpointReadCut,
+        cut: crate::observation::cut::ViewSources,
         instance: crate::runtime::workflow::WorkflowNodeInstance,
     },
     #[serde(rename = "session/checkpoint")]
@@ -1637,6 +1662,7 @@ impl Method {
             | Self::ThreadToolsRead { .. }
             | Self::ThreadRead { .. }
             | Self::ThreadList { .. }
+            | Self::ThreadStatusRead { .. }
             | Self::ThreadLoadedList { .. }
             | Self::InboundSubmissionLookup { .. }
             | Self::WorkflowScheduledRecovery { .. }
@@ -1662,7 +1688,6 @@ impl Method {
             | Self::TraceLocateTool { .. }
             | Self::TraceLocateWorkflow { .. }
             | Self::AgentTraceLocateWorkflow { .. }
-            | Self::Transcript { .. }
             | Self::ConversationTurns { .. }
             | Self::ModelGet { .. }
             | Self::ModelCatalog { .. }
@@ -1696,6 +1721,7 @@ impl Method {
             | Self::SessionHistory { .. }
             | Self::SessionTraceHistory { .. }
             | Self::SessionTraceSearch { .. }
+            | Self::SessionTraceHistoryLocateTool { .. }
             | Self::SessionTraceHistoryDetail { .. }
             | Self::SessionTracePage { .. }
             | Self::SessionTraceValueRead { .. }
@@ -1718,6 +1744,7 @@ impl Method {
             | Self::ConversationChanges { .. }
             | Self::ConversationChangeDiff { .. }
             | Self::ConversationCheckpointPage { .. }
+            | Self::InteractionValueRead { .. }
             | Self::ConversationCheckpointValueRead { .. }
             | Self::SessionAttachmentStatus { .. }
             | Self::SessionEditorRead { .. }
@@ -1787,6 +1814,7 @@ impl Method {
             | Self::AgentInterrupt { .. }
             | Self::Initialize(..)
             | Self::SessionExportPrepare { .. }
+            | Self::ThreadToolsProvide { .. }
             | Self::ThreadToolsStage { .. }
             | Self::ThreadToolsAbort { .. }
             | Self::SessionCreate { .. }
@@ -1964,7 +1992,6 @@ pub enum ErrorData {
     HostUploadRejected {
         reason: super::host_upload::HostUploadRefusal,
     },
-    ResyncRequired,
     PeerUncertain,
     FleetTaskRejected,
     OperationFailed,
@@ -2162,9 +2189,11 @@ pub enum MethodResult {
     DirectoryPage { page: crate::local_runtime::environment::files::DirectoryPage },
     ThreadToolsStaged { catalog: HostCatalog },
     ThreadToolsAborted {},
+    ThreadToolsProvided {},
     ThreadToolsPage { catalog: HostCatalog, definitions: Vec<crate::tools::host::HostToolDefinition> },
     Thread { thread: super::thread_status::Thread },
     Threads { data: Vec<super::thread_status::ThreadSummary>, next_offset: Option<usize> },
+    ThreadStatuses { data: Vec<Option<super::thread_status::ThreadStatusEntry>> },
     LoadedThreads { data: Vec<super::thread_status::ThreadStatusEntry>, next_offset: Option<usize> },
     InboundSubmission { acceptance: Option<crate::durable::inbox::InboundAcceptance>, gate: Option<crate::durable::hooks::HookSubmissionStatus> },
     TurnInputAccepted {
@@ -2272,7 +2301,7 @@ pub enum MethodResult {
     },
     SessionStatistics {
         conversation_id: ConversationId,
-        read_cut: crate::observation::cut::CheckpointReadCut,
+        read_cut: crate::observation::cut::ViewSources,
         statistics: crate::observation::statistics::ConversationStatistics,
         occupancy: Option<crate::observation::occupancy::RuntimeClientContextOccupancy>,
     },
@@ -2334,6 +2363,8 @@ pub enum MethodResult {
     },
     Session {
         session: crate::local_runtime::session::SessionSnapshot,
+        #[serde(default,skip_serializing_if="std::ops::Not::not")]
+        idle_history: bool,
     },
     EditorPage {
         page: super::editor_read::EditorPage,
@@ -2390,6 +2421,17 @@ pub enum MethodResult {
     },
     DomainPage {
         page: crate::runtime_client::checkpoint::CheckpointPage,
+    },
+    InteractionValueChunk {
+        interaction: InteractionRef,
+        path: Vec<String>,
+        #[schemars(range(max = 9_007_199_254_740_991_u64))]
+        offset: u64,
+        bytes_base64: String,
+        #[schemars(range(max = 9_007_199_254_740_991_u64))]
+        readable_end: u64,
+        #[schemars(range(max = 9_007_199_254_740_991_u64))]
+        next_offset: Option<u64>,
     },
     CheckpointValueChunk {
         chunk: crate::runtime_client::checkpoint::CheckpointValueChunk,
@@ -2628,12 +2670,11 @@ pub enum NotificationMethod {
         /// is the newer, and two at one sequence agree.
         sequence: u64,
     },
-    #[serde(rename = "session/event")]
-    Event {
+    #[serde(rename = "session/view")]
+    View {
         registration_id: String,
         target: AttachmentTarget,
-        cursor: RuntimeClientCursor,
-        event: std::sync::Arc<crate::runtime_client::event::RuntimeClientEvent>,
+        view: std::sync::Arc<crate::runtime_client::checkpoint::RuntimeClientCheckpoint>,
     },
     /// Source preparation failed. This registration is fenced without consuming a Cursor;
     /// recovery requires an explicit checkpoint/subscription after the source is serviceable.
@@ -2643,16 +2684,6 @@ pub enum NotificationMethod {
         target: AttachmentTarget,
         #[schemars(length(max = 512))]
         message: String,
-    },
-    #[serde(rename = "session/resyncRequired")]
-    ResyncRequired {
-        registration_id: String,
-        target: AttachmentTarget,
-        reason: ResyncReason,
-        checkpoint_required: bool,
-        failed_at_cursor: Option<RuntimeClientCursor>,
-        after_cursor: RuntimeClientCursor,
-        earliest_serviceable: RuntimeClientCursor,
     },
     #[serde(rename = "session/closed")]
     Closed { target: AttachmentTarget },
@@ -2757,13 +2788,6 @@ pub enum AttachmentKind {
 #[serde(rename_all = "snake_case")]
 pub enum ObservationSource {
     Live,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ResyncReason {
-    ReplayUnavailable,
-    RecordTooLarge,
 }
 
 /// Authority governing a Workspace catalog read for a Session.

@@ -1065,7 +1065,14 @@ fn dispatch_session(
         } => operations
             .with_sealed_bash_file(&key, &conversation, |file| {
                 file.read_verified(|root, name, verified| {
-                    capture_range(root, name, verified, offset, None)
+                    capture_range(
+                        root,
+                        name,
+                        verified,
+                        offset,
+                        rustx_execution_protocol::MAX_SEALED_BASH_PAGE_BYTES,
+                        None,
+                    )
                 })
             })
             .and_then(Result::ok)
@@ -1248,6 +1255,7 @@ fn dispatch_session(
                                 name,
                                 verified,
                                 offset,
+                                MAX_RAW_CHUNK_BYTES,
                                 expected_revision.as_deref(),
                             )
                         })
@@ -1259,6 +1267,9 @@ fn dispatch_session(
             }
         }
         ClientRequest::GetMetadata { relative_path } => get_metadata(root, &relative_path),
+        ClientRequest::CheckResourceRevisions { entries } => {
+            check_resource_revisions(root, &entries)
+        }
         ClientRequest::ResolveResourceEntry {
             relative_path,
             package_root,
@@ -1483,13 +1494,14 @@ fn capture_range(
     name: &Path,
     verified: fs::File,
     offset: DecimalU64,
+    page_bytes: usize,
     expected: Option<&str>,
 ) -> ClientReply {
     let chunk = rustx_confined_fs::read_open_range(
         verified,
         offset.get(),
-        MAX_RAW_CHUNK_BYTES,
-        MAX_RAW_CHUNK_BYTES,
+        page_bytes,
+        page_bytes,
         expected,
         || root.file(name),
     );
@@ -1817,6 +1829,63 @@ fn read_directory(
     }
 }
 
+fn verify_resource_prefix(
+    directory: &PackageDirectory,
+    name: &Path,
+    proof: &rustx_execution_protocol::ResourceRevision,
+) -> io::Result<bool> {
+    use sha2::{Digest, Sha256};
+    let file = directory.file(name)?;
+    if rustx_confined_fs::FileMetadata::of(&file)?.revision != proof.revision {
+        return Ok(false);
+    }
+    let mut digest = Sha256::new();
+    let bytes = u64::from(proof.prefix_bytes);
+    let read = io::copy(&mut file.take(bytes), &mut digest)?;
+    Ok(read == bytes && <[u8; 32]>::from(digest.finalize()) == proof.prefix_sha256)
+}
+
+fn check_resource_revisions(
+    workspace: &PackageDirectory,
+    entries: &[(PathBuf, Option<rustx_execution_protocol::ResourceRevision>)],
+) -> ClientReply {
+    if !rustx_execution_protocol::valid_resource_checks(entries) {
+        return ClientReply::Error {
+            kind: ReadError::Invalid,
+        };
+    }
+    let matches = entries
+        .iter()
+        .map(|(path, expected)| {
+            if path.as_os_str().len() > rustx_execution_protocol::MAX_RESOURCE_PATH_BYTES {
+                return false;
+            }
+            let Ok(relative) = relative_entry(path) else {
+                return false;
+            };
+            let (Some(parent), Some(name)) = (relative.parent(), relative.file_name()) else {
+                return false;
+            };
+            let Ok(directory) = workspace.descend(parent) else {
+                return false;
+            };
+            let name = Path::new(name);
+            match directory.entry_metadata(name) {
+                Ok(metadata) => expected.as_ref().is_some_and(|proof| {
+                    metadata.is_file
+                        && proof.revision == metadata.revision
+                        && verify_resource_prefix(&directory, name, proof).unwrap_or(false)
+                        && directory
+                            .entry_metadata(name)
+                            .is_ok_and(|current| current == metadata)
+                }),
+                Err(error) => expected.is_none() && error.kind() == std::io::ErrorKind::NotFound,
+            }
+        })
+        .collect();
+    ClientReply::ResourceRevisions { matches }
+}
+
 fn resource_page(
     workspace: &PackageDirectory,
     relative: &Path,
@@ -1875,6 +1944,67 @@ fn invalid() -> String {
 #[cfg(test)]
 mod resource_page_tests {
     use super::*;
+
+    #[test]
+    fn revision_checks_prove_only_regular_files_and_direct_absence() {
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::symlink;
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().canonicalize().unwrap();
+        let workspace = PackageDirectory::open(&root).unwrap();
+        fs::create_dir(root.join("pkg")).unwrap();
+        let marker = PathBuf::from("pkg/SKILL.md");
+        fs::write(root.join(&marker), "a").unwrap();
+        symlink("SKILL.md", root.join("pkg/link")).unwrap();
+        symlink("pkg", root.join("alias")).unwrap();
+        let correct = rustx_execution_protocol::ResourceRevision {
+            revision: workspace.entry_metadata(&marker).unwrap().revision,
+            prefix_bytes: 1,
+            prefix_sha256: Sha256::digest(b"a").into(),
+        };
+        let stamp = Some(correct.clone());
+        let different_content = rustx_execution_protocol::ResourceRevision {
+            prefix_sha256: Sha256::digest(b"b").into(),
+            ..correct.clone()
+        };
+        let probes = [
+            (marker.clone(), stamp.clone()),
+            (marker.clone(), Some(different_content)),
+            ("pkg/.ignore".into(), None),
+            ("pkg/link".into(), stamp.clone()),
+            ("alias/SKILL.md".into(), stamp),
+            ("alias/.ignore".into(), None),
+            ("absent/nested".into(), None),
+            ("../outside".into(), None),
+        ];
+        assert!(matches!(
+            check_resource_revisions(&workspace, &probes),
+            ClientReply::ResourceRevisions { matches } if matches == [true, false, true, false, false, false, false, false]
+        ));
+        fs::write(root.join(&marker), "edited").unwrap();
+        fs::write(root.join("pkg/.ignore"), "SKILL.md").unwrap();
+        assert!(matches!(
+            check_resource_revisions(&workspace, &probes),
+            ClientReply::ResourceRevisions { matches } if !matches.contains(&true)
+        ));
+        let maximum = rustx_execution_protocol::ResourceRevision {
+            prefix_bytes: rustx_execution_protocol::MAX_RESOURCE_CHECK_BYTES,
+            ..correct
+        };
+        assert!(matches!(
+            check_resource_revisions(&workspace, &[(marker, Some(maximum)), probes[0].clone()]),
+            ClientReply::Error {
+                kind: ReadError::Invalid
+            }
+        ));
+        let too_many = vec![probes[0].clone(); rustx_execution_protocol::MAX_RESOURCE_CHECKS + 1];
+        assert!(matches!(
+            check_resource_revisions(&workspace, &too_many),
+            ClientReply::Error {
+                kind: ReadError::Invalid
+            }
+        ));
+    }
 
     #[test]
     fn resource_pages_filter_before_paging_and_fence_the_last_page() {

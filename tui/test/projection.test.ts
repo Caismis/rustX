@@ -1,61 +1,33 @@
 import { compactionNotice } from '../src/ui/components/status.ts';
-import { checkpointSnapshot, foldRuntimeEvent } from '../../protocol/app-server/projection.ts';
+import { checkpointSnapshot } from '../../protocol/app-server/projection.ts';
 import { checkpoint } from './support/fixtures.ts';
-import { nativeInteraction } from './support/fixtures.ts';
-import { contentAdvance, utf8Length } from './support/fixtures.ts';
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  historyPresentation,
   mergeTranscriptPage,
   presentationCheckpoint,
-  reduce,
   replaceFromSnapshot,
 } from "../src/presentation/projection.ts";
 import type { PresentationState, StreamingMessage } from "../src/presentation/state.ts";
-import type { RuntimeClientEvent } from "../src/protocol/app-server.ts";
-import type { ProjectedEvent } from "../src/presentation/projection.ts";
-import { agentStatusAnchor } from "../src/presentation/selectors.ts";
+
 import {
-  agentStatus,
   assistantMessage,
   approvalInteraction,
   attemptModel,
   attemptView,
   backgroundExecution,
-  contextUserMessage,
   capabilities,
-  temporalSection,
-  todoSection,
-  runtimeInbound,
   sessionModel,
   questionnaireInteraction,
   runtimeCursor,
   snapshot,
   transcriptCursor,
-  foreground,
-  toolMessage,
-  toolResult,
   userMessage,
-  nextCursor,
+  foreground,
+  toolResult,
 } from "./support/fixtures.ts";
-
-function fold(
-  state: PresentationState,
-  events: RuntimeClientEvent[],
-  startCursor = state.cursor,
-): PresentationState {
-  let current = state;
-  let cursor = startCursor;
-  for (const event of events) {
-    cursor = nextCursor(cursor);
-    const protocolEvent: ProjectedEvent = { cursor, event };
-    current = reduce(current, protocolEvent);
-  }
-  return current;
-}
 
 function streamingOf(state: PresentationState): StreamingMessage | undefined {
   return state.transcript.find(
@@ -66,23 +38,6 @@ function streamingOf(state: PresentationState): StreamingMessage | undefined {
 const initial = () => replaceFromSnapshot(snapshot(), runtimeCursor(0));
 
 describe("presentation projection", () => {
-  it("appends a committed configuration change from its live event and its durable row alike", () => {
-    const change = {
-      reason: "source" as const, previous_binding_revision: "1", binding_revision: "2",
-      domains: ["tools" as const, "instructions" as const],
-      tools: { added: { names: ["fetch"], total: 1 }, removed: { names: [], total: 0 }, changed: { names: [], total: 0 } },
-      skills: { added: { names: [], total: 0 }, removed: { names: [], total: 0 }, changed: { names: [], total: 0 } },
-      instructions_bytes: "14", catalog_bytes: "2",
-    };
-    const instructions = { conversation_id: "conv", source: { type: "configuration_instructions" as const, journal_sequence: 7 }, representation: "utf8_text" as const, content_revision: 1, readable_end: 14 };
-    const catalog = { ...instructions, source: { type: "configuration_catalog" as const, journal_sequence: 7 }, readable_end: 2 };
-    const item = { type: "configuration_applied" as const, event_id: "evt_1", timestamp: "2026-01-01T00:00:00Z", change, instructions, catalog };
-    const live = reduce(initial(), { cursor: runtimeCursor(1), event: { type: "configuration_applied", item, transcript_cursor: "7" } });
-    const entry = live.transcript.at(-1);
-    assert.deepEqual(entry, { kind: "configuration_applied", key: "configuration:evt_1", cursor: "7", change });
-    const paged = mergeTranscriptPage(initial(), { entries: [{ cursor: "7", item }] } as never);
-    assert.deepEqual(paged.transcript.at(-1), entry);
-  });
 
   it("derives the initial state from an authoritative snapshot", () => {
     const state = replaceFromSnapshot(
@@ -186,24 +141,11 @@ describe("presentation projection", () => {
     assert.equal(merged.transcriptNextCursor, undefined);
   });
 
-  it("orders live and paged facts by durable cursor, not observation arrival", () => {
-    let state = initial();
-    state = reduce(state, {
-      cursor: runtimeCursor(40),
-      event: {
-        type: "message_committed",
-        message: assistantMessage("message-b", "B"),
-        transcript_cursor: transcriptCursor(11),
-      },
-    });
-    state = reduce(state, {
-      cursor: runtimeCursor(41),
-      event: {
-        type: "message_committed",
-        message: userMessage("message-a", "A"),
-        transcript_cursor: transcriptCursor(10),
-      },
-    });
+  it("orders current and paged facts by durable cursor", () => {
+    const state = replaceFromSnapshot(snapshot({transcript:{entries:[
+      {cursor:"11",item:{type:"message",message:assistantMessage("message-b","B")}},
+      {cursor:"10",item:{type:"message",message:userMessage("message-a","A")}},
+    ]}}),"41",initial());
 
     assert.deepEqual(
       state.transcript.map((entry) => entry.kind === "committed" && entry.messageId),
@@ -266,158 +208,38 @@ describe("presentation projection", () => {
       "snapshot/resync keeps the durable relative order",
     );
 
-    state = merged;
-
-    state = reduce(state, {
-      cursor: runtimeCursor(43),
-      event: {
-        type: "interaction_audit_requested",
-        transcript_cursor: transcriptCursor(13),
-        audit: {
-          event_id: "interaction-requested-event-1",
-          timestamp: "2026-08-24T12:00:00Z",
-          attempt_id: "attempt-1",
-          turn_id: "turn-1",
-          interaction_id: "interaction-1",
-          subject: {
-            type: "questionnaire",
-            requester: { tool_id: "tool-ask-user", tool_name: "ask_user_question", origin: "builtin" },
-            invocation_id: { caller: "agent", call_id: "questionnaire-call" },
-            questionnaire: {
-              questions: [
-                {
-                  question: "Which environment?",
-                  header: "Environment",
-                  answer: {
-                    type: "single_choice",
-                    options: [
-                    { label: "staging", description: "A safe test environment." },
-                    { label: "production", description: "The live environment." },
-                  ],
-                    allow_custom: true,
-                  },
-                },
-              ],
-            },
-          },
-        },
-      },
-    });
-    const requested = state.transcript.at(-1);
-    assert.equal(requested?.kind, "interaction_requested");
-    assert.equal(
-      requested?.kind === "interaction_requested"
-        ? requested.cursor
-        : undefined,
-      "13",
-    );
-    assert.equal(state.pendingInteractions.length, 0, "historical audit is not a waiter");
   });
 
-  it("reads every native-owned fact of a batch from one shared fold, not a second terminal fold", () => {
+  it("installs a pending edit and background job from the same view", () => {
     const seed = snapshot();
     const state = replaceFromSnapshot(seed, runtimeCursor(0));
     const message = { id: "queued", content: [{ type: "text" as const, text: "first" }], source: "human" as const, kind: "message" as const };
-    const transition: RuntimeClientEvent = {
-      type: "projection_transition",
-      metadata: { read_cut: checkpoint(seed).read_cut, content: [], collections: [] },
-      events: [
-        { type: "inbound_enqueued", sequence: "1", message },
-        { type: "pending_inbound_changed", pending: [{ sequence: "1", revision: "1", message: { ...message, content: [{ type: "text", text: "edited" }] } }] },
-        { type: "job_updated", position: 0, job: backgroundExecution("job-1", "running") },
-      ],
-    };
-    const next = reduce(state, { cursor: runtimeCursor(1), event: transition });
-    const repaired = replaceFromSnapshot(foldRuntimeEvent(checkpointSnapshot(checkpoint(seed)), transition), runtimeCursor(1));
-    const { transcript: _t, transcriptNextCursor: _n, statistics: _s, deferredTranscriptEntries: _d, ...owned } = next;
-    const { transcript: _rt, transcriptNextCursor: _rn, statistics: _rs, deferredTranscriptEntries: _rd, ...repairedOwned } = repaired;
-    assert.deepEqual(owned, repairedOwned);
+    const job=backgroundExecution("job-1","running");
+    const view=snapshot({jobs:[job],inbound:{pending:[{sequence:"1",revision:"1",message:{...message,content:[{type:"text",text:"edited"}]}}]}});
+    const next=replaceFromSnapshot(view,"7",state);
+    assert.deepEqual(next.jobs,[job]);
+    assert.deepEqual(state.jobs,[]);
     assert.deepEqual(next.inbound.pending?.map(item => item.revision), ["1"]);
     assert.deepEqual(next.transcript, []);
     assert.deepEqual(next.inbound.pending?.[0]?.message.content, [{ type: "text", text: "edited" }]);
-    const removed = reduce(next, { cursor: runtimeCursor(2), event: { type: "pending_inbound_changed", pending: [] } });
+    const removed=replaceFromSnapshot(snapshot({jobs:[job]}),"12",next);
+    assert.deepEqual(removed.inbound.pending,[]);
     assert.deepEqual(removed.transcript, []);
   });
 
-  it("refuses an observation that has no native checkpoint to fold into", () => {
-    assert.throws(
-      () => reduce(historyPresentation("conversation", { entries: [], statistics: undefined } as never), { cursor: runtimeCursor(1), event: { type: "runtime_shutdown" } }),
-      /No authoritative checkpoint/,
-    );
-  });
-
-  it("keeps Agent Status context out of the normal transcript", () => {
-    const state = reduce(initial(), {
-      cursor: runtimeCursor(1),
-      event: {
-        type: "inbound_enqueued",
-        sequence: "1",
-        message: {
-          id: "status",
-          content: [{ type: "text", text: "internal" }],
-          source: "runtime",
-          kind: {
-            context: {
-              agent_status: {
-                generated_at: "1970-01-01T00:00:00Z",
-                modules: ["time"],
-                compaction_generation: "0",
-                time_reasons: ["first_request"],
-                timezone: "UTC",
-              },
-            },
-          },
-        },
-        transcript_cursor: undefined,
-      },
+  for (const interaction of [approvalInteraction(),questionnaireInteraction()]) {
+    it("shows and retires a current "+interaction.request.kind.type+" without changing approval mode",()=>{
+      const pending=replaceFromSnapshot(snapshot({pending_interactions:[interaction]}),"9",initial());
+      assert.deepEqual(pending.pendingInteractions,[interaction]);
+      assert.equal(pending.effectiveApprovalMode,"plan");
+      const settled=replaceFromSnapshot(snapshot(),"27",pending);
+      assert.deepEqual(settled.pendingInteractions,[]);
+      assert.deepEqual(pending.pendingInteractions,[interaction]);
     });
-    assert.equal(state.transcript.length, 0);
-    assert.equal(state.inbound.pending?.length, 1);
-  });
+  }
 
-  it("folds live approvals and repairs them from snapshot/resync state", () => {
-    const interaction = approvalInteraction();
-    const pending = fold(initial(), [
-      { type: "interaction_pending", interaction: nativeInteraction(interaction) },
-    ]);
-
-    assert.deepEqual(pending.pendingInteractions, [interaction]);
-
-    const settled = fold(pending, [
-      {
-        type: "interaction_settled",
-        interaction: interaction.interaction,
-        outcome: {
-          type: "responded",
-          response: { type: "approval", decision: { type: "allow" } },
-        },
-      },
-    ]);
-    assert.deepEqual(settled.pendingInteractions, []);
-
-    const repaired = replaceFromSnapshot(
-      snapshot({ pending_interactions: [interaction] }),
-      runtimeCursor(8),
-    );
-    assert.deepEqual(repaired.pendingInteractions, [interaction]);
-    assert.equal(repaired.cursor, "8");
-  });
-
-  it("folds Questionnaires without changing published approval policy", () => {
-    const question = questionnaireInteraction();
-    const state = fold(initial(), [
-      { type: "interaction_pending", interaction: nativeInteraction(question) },
-    ]);
-
-    assert.deepEqual(state.pendingInteractions, [question]);
-    assert.equal(state.effectiveApprovalMode, "plan");
-  });
-
-  it("folds committed compaction diagnostics and rebuilds them from a snapshot", () => {
-    const state = fold(initial(), [
-      {
-        type: "context_compacted",
-        attempt_id: "a1",
+  it("preserves committed compaction diagnostics across a fresh attachment", () => {
+    const state = replaceFromSnapshot(snapshot({
         context: {
           compaction_in_progress: false,
           compaction_count: 2,
@@ -432,8 +254,7 @@ describe("presentation projection", () => {
             estimated_tokens_after: "1800",
           },
         },
-      },
-    ]);
+    }),"71",initial());
 
     assert.match(compactionNotice(state)!, /previous failure/);
     const reopened = replaceFromSnapshot(snapshot({ context: state.context }), state.cursor);
@@ -456,11 +277,11 @@ describe("presentation projection", () => {
     }, compaction_operations: [{ live: false, status: { operation_id: 'unseen', admission_generation: '2', phase: 'failed' as const,
       accepted_fragments: 0, diagnostic: 'unseen summary failure', triggering_attempt_id: null, waiting_attempt_id: 'blocked-attempt' } }] };
     const cursor = runtimeCursor(1);
-    const next = reduce(initial(), { cursor, event: { type: 'checkpoint_advanced', transition: 'checkpoint', checkpoint: checkpoint(snapshot({ context }), cursor) } });
+    const next=replaceFromSnapshot(snapshot({context}),cursor,initial());
     assert.match(compactionNotice(next)!, /unseen summary failure/);
   });
 
-  it('preserves a first-seen failure for either checkpoint event and on cold attach', () => {
+  it('preserves a first-seen failure on replacement and cold attach', () => {
     const failed = { live: false, status: { operation_id: 'old', admission_generation: '1', phase: 'failed' as const,
       accepted_fragments: 0, diagnostic: 'unknown order', triggering_attempt_id: null, waiting_attempt_id: 'blocked-attempt' } };
     const context = { compaction_in_progress: false, compaction_count: 1, latest_compaction: {
@@ -468,12 +289,7 @@ describe("presentation projection", () => {
       tokens_before: { input_tokens: '50', source: 'estimated' as const }, estimated_tokens_after: '10',
     }, compaction_operations: [failed] };
     assert.match(compactionNotice(replaceFromSnapshot(snapshot({ context }), runtimeCursor(1)))!, /unknown order/);
-    for (const type of ['context_compacted', 'checkpoint_advanced'] as const) {
-      const cursor = runtimeCursor(1);
-      const event: RuntimeClientEvent = type === 'context_compacted' ? { type, context }
-        : { type, transition: 'checkpoint', checkpoint: checkpoint(snapshot({ context }), cursor) };
-      assert.match(compactionNotice(reduce(initial(), { cursor, event }))!, /unknown order/);
-    }
+    assert.match(compactionNotice(replaceFromSnapshot(snapshot({context}),"1",initial()))!,/unknown order/);
   });
 
   it('retains dismissals across checkpoint repairs and preserves newer and unknown failures', () => {
@@ -492,7 +308,7 @@ describe("presentation projection", () => {
     assert.match(compactionNotice(state)!, /unknown failure/);
     const second = { ...first, compaction_count: 2, latest_compaction: head('2'), compaction_operations: [old, unknown, newer] };
     const cursor = runtimeCursor(3);
-    state = reduce(state, { cursor, event: { type: 'checkpoint_advanced', transition: 'checkpoint', checkpoint: checkpoint(snapshot({ context: second }), cursor) } });
+    state = replaceFromSnapshot(snapshot({context:second}),cursor,state);
     assert.match(compactionNotice(state)!, /newer failure/);
     state = replaceFromSnapshot(snapshot({ context: second }), runtimeCursor(4), state);
     assert.match(compactionNotice(state)!, /newer failure/);
@@ -540,554 +356,47 @@ describe("presentation projection", () => {
     );
   });
 
-  it("carries the frozen attempt model straight off attempt_started", () => {
-    const state = fold(initial(), [
-      { type: "attempt_started", execution_settings: null, attempt_id: "a1", model: attemptModel("alpha/model-a") },
+  it("retires streaming output when the committed occurrence replaces it",()=>{
+    const streaming=replaceFromSnapshot(snapshot({attempt:attemptView({
+      in_flight:{message_id:"m1",blocks:[
+        {type:"reasoning",block_index:7,text:"thinking"},
+        {type:"refusal",block_index:4,text:"refusal"},
+        {type:"text",block_index:8,text:"answer"},
+      ]},
+    })}),"1");
+    assert.deepEqual(streamingOf(streaming)?.blocks.map(row=>[row.kind,row.blockIndex]),[
+      ["reasoning",7],["refusal",4],["text",8],
     ]);
-
-    assert.equal(state.attempt?.attemptId, "a1");
-    assert.equal(state.attempt?.model!.primary.model, "alpha/model-a");
-    assert.equal(state.attempt?.phase.type, "running");
+    const committed=snapshot({messages:[assistantMessage("m1","answer")]});
+    const final=replaceFromSnapshot(committed,"33",streaming);
+    assert.deepEqual(final.transcript.map(row=>row.key),["committed:m1"]);
+    assert.deepEqual(final.transcript,replaceFromSnapshot(committed,"33").transcript);
   });
 
-  it("updates turn and normalized usage incrementally and reconstructs the same values", () => {
-    const usage = {
-      input_tokens: "10",
-      output_tokens: "4",
-      total_tokens: "14",
-      details: { cached_input_tokens: "2" },
-    };
-    const incremental = fold(initial(), [
-      { type: "attempt_started", execution_settings: null, attempt_id: "a1", model: attemptModel("alpha/model-a") },
-      { type: "attempt_turn_updated", attempt_id: "a1", turn: 1 },
-      { type: "attempt_turn_updated", attempt_id: "a1", turn: 2 },
-      { type: "attempt_usage_updated", attempt_id: "a1", usage },
-    ]);
-
-    assert.equal(incremental.attempt?.turn, 2);
-    assert.deepEqual(incremental.attempt?.lastUsage, usage);
-
-    const repaired = replaceFromSnapshot(
-      snapshot({
-        attempt: {
-          attempt_id: "a1",
-          phase: { type: "running" },
-          turn: 2,
-          last_usage: usage,
-          execution_settings: null,
-          model: attemptModel("alpha/model-a"),
-        },
-      }),
-      incremental.cursor,
-    );
-    assert.equal(repaired.attempt?.turn, incremental.attempt?.turn);
-    assert.deepEqual(repaired.attempt?.lastUsage, incremental.attempt?.lastUsage);
+  it("keeps the tool result and the execution settlement independently observable",()=>{
+    const canonical=toolResult();
+    const execution=toolResult({status:{type:"timed_out"}});
+    const tool={...foreground("call","tool","read",{type:"running",arguments:"{}"}),committed_result:canonical};
+    const before=replaceFromSnapshot(snapshot({attempt:attemptView({foreground:[tool]})}),"9");
+    const next=replaceFromSnapshot(snapshot({attempt:attemptView({
+      foreground:[{...tool,state:{type:"settled",arguments:"{}",result:execution}}],
+    })}),"14",before);
+    assert.equal(before.attempt?.foreground[0]?.state.type,"running");
+    assert.deepEqual(before.attempt?.foreground[0]?.committed_result,canonical);
+    assert.deepEqual(next.attempt?.foreground[0]?.committed_result,canonical);
+    assert.deepEqual(next.attempt?.foreground[0]?.state,{type:"settled",arguments:"{}",result:execution});
   });
 
-  it("accumulates streaming text, reasoning, and refusal as distinct kinds", () => {
-    const state = fold(initial(), [
-      { type: "attempt_started", execution_settings: null, attempt_id: "a1", model: attemptModel("alpha/model-a") },
-      { type: "assistant_message_started", attempt_id: "a1", message_id: "m1", request_id: "r1" },
-      contentAdvance({attempt_id:"a1",message_id:"m1",block_index:0,kind:'reasoning',delta:"let me "}, 0, 1),
-      contentAdvance({attempt_id:"a1",message_id:"m1",block_index:0,kind:'reasoning',delta:"think"}, utf8Length(["let me "].join('')), 2),
-      contentAdvance({attempt_id:"a1",message_id:"m1",block_index:1,kind:'text',delta:"Hello"}, 0, 1),
-      contentAdvance({attempt_id:"a1",message_id:"m1",block_index:1,kind:'text',delta:" world"}, utf8Length(["Hello"].join('')), 2),
-      contentAdvance({attempt_id:"a1",message_id:"m1",block_index:2,kind:'refusal',delta:"I cannot"}, 0, 1),
-    ]);
-
-    const streaming = streamingOf(state);
-    assert.ok(streaming);
-    assert.deepEqual(streaming.blocks, [
-      { kind: "reasoning", blockIndex: 0, text: "let me think" },
-      { kind: "text", blockIndex: 1, text: "Hello world" },
-      { kind: "refusal", blockIndex: 2, text: "I cannot" },
-    ]);
-    assert.equal(
-      streaming.blocks.filter((block) => block.kind === "text").length,
-      1,
-    );
-  });
-
-  it("keeps block identity from block_index, not from arrival order", () => {
-    const state = fold(initial(), [
-      { type: "attempt_started", execution_settings: null, attempt_id: "a1", model: attemptModel("alpha/model-a") },
-      { type: "assistant_message_started", attempt_id: "a1", message_id: "m1", request_id: "r1" },
-      contentAdvance({attempt_id:"a1",message_id:"m1",block_index:0,kind:'text',delta:"A"}, 0, 1),
-      contentAdvance({attempt_id:"a1",message_id:"m1",block_index:1,kind:'text',delta:"B"}, 0, 1),
-      contentAdvance({attempt_id:"a1",message_id:"m1",block_index:0,kind:'text',delta:"A2"}, utf8Length(["A"].join('')), 2),
-    ]);
-
-    const streaming = streamingOf(state);
-    assert.deepEqual(
-      streaming?.blocks.map((block) =>
-        block.kind === "tool_call" ? block.name : block.text,
-      ),
-      ["AA2", "B"],
-    );
-  });
-
-  it("replaces the streaming message with the committed one", () => {
-    const state = fold(initial(), [
-      { type: "attempt_started", execution_settings: null, attempt_id: "a1", model: attemptModel("alpha/model-a") },
-      { type: "assistant_message_started", attempt_id: "a1", message_id: "m1", request_id: "r1" },
-      contentAdvance({attempt_id:"a1",message_id:"m1",block_index:0,kind:'text',delta:"hi"}, 0, 1),
-      {
-        type: "message_committed",
-        attempt_id: "a1",
-        message: assistantMessage("m1", "hi"),
-        transcript_cursor: transcriptCursor(1),
-      },
-    ]);
-
-    assert.equal(streamingOf(state), undefined);
-    assert.equal(state.transcript.length, 1);
-    assert.equal(state.transcript[0]?.kind, "committed");
-  });
-
-  it("renders committed human and runtime-originated inbound distinctly", () => {
-    const state = fold(initial(), [
-      {
-        type: "message_committed",
-        message: userMessage("m1", "from a human"),
-        transcript_cursor: transcriptCursor(1),
-      },
-      {
-        type: "message_committed",
-        message: runtimeInbound("m2", "background work finished"),
-        transcript_cursor: transcriptCursor(2),
-      },
-    ]);
-
-    const sources = state.transcript.map((entry) =>
-      entry.kind === "committed" && entry.message.role === "user"
-        ? entry.message.source
-        : undefined,
-    );
-    assert.deepEqual(sources, ["human", "runtime"]);
-  });
-
-  it("execution observations cannot manufacture an unknown Tool occurrence", () => {
-    const state = fold(initial(), [
-      { type: "attempt_started", execution_settings: null, attempt_id: "a1", model: attemptModel("alpha/model-a") },
-      { type: "tool_execution_started", attempt_id: "a1", tool_call_id: "c1", tool_id: "tool-bash" },
-      { type: "tool_execution_progress", attempt_id: "a1", tool_call_id: "c1", tool_id: "tool-bash", progress: { message: "running" } },
-    ]);
-    assert.deepEqual(state.attempt?.foreground, []);
-  });
-
-  it("tracks foreground tool lifecycle by logical call identity", () => {
-    const state = fold(initial(), [
-      { type: "attempt_started", execution_settings: null, attempt_id: "a1", model: attemptModel("alpha/model-a") },
-      {type:"assistant_message_started",attempt_id:"a1",message_id:"m1", request_id: "r1"},
-      { type: "tool_call_started", position: 0, foreground_position: 0, attempt_id: "a1", message_id: "m1", block_index: 2, call: { id: "c1", tool_id: "tool-bash", name: "bash" } },
-      {
-        type: "tool_execution_started",
-        attempt_id: "a1",
-        tool_call_id: "c1", occurrence:{locator:{type:"by_message_id" as const,message_id:"m1"},block_index:2},
-        tool_id: "tool-bash",
-      },
-      {
-        type: "tool_execution_progress",
-        attempt_id: "a1",
-        tool_call_id: "c1", occurrence:{locator:{type:"by_message_id" as const,message_id:"m1"},block_index:2},
-        tool_id: "tool-bash",
-        progress: { message: "halfway", completed: 1, total: 2 },
-      },
-      {
-        type: "tool_execution_settled",
-        attempt_id: "a1",
-        tool_call_id: "c1", occurrence:{locator:{type:"by_message_id" as const,message_id:"m1"},block_index:2},
-        tool_id: "tool-bash",
-        result: toolResult(),
-      },
-    ]);
-
-    assert.equal(state.attempt?.foreground.length, 1);
-    const execution = state.attempt?.foreground[0];
-    assert.equal(execution?.call_id, "c1");
-    assert.equal(execution?.message_id, "m1");
-    assert.equal(execution?.block_index, 2);
-    assert.equal(execution?.state.type, "settled");
-  });
-
-  it("keeps parallel foreground calls on their own identities", () => {
-    const state = fold(initial(), [
-      { type: "attempt_started", execution_settings: null, attempt_id: "a1", model: attemptModel("alpha/model-a") },
-      {type:"assistant_message_started",attempt_id:"a1",message_id:"m1", request_id: "r1"},
-      { type: "tool_call_started", position: 0, foreground_position: 0, attempt_id: "a1", message_id: "m1", block_index: 0, call: { id: "c1", tool_id: "t1", name: "one" } },
-      { type: "tool_call_started", position: 1, foreground_position: 1, attempt_id: "a1", message_id: "m1", block_index: 1, call: { id: "c2", tool_id: "t2", name: "two" } },
-      { type: "tool_execution_started", attempt_id: "a1", tool_call_id: "c1", occurrence:{locator:{type:"by_message_id" as const,message_id:"m1"},block_index:0}, tool_id: "t1" },
-      { type: "tool_execution_started", attempt_id: "a1", tool_call_id: "c2", occurrence:{locator:{type:"by_message_id" as const,message_id:"m1"},block_index:1}, tool_id: "t2" },
-      {
-        type: "tool_execution_settled",
-        attempt_id: "a1",
-        tool_call_id: "c2", occurrence:{locator:{type:"by_message_id" as const,message_id:"m1"},block_index:1},
-        tool_id: "t2",
-        result: toolResult(),
-      },
-    ]);
-
-    const byId = new Map(
-      state.attempt?.foreground.map((entry) => [entry.call_id, entry.state.type]),
-    );
-    assert.deepEqual([...byId], [
-      ["c1", "running"],
-      ["c2", "settled"],
-    ]);
-  });
-
-  it("routes detached progress to background, not to the foreground list", () => {
-    const state = fold(initial(), [
-      { type: "attempt_started", execution_settings: null, attempt_id: "a1", model: attemptModel("alpha/model-a") },
-      {
-        type: "tool_execution_progress",
-        attempt_id: "a1",
-        tool_call_id: "c1",
-        tool_id: "tool-background",
-        execution_id: "exec_f42b7a90-69c3-73bb-ba5b-0a4b3c29d4eb",
-        progress: { message: "detached" },
-      },
-    ]);
-
-    assert.deepEqual(state.attempt?.foreground, []);
-  });
-
-  it("keeps background executions alive independently of the transcript", () => {
-    let state = fold(initial(), [
-      { type: "attempt_started", execution_settings: null, attempt_id: "a1", model: attemptModel("alpha/model-a") },
-      {
-        type: "job_updated", position:0,
-        job: backgroundExecution("exec_f42b7a90-69c3-73bb-ba5b-0a4b3c29d4eb", "running"),
-      },
-      {
-        type: "attempt_settled",
-        attempt_id: "a1",
-        outcome: { type: "completed", finish_reason: { type: "stop" } },
-      },
-    ]);
-
-    assert.equal(state.jobs.length, 1);
-    assert.equal(state.jobs[0]?.state, "running");
-
-    state = fold(state, [
-      {
-        type: "job_updated", position:0,
-        job: backgroundExecution("exec_f42b7a90-69c3-73bb-ba5b-0a4b3c29d4eb", "succeeded", {
-          result: toolResult(),
-        }),
-      },
-      {
-        type: "message_committed",
-        message: runtimeInbound("m9", "bash finished"),
-        transcript_cursor: transcriptCursor(1),
-      },
-    ]);
-
-    assert.equal(state.jobs.length, 1, "updates replace, never duplicate");
-    assert.equal(state.jobs[0]?.state, "succeeded");
-    assert.equal(state.transcript.length, 1);
-  });
-
-  it("folds the native terminal receipt for a never-started call beside its canonical ToolMessage", () => {
-    const result = toolResult({
-      status: {
-        type: "cancelled",
-        reason: "runtime_shutdown",
-        phase: "before_start",
-      },
-    });
-    const message = toolMessage("m2", "c1", "tool-bash", result);
-    const assembled = fold(initial(), [
-      { type: "attempt_started", execution_settings: null, attempt_id: "a1", model: attemptModel("alpha/model-a") },
-      {type:"assistant_message_started",attempt_id:"a1",message_id:"m1", request_id: "r1"},
-      {
-        type: "tool_call_started", position: 0, foreground_position: 0,
-        attempt_id: "a1",
-        message_id: "m1",
-        block_index: 0,
-        call: { id: "c1", tool_id: "tool-bash", name: "bash" },
-      },
-    ]);
-    const incremental = fold(assembled, [
-      {type:"tool_execution_settled",attempt_id:"a1",tool_call_id:"c1",tool_id:"tool-bash",occurrence:{locator:{type:"by_message_id",message_id:"m1"},block_index:0},result},
-      {
-        type: "message_committed",
-        attempt_id: "a1",
-        message,
-        transcript_cursor: transcriptCursor(1),
-      },
-      {
-        type: "attempt_settled",
-        attempt_id: "a1",
-        outcome: { type: "cancelled", reason: "runtime_shutdown" },
-      },
-    ]);
-
-    const fresh = replaceFromSnapshot(
-      snapshot({
-        messages: [message],
-        attempt: attemptView({
-          turn: 0,
-          phase: {
-            type: "settled",
-            outcome: { type: "cancelled", reason: "runtime_shutdown" },
-          },
-          foreground: [
-            {...foreground("c1", "tool-bash", "bash", {
-              type: "settled",
-              arguments: "",
-              result,
-            }), message_id: "m1", occurrence:{locator:{type:"by_message_id",message_id:"m1"},block_index:0},assembly_complete:false,metadata_ref:undefined },
-          ],
-        }),
-      }),
-      incremental.cursor,
-    );
-
-    const canonicalTranscript = (state: PresentationState) =>
-      state.transcript.map((entry) => {
-        if (entry.kind !== "committed") {
-          return entry;
-        }
-        const { attemptId: _attemptId, ...canonical } = entry;
-        return canonical;
-      });
-    assert.deepEqual(canonicalTranscript(incremental), canonicalTranscript(fresh));
-    const comparableAttempt = (state: PresentationState) => {
-      const attempt = state.attempt;
-      if (attempt === undefined) {
-        return undefined;
-      }
-      return {
-        attemptId: attempt.attemptId,
-        phase: attempt.phase,
-        turn: attempt.turn,
-        ...(attempt.lastUsage === undefined
-          ? {}
-          : { lastUsage: attempt.lastUsage }),
-        model: attempt.model,
-        foreground: attempt.foreground,
-      };
-    };
-    assert.deepEqual(comparableAttempt(incremental), comparableAttempt(fresh));
-    assert.equal(incremental.attempt?.foreground.length, 1);
-    assert.deepEqual(incremental.attempt?.foreground[0]?.state, {
-      type: "settled",
-      arguments: "",
-      result,
-    });
-
-    const afterLateEvent = fold(incremental, [
-      {
-        type: "tool_execution_settled",
-        attempt_id: "a1",
-        tool_call_id: "c1", occurrence:{locator:{type:"by_message_id" as const,message_id:"m1"},block_index:0},
-        tool_id: "tool-bash",
-        result: toolResult(),
-      },
-    ]);
-    assert.deepEqual(afterLateEvent.attempt, incremental.attempt);
-  });
-
-  it("folds inbound enqueue and finite drain from runtime facts", () => {
-    let state = fold(initial(), [
-      {
-        type: "inbound_enqueued",
-        sequence: "1",
-        message: userMessage("m1", "first"),
-      },
-      {
-        type: "inbound_enqueued",
-        sequence: "2",
-        message: userMessage("m2", "second"),
-      },
-    ]);
-    assert.equal(state.inbound.pending?.length, 2);
-
-    state = fold(state, [
-      {
-        type: "inbound_drained",
-        watermark: "1",
-        count: 1,
-        message_ids: ["m1"],
-      },
-    ]);
-
-    assert.deepEqual(
-      state.inbound.pending?.map((item) => item.sequence),
-      ["2"],
-    );
-    assert.deepEqual(state.inbound.last_drain, { watermark: "1", count: 1 });
-  });
-
-  it("folds Agent Status without composing one", () => {
-    const status = agentStatus({
-      status_message_id: "status-1",
-      opportunities: { fresh_inbound: { target_message_id: "m1" } },
-      sections: [temporalSection("2026-08-14T00:00:00Z")],
-      rendered: "## Status\ncurrent time: 2026-08-14",
-    });
-    const state = fold(initial(), [
-      { type: "attempt_started", execution_settings: null, attempt_id: "a1", model: attemptModel("alpha/model-a") },
-      { type: "agent_status_composed", attempt_id: "a1", turn: 1, status },
-    ]);
-
-    assert.deepEqual(state.statuses, [status]);
-    assert.equal(state.statuses[0]?.rendered, status.rendered);
-  });
-
-  it("folds an Agent Status opportunity set without FreshInbound", () => {
-    const status = agentStatus({
-      status_message_id: "status-1",
-      opportunities: {
-        post_tool_batch: { transcript_anchor: transcriptCursor(4) },
-      },
-    });
-    const state = fold(initial(), [
-      { type: "attempt_started", execution_settings: null, attempt_id: "a1", model: attemptModel("alpha/model-a") },
-      { type: "agent_status_composed", attempt_id: "a1", turn: 1, status },
-    ]);
-
-    assert.equal(state.statuses[0]?.opportunities.fresh_inbound, undefined);
-    assert.deepEqual(agentStatusAnchor(status), {
-      kind: "transcript_position",
-      cursor: transcriptCursor(4),
-    });
-  });
-
-  it("gives a doubly-eligible composition the FreshInbound anchor only", () => {
-    const status = agentStatus({
-      status_message_id: "status-combined",
-      opportunities: {
-        fresh_inbound: { target_message_id: "m1" },
-        post_tool_batch: { transcript_anchor: transcriptCursor(6) },
-      },
-    });
-    const state = fold(initial(), [
-      { type: "attempt_started", execution_settings: null, attempt_id: "a1", model: attemptModel("alpha/model-a") },
-      { type: "agent_status_composed", attempt_id: "a1", turn: 1, status },
-    ]);
-
-    assert.deepEqual(state.statuses[0]?.opportunities, status.opportunities);
-    assert.equal(state.statuses[0]?.status_message_id, "status-combined");
-    assert.deepEqual(agentStatusAnchor(status), {
-      kind: "inbound_message",
-      messageId: "m1",
-    });
-  });
-
-  it("folds the bounded Todo Agent Status section", () => {
-    const status = agentStatus({
-      status_message_id: "status-todo",
-      turn: 2,
-      opportunities: { post_tool_batch: { transcript_anchor: transcriptCursor(2) } },
-      sections: [
-        todoSection({
-          current: {
-            content: "Reviewing the boundary",
-            status: "in_progress",
-          },
-          active_count: 1,
-          completed_count: 3,
-        }),
-      ],
-      rendered: "## Todo\n- Review the boundary",
-    });
-    const state = fold(initial(), [
-      { type: "attempt_started", execution_settings: null, attempt_id: "a1", model: attemptModel("alpha/model-a") },
-      { type: "agent_status_composed", attempt_id: "a1", turn: 2, status },
-    ]);
-
-    assert.deepEqual(state.statuses[0]?.sections, status.sections);
-    assert.deepEqual(state.statuses[0]?.opportunities, status.opportunities);
-  });
-
-  it("keeps an earlier Agent Status when a later attempt starts", () => {
-    const first = agentStatus({
-      status_message_id: "status-1",
-      opportunities: { fresh_inbound: { target_message_id: "m1" } },
-    });
-    const second = agentStatus({
-      status_message_id: "status-2",
-      attempt_id: "a2",
-      opportunities: { fresh_inbound: { target_message_id: "m2" } },
-    });
-    const state = fold(initial(), [
-      { type: "attempt_started", execution_settings: null, attempt_id: "a1", model: attemptModel("alpha/model-a") },
-      { type: "agent_status_composed", attempt_id: "a1", turn: 1, status: first },
-      {
-        type: "attempt_settled",
-        attempt_id: "a1",
-        outcome: { type: "completed", finish_reason: { type: "stop" } },
-      },
-      { type: "attempt_started", execution_settings: null, attempt_id: "a2", model: attemptModel("alpha/model-a") },
-      { type: "agent_status_composed", attempt_id: "a2", turn: 1, status: second },
-    ]);
-
-    assert.deepEqual(state.statuses, [first, second]);
-    assert.deepEqual(agentStatusAnchor(first), {
-      kind: "inbound_message",
-      messageId: "m1",
-    });
-  });
-
-  it("keeps one presentation item when a composition is replayed", () => {
-    const status = agentStatus({
-      status_message_id: "status-1",
-      opportunities: { fresh_inbound: { target_message_id: "m1" } },
-    });
-    const state = fold(initial(), [
-      { type: "attempt_started", execution_settings: null, attempt_id: "a1", model: attemptModel("alpha/model-a") },
-      { type: "agent_status_composed", attempt_id: "a1", turn: 1, status },
-      { type: "agent_status_composed", attempt_id: "a1", turn: 1, status },
-    ]);
-
-    assert.equal(state.statuses.length, 1);
-  });
-
-  it("rebuilds the Agent Status window from a snapshot alone", () => {
-    const first = agentStatus({
-      status_message_id: "status-1",
-      opportunities: { fresh_inbound: { target_message_id: "m1" } },
-    });
-    const second = agentStatus({
-      status_message_id: "status-2",
-    });
-    const folded = fold(initial(), [
-      { type: "attempt_started", execution_settings: null, attempt_id: "a1", model: attemptModel("alpha/model-a") },
-      { type: "agent_status_composed", attempt_id: "a1", turn: 1, status: first },
-      { type: "agent_status_composed", attempt_id: "a1", turn: 2, status: second },
-    ]);
-
-    const repaired = replaceFromSnapshot(
-      snapshot({ statuses: [first, second] }),
-      runtimeCursor(9),
-    );
-    assert.deepEqual(repaired.statuses, folded.statuses);
-
-    const fromPopulated = replaceFromSnapshot(
-      snapshot({ statuses: [second] }),
-      runtimeCursor(10),
-    );
-    assert.deepEqual(fromPopulated.statuses, [second]);
-  });
-
-  it("folds a capability revision swap", () => {
-    const state = fold(initial(), [
-      { type: "capability_updated", capabilities: capabilities(7) },
-    ]);
-    assert.equal(state.capabilities.revision, "7");
-    assert.equal(state.capabilities.tools?.length, 2);
-  });
-
-  it("marks runtime drain without inventing a settlement event", () => {
-    const state = fold(initial(), [
-      { type: "attempt_started", execution_settings: null, attempt_id: "a1", model: attemptModel("alpha/model-a") },
-      { type: "runtime_shutdown" },
-    ]);
-
-    assert.equal(state.runtimeShutdown, true);
-    assert.equal(state.attempt?.phase.type, "running");
+  it("adopts queued human input at its durable position after intervening output",()=>{
+    const message=userMessage("queued","next");
+    const pending=replaceFromSnapshot(snapshot({inbound:{pending:[{sequence:"1",revision:"0",message}]}}),"10");
+    assert.deepEqual(pending.transcript,[]);
+    const adopted=replaceFromSnapshot(snapshot({transcript:{entries:[
+      {cursor:"13",item:{type:"message",message:assistantMessage("first","answer")}},
+      {cursor:"49",item:{type:"message",message}},
+    ]}}),"20",pending);
+    assert.deepEqual(adopted.transcript.map(item=>item.key),["committed:first","committed:queued"]);
+    assert.deepEqual(adopted.inbound.pending,[]);
   });
 
   it("derives the shutdown marker directly from an authoritative snapshot", () => {
@@ -1116,124 +425,13 @@ describe("presentation projection", () => {
     ];
 
     for (const outcome of outcomes) {
-      const state = fold(initial(), [
-        { type: "attempt_started", execution_settings: null, attempt_id: "a1", model: attemptModel("alpha/model-a") },
-        { type: "attempt_settled", attempt_id: "a1", outcome },
-      ]);
+      const state = replaceFromSnapshot(snapshot({attempt:attemptView({phase:{type:"settled",outcome}})}),"200",initial());
       assert.deepEqual(
         state.attempt?.phase,
         { type: "settled", outcome },
         `outcome ${outcome.type}`,
       );
     }
-  });
-
-  it("fails closed if a caller bypasses protocol event validation", () => {
-    assert.throws(
-      () =>
-        reduce(initial(), {
-          cursor: runtimeCursor(42),
-          event: { type: "future_variant" } as unknown as RuntimeClientEvent,
-        }),
-      /Unknown Runtime Client event/,
-    );
-  });
-
-  it("fails closed for a visible Assistant commit without a transcript cursor", () => {
-    const accepted = fold(initial(), [
-      {
-        type: "message_committed",
-        message: assistantMessage("accepted", "kept"),
-        transcript_cursor: transcriptCursor(1),
-      },
-    ]);
-    const before = accepted.transcript.map((entry) => ({ ...entry }));
-
-    assert.throws(
-      () =>
-        reduce(accepted, {
-          cursor: runtimeCursor(42),
-          event: {
-            type: "message_committed",
-            message: assistantMessage("missing-assistant-cursor", "bad"),
-          },
-        }),
-      /visible transcript message is missing/,
-    );
-    assert.equal(accepted.cursor, "1", "the failed event never advances the cursor");
-    assert.deepEqual(accepted.transcript, before, "the accepted state is unchanged");
-  });
-
-  it("fails closed for a visible Tool commit without a transcript cursor", () => {
-    assert.throws(
-      () =>
-        reduce(initial(), {
-          cursor: runtimeCursor(42),
-          event: {
-            type: "message_committed",
-            message: toolMessage("missing-tool-cursor", "call-1", "tool-read"),
-          },
-        }),
-      /visible transcript message is missing/,
-    );
-  });
-
-  it("fails closed for an ordinary User commit without a transcript cursor", () => {
-    assert.throws(
-      () =>
-        reduce(initial(), {
-          cursor: runtimeCursor(42),
-          event: {
-            type: "message_committed",
-            message: userMessage("missing-user-cursor", "bad"),
-          },
-        }),
-      /visible transcript message is missing/,
-    );
-  });
-
-  it("keeps a hidden Context commit out of the transcript without a cursor", () => {
-    const state = reduce(initial(), {
-      cursor: runtimeCursor(7),
-      event: {
-        type: "message_committed",
-        message: contextUserMessage("hidden-context", "runtime status"),
-      },
-    });
-
-    assert.equal(state.cursor, "7");
-    assert.equal(state.transcript.length, 0);
-  });
-
-  it("rejects a hidden Context commit carrying a contradictory cursor", () => {
-    const state = initial();
-    assert.throws(
-      () =>
-        reduce(state, {
-          cursor: runtimeCursor(42),
-          event: {
-            type: "message_committed",
-            message: contextUserMessage("hidden-context", "runtime status"),
-            transcript_cursor: transcriptCursor(8),
-          },
-        }),
-      /hidden Context message must not carry/,
-    );
-    assert.equal(state.cursor, "0");
-    assert.equal(state.transcript.length, 0);
-  });
-
-  it("displays the user message at adoption after intervening assistant output", () => {
-    const message = userMessage("queued", "follow-up");
-    const pending = fold(initial(), [{ type: "inbound_enqueued", sequence: "1", message }]);
-    assert.deepEqual(pending.transcript, []);
-    assert.equal(pending.inbound.pending?.[0]?.message.id, message.id);
-    const adopted = fold(pending, [
-      { type: "message_committed", message: assistantMessage("reply", "first reply"), transcript_cursor: transcriptCursor(1) },
-      { type: "inbound_drained", watermark: "1", count: 1, message_ids: [message.id] },
-      { type: "message_committed", message, transcript_cursor: transcriptCursor(2) },
-    ]);
-    assert.deepEqual(adopted.transcript.map(row => row.kind === "committed" && row.messageId), ["reply", "queued"]);
   });
 
   it("does not carry local semantic state through an authoritative repair", () => {
@@ -1251,49 +449,9 @@ describe("presentation projection", () => {
     assert.equal("notices" in repaired, false);
   });
 
-  it("is reconstructable from a snapshot alone", () => {
-    const streamed = fold(initial(), [
-      { type: "attempt_started", execution_settings: null, attempt_id: "a1", model: attemptModel("alpha/model-a") },
-      { type: "assistant_message_started", attempt_id: "a1", message_id: "m2", request_id: "r1" },
-      contentAdvance({attempt_id:"a1",message_id:"m2",block_index:0,kind:'text',delta:"hi"}, 0, 1),
-      {
-        type: "message_committed",
-        attempt_id: "a1",
-        message: assistantMessage("m2", "hi"),
-        transcript_cursor: transcriptCursor(1),
-      },
-      {
-        type: "attempt_settled",
-        attempt_id: "a1",
-        outcome: { type: "completed", finish_reason: { type: "stop" } },
-      },
-    ]);
-
-    const repaired = replaceFromSnapshot(
-      snapshot({
-        messages: [assistantMessage("m2", "hi")],
-        attempt: {
-          attempt_id: "a1",
-          phase: {
-            type: "settled",
-            outcome: { type: "completed", finish_reason: { type: "stop" } },
-          },
-          turn: 1,
-          execution_settings: null,
-          model: attemptModel("alpha/model-a"),
-        },
-      }),
-      streamed.cursor,
-    );
-
-    assert.equal(repaired.transcript.length, streamed.transcript.length);
-    assert.deepEqual(repaired.attempt?.phase, streamed.attempt?.phase);
-    assert.equal(repaired.attempt?.model!.primary.model, "alpha/model-a");
-  });
 });
 
-
-it("goal351 folds every durable Goal phase change at its stream cursor", () => {
+it("retains Goal identity and version through activation and pause", () => {
   const goal: import("../src/protocol/app-server.ts").RuntimeClientGoalSnapshot = {
     reference: { id: "goal-1", revision: "1" }, objective: "Deliver", phase: "active", activation: "armed",
     blocked_reason: null, autonomous_round_budget: 2, autonomous_rounds_consumed: 0,
@@ -1303,8 +461,8 @@ it("goal351 folds every durable Goal phase change at its stream cursor", () => {
   const paused = { ...goal, reference: { id: "goal-1", revision: "2" }, phase: "paused" as const, activation: "disarmed" as const };
   const seed = snapshot({ goal: { current: null } });
   const initialState = replaceFromSnapshot(seed, runtimeCursor(0));
-  const created = fold(initialState, [{ type: "goal_changed", view: { current: goal } }]);
-  const stopped = fold(created, [{ type: "goal_changed", view: { current: paused } }]);
+  const created=replaceFromSnapshot(snapshot({goal:{current:goal}}),"1",initialState);
+  const stopped=replaceFromSnapshot(snapshot({goal:{current:paused}}),"2",created);
   assert.equal(initialState.goal?.current, null);
   assert.equal(created.goal?.current?.phase, "active");
   assert.equal(created.goal?.current?.activation, "armed");
@@ -1314,35 +472,15 @@ it("goal351 folds every durable Goal phase change at its stream cursor", () => {
   assert.deepEqual(replaceFromSnapshot(snapshot({ goal: stopped.goal }), stopped.cursor).goal, stopped.goal);
 });
 
-
-it('T14 T19 canonical Tool result commitment is separate from execution-terminal settlement', () => {
-  const result=toolResult();
-  const occurrence={locator:{type:'by_message_id' as const,message_id:'m1'},block_index:0};
-  const started=fold(initial(),[
-    {type:'attempt_started',attempt_id:'a1',execution_settings:null,model:attemptModel('alpha/model-a')},
-    {type:'assistant_message_started',attempt_id:'a1',message_id:'m1',request_id:'r1'},
-    {type:'tool_call_started',position:0,foreground_position:0,attempt_id:'a1',message_id:'m1',block_index:0,call:{id:'call',tool_id:'tool',name:'native Tool'}},
-    {type:'tool_call_assembled',position:0,foreground_position:0,attempt_id:'a1',message_id:'m1',block_index:0,call:{id:'call',tool_id:'tool',name:'native Tool',arguments:{}},arguments_json:'{}'},
-    {type:'tool_execution_started',attempt_id:'a1',tool_call_id:'call',tool_id:'tool',occurrence},
-  ]);
-  const committed=fold(started,[{result_deferred:false,type:'tool_result_committed',attempt_id:'a1',occurrence,result,result_metadata_ref:null}]);
-  assert.equal(committed.attempt?.foreground[0]?.state.type,'running');
-  assert.deepEqual(committed.attempt?.foreground[0]?.committed_result,result);
-  const settled=fold(committed,[{type:'tool_execution_settled',attempt_id:'a1',tool_call_id:'call',tool_id:'tool',occurrence,result}]);
-  assert.equal(settled.attempt?.foreground[0]?.state.type,'settled');
-  assert.deepEqual(settled.attempt?.foreground[0]?.committed_result,result);
-});
-
-
 it('T14 T17 native Trace read-domain head remains in the locally Applied checkpoint', () => {
   const initial = snapshot();
   const state = replaceFromSnapshot(checkpointSnapshot(checkpoint(initial)), '0');
-  const trace: import('../../protocol/app-server/v107.ts').TracePage = {records: [{
+  const trace: import('../../protocol/app-server/v108.ts').TracePage = {records: [{
     id: 'request:J1', position: 'native-trace-1', kind: 'request', state: 'running', fields: [], collections: [],
     location: {attempt_id: 'attempt-1', step_id: 'turn-1'}, timing: {started_at: '2026-01-01T00:00:00Z'},
     calls: [], attachments: [], has_detail: true, truncated: false,
   }]};
-  const next = reduce(state, {cursor: '1', event: {type: 'read_domains_updated', transcript: initial.transcript, trace, occupancy: null, todos: null}});
+  const next = replaceFromSnapshot(checkpointSnapshot(checkpoint({...initial,trace},"1")),"1",state);
   assert.deepEqual(presentationCheckpoint(next)?.snapshot.trace, trace);
   assert.equal(next.cursor, '1');
   assert.deepEqual(next.attempt, state.attempt);

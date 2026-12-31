@@ -53,7 +53,7 @@ export function activationReceipt(raw: unknown): AgentToolItem | undefined {
 /** Adapt recorded native ToolResult JSON, never text diagnostics or live Agent state.
  * A successful RPC is a receipt; it does not establish that the child succeeded. */
 export function subagentToolDetails(tool: CardTool): AgentToolDetails {
-  const input = parseModelToolCall(tool.state.arguments)?.arguments;
+  const input = parseModelToolCall(tool.state.arguments);
   const task = string(input?.task) ?? string(input?.message);
   const target = string(input?.agent_id);
   const details: AgentToolDetails = { target, task, items: [] };

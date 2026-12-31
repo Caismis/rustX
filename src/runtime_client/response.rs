@@ -27,7 +27,7 @@ use crate::runtime::identity::{AttemptId, MessageId};
 /// Returns [`RuntimeClientError`](crate::runtime_client::types::RuntimeClientError) when the store read fails.
 pub fn identity_page(
     store: &dyn ConversationStore,
-    cut: &crate::observation::cut::CheckpointReadCut,
+    cut: &crate::observation::cut::ViewSources,
     domain: &str,
     cursor: u64,
     offset: u64,
@@ -89,7 +89,7 @@ pub fn identity_page(
     }
     Ok(crate::runtime_client::checkpoint::CheckpointPage {
         read_cut: cut.clone(),
-        cursor: crate::runtime_client::types::RuntimeClientCursor::new(cut.revision),
+
         domain: domain.into(),
         total,
         items,
@@ -103,7 +103,7 @@ pub fn identity_page(
 /// Returns [`RuntimeClientError`](crate::runtime_client::types::RuntimeClientError) when the store read fails.
 pub fn identity_read(
     store: &dyn ConversationStore,
-    cut: &crate::observation::cut::CheckpointReadCut,
+    cut: &crate::observation::cut::ViewSources,
     domain: &str,
     cursor: u64,
     item_offset: u64,

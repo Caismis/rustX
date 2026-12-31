@@ -7,6 +7,7 @@ use crate::runtime_client::{
     RUNTIME_CLIENT_PROTOCOL_VERSION, RequestId, RuntimeClientHost, RuntimeClientRequest,
     RuntimeClientResponse, RuntimeClientResult,
 };
+use base64::Engine as _;
 use rustx::durable::CanonicalStore;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -28,7 +29,7 @@ async fn t04_native_unix_initialize_and_checkpoint_never_carry_an_eight_mib_snap
         timestamp: None,
     });
     store.initialize(&[user]).unwrap();
-    let host = RuntimeClientHost::new_durable(store, None).unwrap();
+    let host = RuntimeClientHost::new_durable(store).unwrap();
     let endpoint = crate::runtime_client::RuntimeClientEndpoint::new_read_only(&host);
     let (client, server) = UnixStream::pair().unwrap();
     let (server_read, server_write) = server.into_split();
@@ -82,11 +83,38 @@ async fn t04_native_unix_initialize_and_checkpoint_never_carry_an_eight_mib_snap
     let Some(RuntimeClientResult::Checkpoint { checkpoint }) = response.result else {
         panic!("bounded native checkpoint")
     };
-    assert!(
-        checkpoint
-            .content
-            .iter()
-            .any(|binding| binding.content_ref.readable_end == expected_len)
+    let binding = checkpoint
+        .snapshot
+        .message_descriptors
+        .iter()
+        .flat_map(|descriptor| &descriptor.content)
+        .find(|binding| binding.content_ref.readable_end == expected_len)
+        .expect("deferred original message");
+    let suffix = "🙂\"\\\n".as_bytes();
+    let request = RuntimeClientRequest::ContentRead {
+        id: RequestId::new(3),
+        content_ref: binding.content_ref.as_ref().clone(),
+        offset: expected_len - suffix.len() as u64,
+        max_bytes: 64,
+    };
+    client_write
+        .write_all(&serde_json::to_vec(&request).unwrap())
+        .await
+        .unwrap();
+    client_write.write_all(b"\n").await.unwrap();
+    record.clear();
+    read.read_line(&mut record).await.unwrap();
+    let response: RuntimeClientResponse = serde_json::from_str(&record).unwrap();
+    let Some(RuntimeClientResult::ContentChunk { chunk }) = response.result else {
+        panic!("range at the end of the deferred message")
+    };
+    assert_eq!(chunk.end_offset, expected_len);
+    assert!(chunk.next_offset.is_none());
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD
+            .decode(chunk.data_base64)
+            .unwrap(),
+        suffix
     );
     assert!(checkpoint.snapshot.messages.len() <= 32);
     client_write.shutdown().await.unwrap();

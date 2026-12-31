@@ -125,37 +125,14 @@ impl CapabilityCoordinator {
         RuntimeRefreshAuthority,
         Result<PreparedCapabilityCandidate, CapabilityPreparationError>,
     ) {
-        let (inputs, mut authority, discovered) = {
-            let state = self.inner.state.lock().expect("capability state");
-            let inputs = self
-                .inner
-                .resource_inputs
-                .lock()
-                .expect("capability inputs")
-                .clone();
-            let authority = RuntimeRefreshAuthority::capture(&state, inputs.clone());
-            let skills = state.snapshot.skills();
-            let discovered = crate::skills::SkillDiscoveryOutcome {
-                observed_workspace: std::collections::BTreeMap::new(),
-                invalid: Vec::new(),
-                roots: skills.roots().to_vec(),
-                packages: skills
-                    .packages()
-                    .iter()
-                    .map(|package| (**package).clone())
-                    .collect(),
-                provenance: skills.provenance().to_vec(),
-                diagnostics: skills.diagnostics().to_vec(),
-            };
-            (inputs, authority, discovered)
-        };
+        let mut authority = self.runtime_refresh_authority();
         let result = async {
             let candidate = self
                 .prepare_candidate_from_inputs(
-                    inputs,
+                    authority.inputs.clone(),
                     true,
                     authority.snapshot.revision(),
-                    Some(discovered),
+                    Some(Arc::clone(authority.snapshot.skills())),
                     None,
                 )
                 .await?;

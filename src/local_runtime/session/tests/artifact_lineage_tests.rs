@@ -541,7 +541,7 @@ fn verify_copy(copy: &PreparedLineage, expected: &LineageSeed, artifact: bool, c
         }
         assert_eq!(inherited.canonical, canonical);
         assert_eq!(
-            inherited.messages,
+            inherited.canonical,
             store
                 .load_surface_snapshot(store.load_head().unwrap().revision)
                 .unwrap()

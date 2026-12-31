@@ -1,6 +1,6 @@
 import { cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
-import type { ForegroundToolExecution, RuntimeClientMessageDescriptor, RuntimeClientTranscriptEntry, RuntimeClientTranscriptPage } from '../../protocol/app-server/v107';
+import type { ForegroundToolExecution, RuntimeClientMessageDescriptor, RuntimeClientTranscriptEntry, RuntimeClientTranscriptPage } from '../../protocol/app-server/v108';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { CompactionCheckpoint } from '../src/app/agent/CompactionCheckpoint';
 import { deferredToolDescriptors } from '../src/bindings/deferred-tools';
@@ -39,9 +39,9 @@ it('cold remounts a deferred final response with its body, latest tail and follo
     const descriptor: RuntimeClientMessageDescriptor = { locator, role: 'assistant', kind: 'message', block_count: '1', tool_call_count: '0', tool_calls: [], turn_process: owner, completed_response, content: [], collections: [{ domain: 'messages.ledger:17.blocks', total: '1', revision: '0', loaded: '0' }] };
     const earlier: RuntimeClientTranscriptEntry = { cursor: '10', item: { type: 'message', message: { role: 'assistant', id: 'earlier', content: [{ type: 'text', text: 'Earlier answer' }] } }, completed_response: { ...completed_response, origin: { conversation_id: base.conversation_id, attempt_id: 'earlier' }, closing_locator: { type: 'by_message_id', message_id: 'earlier' }, closing_message_id: 'earlier' } };
     const head = { ...projectionHead('Deferred checkpoint'), checkpoint_id: '1', activation_id: '1', transcript_anchor: '20' };
-    server.handlers.set('conversation/checkpointPage', request => {
-      if (request.method !== 'conversation/checkpointPage' || request.params.domain !== 'messages.ledger:17.blocks') throw Error('Deferred final blocks');
-      return { type: 'checkpoint_page', page: { domain: request.params.domain, read_cut: cut, cursor: cut.revision, total: '1', items: [{ offset: '0', identity: 'text', value: { type: 'text', text: 'Deferred final answer' }, deferred: false, content: [] }], collections: [], next_offset: null } };
+    server.handlers.set('session/tracePage', request => {
+      if (request.method !== 'session/tracePage' || request.params.domain !== 'messages.ledger:17.blocks') throw Error('Deferred final blocks');
+      return { type: 'checkpoint_page', page: { domain: request.params.domain, read_cut: cut, total: '1', items: [{ offset: '0', identity: 'text', value: { type: 'text', text: 'Deferred final answer' }, deferred: false, content: [] }], collections: [], next_offset: null } };
     });
     const view = () => <JournalSourceProvider source={{ client: server.client, target: server.target('A'), cut: () => cut, owned: () => true }}><AgentTranscript snapshot={{ ...base, transcript: { entries: [earlier], deferred_entries: [{ offset: '20', identity: 'native-ledger:17', value: descriptor, content: [], deferred: true }] }, message_descriptors: [{ ...descriptor, turn_process: null, completed_response: null }] }} compactions={[{ head, content: <CompactionCheckpoint head={head}/> }]}/></JournalSourceProvider>;
     for (let mount = 0; mount < 2; mount++) {
@@ -65,14 +65,14 @@ it('a remounted expanded Tool rehydrates its deferred arguments without another 
   try {
     const cut = server.client.getSnapshot().views.A.checkpoint!.read_cut;
     const tool: ForegroundToolExecution = { occurrence: { locator: { type: 'by_message_id', message_id: 'm' }, block_index: 0 }, message_id: 'm', block_index: 0, call_id: 'call', tool_id: 'tool-read', name: 'read', assembly_complete: true, committed_result_deferred: false, state: { type: 'running', arguments: '' } };
-    server.handlers.set('conversation/checkpointPage', request => {
-      if (request.method !== 'conversation/checkpointPage') throw Error('Tool occurrence');
-      return { type: 'checkpoint_page', page: { domain: request.params.domain, read_cut: cut, cursor: cut.revision, total: '1', items: [{ offset: '0', identity: 'tool', value: { ...tool, state: { type: 'running', arguments: "{\"path\":\"deferred.txt\"}" } } as never, deferred: false, content: [] }], collections: [], next_offset: null } };
+    server.handlers.set('session/tracePage', request => {
+      if (request.method !== 'session/tracePage') throw Error('Tool occurrence');
+      return { type: 'checkpoint_page', page: { domain: request.params.domain, read_cut: cut, total: '1', items: [{ offset: '0', identity: 'tool', value: { ...tool, state: { type: 'running', arguments: "{\"path\":\"deferred.txt\"}" } } as never, deferred: false, content: [] }], collections: [], next_offset: null } };
     });
     const ui = render(<ToolDisclosureContext.Provider value={{ scope: 'native-conversation', choice: () => 'open', toggle: () => {}, openOnFailure: () => {} }}><JournalSourceProvider source={{ client: server.client, target: server.target('A'), cut: () => cut, owned: () => true }}><Tool tool={tool} messageId="m"/></JournalSourceProvider></ToolDisclosureContext.Provider>);
     await ui.findByText('deferred.txt');
     await waitFor(() => expect(ui.container.querySelector('[data-disclosure-row]')?.getAttribute('aria-expanded')).toBe('true'));
-    expect(server.requests.filter(row => row.request.method === 'conversation/checkpointPage')).toHaveLength(1);
+    expect(server.requests.filter(row => row.request.method === 'session/tracePage')).toHaveLength(1);
   } finally { server.client.dispose(); }
 });
 it('T11/T14 a historical deferred Tool row keeps its captured cut even when the same Message is present in the live tail',()=>{
@@ -94,7 +94,6 @@ it('T11/T14 a historical deferred Tool row keeps its captured cut even when the 
   expect(ui.queryByText('late native failure')).toBeNull();
 });
 
-
 it('T14 a deferred process seat displays only original native completion and exact final locator',()=>{
   const locator={type:'by_ledger_position' as const,position:17};
   const owner={attempt_id_source:null,conversation_id:'origin',attempt_id:'attempt-original',outcome:'completed' as const,control_cursor:'22',message_count:2,tool_call_count:0,
@@ -113,7 +112,6 @@ it('T14 a deferred process seat displays only original native completion and exa
   expect(ui.container.querySelector('[data-native-final-message]')).toBeNull();
   expect(JSON.stringify(page)).toBe(original);
 });
-
 
 it('deferred completion metadata stays in the native owner without adding raw-value UI to chat',async()=>{
  const server=new Server();await server.attached('A');

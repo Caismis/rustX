@@ -24,7 +24,10 @@ fn attempt_first_turn_family_preserves_ordered_facts_old_cut_and_single_publicat
         )
         .unwrap();
     let shared = start.observation.native_arc().unwrap();
-    assert!(Arc::ptr_eq(&shared, &turn.observation.native_arc().unwrap()));
+    assert!(Arc::ptr_eq(
+        &shared,
+        &turn.observation.native_arc().unwrap()
+    ));
     let family = shared.as_ref();
     assert_eq!(family.journal_range, Some((start.sequence, turn.sequence)));
     let NativeObservationTransition::AttemptFirstTurn {
@@ -51,20 +54,14 @@ fn attempt_first_turn_family_preserves_ordered_facts_old_cut_and_single_publicat
     assert_eq!(actual.cursor.get(), cursor.get() + 1);
     assert_eq!(actual.snapshot, expected.snapshot);
     assert_eq!(
-        actual.replay.back().unwrap().1.facts(),
-        expected.replay.back().unwrap().1.facts()
+        actual.checkpoint_candidate().unwrap(),
+        expected.checkpoint_candidate().unwrap()
     );
     assert_eq!(actual.snapshot.attempt.as_ref().unwrap().turn, 1);
-    let facts = actual.replay.back().unwrap().1.facts();
-    let started = facts
-        .iter()
-        .position(|fact| matches!(fact, RuntimeClientEvent::AttemptStarted { .. }))
-        .unwrap();
-    let turned = facts
-        .iter()
-        .position(|fact| matches!(fact, RuntimeClientEvent::AttemptTurnUpdated { turn: 1, .. }))
-        .unwrap();
-    assert!(started < turned);
+    assert_eq!(
+        actual.snapshot.attempt.as_ref().unwrap().phase,
+        RuntimeClientAttemptPhase::Running
+    );
     assert_eq!(old.checkpoint_candidate().unwrap(), old_checkpoint);
     actual.validate_source_prefix().unwrap();
     let published = actual.cursor;

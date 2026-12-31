@@ -1,6 +1,6 @@
 import {applicationReceipt} from './support/fixtures.ts';
 import {readCut} from './support/fixtures.ts';
-import { registrationId, inputIdOf } from "./support/app-server-peer.ts";
+import { inputIdOf } from "./support/app-server-peer.ts";
 import { checkpoint } from "./support/fixtures.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -69,7 +69,7 @@ test("pending edit/remove use exact observed CAS once, including stale results",
       const item = pending("9007199254740994", "9007199254740995", "original");
       const h = await harness(snapshot({ inbound: { pending: [item] } }));
       const view = new PendingInputView(terminal(), h.session, () => {}, () => {});
-      h.session.applyNotification({ jsonrpc: "2.0", method: "session/event", params: { registration_id: registrationId(h.target), target: h.target, cursor: "1", event: { type: "pending_inbound_changed", pending: [{ ...item, revision: "9007199254740996" }] } } });
+      h.transport.emit(h.target,checkpoint(snapshot({inbound:{pending:[{...item,revision:"9007199254740996"}]}}),"1"));
       const work = view.mutate(method === "inbound/edit" ? "edited" : undefined);
       const request = await nextRequest(h, method, 0);
       assert.deepEqual((request.params as MethodParams<typeof method>).expected, { sequence: item.sequence, revision: item.revision });
@@ -255,9 +255,10 @@ test("T12/T16 native application notifications reject reorder", async () => {
 
 test("settlement reads native response statistics instead of summing usage events", async () => {
   const h = await harness(snapshot({ attempt: attemptView() }));
-  h.session.applyNotification({ jsonrpc: "2.0", method: "session/event", params: {registration_id:registrationId(h.target), target: h.target, cursor: "1", event: { type: "attempt_settled", attempt_id: "a1", outcome: { type: "completed", finish_reason: { type: "stop" } } } } });
+  const attempt = attemptView({phase:{type:"settled",outcome:{type:"completed",finish_reason:{type:"stop"}}}});
+  h.transport.emit(h.target, checkpoint(snapshot({attempt}), "1"));
   const statistics = { turns: "1", steps: "1", completed_responses: "2", model_requests: "5", requests_with_usage: "4" };
-  h.session.applyNotification({ jsonrpc: "2.0", method: "session/event", params: {registration_id:registrationId(h.target), target: h.target, cursor: "2", event: { type: "read_domains_updated", trace: {records: []}, transcript: { statistics }, occupancy: null, todos: null } } });
+  h.transport.emit(h.target, checkpoint(snapshot({attempt,transcript:{statistics}}), "22"));
   assert.equal(h.transport.transportCount("session/checkpoint"), 1);
   assert.equal(h.transport.transportCount("session/subscribe"), 1);
   assert.deepEqual(h.session.state.statistics, statistics); h.client.close();
@@ -320,7 +321,6 @@ test("queued edit submits exact pre-submit whitespace and trailing newlines with
     h.client.close();
   }
 });
-
 
 test('T11 T15 a deferred queued Human input cannot be overwritten from its partial preview and remains removable', async () => {
   const item={...pending('9','2','partial'),deferred:true};

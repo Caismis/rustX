@@ -84,6 +84,101 @@ it('a rejected selection preserves failure and never sends with the old model', 
   expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
 });
 
+async function rejectRestoredModel() {
+  const attach = server.client.attach('A'), opening = await server.waitFor('thread/resume', 1);
+  server.handlers.set('session/setModel', () => { throw new RpcFailure({ code: -32000, message: 'Unavailable' }); });
+  const config = { model: 'restored', profile: 'high' };
+  const choice = expect(server.client.prepareAgentModel('A', config)).rejects.toThrow('Unavailable');
+  server.reply(opening); await attach; await choice;
+  return config;
+}
+
+it.each([false, true])('a confirmed model and profile restore send after rejection with prior reread %s', async reread => {
+  const config = await rejectRestoredModel();
+  if (reread) await server.client.repairAgentModel('A');
+  const snapshot = server.snapshots.get('A')!;
+  const publish = async (profile: string, available: boolean, revision: string) => {
+    snapshot.model = { ...snapshot.model!, configured: { model: config.model, profile },
+      effective: { ...snapshot.model!.effective!, model: config.model, profile },
+      unavailable: available ? undefined : 'Unavailable' };
+    snapshot.model_status = { available, binding_revision: revision, body_deferred: false };
+    await server.client.refresh('A');
+  };
+  await publish('low', true, '2');
+  await expect(server.client.send('A', 'wrong profile')).rejects.toThrow('Unavailable');
+  await publish('high', false, '3');
+  expect(server.client.getSnapshot().views.A.modelIntent?.phase).toBe('failed');
+  await publish('high', true, '4');
+  expect(server.client.getSnapshot().views.A.modelIntent).toBeUndefined();
+  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
+  await server.client.send('A', 'continue');
+  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(1);
+  expect(server.requests.filter(row => row.request.method === 'session/setModel')).toHaveLength(1);
+});
+
+it('a superseded checkpoint cannot release a send with the wrong model', async () => {
+  const config = await rejectRestoredModel();
+  await server.client.repairAgentModel('A');
+  const snapshot = server.snapshots.get('A')!, old = snapshot.model!;
+  snapshot.model = { ...old, configured: config, effective: { ...old.effective!, ...config } };
+  snapshot.model_status = { available: true, binding_revision: '2', body_deferred: false };
+  const unsubscribe = server.client.subscribe(() => {
+    const view = server.client.getSnapshot().views.A;
+    if (view.observationState !== 'following' || view.snapshot?.model_status?.binding_revision !== '2') return;
+    unsubscribe();
+    snapshot.model = old;
+    snapshot.model_status = { available: true, binding_revision: '3', body_deferred: false };
+    void server.client.refresh('A');
+  });
+  await server.client.refresh('A');
+  const view = server.client.getSnapshot().views.A;
+  expect(view.snapshot?.model_status?.binding_revision).toBe('3');
+  expect(view.observationState).toBe('following');
+  await expect(server.client.send('A', 'wrong model')).rejects.toThrow('Unavailable');
+  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
+});
+
+it('a refresh requested as resynchronization starts shares the pending checkpoint read', async () => {
+  const config = await rejectRestoredModel();
+  await server.client.repairAgentModel('A');
+  const snapshot = server.snapshots.get('A')!, old = snapshot.model!;
+  snapshot.model = { ...old, configured: config, effective: { ...old.effective!, ...config } };
+  snapshot.model_status = { available: true, binding_revision: '2', body_deferred: false };
+  const checkpoints = () => server.requests.filter(row => row.request.method === 'session/checkpoint').length;
+  const before = checkpoints();
+  server.held.add('session/checkpoint');
+  let another: Promise<void> | undefined;
+  const unsubscribe = server.client.subscribe(() => {
+    if (server.client.getSnapshot().views.A.attachment !== 'resynchronizing') return;
+    unsubscribe();
+    another = server.client.refresh('A');
+  });
+  const first = server.client.refresh('A');
+  const checkpoint = await server.waitFor('session/checkpoint', before + 1);
+  expect(checkpoints()).toBe(before + 1);
+  server.reply(checkpoint);
+  snapshot.model = old;
+  snapshot.model_status = { available: true, binding_revision: '3', body_deferred: false };
+  server.reply(await server.waitFor('session/checkpoint', before + 2));
+  await Promise.all([first, another]);
+  expect(server.client.getSnapshot().views.A.observationState).toBe('following');
+  await expect(server.client.send('A', 'wrong model')).rejects.toThrow('Unavailable');
+  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
+});
+
+it('confirmation of an earlier rejected choice cannot release a later rejected replacement', async () => {
+  const old = await rejectRestoredModel();
+  await server.client.repairAgentModel('A');
+  server.handlers.set('session/setModel', () => { throw new RpcFailure({ code: -32000, message: 'Profile archived' }); });
+  await expect(server.client.setAgentModel('A', { model: 'different', profile: 'high' })).rejects.toThrow('Profile archived');
+  const snapshot = server.snapshots.get('A')!;
+  snapshot.model = { ...snapshot.model!, configured: old, effective: { ...snapshot.model!.effective!, ...old } };
+  snapshot.model_status = { available: true, binding_revision: '2', body_deferred: false };
+  await server.client.refresh('A');
+  await expect(server.client.send('A', 'wrong model')).rejects.toThrow('Profile archived');
+  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
+});
+
 it('connection loss retires the choice and never replays it after reconnect', async () => {
   const attach = server.client.attach('A').catch(() => {}); await server.waitFor('thread/resume', 1);
   const chosen = server.client.prepareAgentModel('A', { model: 'old-connection' });

@@ -102,7 +102,7 @@ pub(crate) struct WorkflowBashIo<'a> {
 
 #[derive(Default)]
 pub(super) struct LeafExecutionOptions<'a> {
-    pub(super) parent: Option<(&'a ToolExecutionContext<'a>, super::Review)>,
+    pub(super) parent: Option<&'a ToolExecutionContext<'a>>,
     pub(super) code_review: Option<&'a Value>,
     pub(super) stdout: Option<BoundedStdoutCapture>,
     pub(super) programmatic_output: Option<&'a ProgrammaticOutput>,
@@ -324,7 +324,7 @@ pub(super) async fn invoke(
     match crate::tools::native::agents::resolve_agent_target(
         &prepared,
         None,
-        options.parent.and_then(|(p, _)| p.subagent.as_ref()),
+        options.parent.and_then(|p| p.subagent.as_ref()),
     ) {
         Ok(target) => prepared.agent_target = target,
         Err(error) => {
@@ -338,11 +338,14 @@ pub(super) async fn invoke(
     }
     let resource_permission = super::resource_permission(
         &prepared,
-        options.parent.and_then(|(p, _)| p.subagent.as_ref()),
+        options.parent.and_then(|p| p.subagent.as_ref()),
         services.lifecycle.approval_mode(),
     );
     let view = crate::agent::PreToolView {
-        script_capabilities: None,
+        bash_analysis: prepared
+            .bash_analysis
+            .as_deref()
+            .filter(|_| options.code_review.is_none()),
         task: services.task.as_deref(),
         conversation_id: runtime.conversation_id(),
         execution: services.execution.clone(),
@@ -357,7 +360,6 @@ pub(super) async fn invoke(
             .and_then(|target| target.review.as_ref())
             .unwrap_or(reviewed),
         audit_arguments: reviewed,
-        elevation_reason: prepared.elevation_reason.as_deref(),
         workspace_root: Some(runtime.workspace().root()),
         mutation_target: prepared
             .mutation_target
@@ -373,31 +375,13 @@ pub(super) async fn invoke(
                 crate::tools::native::fleet::MANAGE_ID | crate::tools::native::fleet::SPAWN_ID
             ) =>
         {
-            authorize_proposal(
-                services,
-                view,
-                cancellation,
-                options.parent.map(|(parent, _)| parent),
-                &mut executor,
-            )
-            .await
-            .map_err(|error| {
-                LeafInvocationError::Control(InvocationControlFailure::Authority(error.to_string()))
-            })
-        }
-        Ok(()) if let Some((_, review)) = options.parent => {
-            if review != super::Review::HumanApproved
-                && let Some(reason) = services
-                    .lifecycle
-                    .pre_tool_policy()
-                    .deterministic_denial(&view)
-            {
-                Ok(Authorization::Stopped(terminal(
-                    ToolExecutionStatus::Denied { reason },
-                )))
-            } else {
-                Ok(review.authorize_child(resource_permission))
-            }
+            authorize_proposal(services, view, cancellation, options.parent, &mut executor)
+                .await
+                .map_err(|error| {
+                    LeafInvocationError::Control(InvocationControlFailure::Authority(
+                        error.to_string(),
+                    ))
+                })
         }
         Ok(()) => authorize(&services.lifecycle, &view, cancellation)
             .await
@@ -416,7 +400,7 @@ pub(super) async fn invoke(
         Ok(Authorization::Stopped(result)) => Ok(Some(result)),
         Err(error) => Err(error),
     };
-    let code = options.parent.and_then(|(parent, _)| parent.code_mode);
+    let code = options.parent.and_then(|parent| parent.code_mode);
     let settled = match ready {
         Ok(None)
             if prepared.invocation.mode == crate::tools::types::ToolInvocationMode::Background =>
@@ -439,7 +423,7 @@ pub(super) async fn invoke(
         }
         Ok(None) => {
             let progress = NativeProgress::default();
-            let mut context = if let Some((parent, _)) = options.parent {
+            let mut context = if let Some(parent) = options.parent {
                 let mut child = parent.reborrow(cancellation.clone(), &progress);
                 child.code_mode = None;
                 child.native = registration.foreground().is_composite().then(|| {

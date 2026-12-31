@@ -9,20 +9,11 @@
 //! - explicit detach (or drop) releases attachment ownership;
 //! - reconnecting always receives a new attachment identity;
 //! - request ids are scoped to one attachment and never carry across;
-//! - cursor/replay state belongs to the runtime observation stream, not
-//!   to the attachment: a detached client resuming later subscribes after
-//!   the cursor it last observed.
-//!
-//! Detaching an attachment is **never** cancellation: it changes only
-//! attachment state and leaves every semantic runtime fact (the current
-//! attempt, conversation-owned background work, mailbox contents, canonical
-//! history, capability state) untouched. The attachment observes and
-//! controls the conversation runtime through the host's projection/control
-//! adapter; it owns no semantic runtime state itself.
+//! - an attachment may resume from a version in the same runtime incarnation.
 
 use std::sync::{Arc, Mutex, Weak};
 
-use super::host::{ClientInner, EventDelivery, EventSubscription};
+use super::host::{ClientInner, ViewDelivery, ViewSubscription};
 use crate::runtime_client::types::{
     AttachmentId, RuntimeClientError, RuntimeClientRequest, RuntimeClientResponse,
     RuntimeClientResult,
@@ -51,7 +42,7 @@ pub struct RuntimeAttachment {
     inner: Weak<ClientInner>,
     read_only: bool,
     authority: Arc<Mutex<bool>>,
-    subscription: Mutex<Option<EventSubscription>>,
+    subscription: Mutex<Option<ViewSubscription>>,
 }
 
 impl RuntimeAttachment {
@@ -420,8 +411,8 @@ impl RuntimeAttachment {
                 limit,
                 ..
             } => inner.transcript_page(before_cursor, limit),
-            RuntimeClientRequest::SubscribeEvents { after_cursor, .. } => {
-                match inner.subscribe_events(&self.attachment_id, after_cursor) {
+            RuntimeClientRequest::SubscribeView { after_cursor, .. } => {
+                match inner.subscribe_view(&self.attachment_id, after_cursor) {
                     Ok((subscription, result)) => {
                         self.store_subscription(subscription);
                         Ok(result)
@@ -489,7 +480,7 @@ impl RuntimeAttachment {
             } => inner.job_list(active_only, cursor.as_deref()),
             RuntimeClientRequest::AgentStatus { agent_id, .. } => inner.agent_status(&agent_id),
             RuntimeClientRequest::AgentList { .. } => inner.domain_page("agents", 0, 32),
-            RuntimeClientRequest::ObserveEvents { .. }
+            RuntimeClientRequest::ObserveView { .. }
             | RuntimeClientRequest::AgentObserve { .. }
             | RuntimeClientRequest::AgentStatistics { .. }
             | RuntimeClientRequest::AgentTrace { .. }
@@ -606,11 +597,9 @@ impl RuntimeAttachment {
                     .interaction_value_read_async(interaction, path, (*offset, *max_bytes))
                     .await,
             ),
-            RuntimeClientRequest::ObserveEvents { after_cursor, .. } => Some(
-                inner
-                    .observe_events(&self.attachment_id, *after_cursor)
-                    .await,
-            ),
+            RuntimeClientRequest::ObserveView { after_cursor, .. } => {
+                Some(inner.observe_view(&self.attachment_id, *after_cursor).await)
+            }
             RuntimeClientRequest::AgentObserve {
                 agent_id, after, ..
             } => Some(inner.agent_observe(agent_id, after.clone()).await),
@@ -725,22 +714,22 @@ impl RuntimeAttachment {
     /// Subscribes to the observation stream after a serviceable cursor and
     /// returns the direct delivery handle.
     ///
-    /// The subscription is also stored so `next_event` can poll it; a
+    /// The subscription is also stored so `next_view` can poll it; a
     /// later re-subscription replaces it (the old channel closes).
     ///
     /// # Errors
     ///
     /// Returns [`RuntimeClientError::NotAttached`] after detach and
-    /// [`RuntimeClientError::ResyncRequired`] for an unserviceable cursor.
+    /// [`RuntimeClientError::InvalidRequest`] for a future version.
     ///
     /// # Panics
     ///
     /// Panics only if the attachment subscription lock is poisoned, which
     /// would mean a previous operation panicked while holding the lock.
-    pub fn subscribe_events(
+    pub fn subscribe_view(
         &self,
         after_cursor: super::types::RuntimeClientCursor,
-    ) -> Result<EventSubscription, RuntimeClientError> {
+    ) -> Result<ViewSubscription, RuntimeClientError> {
         let inner = self
             .inner
             .upgrade()
@@ -748,7 +737,7 @@ impl RuntimeAttachment {
         if !self.is_attached() {
             return Err(RuntimeClientError::NotAttached);
         }
-        match inner.subscribe_events(&self.attachment_id, after_cursor) {
+        match inner.subscribe_view(&self.attachment_id, after_cursor) {
             Ok((subscription, _result)) => {
                 self.store_subscription(subscription.clone());
                 Ok(subscription)
@@ -760,14 +749,14 @@ impl RuntimeAttachment {
     /// The delivery handle of the active subscription, when one exists.
     ///
     /// The handle shares the one registration; it exists so a transport can
-    /// pump events without holding any attachment lock across an await.
+    /// deliver views without holding any attachment lock across an await.
     ///
     /// # Panics
     ///
     /// Panics only if the attachment subscription lock is poisoned, which
     /// would mean a previous operation panicked while holding the lock.
     #[must_use]
-    pub fn subscription(&self) -> Option<EventSubscription> {
+    pub fn subscription(&self) -> Option<ViewSubscription> {
         self.subscription
             .lock()
             .expect("attachment subscription lock poisoned")
@@ -776,9 +765,9 @@ impl RuntimeAttachment {
 
     /// Whether this exact registration has been replaced by a later one.
     ///
-    /// Resync legitimately re-subscribes while a consumer is parked on the
+    /// A client can re-subscribe while a consumer is parked on the
     /// previous registration. Without this, that consumer's
-    /// [`EventDelivery::Closed`] would be indistinguishable from the end of
+    /// [`ViewDelivery::Closed`] would be indistinguishable from the end of
     /// residency, and repairing a projection would retire the attachment that
     /// asked for the repair. The host registration is authoritative: its
     /// replacement precedes publication of the attachment's local delivery
@@ -788,7 +777,7 @@ impl RuntimeAttachment {
     ///
     /// Panics only if the native host state lock is poisoned.
     #[must_use]
-    pub fn superseded(&self, observed: &EventSubscription) -> bool {
+    pub fn superseded(&self, observed: &ViewSubscription) -> bool {
         self.inner
             .upgrade()
             .is_some_and(|inner| inner.subscription_superseded(&self.attachment_id, observed))
@@ -796,16 +785,16 @@ impl RuntimeAttachment {
 
     /// Waits for the next delivery of the active subscription.
     ///
-    /// Returns [`EventDelivery::Closed`] when no subscription is active or
+    /// Returns [`ViewDelivery::Closed`] when no subscription is active or
     /// the subscription was released (detach or re-subscription).
     ///
     /// # Panics
     ///
     /// Panics only if the attachment subscription lock is poisoned, which
     /// would mean a previous operation panicked while holding the lock.
-    pub async fn next_event(&self) -> EventDelivery {
+    pub async fn next_view(&self) -> ViewDelivery {
         let Some(subscription) = self.subscription() else {
-            return EventDelivery::Closed;
+            return ViewDelivery::Closed;
         };
         subscription.next().await
     }
@@ -817,10 +806,10 @@ impl RuntimeAttachment {
     /// Panics only if the attachment subscription lock is poisoned, which
     /// would mean a previous operation panicked while holding the lock.
     #[must_use]
-    pub fn try_next_event(&self) -> EventDelivery {
+    pub fn try_next_view(&self) -> ViewDelivery {
         match self.subscription() {
             Some(subscription) => subscription.try_next(),
-            None => EventDelivery::Closed,
+            None => ViewDelivery::Closed,
         }
     }
 
@@ -845,7 +834,7 @@ impl RuntimeAttachment {
         drop(previous);
     }
 
-    pub(crate) fn store_subscription(&self, subscription: EventSubscription) {
+    pub(crate) fn store_subscription(&self, subscription: ViewSubscription) {
         let previous = self
             .subscription
             .lock()

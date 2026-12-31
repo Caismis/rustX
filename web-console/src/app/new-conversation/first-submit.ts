@@ -4,7 +4,7 @@ import { uploadOperationId } from '../../../../protocol/app-server/upload';
 import { isOutcomeUncertain } from '../../client/errors';
 import { WorkspaceHostError } from '../../../shared/workspaces/host';
 import type { AppServerClient } from '../../client/app-server';
-import type { SessionModelConfig, UploadReceipt, UploadOutcome } from '../../../../protocol/app-server/v107';
+import type { SessionModelConfig, UploadReceipt, UploadOutcome } from '../../../../protocol/app-server/v108';
 
 export interface FirstDraft { submission?: ComposerSubmission; workspaceId: string; workspaceAuthority?: string; text: string; files: readonly File[]; attachmentIds?: readonly string[]; model?: SessionModelConfig }
 export interface CreatedSession { id: string; node?: string; conversation: string; diagnostic?: string }
@@ -51,14 +51,15 @@ const uncertain = (error: unknown) => isOutcomeUncertain(error) || error instanc
 function live(port: FirstSubmitPort) { if (!port.current()) throw new Error('Authority changed. No operation was replayed.'); }
 
 /** One client-lifetime owner of first submissions, indexed by the original draft
- * binding until acknowledgement, then by exact native Session. This is local
+ * binding until acknowledgement, then by exact native Conversation. This is local
  * intent, never canonical history or a durable queue. Render only subscribes.
  * No cancellation of promises: their acknowledged facts must still be captured.
  * Fences prevent the *next* dispatch, never erase the previous acknowledgement. */
 export class FirstSubmissions {
   private recovery = new Set<FirstSubmission>();
   private drafts = new Map<string, FirstSubmission>();
-  private sessions = new Map<string, FirstSubmission>();
+  private sessions = new Map<string, Map<string | undefined, FirstSubmission>>();
+  constructor(private readonly conversation?: (id: string) => string | undefined) {}
   private listeners = new Set<() => void>();
   private disposed = false;
   private authority = 0;
@@ -72,12 +73,25 @@ export class FirstSubmissions {
   retireAuthority() { this.authority++; this.refreshDetached(); for (const listener of this.listeners) listener(); }
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   draft = (binding: string) => this.drafts.get(`${this.authority}:${binding}`);
-  session = (id: string) => this.sessions.get(`${this.authority}:${id}`);
+  session = (id: string): FirstSubmission | undefined => {
+    const branches = this.sessions.get(`${this.authority}:${id}`);
+    if (!branches) return;
+    const conversation = this.conversation?.(id);
+    if (!conversation && branches.size === 1) return branches.values().next().value;
+    return branches.get(conversation);
+  };
   private publish(value: FirstSubmission) {
     if (this.disposed) return;
     this.drafts.set(`${value.authority}:${value.binding}`, value);
     const sessionId = value.session?.id ?? value.existingSessionId;
-    if (sessionId) this.sessions.set(`${value.authority}:${sessionId}`, value);
+    if (sessionId) {
+      const key = `${value.authority}:${sessionId}`;
+      const branches = this.sessions.get(key) ?? new Map<string | undefined, FirstSubmission>();
+      const conversation = value.session?.conversation ?? value.draft.submission?.conversation?.conversation_id;
+      if (conversation && branches.get(undefined)?.binding === value.binding) branches.delete(undefined);
+      branches.set(conversation, value);
+      this.sessions.set(key, branches);
+    }
     this.refreshDetached();
     for (const listener of this.listeners) listener();
   }
@@ -209,7 +223,10 @@ const owners = new WeakMap<AppServerClient, FirstSubmissions>();
 export function firstSubmissions(client: AppServerClient): FirstSubmissions {
   let owner = owners.get(client);
   if (!owner) {
-    const created = new FirstSubmissions();
+    const created = new FirstSubmissions(id => {
+      const view = client.getSnapshot().views[id];
+      return view?.nodeConversationId ?? view?.target?.conversation_id ?? view?.snapshot?.conversation_id;
+    });
     client.onAuthorityRetired(() => created.retireAuthority());
     client.onDispose(() => created.dispose());
     owners.set(client, created);

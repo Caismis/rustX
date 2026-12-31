@@ -534,16 +534,13 @@ impl RuntimeInner {
             timestamp: self.clock.now(),
             event: crate::events::types::RuntimeEvent::ConfigurationApplied { change },
         };
-        let (event, cursor) = self
+        let (event, _) = self
             .store
             .append_configuration_change(event, &content.instructions, &content.catalog)
             .map_err(|error| error.to_string())?;
         self.observe(ConversationObservation::Published {
             journal_sequence: event.sequence,
-            observation: Box::new(ConversationObservation::ConfigurationApplied {
-                event: Box::new(event),
-                cursor,
-            }),
+            observation: Box::new(ConversationObservation::ConfigurationApplied),
         });
         Ok(())
     }

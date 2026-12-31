@@ -3,10 +3,6 @@
 //! Upstream pin: `zai-org/ZCode@b95ebaffeab641907b38652f45c1502bd762972d`
 //! (Apache-2.0). Parser: `brush-parser` 0.4.x (MIT), used instead of `ZCode`'s
 //! TypeScript `unbash`.
-//!
-//! Parse failures, unsupported constructs, dynamic executable names, and
-//! unresolved behavior never count as proven read-only. Unproven is distinct
-//! from known-malicious: Plan elevates and Automatic reviews.
 
 macro_rules! zcode_port_mod {
     ($($name:ident),+ $(,)?) => {
@@ -33,17 +29,20 @@ zcode_port_mod!(
     callbacks, commands, direct, flags, flags_walk, io, parse, policy, types
 );
 
+mod routine;
+
 use parse::analyze_bash_command;
-use policy::{analysis_contains_git, evaluate_bash_readonly_policy, has_known_bash_write_option};
+use policy::{evaluate_bash_readonly_policy, has_known_bash_write_option};
 use serde::{Deserialize, Serialize};
 
 /// Structured classification of one Bash command for permission admission.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum BashReadonlyClass {
+pub enum BashClass {
     /// Every analyzed member is proven read-only under the native checker.
     Readonly,
-    /// Analysis could not prove read-only behavior.
+    Routine,
+    /// The command needs review in Automatic.
     Unproven {
         /// Bounded deterministic explanation for audit/review.
         reason: String,
@@ -52,11 +51,9 @@ pub enum BashReadonlyClass {
 
 /// Structured analysis facts retained for review and audit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BashReadonlyAnalysis {
+pub struct BashAnalysis {
     /// Final classification.
-    pub class: BashReadonlyClass,
-    /// Normalized command text that was analyzed.
-    pub command: String,
+    pub class: BashClass,
     /// Number of simple commands collected from the AST.
     pub command_count: usize,
     /// True when the AST walk observed redirects.
@@ -67,104 +64,56 @@ pub struct BashReadonlyAnalysis {
     pub unsupported_node_types: Vec<String>,
 }
 
-/// Analyzes whether a Bash command is proven read-only.
+/// Classifies a complete command before applying the execution mode.
 #[must_use]
-pub fn analyze_bash_readonly(command: &str) -> BashReadonlyAnalysis {
-    let command = command.trim().to_owned();
-    if command.is_empty() {
-        return BashReadonlyAnalysis {
-            class: BashReadonlyClass::Unproven {
-                reason: "empty Bash command is not proven read-only".to_owned(),
-            },
-            command,
-            command_count: 0,
-            has_redirects: false,
-            has_dynamic_words: false,
-            unsupported_node_types: Vec::new(),
-        };
-    }
-
-    let ast = analyze_bash_command(&command);
-    let facts = |class: BashReadonlyClass| BashReadonlyAnalysis {
-        class,
-        command: command.clone(),
+pub fn analyze_bash(command: &str) -> BashAnalysis {
+    let ast = analyze_bash_command(command);
+    BashAnalysis {
+        class: classify(&ast),
         command_count: ast.commands.len(),
         has_redirects: ast.has_redirects,
         has_dynamic_words: ast.has_dynamic_words,
-        unsupported_node_types: ast.unsupported_node_types.clone(),
-    };
+        unsupported_node_types: ast.unsupported_node_types,
+    }
+}
 
+fn classify(ast: &types::BashAstAnalysis) -> BashClass {
+    let unproven = |reason: &str| BashClass::Unproven {
+        reason: reason.to_owned(),
+    };
     if ast.has_parse_errors {
-        return facts(BashReadonlyClass::Unproven {
-            reason: "Bash parse failure is not proven read-only".to_owned(),
-        });
+        return unproven("Bash parse failed");
     }
     if !ast.is_permission_safe() {
-        let detail = if ast.has_dynamic_words {
-            "dynamic shell expansions are not proven read-only"
-        } else if !ast.unsupported_node_types.is_empty() {
-            "unsupported shell constructs are not proven read-only"
+        return unproven(if ast.has_dynamic_words {
+            "dynamic shell expansions"
         } else {
-            "Bash command is not permission-safe"
-        };
-        return facts(BashReadonlyClass::Unproven {
-            reason: detail.to_owned(),
+            "unsupported shell constructs"
         });
     }
     if ast.commands.is_empty() {
-        return facts(BashReadonlyClass::Unproven {
-            reason: "no simple commands to classify".to_owned(),
-        });
+        return unproven("no simple commands to classify");
     }
-    if analysis_contains_git(&ast.commands) {
-        return facts(BashReadonlyClass::Unproven {
-            reason: "Git helpers and repository configuration are not bound to the read-only proof"
-                .to_owned(),
-        });
-    }
-
-    let mut has_readonly = false;
+    let mut routine = false;
+    let mut changes_directory = false;
     for part in &ast.commands {
-        if has_known_bash_write_option(part) {
-            return facts(BashReadonlyClass::Unproven {
-                reason: format!("command `{}` has a known write/exec option", part.name),
-            });
+        let argv = io::strip_safe_command_wrappers(&part.argv);
+        changes_directory |= argv.first().is_some_and(|name| name == "cd");
+        if has_known_bash_write_option(argv) {
+            return unproven("known write or exec option");
         }
-        match evaluate_bash_readonly_policy(part) {
-            Some(true) => has_readonly = true,
-            Some(false) => {
-                return facts(BashReadonlyClass::Unproven {
-                    reason: format!(
-                        "command `{}` is not on the read-only policy",
-                        if part.name.is_empty() {
-                            "<empty>"
-                        } else {
-                            part.name.as_str()
-                        }
-                    ),
-                });
-            }
-            None => {
-                return facts(BashReadonlyClass::Unproven {
-                    reason: format!(
-                        "command `{}` has unresolved read-only policy",
-                        if part.name.is_empty() {
-                            "<empty>"
-                        } else {
-                            part.name.as_str()
-                        }
-                    ),
-                });
-            }
+        if evaluate_bash_readonly_policy(part, argv) == Some(true) {
+            continue;
         }
+        if part.has_redirects || !part.env_assignments.is_empty() || !routine::routine(&part.argv) {
+            return unproven("command or arguments outside the read-only and routine policies");
+        }
+        routine = true;
     }
-
-    if has_readonly {
-        facts(BashReadonlyClass::Readonly)
-    } else {
-        facts(BashReadonlyClass::Unproven {
-            reason: "no proven read-only command in the pipeline".to_owned(),
-        })
+    match (routine, changes_directory) {
+        (false, _) => BashClass::Readonly,
+        (true, false) => BashClass::Routine,
+        (true, true) => unproven("working directory change before or after routine work"),
     }
 }
 
@@ -173,18 +122,18 @@ mod tests {
     use super::*;
 
     fn assert_readonly(command: &str) {
-        let analysis = analyze_bash_readonly(command);
+        let analysis = analyze_bash(command);
         assert!(
-            matches!(analysis.class, BashReadonlyClass::Readonly),
+            matches!(analysis.class, BashClass::Readonly),
             "{command} should be readonly, got {:?}",
             analysis.class
         );
     }
 
     fn assert_unproven(command: &str) {
-        let analysis = analyze_bash_readonly(command);
+        let analysis = analyze_bash(command);
         assert!(
-            matches!(analysis.class, BashReadonlyClass::Unproven { .. }),
+            matches!(analysis.class, BashClass::Unproven { .. }),
             "{command} should be unproven, got {:?}",
             analysis.class
         );
@@ -241,11 +190,6 @@ mod tests {
             "ls | rm",
             "curl http://x",
             "git commit -am x",
-            "git show HEAD",
-            "git log -p -1",
-            "git diff",
-            "git show --no-textconv HEAD",
-            "git log --no-ext-diff -p -1",
             "git diff -- --no-ext-diff --no-textconv",
             "env rm -rf /",
             "git branch feature",
@@ -304,16 +248,55 @@ mod tests {
     }
 
     #[test]
-    fn git_requires_configuration_bound_authorization_even_with_helper_flags() {
+    fn routine_commands_never_count_as_readonly() {
         for command in [
             "git status",
             "git status --porcelain",
+            "git status .",
+            "git status --short src/lib.rs",
+            "git diff .",
+            "git diff -- .",
+            "git log .",
+            "git log -- .",
             "git diff",
             "git diff --cached --no-ext-diff --no-textconv",
-            "git diff --no-ext-diff --no-textconv",
+            "git diff -- src/lib.rs",
+            "git show HEAD",
             "git show --no-ext-diff --no-textconv HEAD",
             "git log --no-ext-diff --no-textconv --oneline",
-            "git log --no-ext-diff --no-textconv --format=pretty_alias",
+            "git log -p -1",
+            "git log --no-ext-diff -p -1",
+            "git show --no-textconv HEAD",
+            "cargo build --locked",
+            "cargo check --workspace --all-targets",
+            "cargo test --all-features -p rustx --lib",
+            "cargo test parser::tests",
+            "cargo fmt --all -- --check",
+            "cargo clippy -- -D warnings",
+            "npm test",
+            "pnpm test",
+            "npm run build",
+            "pnpm run build",
+            "pnpm build",
+            "pytest -q tests",
+            "ruff check --fix src",
+            "ruff format .",
+            "tsc --noEmit",
+            "eslint --fix src",
+            "prettier --write src/index.ts",
+            "vitest run test/one.ts",
+            "mkdir -p reports/daily",
+            "git status && cargo test | cat",
+            "pwd; cargo build || cargo check",
+        ] {
+            assert_eq!(analyze_bash(command).class, BashClass::Routine, "{command}");
+        }
+    }
+
+    #[test]
+    fn command_arguments_and_the_complete_list_must_qualify() {
+        for command in [
+            "git log --format=pretty_alias",
             "git branch -a",
             "git tag --list",
             "git remote -v",
@@ -322,16 +305,43 @@ mod tests {
             "git rev-parse --show-toplevel",
             "git --version",
             "command git status",
-            "ls | git show --no-ext-diff --no-textconv HEAD",
+            "git push",
+            "git diff --ext-diff",
+            "git status -- ../outside",
+            "cargo publish",
+            "cargo build --config config.toml",
+            "cargo test --manifest-path ../Cargo.toml",
+            "cargo test -- --ignored",
+            "cargo fmt -- --config-path /tmp/fmt",
+            "cargo clippy --fix",
+            "npm run deploy",
+            "pnpm publish",
+            "npm test -- --script-shell=other",
+            "pytest -p plugin",
+            "ruff check --config config.toml",
+            "ruff format ../outside",
+            "tsc --outDir /tmp",
+            "eslint --config foo.js",
+            "prettier --plugin extra",
+            "vitest run --config x",
+            "mkdir ../outside",
+            "mkdir -p /tmp/a",
+            "mkdir .git/hooks",
+            "mkdir .agents",
+            "mkdir -m 777 out",
+            "cargo test && git push",
+            "cargo check || rm -r out",
+            "npm run build > out",
+            "cargo test | sh",
+            "cd .. && cargo test",
+            "cargo test $args",
+            "FOO=x cargo check",
+            "cargo test &",
+            "git status; ./script",
+            "mkdir -p ~",
+            "cargo build; (pwd)",
         ] {
-            let analysis = analyze_bash_readonly(command);
-            let BashReadonlyClass::Unproven { reason } = analysis.class else {
-                panic!("{command} bypassed configuration-bound authorization");
-            };
-            assert!(
-                reason.contains("repository configuration"),
-                "{command}: {reason}"
-            );
+            assert_unproven(command);
         }
     }
 
@@ -356,8 +366,8 @@ mod tests {
 
     #[test]
     fn extends_structured_facts() {
-        let analysis = analyze_bash_readonly("ls | cat");
-        assert!(matches!(analysis.class, BashReadonlyClass::Readonly));
+        let analysis = analyze_bash("ls | cat");
+        assert!(matches!(analysis.class, BashClass::Readonly));
         assert_eq!(analysis.command_count, 2);
         assert!(!analysis.has_dynamic_words);
     }

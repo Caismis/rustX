@@ -21,7 +21,7 @@ pub enum ResourcePermissionValue {
     Allow,
     /// Require human approval for the exact frozen invocation.
     Ask,
-    /// Hard-deny this invocation; elevation cannot override it.
+    /// Deny this invocation in the selected mode.
     Deny,
 }
 

@@ -436,19 +436,15 @@ async fn real_child_resumes_same_identity_history_and_frozen_authority() {
     assert_eq!(older_outline.total, 2);
     assert_eq!(older_outline.turns[0], first_turn);
     assert!(older_outline.cut.mutation_revision > first_outline.cut.mutation_revision);
-    let expired = process
-        .call(Method::AgentTranscript {
-            target: process.target(),
-            agent_id: first.agent_id.clone(),
-            at: rustx::durable::reading::ConversationWindowAt::TurnOrdinal {
-                ordinal: first_turn.ordinal,
-                cut: first_outline.cut.clone(),
-            },
-            limit: 1,
-        })
-        .await;
-    assert!(
-        matches!(expired, Err(failure) if matches!(failure.error.data, Some(ErrorData::ContentSourceUnavailable)))
+    assert_eq!(
+        child_turn_window(
+            &mut process,
+            &first.agent_id,
+            first_turn.ordinal,
+            &first_outline.cut,
+        )
+        .await,
+        frozen_location
     );
     let located = child_turn_window(
         &mut process,
@@ -553,6 +549,16 @@ async fn real_child_resumes_same_identity_history_and_frozen_authority() {
     assert_eq!(recovered_outline.total, 2);
     assert_eq!(recovered_outline.turns[0], first_turn);
     assert_eq!(recovered_outline.turns[1], newest_outline.turns[0]);
+    assert_eq!(
+        child_turn_window(
+            &mut recovered,
+            &first.agent_id,
+            first_turn.ordinal,
+            &first_outline.cut,
+        )
+        .await,
+        frozen_location
+    );
     let third = recovered
         .call(Method::AgentSendMessage {
             target: recovered.target(),
@@ -854,7 +860,7 @@ async fn child_turn_window(
 }
 
 struct ColdTraceEvidence {
-    cut: rustx::observation::cut::CheckpointReadCut,
+    cut: rustx::observation::cut::ViewSources,
     domain: String,
     item_offset: u64,
     path: Vec<String>,
@@ -880,7 +886,7 @@ async fn cold_trace_evidence(
     let cut = page.read_cut.expect("standalone cold Trace read evidence");
     assert_eq!(cut.conversation_id, agent.child_conversation_id);
     assert_eq!(cut.activation_id.as_ref(), Some(&agent.activation_id));
-    assert_eq!(cut.revision, 0);
+    assert!(cut.live.is_none());
     assert_eq!(cut.source_cut.as_ref().unwrap().read.journal, cut.through);
     let terminal = page
         .records
@@ -967,7 +973,7 @@ async fn assert_trace_cut_rejected(
     process: &mut Parent,
     agent: &rustx::runtime_client::snapshot::RuntimeClientAgent,
     evidence: &ColdTraceEvidence,
-    cut: &rustx::observation::cut::CheckpointReadCut,
+    cut: &rustx::observation::cut::ViewSources,
 ) {
     let result = process
         .call(Method::ConversationCheckpointValueRead {

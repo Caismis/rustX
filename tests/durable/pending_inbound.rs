@@ -623,6 +623,18 @@ fn a_seeded_surface_history_must_replay_against_the_seeded_ledger() {
         ),
         Err(ConversationStoreError::InvalidReference(_))
     ));
+    assert!(matches!(
+        LineageSeed::replayed(
+            vec![live.clone(), live],
+            vec![
+                SurfaceOp::Append {
+                    message_id: MessageId::new("msg-live")
+                };
+                2
+            ],
+        ),
+        Err(ConversationStoreError::InvalidReference(_))
+    ));
     assert!(
         serde_json::from_value::<SurfaceOp>(
             serde_json::json!({"op":"replace","start":"a","end":"b","replacement":"summary"})

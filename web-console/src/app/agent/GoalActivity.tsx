@@ -14,7 +14,7 @@ export function goalActivityLabel(tx: Translate, tool: CardTool): string | undef
   const success = tool.state.type === 'settled' && tool.state.result.status.type === 'success';
   if (operation === 'start') return success ? tx('agent:copy.goal-started') : tx('agent:copy.starting-goal');
   if (operation === 'check') return success ? tx('agent:copy.goal-checked') : tx('agent:copy.checking-goal');
-  const action = parseModelToolCall(tool.state.arguments)?.arguments.action;
+  const action = parseModelToolCall(tool.state.arguments)?.action;
   return success && action === 'complete' ? tx('agent:copy.goal-completed') : success && action === 'blocked' ? tx('agent:copy.goal-blocked') : tx('agent:copy.updating-goal');
 }
 

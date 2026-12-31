@@ -321,6 +321,43 @@ pub(super) fn selected_snapshot_fixture() -> (SqliteConversationStore, RequestSn
 }
 
 #[test]
+fn history_reconstructs_one_verified_snapshot_and_distinguishes_absence_from_corruption() {
+    use crate::runtime::{RequestHistory, RequestHistoryError};
+
+    let store = std::sync::Arc::new(store());
+    append_completed_turns(&store, 1, 1, true);
+    let snapshots = store.read_request_snapshots(None, 2).unwrap().snapshots;
+    assert_eq!(snapshots.len(), 2);
+    let target = &snapshots[1];
+    let expected = store.reconstruct_model_request(&target.request_id).unwrap();
+    let history = RequestHistory::new(store.clone());
+    take_snapshot_work();
+    assert_eq!(history.reconstruct(&target.identity).unwrap(), expected);
+    assert_eq!(take_snapshot_work().0, 1);
+
+    let mut missing = target.identity.clone();
+    missing.retry_number += 1;
+    assert_eq!(history.get(&missing).unwrap(), None);
+    assert_eq!(
+        history.reconstruct(&missing),
+        Err(RequestHistoryError::NotFound(missing))
+    );
+    store.lock().unwrap().execute(
+        "UPDATE document_revisions SET content=json_set(content,'$.snapshot.identity.retry_number',99)
+         WHERE kind='request' AND key=?1",
+        [target.request_id.as_str()],
+    ).unwrap();
+    assert!(matches!(
+        history.reconstruct(&target.identity),
+        Err(RequestHistoryError::Reconstruction(_))
+    ));
+    assert_eq!(
+        history.get(&snapshots[0].identity).unwrap().as_ref(),
+        Some(&snapshots[0])
+    );
+}
+
+#[test]
 fn normalized_request_metadata_publication_never_hydrates_selected_input_bodies() {
     let (store, snapshot) = selected_snapshot_fixture();
     let encoded = encode_snapshot(&snapshot).unwrap();

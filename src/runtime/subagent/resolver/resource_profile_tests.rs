@@ -55,7 +55,7 @@ fn source_spec(
 ) -> ResolvedSubagentSpec {
     let available = catalog(Vec::new()).with_resource_sources([source.clone()].into());
     let availability = [(source.clone(), state)].into();
-    let skills = crate::skills::SkillSnapshot::new(Vec::new());
+    let skills = crate::skills::SkillSnapshot::default();
     let definition = role_with(tools, crate::extensions::NativeAgentExtensions::none());
     let profile = resolve_agent_profile(
         definition.profile(),

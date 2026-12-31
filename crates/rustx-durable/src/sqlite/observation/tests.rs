@@ -132,3 +132,88 @@ fn t12_t19_native_failure_receipt_and_range_preserve_public_normalization() {
         "original native Journal authority is retained, not rewritten by display privacy"
     );
 }
+
+#[test]
+fn trace_anchor_cursor_and_scoped_endings_match_the_original_journal() {
+    use crate::CanonicalStore;
+    use crate::observation::{TraceFactKind as K, TraceFactQuery, TraceFactScope};
+    let store = store();
+    store.initialize(&[]).unwrap();
+    append_completed_turns(&store, 0, 2, true);
+    let cut = store.observation_read_cut().unwrap();
+    append_completed_turns(&store, 2, 1, false);
+    let read = |scope, kinds, before, ascending, limit| {
+        store
+            .observation_trace_facts(
+                &cut,
+                &TraceFactQuery {
+                    scope,
+                    kinds,
+                    before,
+                    after: 0,
+                    ascending,
+                    limit,
+                },
+            )
+            .unwrap()
+    };
+    let mut kinds = K::anchors();
+    kinds.reverse();
+    let direct = read(TraceFactScope::All, kinds, None, true, 32);
+    assert!(direct.len() > 8);
+    let mut before = None;
+    let mut pages = Vec::new();
+    loop {
+        let page = read(TraceFactScope::All, K::anchors(), before, false, 3);
+        let Some(last) = page.last() else { break };
+        before = Some(last.sequence);
+        pages.extend(page);
+    }
+    pages.reverse();
+    assert_eq!(pages, direct);
+    let terminals = K::ALL
+        .into_iter()
+        .filter(|kind| !kind.is_anchor())
+        .collect::<Vec<_>>();
+    let all = read(TraceFactScope::All, terminals.clone(), None, false, 32);
+    for anchor in &direct {
+        let owned = read(
+            TraceFactScope::Owner {
+                anchor_sequence: anchor.sequence,
+            },
+            terminals.clone(),
+            None,
+            false,
+            32,
+        );
+        let expected = all
+            .iter()
+            .filter(|fact| fact.owner_anchor == Some(anchor.sequence))
+            .cloned()
+            .collect::<Vec<_>>();
+        assert_eq!(owned, expected);
+    }
+    store
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE entries SET event_json_digest=zeroblob(32) WHERE wire_sequence=?1",
+            [direct[0].sequence],
+        )
+        .unwrap();
+    assert!(
+        store
+            .observation_trace_facts(
+                &cut,
+                &TraceFactQuery {
+                    scope: TraceFactScope::All,
+                    kinds: K::anchors(),
+                    before: None,
+                    after: 0,
+                    ascending: true,
+                    limit: 1,
+                }
+            )
+            .is_err()
+    );
+}

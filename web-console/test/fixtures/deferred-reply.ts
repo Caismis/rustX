@@ -1,4 +1,4 @@
-import type { ContentRef, RuntimeClientSnapshot } from '../../../protocol/app-server/v107';
+import type { ContentRef, RuntimeClientSnapshot } from '../../../protocol/app-server/v108';
 import { checkpoint, type Server } from '../fixture';
 import { messageSource } from '../../../protocol/app-server/content-identity';
 
@@ -24,8 +24,8 @@ export function deferredReplyFixture(server: Server, snapshot: RuntimeClientSnap
     return cut;
   };
   server.handlers.set('session/checkpoint', () => ({ type: 'checkpoint', checkpoint: currentCheckpoint() }));
-  server.handlers.set('conversation/contentRead', request => {
-    if (request.method !== 'conversation/contentRead') throw Error('Expected original content read');
+  server.handlers.set('session/traceContentRead', request => {
+    if (request.method !== 'session/traceContentRead') throw Error('Expected original content read');
     const ref = request.params.content_ref, bytes = values[messageSource(ref.source)!.block_index];
     if (JSON.stringify(ref) !== JSON.stringify(refs[messageSource(ref.source)!.block_index])) throw Error('Unexpected content reference');
     const offset = request.params.offset, end = Math.min(offset + request.params.max_bytes, bytes.length);
@@ -43,11 +43,10 @@ export function deferredReplyFixture(server: Server, snapshot: RuntimeClientSnap
         outcome: 'completed', control_cursor: '2', message_count: 1, tool_call_count: 0,
       } });
       server.snapshots.set('A', next); server.cursor++;
-      server.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: server.target('A'), cursor: String(server.cursor),
-        event: { type: 'checkpoint_advanced', transition: 'fixture-settlement', checkpoint: currentCheckpoint() } } });
+      server.socket.view(server.target('A'),currentCheckpoint());
     },
     refresh: () => server.client.refresh('A'),
-    reads: () => server.requests.filter(row => row.request.method === 'conversation/contentRead').length,
+    reads: () => server.requests.filter(row => row.request.method === 'session/traceContentRead').length,
   };
 }
 

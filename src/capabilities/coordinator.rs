@@ -694,7 +694,7 @@ impl CapabilityCoordinator {
         // itself is opened inside the optional managed-package preparation
         // boundary (Issue #81), never in core construction.
         let python_store_root = store_root.join("python-tools");
-        let initial_skills = Arc::new(SkillSnapshot::new(Vec::new()));
+        let initial_skills = Arc::new(SkillSnapshot::default());
         let initial_snapshot = Arc::new(CapabilitySnapshot::new(
             config.conversation_id.clone(),
             config.workspace.root().to_path_buf(),
@@ -871,16 +871,8 @@ impl CapabilityCoordinator {
     ///
     /// Panics only if the capability state lock is poisoned, which would
     /// mean a previous operation panicked while holding the lock.
-    #[allow(clippy::too_many_lines)]
     pub async fn prepare_candidate(
         &self,
-    ) -> Result<PreparedCapabilityCandidate, CapabilityPreparationError> {
-        self.prepare_current_candidate(None).await
-    }
-
-    async fn prepare_current_candidate(
-        &self,
-        discovered: Option<crate::skills::SkillDiscoveryOutcome>,
     ) -> Result<PreparedCapabilityCandidate, CapabilityPreparationError> {
         let (inputs, base_revision) = {
             let state = self
@@ -902,7 +894,7 @@ impl CapabilityCoordinator {
         if let Some(pause) = pause {
             pause.park().await;
         }
-        self.prepare_candidate_from_inputs(inputs, false, base_revision, discovered, None)
+        self.prepare_candidate_from_inputs(inputs, false, base_revision, None, None)
             .await
     }
 
@@ -924,18 +916,12 @@ impl CapabilityCoordinator {
     pub(crate) async fn prepare_captured_inputs(
         &self,
         inputs: CapabilityResourceInputs,
-        discovered: crate::skills::SkillDiscoveryOutcome,
+        skills: Arc<SkillSnapshot>,
         cancellation: &crate::runtime::cancellation::CancellationSignal,
     ) -> Result<PreparedCapabilityCandidate, CapabilityPreparationError> {
         let revision = self.current_snapshot().revision();
-        self.prepare_candidate_from_inputs(
-            inputs,
-            true,
-            revision,
-            Some(discovered),
-            Some(cancellation),
-        )
-        .await
+        self.prepare_candidate_from_inputs(inputs, true, revision, Some(skills), Some(cancellation))
+            .await
     }
 
     pub(crate) async fn prepare_admitted_sources(
@@ -981,23 +967,11 @@ impl CapabilityCoordinator {
             )
             .expect("published Tool environment was validated"),
         };
-        let discovered = crate::skills::SkillDiscoveryOutcome {
-            observed_workspace: std::collections::BTreeMap::new(),
-            invalid: Vec::new(),
-            roots: skills.roots().to_vec(),
-            packages: skills
-                .packages()
-                .iter()
-                .map(|package| (**package).clone())
-                .collect(),
-            provenance: skills.provenance().to_vec(),
-            diagnostics: skills.diagnostics().to_vec(),
-        };
         self.prepare_candidate_from_inputs(
             inputs,
             false,
             capability.revision(),
-            Some(discovered),
+            Some(Arc::clone(skills)),
             Some(cancellation),
         )
         .await
@@ -1036,7 +1010,7 @@ impl CapabilityCoordinator {
         inputs: CapabilityResourceInputs,
         force_publish: bool,
         base_revision: CapabilityRevision,
-        discovered: Option<crate::skills::SkillDiscoveryOutcome>,
+        captured: Option<Arc<SkillSnapshot>>,
         cancellation: Option<&crate::runtime::cancellation::CancellationSignal>,
     ) -> Result<PreparedCapabilityCandidate, CapabilityPreparationError> {
         self.prepare_owned(cancellation, move |coordinator, cancellation| async move {
@@ -1045,8 +1019,8 @@ impl CapabilityCoordinator {
                     inputs,
                     force_publish,
                     base_revision,
-                    discovered,
-                    Some(&cancellation),
+                    captured,
+                    &cancellation,
                     None,
                 )
                 .await
@@ -1126,19 +1100,15 @@ impl CapabilityCoordinator {
         inputs: CapabilityResourceInputs,
         force_publish: bool,
         base_revision: CapabilityRevision,
-        discovered: Option<crate::skills::SkillDiscoveryOutcome>,
-        cancellation: Option<&crate::runtime::cancellation::CancellationSignal>,
+        captured: Option<Arc<SkillSnapshot>>,
+        cancellation: &crate::runtime::cancellation::CancellationSignal,
         startup: Option<startup::InitialMcpPreparation>,
     ) -> Result<PreparedCapabilityCandidate, CapabilityPreparationError> {
-        // Initial composition supplies statically captured discovery; reload
-        // discovers current inputs. Both use the same Skill discovery owner
-        // and this preparation/publication path. Filesystem enumeration never
-        // becomes published capability state directly.
-        let discovered = if let Some(discovered) = discovered {
-            discovered
+        let skills = if let Some(skills) = captured {
+            skills
         } else {
             let config = inputs.skill_discovery.clone();
-            let signal = cancellation.cloned().unwrap_or_default();
+            let signal = cancellation.clone();
             let scope = self.inner.mcp_owner.workspace.execution_scope().cloned();
             let discovered = tokio::task::spawn_blocking(move || {
                 let requires_workspace = config
@@ -1160,13 +1130,12 @@ impl CapabilityCoordinator {
             .map_err(|error| {
                 CapabilityPreparationError::Mcp(format!("Skill discovery: {error}"))
             })?;
-            if cancellation.is_some_and(crate::runtime::CancellationSignal::is_cancelled) {
+            if cancellation.is_cancelled() {
                 return Err(CapabilityPreparationError::ConversationInactive);
             }
-            discovered
+            Arc::new(SkillSnapshot::from_discovery(discovered))
         };
         let effective_environment = inputs.base_environment.clone();
-        let skills = Arc::new(SkillSnapshot::from_discovery(discovered));
         let mut availability = CapabilityAvailability::new();
         // Managed Python preparation remains with PythonToolStore. This lower
         // boundary maps its prepared execution bindings into the existing MCP
@@ -1215,9 +1184,7 @@ impl CapabilityCoordinator {
                     let publication = self.capture_mcp_catalog(&server_id, &binding);
                     let outcome = match deadline {
                         Some(deadline) => {
-                            let cancellation = cancellation
-                                .unwrap_or(&self.inner.preparation_cancellation)
-                                .child();
+                            let cancellation = cancellation.child();
                             let preparation = self.inner.mcp_owner.prepare_mcp_server(
                                 &server_id,
                                 &binding,
@@ -1235,7 +1202,12 @@ impl CapabilityCoordinator {
                         None => {
                             self.inner
                                 .mcp_owner
-                                .prepare_mcp_server(&server_id, &binding, cancellation, publication)
+                                .prepare_mcp_server(
+                                    &server_id,
+                                    &binding,
+                                    Some(cancellation),
+                                    publication,
+                                )
                                 .await
                         }
                     };
@@ -1489,7 +1461,7 @@ impl CapabilityCoordinator {
         &self,
         demand: &super::source::ToolSourceDemand,
         availability: &mut CapabilityAvailability,
-        cancellation: Option<&crate::runtime::cancellation::CancellationSignal>,
+        cancellation: &crate::runtime::cancellation::CancellationSignal,
         prepared: F,
     ) -> Vec<(McpServerId, Result<T, String>)>
     where
@@ -1535,7 +1507,6 @@ impl CapabilityCoordinator {
                 .map(|entry| (entry.server_id, Err(entry.outcome.unwrap_err().to_string())))
                 .collect();
         }
-        let cancellation = cancellation.unwrap_or(&self.inner.preparation_cancellation);
         self.inner
             .mcp_owner
             .prepare_sources(discovered, cancellation, |entry| {
@@ -1653,12 +1624,11 @@ impl CapabilityCoordinator {
     async fn prepare_mcp_bindings(
         &self,
         bindings: Vec<(McpServerId, crate::tools::mcp::McpServerBinding)>,
-        cancellation: Option<&crate::runtime::cancellation::CancellationSignal>,
+        cancellation: &crate::runtime::cancellation::CancellationSignal,
         deadline: Option<&startup::McpStartupDeadline>,
         startup_live_mcp: Option<&std::collections::BTreeSet<ToolSourceId>>,
     ) -> Vec<(McpServerId, McpPreparationOutcome)> {
-        let parent = cancellation.unwrap_or(&self.inner.preparation_cancellation);
-        let cancellation = parent.child();
+        let cancellation = cancellation.child();
         let isolation = self.mcp_catalog_isolation();
         let preparation =
             futures_util::future::join_all(bindings.into_iter().map(|(server_id, mut binding)| {
@@ -1766,7 +1736,7 @@ impl CapabilityCoordinator {
             self.inner.extension_tools.registrations(),
             &BTreeMap::new(),
             &inputs.agent_activation,
-            &SkillSnapshot::new(Vec::new()),
+            &SkillSnapshot::default(),
             &CapabilityAvailability::new(),
         )
         .map_err(CapabilityPreparationError::ToolActivation)?;
@@ -1774,7 +1744,7 @@ impl CapabilityCoordinator {
         Ok(PreparedCapabilityCandidate {
             resolved_profile: Some(Arc::new(resolved_profile)),
             base_revision,
-            skills: Arc::new(SkillSnapshot::new(Vec::new())),
+            skills: Arc::new(SkillSnapshot::default()),
             effective_environment: inputs.base_environment.clone(),
             candidate_registry,
             available_tools: Arc::new(available_tools),
@@ -1918,7 +1888,7 @@ impl CapabilityCoordinator {
             mcp_runtimes.push(generation);
         }
         let outcomes = self
-            .prepare_mcp_bindings(bindings, Some(preparation_cancellation), None, None)
+            .prepare_mcp_bindings(bindings, preparation_cancellation, None, None)
             .await;
         let mut failure = None;
         for (source_id, (server_id, outcome)) in required.iter().zip(outcomes) {
@@ -1992,7 +1962,7 @@ impl CapabilityCoordinator {
         Ok(PreparedCapabilityCandidate {
             resolved_profile: None,
             base_revision,
-            skills: Arc::new(SkillSnapshot::new(Vec::new())),
+            skills: Arc::new(SkillSnapshot::default()),
             effective_environment: inputs.base_environment.clone(),
             candidate_registry: Arc::new(candidate_registry),
             available_tools: Arc::new(available_tools),
@@ -3196,6 +3166,103 @@ body
     }
 
     #[tokio::test]
+    async fn capability_reads_keep_the_selected_skill_identity_and_version() {
+        use crate::observation::capability_source::CapabilityReadSource;
+        use crate::runtime::agent_profile::AgentSkillSelection;
+        let (dir, coordinator) = coordinator();
+        for (name, hidden) in [("alpha", false), ("hidden", true)] {
+            let installed = dir.path().join("workspace/.agents/skills").join(name);
+            std::fs::create_dir_all(&installed).unwrap();
+            std::fs::write(
+                installed.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: Excluded.\ndisable-model-invocation: {hidden}\n---\n"),
+            )
+            .unwrap();
+        }
+        coordinator
+            .inner
+            .resource_inputs
+            .lock()
+            .unwrap()
+            .agent_activation
+            .profile
+            .admitted_skills = Some(AgentSkillSelection::Exact(vec!["pdf".into()]));
+        let snapshot = coordinator.commit(prepare(&coordinator).await).unwrap();
+        let [alpha, hidden, pdf] = snapshot.skills().packages() else {
+            panic!("expected all three installed Skills")
+        };
+        assert_eq!(alpha.name(), "alpha");
+        assert!(hidden.disable_model_invocation());
+        assert_eq!(snapshot.skills().catalog_entries().len(), 2);
+        let source = CapabilityReadSource::new(
+            snapshot.clone(),
+            crate::capabilities::CapabilityAvailability::new(),
+        );
+        let whole = serde_json::to_value(&source).unwrap();
+        assert_eq!(source.field_len("skills"), Some(1));
+        let row = serde_json::to_value(source.row_at("skills", 0).unwrap()).unwrap();
+        source.prepare();
+        let header = source.header();
+        assert_eq!(row, serde_json::to_value(&header.skills[0]).unwrap());
+        assert_eq!(row, whole["skills"][0]);
+        assert_eq!(row["name"], "pdf");
+        assert_eq!(row["id"], pdf.id().as_str());
+        assert_eq!(row["version_id"], pdf.version_id().as_str());
+        assert_eq!(
+            source.selected_text("skills", 0, &["id".into()]),
+            Some(pdf.id().as_str()),
+        );
+        assert!(source.row_at("skills", 1).is_none());
+    }
+
+    #[tokio::test]
+    async fn source_refresh_preserves_frozen_child_skills_without_granting_packages() {
+        use crate::runtime::cancellation::CancellationSignal;
+        use crate::skills::SkillSnapshot;
+        let (_dir, coordinator) = coordinator();
+        let initial = prepare(&coordinator).await;
+        let skills = initial.skills();
+        let frozen = Arc::new(SkillSnapshot::from_frozen(
+            vec![(
+                skills.catalog_entries()[0].clone(),
+                skills.bindings()[0].clone(),
+                skills.provenance()[0].clone(),
+            )],
+            skills.roots().to_vec(),
+        ));
+        assert!(!skills.publication_equivalent(&frozen));
+        let cancellation = CancellationSignal::new();
+        let inputs = coordinator.inner.resource_inputs.lock().unwrap().clone();
+        let candidate = coordinator
+            .prepare_captured_inputs(inputs, frozen.clone(), &cancellation)
+            .await
+            .unwrap();
+        let published = coordinator.commit(candidate).unwrap();
+        assert!(Arc::ptr_eq(published.skills(), &frozen));
+        let (_, refresh) = coordinator.prepare_runtime_refresh().await;
+        let resources = crate::runtime::resources::RuntimeResourceSnapshot::new(
+            crate::runtime::identity::RuntimeResourceRevision::new(1),
+            Vec::new(),
+            None,
+            crate::context::assembly::ContextAssembly::new(),
+            published,
+        );
+        let admitted = coordinator
+            .prepare_admitted_sources(&resources, std::collections::BTreeSet::new(), &cancellation)
+            .await
+            .unwrap();
+        for candidate in [refresh.unwrap(), admitted] {
+            assert_eq!(
+                candidate.skills().catalog_entries(),
+                skills.catalog_entries()
+            );
+            assert_eq!(candidate.skills().bindings(), skills.bindings());
+            assert_eq!(candidate.skill_packages(), []);
+            assert!(Arc::ptr_eq(&candidate.skills, &frozen));
+        }
+    }
+
+    #[tokio::test]
     async fn unrelated_authored_noop_preserves_runtime_refresh_authority() {
         let (_dir, coordinator) = coordinator();
         let initial = coordinator.commit(prepare(&coordinator).await).unwrap();
@@ -3334,11 +3401,7 @@ body
         assert_eq!(first.revision(), CapabilityRevision::new(1));
         assert_eq!(second.revision(), CapabilityRevision::new(2));
         assert_eq!(first.skills().bindings(), second.skills().bindings());
-        assert_ne!(
-            first.skills().locations(),
-            second.skills().locations(),
-            "the published host locations changed"
-        );
+        assert!(first.skills().locations().ne(second.skills().locations()));
         // Canonical, because discovery publishes the canonical root: the
         // fixture's own spelling is not the published one on a platform
         // whose temporary directory is reached through a symlink.
@@ -4086,16 +4149,10 @@ mod mcp_race_tests {
         let profile = &mut inputs.agent_activation.profile.tools.sources;
         let source = profile.keys().next().unwrap().clone();
         profile.insert(source.clone(), policy(vec![name.clone()]));
-        let discovery = || {
-            crate::skills::SkillDiscovery::with_config(
-                crate::skills::SkillDiscoveryConfig::default(),
-            )
-            .discover()
-        };
         *coordinator.inner.resource_inputs.lock().unwrap() = inputs.clone();
         let cold = coordinator
             .prepare_startup_candidate(
-                discovery(),
+                Arc::default(),
                 McpStartupDeadline::default(),
                 &CancellationSignal::new(),
             )
@@ -4115,7 +4172,7 @@ mod mcp_race_tests {
         let cancellation = CancellationSignal::new();
         let prepare = || {
             next.prepare_startup_candidate(
-                discovery(),
+                Arc::default(),
                 McpStartupDeadline::default(),
                 &cancellation,
             )

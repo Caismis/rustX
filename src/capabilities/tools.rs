@@ -447,7 +447,7 @@ mod tests {
             extensions,
             &std::collections::BTreeMap::new(),
             policy,
-            &crate::skills::SkillSnapshot::new(Vec::new()),
+            &crate::skills::SkillSnapshot::default(),
             &availability,
         )
         .map(|(catalog, registry, _)| (catalog, registry))
@@ -812,7 +812,6 @@ mod tests {
                 panic!("available Workflow leaf must retain its captured contract");
             };
             assert_eq!(prepared.invocation.arguments, business);
-            assert_eq!(prepared.elevation_reason, None);
             let invalid = serde_json::json!({
                 "arguments": "not an integer", "business_mode": "authored business value",
             });

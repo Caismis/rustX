@@ -5,7 +5,7 @@ use crate::local_runtime::configuration::settings::SourceTarget;
 use crate::model::catalog::{ModelProfileId, ModelRef};
 use crate::model::session::{AuxiliaryModelPolicy, SessionModelConfig};
 use crate::runtime::conversation_runtime::{Gate, ModelUpdateError};
-use crate::runtime_client::{EventDelivery, RuntimeClientEvent};
+use crate::runtime_client::ViewDelivery;
 
 struct SelectionGate {
     entered: Option<tokio::sync::oneshot::Receiver<()>>,
@@ -361,7 +361,7 @@ async fn r04_manager_selection_and_attempt_admission_have_both_complete_orders()
                 .unwrap();
             let checkpoint = host.checkpoint().unwrap();
             let (_, before_cursor) = (checkpoint.snapshot, checkpoint.cursor);
-            let observations = attachment.subscribe_events(before_cursor).unwrap();
+            let observations = attachment.subscribe_view(before_cursor).unwrap();
             let contention = Arc::new(tokio::sync::Notify::new());
             let held = Arc::new(Gate::default());
             let held_release = held.arm_scoped();
@@ -440,36 +440,22 @@ async fn r04_manager_selection_and_attempt_admission_have_both_complete_orders()
                     .resource_revision,
                 resources.revision()
             );
-            let (mut changed, mut started) = (None, None);
-            while changed.is_none() || started.is_none() {
-                let EventDelivery::Event(event) = observations.next().await else {
+            loop {
+                let ViewDelivery::View(view) = observations.next().await else {
                     panic!("live observations")
                 };
-                for fact in event.event.facts() {
-                    match fact {
-                        RuntimeClientEvent::SessionModelChanged { model, .. } => {
-                            assert_eq!(
-                                model.as_deref().expect("finite fixture model").configured,
-                                selected
-                            );
-                            assert!(changed.replace(event.cursor).is_none());
-                        }
-                        RuntimeClientEvent::AttemptStarted {
-                            model, attempt_id, ..
-                        } => {
-                            assert_eq!(model.as_deref().unwrap(), expected);
-                            assert_eq!(Some(attempt_id), frozen.attempt_id.as_ref());
-                            assert!(started.replace(event.cursor).is_none());
-                        }
-                        _ => {}
+                assert!(view.cursor > before_cursor);
+                let Some(attempt) = &view.snapshot.attempt else {
+                    continue;
+                };
+                assert_eq!(attempt.model.as_deref().unwrap(), expected);
+                assert_eq!(attempt.attempt_id, frozen.attempt_id);
+                if view.snapshot.model.as_ref().unwrap().configured == selected {
+                    if let Some(admission) = admission_cursor {
+                        assert!(view.cursor > admission);
                     }
+                    break;
                 }
-            }
-            assert!(changed.unwrap() > before_cursor && started.unwrap() > before_cursor);
-            if selection_first {
-                assert!(changed.unwrap() < started.unwrap());
-            } else {
-                assert!(changed.unwrap() > admission_cursor.unwrap());
             }
             let bodies = f.provider.request_bodies();
             let body: serde_json::Value = serde_json::from_str(&bodies[0]).unwrap();
@@ -831,7 +817,7 @@ async fn r10_native_selection_survives_request_waiter_abort_without_replay() {
         let (snapshot, cursor) = (checkpoint.snapshot, checkpoint.cursor);
         assert_eq!(snapshot.model.unwrap().configured, selection("local/a"));
         assert_eq!(cursor, original_cursor);
-        let observations = readback.subscribe_events(cursor).unwrap();
+        let observations = readback.subscribe_view(cursor).unwrap();
         f.manager.set_model(id, selection("local/a")).await.unwrap();
         assert_eq!(
             f.manager.sessions.read_settings(id).await.unwrap(),
@@ -844,17 +830,15 @@ async fn r10_native_selection_survives_request_waiter_abort_without_replay() {
         assert_eq!(host.checkpoint().unwrap().cursor, original_cursor);
         drop(gate);
         loop {
-            let EventDelivery::Event(event) = observations.next().await else {
+            let ViewDelivery::View(event) = observations.next().await else {
                 panic!("late native selection observation")
             };
-            if let Some(model) = event.event.facts().iter().find_map(|fact| match fact {
-                RuntimeClientEvent::SessionModelChanged { model, .. } => Some(model),
-                _ => None,
-            }) {
-                assert_eq!(
-                    model.as_deref().expect("finite fixture model").configured,
-                    selection("local/b")
-                );
+            if event
+                .snapshot
+                .model
+                .as_ref()
+                .is_some_and(|model| model.configured == selection("local/b"))
+            {
                 assert!(event.cursor > cursor);
                 break;
             }

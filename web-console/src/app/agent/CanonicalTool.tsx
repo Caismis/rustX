@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ForegroundToolExecution } from '../../../../protocol/app-server/v107';
+import type { ForegroundToolExecution } from '../../../../protocol/app-server/v108';
 import { useTranslation } from '../../locale/react';
 import { observationSourceIdentity, useObservationSource } from './ObservationSource';
 import { readToolOccurrence } from './tool-source';
@@ -10,7 +10,7 @@ export function CanonicalTool({ messageId, blockIndex, name }: { messageId: stri
   const tx = useTranslation(), source = useObservationSource();
   const frozen = !!source?.historyFrozen || !!(source && 'historyCut' in source && source.historyCut);
   const identity = JSON.stringify([observationSourceIdentity(source), frozen && (source?.history?.source_cut ?? (source && 'historyCut' in source ? source.historyCut : undefined)), messageId, blockIndex]);
-  const readKey = JSON.stringify([identity, frozen ? undefined : source?.cut()?.revision]);
+  const readKey = JSON.stringify([identity, frozen ? undefined : source?.cut()?.through]);
   const latest = useRef({ identity, readKey, source }); latest.current = { identity, readKey, source };
   const [retry, setRetry] = useState(0), [state, setState] = useState<{ identity: string; tool?: ForegroundToolExecution; error?: string }>();
   const loaded = state?.identity === identity ? state : undefined;

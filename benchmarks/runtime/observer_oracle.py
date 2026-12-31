@@ -69,11 +69,10 @@ def validate_pi_versions(sample, case, workspace=None):
 def validate_rust_settlements(sample, case):
     observed = sample['observer_validation']
     assert observed['oracle_version'] == 2
-    explicit = observed['explicit_settlements']
-    identities = [item['attempt_id'] for item in explicit]
-    assert len(identities) == len(set(identities)) <= observed['completed_attempts']
-    if identities:
-        native = {item['snapshot']['identity']['attempt_id'] for item in sample['live_requests']}
-        assert set(identities) <= native
-    assert all(item['outcome']['type'] == ('cancelled' if case == 'cancel' else 'completed') for item in explicit)
-    assert type(observed['checkpoint_terminal_sightings']) is int and observed['checkpoint_terminal_sightings'] >= 0
+    settlements = observed['settlements']
+    identities = [item['attempt_id'] for item in settlements]
+    assert len(identities) == len(set(identities)) == observed['completed_attempts']
+    native = {item['snapshot']['identity']['attempt_id'] for item in sample['live_requests']}
+    assert set(identities) == native
+    assert all(item['outcome']['type'] == ('cancelled' if case == 'cancel' else 'completed') for item in settlements)
+    assert observed['checkpoint_terminal_sightings'] >= len(identities)

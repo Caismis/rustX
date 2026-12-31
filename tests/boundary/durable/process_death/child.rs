@@ -65,7 +65,10 @@ pub(crate) const TEXT_TURN_NO_CLIENT: &str = "text_turn_no_client";
 pub(crate) const TERMINAL_ONLY_TURN: &str = "terminal_only_turn";
 pub(crate) const STRUCTURAL_FAILURE: &str = "structural_failure";
 pub(crate) const TOOL_TURN: &str = "tool_turn";
+pub(crate) const TOOL_EFFECT: &str = "tool_effect";
 pub(crate) const HOOK_MIXED_BATCH: &str = "hook_mixed_batch";
+pub(crate) const QUESTION_START: &str = "question_start";
+pub(crate) const QUESTION_RESUME: &str = "question_resume";
 pub(crate) const TOOL_APPROVAL: &str = "tool_approval";
 pub(crate) const TOOL_APPROVAL_PENDING: &str = "tool_approval_pending";
 pub(crate) const TOOL_CONTINUATION_INBOUND: &str = "tool_continuation_inbound";
@@ -98,6 +101,7 @@ pub(crate) const INTERNAL_RETRY_SUCCESS: &str = "internal_retry_success";
 pub(crate) const COLD_RESUME_READ: &str = "cold_resume_read";
 pub(crate) const COMPOSE_ONLY: &str = "compose_only";
 pub(crate) const INBOUND_ONLY: &str = "inbound_only";
+pub(crate) const INBOUND_CORRELATION: &str = "app-server:lost-reply";
 pub(crate) const SECOND_TURN: &str = "second_turn";
 pub(crate) const STREAMING_INBOUND: &str = "streaming_inbound";
 pub(crate) const SESSION_FORK: &str = "session_fork";
@@ -881,6 +885,57 @@ fn calling_turn(call: &ScriptedCall) -> Vec<FakeStep> {
     steps
 }
 
+async fn run_questionnaire(root: &Path, start: bool) {
+    let mut turns = Vec::new();
+    if start {
+        turns.push(calling_turn(&ScriptedCall {
+            id: "call-question",
+            tool_id: "tool-ask-user",
+            name: "ask_user_question",
+            arguments: serde_json::json!({"questions":[{"id":"note","question":"Which route?"}]}),
+        }));
+    }
+    turns.push(wide_text_turn());
+    let child = Child::require(root, turns, false, true).await;
+    if start {
+        child.submit("ask for the route");
+    }
+    child
+        .log
+        .wait_for(|seen| {
+            terminal_count(seen) == 1
+                || seen
+                    .iter()
+                    .any(|entry| matches!(entry, Seen::InteractionPending))
+        })
+        .await;
+    if let Some(header) = child.runtime().pending_interaction_headers().pop() {
+        let route = if start {
+            "initial-route"
+        } else {
+            "replacement-route"
+        };
+        let response = serde_json::from_value(serde_json::json!({
+            "type":"questionnaire","response":{"type":"submitted","value":{"answers":[
+                {"question_index":0,"answer":{"type":"text","value":{"value":route}}}
+            ]}}
+        }))
+        .unwrap();
+        child
+            .runtime()
+            .respond_interaction(&header.interaction, response)
+            .await
+            .unwrap();
+    }
+    child.log.wait_settled(1).await;
+    assert!(
+        !start,
+        "initial execution bypassed its requested death boundary"
+    );
+    note("settled");
+    park_owning(child).await;
+}
+
 async fn answer_subagent_delegation(peer: &mut tokio::net::UnixStream) {
     use crate::runtime::subagent::ipc::{
         ChildFrame, ChildResultStatus, ParentFrame, ResultFrame, read_parent_frame,
@@ -1053,8 +1108,20 @@ async fn scenario_body(root: &Path, scenario: &str) {
             child.log.wait_settled(1).await;
             note("settled");
         }
-        TOOL_TURN => {
-            let call = read_call("call-read-1", "note.txt");
+        TOOL_TURN | TOOL_EFFECT => {
+            let (call, prompt) = if scenario == TOOL_EFFECT {
+                (
+                    ScriptedCall {
+                        id: "call-effect",
+                        tool_id: "tool-bash",
+                        name: "bash",
+                        arguments: serde_json::json!({"command": "printf x >> effects"}),
+                    },
+                    "record one effect",
+                )
+            } else {
+                (read_call("call-read-1", "note.txt"), "read the note")
+            };
             let child = Child::require(
                 root,
                 vec![
@@ -1065,19 +1132,21 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 true,
             )
             .await;
-            child.submit("read the note");
+            child.submit(prompt);
             child.log.wait_settled(1).await;
             note("settled");
         }
+        QUESTION_START | QUESTION_RESUME => {
+            run_questionnaire(root, scenario == QUESTION_START).await;
+        }
         TOOL_APPROVAL | TOOL_APPROVAL_PENDING => {
             let call = ScriptedCall {
-                id: "call-bash-approval-1",
-                tool_id: "tool-bash",
-                name: "bash",
+                id: "call-write-approval-1",
+                tool_id: "tool-write",
+                name: "write",
                 arguments: serde_json::json!({
-                    "command": "touch approval-probe.flag",
-                    "description": "Process-death approval probe",
-                    "elevation_reason": "process-death approval interaction fixture"
+                    "path": ".env.local",
+                    "content": "x".repeat(70 * 1024)
                 }),
             };
             let child = Child::require(
@@ -1332,7 +1401,7 @@ async fn scenario_body(root: &Path, scenario: &str) {
                     kind: crate::message::types::InboundKind::Message,
                     content: user_text("never adopted"),
                     timestamp: chrono::Utc::now(),
-                    correlation: None,
+                    correlation: Some(INBOUND_CORRELATION.into()),
                 })
                 .expect("accept the inbound message");
             note(&format!("accepted:{}", accepted.message_id));
@@ -1969,27 +2038,6 @@ impl crate::runtime::identity::UuidV7Generator for PhysicalFixtureIdentities {
 }
 
 async fn real_subagent_scenario(root: &Path, scenario: &str) {
-    let publication_failure = scenario == REAL_SUBAGENT_PUBLICATION_FAILURE;
-    let answer_gate = crate::boundary_suites::common::HeaderGate::new();
-    let response_gate = answer_gate.clone();
-    let provider =
-        crate::boundary_suites::common::FixtureServer::start_with_body(move |_, _, _| {
-            let reply = crate::boundary_suites::common::sse_fixture(
-                "openai_chat",
-                "subagent_child_answer.sse",
-            );
-            if publication_failure {
-                reply.with_header_gate(response_gate.clone())
-            } else {
-                reply
-            }
-        })
-        .await;
-    let config = root.join("rustx.toml");
-    let mut document: serde_json::Value =
-        crate::toml_authoring::parse(&std::fs::read(&config).unwrap()).unwrap();
-    document["providers"]["fixture"]["base_url"] = serde_json::json!(provider.url("/v1"));
-    crate::launch_fixture::write_document(&config, &toml::to_string_pretty(&document).unwrap());
     let reopening = matches!(
         scenario,
         REOPEN_SUBAGENT_SETTLEMENT | REOPEN_SUBAGENT_RESUME
@@ -2045,21 +2093,8 @@ async fn real_subagent_scenario(root: &Path, scenario: &str) {
         assert_eq!(activation.origin.invocation_id(), Some(&invocation_id));
         agent_id
     };
-    if publication_failure {
-        answer_gate.wait_entered().await;
-        assert_eq!(
-            provider.attempt_count(),
-            1,
-            "one real child provider request"
-        );
-        // The child is held after its real provider request. A real SQLite
-        // trigger now rejects only this parent's terminal publication event;
-        // no receipt or terminal fact is supplied by this fixture.
-        let database =
-            root.join("private/sessions/ses_0199c989-03a0-7000-8000-000000000001/store.sqlite");
-        let database = rusqlite::Connection::open(database).unwrap();
-        database.execute_batch("CREATE TRIGGER reject_subagent_terminal BEFORE INSERT ON entries WHEN json_extract(NEW.event_json, '$.event.type') = 'subagent_terminal_published' BEGIN SELECT RAISE(FAIL, 'test terminal publication unavailable'); END;").unwrap();
-        answer_gate.release();
+    if scenario == REAL_SUBAGENT_PUBLICATION_FAILURE {
+        note("physical-publication-pending");
         assert!(matches!(
             registry.wait_agent(&agent_id).await,
             Err(crate::runtime::subagent::AgentControlError::Settlement)
@@ -2069,14 +2104,11 @@ async fn real_subagent_scenario(root: &Path, scenario: &str) {
             agent.state,
             crate::runtime::subagent::AgentState::Unavailable
         );
-        database
-            .execute_batch("DROP TRIGGER reject_subagent_terminal;")
-            .unwrap();
         note(&format!(
             "physical-publication-failed:{}:{}:{}",
             agent.agent_id, agent.conversation_id, agent.latest_activation
         ));
-        park_owning((child, provider)).await;
+        park_owning(child).await;
     }
     if reopening {
         registry.wait_recovery_reconciliation().await;
@@ -2085,7 +2117,6 @@ async fn real_subagent_scenario(root: &Path, scenario: &str) {
         .wait_agent(&agent_id)
         .await
         .expect("Agent physical settlement");
-    assert_eq!(provider.attempt_count(), u64::from(!reopening));
     let agent = registry.agent_snapshot(&agent_id).unwrap();
     assert_eq!(agent.state, crate::runtime::subagent::AgentState::Inactive);
     let assert_idle = async || {
@@ -2100,11 +2131,12 @@ async fn real_subagent_scenario(root: &Path, scenario: &str) {
         }
     };
     assert_idle().await;
-    note(&format!(
+    let identity = format!(
         "physical-agent:{}:{}:{}",
         agent.agent_id, agent.conversation_id, agent.latest_activation
-    ));
+    );
     if matches!(scenario, REAL_SUBAGENT_RESUME | REOPEN_SUBAGENT_RESUME) {
+        rendezvous(&identity);
         let accepted = registry
             .send_message(
                 &agent_id,
@@ -2146,17 +2178,27 @@ async fn real_subagent_scenario(root: &Path, scenario: &str) {
                 .await
                 .expect("resumed settlement");
         }
+    } else {
+        note(&identity);
     }
-    if scenario == REOPEN_SUBAGENT_SETTLEMENT
-        && (child
+    if scenario == REOPEN_SUBAGENT_SETTLEMENT {
+        let report = crate::durable::subagent_facts::terminal_message_id(&agent.latest_activation);
+        if !child
             .runtime()
-            .tool_runtime()
-            .mailbox()
-            .has_pending()
+            .durable_ledger()
             .unwrap()
-            || child.runtime().has_current_attempt())
-    {
-        child.log.wait_settled(1).await;
+            .iter()
+            .any(|message| message.id() == &report)
+        {
+            child.log.wait_for(|seen| seen.iter().any(|entry| {
+                matches!(entry, Seen::Event(event) if matches!(
+                    &**event, RuntimeEvent::InboundTurnAdopted { message_ids } if message_ids.contains(&report)
+                ))
+            })).await;
+        }
+        if child.runtime().has_current_attempt() {
+            child.log.wait_settled(1).await;
+        }
     }
     if reopening {
         child
@@ -2168,5 +2210,5 @@ async fn real_subagent_scenario(root: &Path, scenario: &str) {
     } else {
         note("physical-settled");
     }
-    park_owning((child, provider)).await;
+    park_owning(child).await;
 }

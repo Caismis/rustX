@@ -1,4 +1,5 @@
 pub const REQUEST_FIELD_COUNT: u64 = 27;
+pub(crate) const REQUEST_MESSAGES_ORDINAL: usize = 16;
 use super::types::{TraceInputContinuation, TraceInputHeader, TraceResponseSchema};
 use super::{TraceRequestDetail, TraceRequestPredecessor, TraceText};
 use crate::model::snapshot::RequestSnapshot;
@@ -306,10 +307,6 @@ pub struct BorrowedFailure<'a> {
     message: BorrowedText<'a>,
 }
 impl BorrowedFailure<'_> {
-    #[must_use]
-    pub fn message(&self) -> &str {
-        self.message.text
-    }
     #[must_use]
     pub fn header(&self) -> super::TraceRequestFailure {
         super::TraceRequestFailure {

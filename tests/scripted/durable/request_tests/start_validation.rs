@@ -152,8 +152,11 @@ fn t14_t19_generic_request_start_reference_still_reconstructs_and_rejects_tamper
     transaction.execute(
         "UPDATE entries SET record=json_set(record,'$.message',json(json_set(message_json,'$.content[0].text','changed after start'))) WHERE message_ordinal=1", [],
     ).unwrap();
-    assert!(validate_event_reference(&transaction, &original).is_err());
-    assert_eq!(take_request_input_reconstructions(), (1, 1));
+    assert!(matches!(
+        validate_event_reference(&transaction, &original),
+        Err(ConversationStoreError::InvalidReference(message)) if message.contains("frozen request input integrity mismatch")
+    ));
+    assert_eq!(take_request_input_reconstructions(), (0, 0));
     transaction.rollback().unwrap();
     drop(connection);
     assert_eq!(store.load_canonical().unwrap(), messages);

@@ -12,7 +12,7 @@ fn deferred_trace_headers_are_readable_by_exact_journal_sequence() {
         .unwrap()
         .history_cut()
         .unwrap();
-    let host = RuntimeClientHost::new_durable(store.clone(), None).unwrap();
+    let host = RuntimeClientHost::new_durable(store.clone()).unwrap();
     let live = host.checkpoint().unwrap().read_cut;
     let root = host
         .inner
@@ -56,7 +56,7 @@ fn deferred_trace_headers_are_readable_by_exact_journal_sequence() {
         values.push(bytes);
     }
     assert_eq!(values[0], values[1]);
-    let read = |cut: &crate::observation::cut::CheckpointReadCut, sequence, path: &[String]| {
+    let read = |cut: &crate::observation::cut::ViewSources, sequence, path: &[String]| {
         crate::runtime_client::trace_observation::history_value_read(
             store.as_ref(),
             cut,
@@ -97,7 +97,7 @@ fn deferred_trace_headers_are_readable_by_exact_journal_sequence() {
 fn header_bytes(
     host: &RuntimeClientHost,
     store: &dyn ConversationStore,
-    cut: &crate::observation::cut::CheckpointReadCut,
+    cut: &crate::observation::cut::ViewSources,
     sequence: u64,
     live: bool,
 ) -> Vec<u8> {
@@ -139,7 +139,7 @@ fn header_bytes(
 
 fn adopted_files() -> (
     Arc<SqliteConversationStore>,
-    crate::observation::cut::CheckpointReadCut,
+    crate::observation::cut::ViewSources,
     u64,
 ) {
     let store = Arc::new(store("conv_19000000-0000-7000-8000-000000000209"));
@@ -208,7 +208,7 @@ fn configuration_records_are_counted_and_unbounded_names_stay_readable() {
             .unwrap();
     };
     let total = || {
-        let host = RuntimeClientHost::new_durable(store.clone(), None).unwrap();
+        let host = RuntimeClientHost::new_durable(store.clone()).unwrap();
         let live = host.checkpoint().unwrap().read_cut;
         let page = host
             .inner

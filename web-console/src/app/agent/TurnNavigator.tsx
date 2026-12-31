@@ -1,9 +1,12 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source-derived; see PROVENANCE.md. */
+import { ListOrdered } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import type { ObservedTurn, ObservedTurnPage, ObservedTurnIdentity } from '../../../../protocol/app-server/v107';
+import type { ObservedTurn, ObservedTurnPage, ObservedTurnIdentity } from '../../../../protocol/app-server/v108';
 import type { AppServerClient } from '../../client/app-server';
 import { shallowEqual, useClientSelector } from '../../client/selectors';
-import { turnKey } from '../../client/transcript';
+import { useReadSnapshot } from '../useReadSnapshot';
+import { sameReadCut, turnKey } from '../../client/transcript';
 import { useTranslation } from '../../locale/react';
 import { currentTurnLocation, turnRail, turnRailRange, TURN_SPACING_PX, RAIL_INSET_PX, type TurnRailItem } from './turn-rail-items';
 import { TURN_PAGE_SIZE, type TurnSelection } from '../../client/transcript';
@@ -43,14 +46,22 @@ const TurnMark = memo(function TurnMark({ item, index, start, label, active, bus
 export function TurnNavigator({ client, sessionId, onNavigate, onLatest, active, previewCurrent }: { previewCurrent?: () => boolean; client: AppServerClient; sessionId: string; onLatest?: () => void; onNavigate: (turn: TurnSelection) => void; active?: string | null }) {
  const view = useClientSelector(client, state => {
  const view = state.views[sessionId];
- return { target: view?.target, attachment: view?.attachment, outline: view?.turnOutline, navigation: view?.turnNavigation,
+ const observing = view?.passiveHistory === 'observing' && view.preview && !view.preview.history.initialLoading && state.connection === 'connected';
+ const source = observing ? view.preview?.history.page.source_cut : undefined;
+ return { target: view?.target, attachment: view?.attachment, observing: observing ? view.nodeConversationId : undefined,
+ localCut: source?.inherited_through === '0' ? source.read : undefined,
+ tail: observing && view.preview?.tail ? view.turnOutline?.tail : undefined,
+ outline: view?.turnOutline, navigation: view?.turnNavigation,
  attempt: view?.snapshot?.attempt?.attempt_id,attemptSource:view?.snapshot?.attempt?.attempt_id_source, phase: view?.snapshot?.attempt?.phase.type,
  conversation: view?.snapshot?.conversation_id, running: !!view?.snapshot?.attempt && ['admitted','running'].includes(view.snapshot.attempt.phase.type),
  location: currentTurnLocation(view?.snapshot), generation: state.generation };
  }, shallowEqual);
  useEffect(() => {
- if (view.attachment === 'attached') void client.refreshTurns(sessionId);
- }, [client, sessionId, view.target, view.attachment, view.attempt, view.phase,view.attemptSource, view.generation]);
+ const outline = client.getSnapshot().views[sessionId]?.turnOutline;
+ const cut = outline?.page?.cut;
+ const stale = view.localCut && (!cut || cut.through !== view.localCut.through || !sameReadCut(cut, view.localCut));
+ if (view.attachment === 'attached' || stale && !outline?.loading) void client.refreshTurns(sessionId);
+ }, [client, sessionId, view.target, view.attachment, view.localCut, view.attempt, view.phase,view.attemptSource, view.generation]);
  const currentId = useMemo(() => view.running && view.conversation && (view.attempt!=null||view.attemptSource!=null) ? { conversation_id: view.conversation, attempt_id: view.attempt,attempt_id_source:view.attemptSource } : undefined,
  [view.running, view.conversation, view.attempt,view.attemptSource]);
  const page = view.outline?.page;
@@ -59,16 +70,16 @@ export function TurnNavigator({ client, sessionId, onNavigate, onLatest, active,
  const missingLocation = !!page && !!view.location && BigInt(page.cut.transcript) < BigInt(view.location);
  useEffect(() => { if (missingLocation && !view.outline?.loading && !view.outline?.error && view.attachment === 'attached') void client.refreshTurns(sessionId); },
  [client, sessionId, missingLocation, view.outline?.loading, view.outline?.error, view.attachment, page?.offset]);
- return <TurnNavigation page={page} currentId={currentId} location={view.location} loading={!!view.outline?.loading}
+ return <TurnNavigation loadOutline={view.observing && !view.localCut && !page ? () => void client.readTurns(sessionId) : undefined} page={page} tail={view.tail} currentId={currentId} location={view.location} loading={!!view.outline?.loading}
  pending={view.navigation?.pending} error={view.navigation?.error ?? view.outline?.error}
- previewCurrent={previewCurrent} attached={view.attachment === 'attached'} active={active} onNavigate={onNavigate} onLatest={onLatest} readPreview={readPreview}
+ previewCurrent={previewCurrent} attached={view.attachment === 'attached' || !!view.observing} active={active} onNavigate={onNavigate} onLatest={onLatest} readPreview={readPreview}
  onReload={() => { client.invalidateReading(sessionId); void client.refreshTurns(sessionId); }}/>;
 }
 
 /** Same Harness navigation surface for parent and child native outlines. */
-export function TurnNavigation({ page, currentId, location, loading = false, pending, error, attached, active, onNavigate, onLatest, onReload, readPreview, previewCurrent }: {
- previewCurrent?: () => boolean;
- page?: ObservedTurnPage; currentId?: ObservedTurnIdentity; location?: string; loading?: boolean;
+export function TurnNavigation({ loadOutline, page, tail, currentId, location, loading = false, pending, error, attached, active, onNavigate, onLatest, onReload, readPreview, previewCurrent }: {
+ loadOutline?: () => void; previewCurrent?: () => boolean;
+ page?: ObservedTurnPage; tail?: ObservedTurnPage; currentId?: ObservedTurnIdentity; location?: string; loading?: boolean;
  pending?: string; error?: string; attached: boolean; active?: string | null;
  onLatest?: () => void; onNavigate: (turn: TurnSelection) => void; onReload: () => void; readPreview?: (ordinal: number, current: () => boolean) => Promise<ObservedTurnPage | undefined>;
 }) {
@@ -76,26 +87,27 @@ export function TurnNavigation({ page, currentId, location, loading = false, pen
  const [previewKey, setPreviewKey] = useState<string | null>(null);
  const [focusedKey, setFocusedKey] = useState<string | null>(null);
  const rail = useMemo(() => {
- try { return {items:turnRail(page,currentId,location),error:undefined}; }
+ try { return {items:turnRail(page,currentId,location,tail),error:undefined}; }
  catch(error) { return {items:turnRail(undefined,currentId,location),error:String(error)}; }
- }, [page,currentId,location]);
+ }, [page,currentId,location,tail]);
  const items=rail.items,feedbackError=rail.error??error;
- const [previewTurn, setPreviewTurn] = useState<ObservedTurn>();
  const previewOwner = useRef(0);
- useLayoutEffect(() => { ++previewOwner.current; setPreviewKey(null); setFocusedKey(null); setPreviewTurn(undefined); }, [previewCurrent]);
- useEffect(() => {
- const owner = ++previewOwner.current;
- if (previewTurn) setPreviewTurn(undefined);
- const index = items.indexOfKey(previewKey), item = index === undefined ? undefined : items.item(index);
- if (!readPreview || !item || item.turn || !attached || pending) return;
- const current = () => previewOwner.current === owner && (previewCurrent?.() ?? true);
- const timer = setTimeout(() => {
- void readPreview(item.ordinal, current).then(page => {
- if (current()) setPreviewTurn(page?.turns.find(turn => turn.ordinal === item.ordinal));
- });
- }, 150);
- return () => { clearTimeout(timer); ++previewOwner.current; };
- }, [readPreview, previewKey, attached, pending, page?.cut.mutation_revision, previewCurrent]);
+ useLayoutEffect(() => { ++previewOwner.current; setPreviewKey(null); setFocusedKey(null); }, [previewCurrent]);
+ const previewIndex = items.indexOfKey(previewKey);
+ const previewItem = previewIndex === undefined ? undefined : items.item(previewIndex);
+ const ordinal = previewItem?.turn ? undefined : previewItem?.ordinal;
+ const previewTurn = useReadSnapshot<ObservedTurn>((signal, publish) => {
+   if (!readPreview || ordinal === undefined || !attached || pending) return;
+   const owner = previewOwner.current;
+   const current = () => !signal.aborted && previewOwner.current === owner && (previewCurrent?.() ?? true);
+   const timer = setTimeout(async () => {
+     if (!current()) return;
+     const page = await readPreview(ordinal, current);
+     const turn = page?.turns.find(turn => turn.ordinal === ordinal);
+     if (turn && current()) publish(turn);
+   }, 150);
+   signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+ }, [readPreview, previewKey, ordinal, attached, pending, previewCurrent]);
  const isActive = (item: TurnRailItem) => !!item.id && (active !== undefined ? active === `turn:${item.id}` : !!currentId && turnKey(currentId) === item.id);
  const isLatest = (item: TurnRailItem) => item.ordinal === 0 || item.ordinal === items.count;
  const canNavigate = (item: TurnRailItem) => attached && (!!onLatest && isLatest(item) || !item.turn || item.turn.cursor != null);
@@ -104,8 +116,12 @@ export function TurnNavigation({ page, currentId, location, loading = false, pen
    if (onLatest && isLatest(item)) onLatest();
    else onNavigate(item.turn ? {turn:item.turn,cut:page?.cut} : item.ordinal);
  };
- if (items.count < 2 && !feedbackError) return null;
+ const deferred = loadOutline && !feedbackError;
+ if (items.count < 2 && !feedbackError && !deferred) return null;
  return <div className="absolute left-0 top-0 bottom-[var(--dsh-composer-height,0px)] z-[7] w-[max(0px,calc((100%-var(--dsh-chat-content-width,100%))/2))] [container-type:inline-size] pointer-events-none" data-turn-navigator>
+ {deferred && <Button variant="ghost" size="icon-sm" className="absolute top-1/2 left-[12px] -translate-y-1/2 pointer-events-auto @max-[48px]:hidden"
+ aria-label={tx(loading ? 'agent:reading.loading-turns' : 'agent:reading.turn-navigation')} title={tx('agent:reading.turn-navigation')}
+ loading={loading} onClick={loadOutline}><ListOrdered/></Button>}
  <TurnRail navigationLabel={tx('agent:reading.turn-navigation')} loading={loading} items={items} activeId={active !== undefined ? active?.slice(5) : currentId && turnKey(currentId)} isActive={isActive}
  isBusy={item => pending === item.key || !!item.id && pending === item.id} canNavigate={canNavigate} onNavigate={navigate}
  previewKey={previewKey} previewTurn={previewTurn} setPreviewKey={setPreviewKey} focusedKey={focusedKey} setFocusedKey={setFocusedKey} previewId={previewId}

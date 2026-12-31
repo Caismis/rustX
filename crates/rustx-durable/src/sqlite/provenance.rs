@@ -748,6 +748,29 @@ pub(super) fn response_header(
     ordinal: i64,
     response: &CompletedResponseProvenance,
 ) -> Result<crate::observation::InheritedResponseHeader, ConversationStoreError> {
+    let ordinal = u64::try_from(ordinal).map_err(|_| storage("negative inherited ordinal"))?;
+    let (response, models_total, models_next_offset) =
+        response_summary(connection, response, || Ok(ordinal))?;
+    Ok(crate::observation::InheritedResponseHeader {
+        ordinal,
+        response,
+        models_total,
+        models_next_offset,
+    })
+}
+
+pub(super) fn response_summary(
+    connection: &Connection,
+    response: &CompletedResponseProvenance,
+    ordinal: impl FnOnce() -> Result<u64, ConversationStoreError>,
+) -> Result<
+    (
+        crate::observation::InheritedResponseSummary,
+        u64,
+        Option<u64>,
+    ),
+    ConversationStoreError,
+> {
     let mut models = Vec::new();
     for (index, model) in response.models.iter().enumerate() {
         let encoded_bytes = super::observation_request_summary::serialized_bytes(model)?;
@@ -763,9 +786,8 @@ pub(super) fn response_header(
     }
     let models_total = response.models.len() as u64;
     let models_next_offset = ((models.len() as u64) < models_total).then_some(models.len() as u64);
-    Ok(crate::observation::InheritedResponseHeader {
-        ordinal: u64::try_from(ordinal).map_err(|_| storage("negative inherited ordinal"))?,
-        response: crate::observation::InheritedResponseSummary {
+    Ok((
+        crate::observation::InheritedResponseSummary {
             process_message_ids: Vec::new(),
             closing_message_id: (response.closing_message_id.as_str().len() <= 256)
                 .then(|| response.closing_message_id.clone()),
@@ -802,10 +824,10 @@ pub(super) fn response_header(
                     .then(|| response.origin.attempt_id.clone()),
                 attempt_id_source: if response.origin.attempt_id.as_str().len() > 512 {
                     Some(if super::forks::is_fork(connection)? {
+                        let ordinal = ordinal()?;
                         crate::observation::turn::AttemptIdentitySource::Inherited {
                             kind: crate::observation::turn::InheritedAttemptIdentityKind::Response,
-                            ordinal: u64::try_from(ordinal)
-                                .map_err(|_| storage("negative inherited ordinal"))?,
+                            ordinal,
                             domain: format!("transcript.responses.{ordinal}.identity"),
                             encoded_bytes: super::observation_request_summary::serialized_bytes(
                                 &response.origin.attempt_id,
@@ -831,7 +853,7 @@ pub(super) fn response_header(
         },
         models_total,
         models_next_offset,
-    })
+    ))
 }
 
 #[cfg(any(test, feature = "test-hooks"))]

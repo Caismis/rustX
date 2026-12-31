@@ -1,4 +1,4 @@
-import type { SourceSettings } from '../../../../../protocol/app-server/v107';
+import type { SourceSettings } from '../../../../../protocol/app-server/v108';
 import { useTranslation } from '../../../locale/react';
 import type { AppServerClient } from '../../../client/app-server';
 import { InstanceTools } from './InstanceTools';

@@ -1,0 +1,70 @@
+{"bytes": 0, "elapsed_us": 450217, "artifact_files": 4, "preview_bytes": 0, "truncated": false, "cpu_ms": 242.1, "max_rss_kib": 253640, "sample": -1}
+{"bytes": 0, "elapsed_us": 417643, "artifact_files": 4, "preview_bytes": 0, "truncated": false, "cpu_ms": 245.3, "max_rss_kib": 252740, "sample": 0}
+{"bytes": 0, "elapsed_us": 462835, "artifact_files": 4, "preview_bytes": 0, "truncated": false, "cpu_ms": 242.0, "max_rss_kib": 253284, "sample": 1}
+{"bytes": 0, "elapsed_us": 204609, "artifact_files": 4, "preview_bytes": 0, "truncated": false, "cpu_ms": 218.3, "max_rss_kib": 253652, "sample": 2}
+{"bytes": 0, "elapsed_us": 207753, "artifact_files": 4, "preview_bytes": 0, "truncated": false, "cpu_ms": 217.0, "max_rss_kib": 256108, "sample": 3}
+{"bytes": 0, "elapsed_us": 206141, "artifact_files": 4, "preview_bytes": 0, "truncated": false, "cpu_ms": 218.6, "max_rss_kib": 253500, "sample": 4}
+{"bytes": 0, "calls": {"opens": 22, "creates": 5, "syncs": 9, "stored_read_bytes": 0, "stored_write_bytes": 0, "client_read_bytes": 0, "client_write_bytes": 0, "session_requests": 10, "range_replies": 0, "session_request_bytes": 4481, "range_reply_bytes": 0, "process_reply_bytes": 3381}}
+{"bytes": 1024, "elapsed_us": 199187, "artifact_files": 4, "preview_bytes": 1024, "truncated": false, "cpu_ms": 221.4, "max_rss_kib": 256452, "sample": -1}
+{"bytes": 1024, "elapsed_us": 194941, "artifact_files": 4, "preview_bytes": 1024, "truncated": false, "cpu_ms": 216.8, "max_rss_kib": 254504, "sample": 0}
+{"bytes": 1024, "elapsed_us": 195122, "artifact_files": 4, "preview_bytes": 1024, "truncated": false, "cpu_ms": 221.0, "max_rss_kib": 255424, "sample": 1}
+{"bytes": 1024, "elapsed_us": 194793, "artifact_files": 4, "preview_bytes": 1024, "truncated": false, "cpu_ms": 219.8, "max_rss_kib": 255832, "sample": 2}
+{"bytes": 1024, "elapsed_us": 194553, "artifact_files": 4, "preview_bytes": 1024, "truncated": false, "cpu_ms": 219.5, "max_rss_kib": 253252, "sample": 3}
+{"bytes": 1024, "elapsed_us": 189157, "artifact_files": 4, "preview_bytes": 1024, "truncated": false, "cpu_ms": 218.7, "max_rss_kib": 253564, "sample": 4}
+{"bytes": 1024, "calls": {"opens": 24, "creates": 5, "syncs": 10, "stored_read_bytes": 2048, "stored_write_bytes": 1024, "client_read_bytes": 1024, "client_write_bytes": 1024, "session_requests": 11, "range_replies": 1, "session_request_bytes": 4919, "range_reply_bytes": 1596, "process_reply_bytes": 5404}}
+{"bytes": 10240, "elapsed_us": 207112, "artifact_files": 4, "preview_bytes": 10240, "truncated": false, "cpu_ms": 234.8, "max_rss_kib": 255320, "sample": -1}
+{"bytes": 10240, "elapsed_us": 204972, "artifact_files": 4, "preview_bytes": 10240, "truncated": false, "cpu_ms": 232.3, "max_rss_kib": 256196, "sample": 0}
+{"bytes": 10240, "elapsed_us": 206612, "artifact_files": 4, "preview_bytes": 10240, "truncated": false, "cpu_ms": 234.8, "max_rss_kib": 256512, "sample": 1}
+{"bytes": 10240, "elapsed_us": 207438, "artifact_files": 4, "preview_bytes": 10240, "truncated": false, "cpu_ms": 234.7, "max_rss_kib": 254956, "sample": 2}
+{"bytes": 10240, "elapsed_us": 203102, "artifact_files": 4, "preview_bytes": 10240, "truncated": false, "cpu_ms": 228.2, "max_rss_kib": 255340, "sample": 3}
+{"bytes": 10240, "elapsed_us": 204161, "artifact_files": 4, "preview_bytes": 10240, "truncated": false, "cpu_ms": 229.1, "max_rss_kib": 256144, "sample": 4}
+{"bytes": 10240, "calls": {"opens": 24, "creates": 5, "syncs": 10, "stored_read_bytes": 20480, "stored_write_bytes": 10240, "client_read_bytes": 10240, "client_write_bytes": 10240, "session_requests": 11, "range_replies": 1, "session_request_bytes": 4932, "range_reply_bytes": 13885, "process_reply_bytes": 23870}}
+{"bytes": 16383, "elapsed_us": 208773, "artifact_files": 4, "preview_bytes": 16383, "truncated": false, "cpu_ms": 234.6, "max_rss_kib": 255720, "sample": -1}
+{"bytes": 16383, "elapsed_us": 285852, "artifact_files": 4, "preview_bytes": 16383, "truncated": false, "cpu_ms": 252.2, "max_rss_kib": 253004, "sample": 0}
+{"bytes": 16383, "elapsed_us": 207589, "artifact_files": 4, "preview_bytes": 16383, "truncated": false, "cpu_ms": 233.6, "max_rss_kib": 253696, "sample": 1}
+{"bytes": 16383, "elapsed_us": 211068, "artifact_files": 4, "preview_bytes": 16383, "truncated": false, "cpu_ms": 236.9, "max_rss_kib": 256244, "sample": 2}
+{"bytes": 16383, "elapsed_us": 218436, "artifact_files": 4, "preview_bytes": 16383, "truncated": false, "cpu_ms": 232.7, "max_rss_kib": 253568, "sample": 3}
+{"bytes": 16383, "elapsed_us": 206557, "artifact_files": 4, "preview_bytes": 16383, "truncated": false, "cpu_ms": 230.7, "max_rss_kib": 256748, "sample": 4}
+{"bytes": 16383, "calls": {"opens": 24, "creates": 5, "syncs": 10, "stored_read_bytes": 32766, "stored_write_bytes": 16383, "client_read_bytes": 16383, "client_write_bytes": 16383, "session_requests": 11, "range_replies": 1, "session_request_bytes": 4933, "range_reply_bytes": 22073, "process_reply_bytes": 36157}}
+{"bytes": 16384, "elapsed_us": 216217, "artifact_files": 4, "preview_bytes": 16384, "truncated": false, "cpu_ms": 231.9, "max_rss_kib": 253452, "sample": -1}
+{"bytes": 16384, "elapsed_us": 207448, "artifact_files": 4, "preview_bytes": 16384, "truncated": false, "cpu_ms": 233.3, "max_rss_kib": 256284, "sample": 0}
+{"bytes": 16384, "elapsed_us": 209379, "artifact_files": 4, "preview_bytes": 16384, "truncated": false, "cpu_ms": 233.0, "max_rss_kib": 253660, "sample": 1}
+{"bytes": 16384, "elapsed_us": 210224, "artifact_files": 4, "preview_bytes": 16384, "truncated": false, "cpu_ms": 235.1, "max_rss_kib": 255372, "sample": 2}
+{"bytes": 16384, "elapsed_us": 204110, "artifact_files": 4, "preview_bytes": 16384, "truncated": false, "cpu_ms": 234.3, "max_rss_kib": 253536, "sample": 3}
+{"bytes": 16384, "elapsed_us": 210182, "artifact_files": 4, "preview_bytes": 16384, "truncated": false, "cpu_ms": 239.7, "max_rss_kib": 254896, "sample": 4}
+{"bytes": 16384, "calls": {"opens": 24, "creates": 5, "syncs": 10, "stored_read_bytes": 32768, "stored_write_bytes": 16384, "client_read_bytes": 16384, "client_write_bytes": 16384, "session_requests": 11, "range_replies": 1, "session_request_bytes": 4927, "range_reply_bytes": 22077, "process_reply_bytes": 36135}}
+{"bytes": 16385, "elapsed_us": 215133, "artifact_files": 4, "preview_bytes": 16384, "truncated": true, "cpu_ms": 242.5, "max_rss_kib": 257588, "sample": -1}
+{"bytes": 16385, "elapsed_us": 214264, "artifact_files": 4, "preview_bytes": 16384, "truncated": true, "cpu_ms": 240.9, "max_rss_kib": 255724, "sample": 0}
+{"bytes": 16385, "elapsed_us": 212474, "artifact_files": 4, "preview_bytes": 16384, "truncated": true, "cpu_ms": 235.4, "max_rss_kib": 257420, "sample": 1}
+{"bytes": 16385, "elapsed_us": 209459, "artifact_files": 4, "preview_bytes": 16384, "truncated": true, "cpu_ms": 233.2, "max_rss_kib": 253376, "sample": 2}
+{"bytes": 16385, "elapsed_us": 207598, "artifact_files": 4, "preview_bytes": 16384, "truncated": true, "cpu_ms": 236.9, "max_rss_kib": 256532, "sample": 3}
+{"bytes": 16385, "elapsed_us": 220287, "artifact_files": 4, "preview_bytes": 16384, "truncated": true, "cpu_ms": 239.0, "max_rss_kib": 254836, "sample": 4}
+{"bytes": 16385, "calls": {"opens": 24, "creates": 5, "syncs": 10, "stored_read_bytes": 32770, "stored_write_bytes": 16385, "client_read_bytes": 16385, "client_write_bytes": 16385, "session_requests": 11, "range_replies": 1, "session_request_bytes": 4927, "range_reply_bytes": 22077, "process_reply_bytes": 36133}}
+{"bytes": 51200, "elapsed_us": 220075, "artifact_files": 4, "preview_bytes": 16384, "truncated": true, "cpu_ms": 252.6, "max_rss_kib": 255872, "sample": -1}
+{"bytes": 51200, "elapsed_us": 215898, "artifact_files": 4, "preview_bytes": 16384, "truncated": true, "cpu_ms": 243.7, "max_rss_kib": 254556, "sample": 0}
+{"bytes": 51200, "elapsed_us": 212597, "artifact_files": 4, "preview_bytes": 16384, "truncated": true, "cpu_ms": 239.9, "max_rss_kib": 254840, "sample": 1}
+{"bytes": 51200, "elapsed_us": 208122, "artifact_files": 4, "preview_bytes": 16384, "truncated": true, "cpu_ms": 238.4, "max_rss_kib": 254680, "sample": 2}
+{"bytes": 51200, "elapsed_us": 210368, "artifact_files": 4, "preview_bytes": 16384, "truncated": true, "cpu_ms": 242.3, "max_rss_kib": 254012, "sample": 3}
+{"bytes": 51200, "elapsed_us": 207994, "artifact_files": 4, "preview_bytes": 16384, "truncated": true, "cpu_ms": 238.5, "max_rss_kib": 254736, "sample": 4}
+{"bytes": 51200, "calls": {"opens": 24, "creates": 5, "syncs": 10, "stored_read_bytes": 102400, "stored_write_bytes": 51200, "client_read_bytes": 51200, "client_write_bytes": 51200, "session_requests": 11, "range_replies": 1, "session_request_bytes": 4931, "range_reply_bytes": 68497, "process_reply_bytes": 36139}}
+{"bytes": 1048576, "elapsed_us": 283942, "artifact_files": 4, "preview_bytes": 16384, "truncated": true, "cpu_ms": 357.1, "max_rss_kib": 255920, "sample": -1}
+{"bytes": 1048576, "elapsed_us": 287469, "artifact_files": 4, "preview_bytes": 16384, "truncated": true, "cpu_ms": 354.3, "max_rss_kib": 254968, "sample": 0}
+{"bytes": 1048576, "elapsed_us": 287445, "artifact_files": 4, "preview_bytes": 16384, "truncated": true, "cpu_ms": 353.9, "max_rss_kib": 256820, "sample": 1}
+{"bytes": 1048576, "elapsed_us": 302834, "artifact_files": 4, "preview_bytes": 16384, "truncated": true, "cpu_ms": 375.2, "max_rss_kib": 256000, "sample": 2}
+{"bytes": 1048576, "elapsed_us": 292459, "artifact_files": 4, "preview_bytes": 16384, "truncated": true, "cpu_ms": 362.8, "max_rss_kib": 254520, "sample": 3}
+{"bytes": 1048576, "elapsed_us": 285339, "artifact_files": 4, "preview_bytes": 16384, "truncated": true, "cpu_ms": 360.1, "max_rss_kib": 254812, "sample": 4}
+{"bytes": 1048576, "calls": {"opens": 54, "creates": 5, "syncs": 10, "stored_read_bytes": 2097152, "stored_write_bytes": 1048576, "client_read_bytes": 1048576, "client_write_bytes": 1048576, "session_requests": 27, "range_replies": 16, "session_request_bytes": 12001, "range_reply_bytes": 1401973, "process_reply_bytes": 36439}}
+{"bytes": 10485760, "elapsed_us": 1104521, "artifact_files": 4, "preview_bytes": 16384, "truncated": true, "cpu_ms": 1301.3, "max_rss_kib": 254968, "sample": -1}
+{"bytes": 10485760, "elapsed_us": 1091205, "artifact_files": 4, "preview_bytes": 16384, "truncated": true, "cpu_ms": 1270.8, "max_rss_kib": 256184, "sample": 0}
+{"bytes": 10485760, "elapsed_us": 1078576, "artifact_files": 4, "preview_bytes": 16384, "truncated": true, "cpu_ms": 1272.0, "max_rss_kib": 256568, "sample": 1}
+{"bytes": 10485760, "elapsed_us": 1146600, "artifact_files": 4, "preview_bytes": 16384, "truncated": true, "cpu_ms": 1337.4, "max_rss_kib": 257184, "sample": 2}
+{"bytes": 10485760, "elapsed_us": 1084856, "artifact_files": 4, "preview_bytes": 16384, "truncated": true, "cpu_ms": 1272.9, "max_rss_kib": 255472, "sample": 3}
+{"bytes": 10485760, "elapsed_us": 1121168, "artifact_files": 4, "preview_bytes": 16384, "truncated": true, "cpu_ms": 1301.0, "max_rss_kib": 257432, "sample": 4}
+{"bytes": 10485760, "calls": {"opens": 342, "creates": 5, "syncs": 10, "stored_read_bytes": 20971520, "stored_write_bytes": 10485760, "client_read_bytes": 10485760, "client_write_bytes": 10485760, "session_requests": 172, "range_replies": 160, "session_request_bytes": 76877, "range_reply_bytes": 14020291, "process_reply_bytes": 36772}}
+{"bytes": 104857600, "elapsed_us": 9114840, "artifact_files": 4, "preview_bytes": 16384, "truncated": true, "cpu_ms": 11012.4, "max_rss_kib": 256516, "sample": -1}
+{"bytes": 104857600, "elapsed_us": 9111256, "artifact_files": 4, "preview_bytes": 16384, "truncated": true, "cpu_ms": 10962.6, "max_rss_kib": 254700, "sample": 0}
+{"bytes": 104857600, "elapsed_us": 9398029, "artifact_files": 4, "preview_bytes": 16384, "truncated": true, "cpu_ms": 11209.5, "max_rss_kib": 254284, "sample": 1}
+{"bytes": 104857600, "elapsed_us": 9170035, "artifact_files": 4, "preview_bytes": 16384, "truncated": true, "cpu_ms": 11007.0, "max_rss_kib": 256524, "sample": 2}
+{"bytes": 104857600, "elapsed_us": 9223995, "artifact_files": 4, "preview_bytes": 16384, "truncated": true, "cpu_ms": 11026.2, "max_rss_kib": 254372, "sample": 3}
+{"bytes": 104857600, "elapsed_us": 9040400, "artifact_files": 4, "preview_bytes": 16384, "truncated": true, "cpu_ms": 10898.9, "max_rss_kib": 255416, "sample": 4}
+{"bytes": 104857600, "calls": {"opens": 3222, "creates": 5, "syncs": 10, "stored_read_bytes": 209715200, "stored_write_bytes": 104857600, "client_read_bytes": 104857600, "client_write_bytes": 104857600, "session_requests": 1624, "range_replies": 1600, "session_request_bytes": 727898, "range_reply_bytes": 140207799, "process_reply_bytes": 40414}}

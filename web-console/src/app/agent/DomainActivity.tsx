@@ -49,7 +49,7 @@ export function DomainActivity({ tool, inspect }: { tool: CardTool; inspect?: ()
   }
   const details = view.state === 'success' && body?.status.type === 'success'
     ? recordedToolDetails(tool.tool_id, body.content, tx) : undefined;
-  const job = parseModelToolCall(tool.state.arguments)?.arguments.job_id;
+  const job = parseModelToolCall(tool.state.arguments)?.job_id;
   return <div data-activity-domain="job"><ToolCard inspect={inspect} onOpenAgent={id => scope?.open(id)}
     tool={{ ...view, icon: <IconChecklistOutline14/>, title: tx(domain.title), details,
       summary: details?.summary ?? details?.empty ?? (typeof job === 'string' && !view.summary ? job : view.summary) }}/></div>;

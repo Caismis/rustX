@@ -242,7 +242,7 @@ async fn run(
         support::default_execution_policy(),
         context,
         &fixture.runtime,
-        AttemptLifecycle::inert().with_native_interaction(coordinator),
+        AttemptLifecycle::full_access().with_native_interaction(coordinator),
     )
     .expect("matching conversation identity")
     .run()

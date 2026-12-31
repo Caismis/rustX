@@ -35,7 +35,7 @@ pub mod watch;
 
 /// The only protocol revision this implementation speaks. Incompatible
 /// versions are explicitly rejected; there is no implicit downgrade.
-pub const PROTOCOL_VERSION: u16 = 26;
+pub const PROTOCOL_VERSION: u16 = 28;
 
 /// WebSocket path for this wire revision.
 pub const EXECUTION_PATH: &str = "/execution/v11";
@@ -50,6 +50,9 @@ pub const MAX_ENCODED_FRAME_BYTES: usize = 1024 * 1024;
 /// expansion still counts against [`MAX_ENCODED_FRAME_BYTES`].
 pub const MAX_RAW_CHUNK_BYTES: usize = 64 * 1024;
 
+/// Eight raw chunks per settled text page leave room for base64 and the frame envelope.
+pub const MAX_SEALED_BASH_PAGE_BYTES: usize = 8 * MAX_RAW_CHUNK_BYTES;
+
 /// A PDF chunk leaves room for base64 expansion and the frame envelope.
 pub const MAX_OFFICE_PREVIEW_CHUNK_BYTES: usize = 704 * 1024;
 
@@ -61,6 +64,38 @@ pub const MAX_RESOURCE_LINK_HOPS: usize = 32;
 
 /// Maximum raw UTF-8 length of a resolved resource or link path.
 pub const MAX_RESOURCE_PATH_BYTES: usize = 4096;
+
+/// Fits 32 maximally escaped 4096-byte paths and their revisions in one frame.
+pub const MAX_RESOURCE_CHECKS: usize = 32;
+
+/// Maximum total file prefix bytes read by one revision check.
+pub const MAX_RESOURCE_CHECK_BYTES: u32 = 2 * 1024 * 1024;
+
+/// Evidence from the raw range reads used to parse a Workspace resource.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceRevision {
+    /// File revision confirmed on every range.
+    pub revision: String,
+    /// Number of bytes read from offset zero, including read-ahead.
+    pub prefix_bytes: u32,
+    /// SHA-256 of those exact bytes before text normalization.
+    pub prefix_sha256: [u8; 32],
+}
+
+/// Bounds both the number of paths and the total Client read work.
+#[must_use]
+pub fn valid_resource_checks(entries: &[(PathBuf, Option<ResourceRevision>)]) -> bool {
+    (1..=MAX_RESOURCE_CHECKS).contains(&entries.len())
+        && entries
+            .iter()
+            .filter_map(|(_, revision)| revision.as_ref())
+            .try_fold(MAX_RESOURCE_CHECK_BYTES, |left, revision| {
+                (revision.prefix_bytes > 0).then_some(())?;
+                left.checked_sub(revision.prefix_bytes)
+            })
+            .is_some()
+}
 
 /// Maximum joined bytes of one `Lines` page — the wire policy equal to the
 /// physical scanner's 50KB complete-line budget.
@@ -1166,7 +1201,7 @@ pub enum ClientRequest {
         /// Optional positive line limit.
         limit: Option<DecimalU64>,
     },
-    /// Transfer one page of a physically settled, sealed Bash text capture.
+    /// Transfer up to [`MAX_SEALED_BASH_PAGE_BYTES`] of a sealed Bash text capture.
     ReadBashOutputRange {
         /// Exact operation under this binding.
         key: crate::process::ProcessOperationKey,
@@ -1251,6 +1286,11 @@ pub enum ClientRequest {
         /// The workspace-relative entry path: normal components only, or
         /// empty for the workspace root itself.
         relative_path: PathBuf,
+    },
+    /// Check plain files or absent leaves without following any links.
+    CheckResourceRevisions {
+        /// Workspace-relative paths and expected file revisions, or None for absence.
+        entries: Vec<(PathBuf, Option<ResourceRevision>)>,
     },
     /// Read one Workspace resource entry, resolving only contained links.
     ResolveResourceEntry {
@@ -1680,6 +1720,11 @@ pub enum ClientReply {
     Metadata {
         /// The entry's kind and stamp, stat'ed without following it.
         metadata: EntryStamp,
+    },
+    /// One result per entry, in request order. False requires ordinary resolution.
+    ResourceRevisions {
+        /// Whether each expectation was confirmed.
+        matches: Vec<bool>,
     },
     /// The physically resolved, no-follow path of a Workspace resource.
     ResourceEntry {

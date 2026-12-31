@@ -1,0 +1,12 @@
+{"sample": -1, "ack": "before", "cancel_us": 162, "unrelated_cancel_us": 525, "health_us": 776, "settlement_after_release_us": 2034591, "stdout_bytes": 98304}
+{"sample": 0, "ack": "before", "cancel_us": 161, "unrelated_cancel_us": 410, "health_us": 493, "settlement_after_release_us": 2035275, "stdout_bytes": 98304}
+{"sample": 1, "ack": "before", "cancel_us": 561, "unrelated_cancel_us": 721, "health_us": 802, "settlement_after_release_us": 2032598, "stdout_bytes": 98304}
+{"sample": 2, "ack": "before", "cancel_us": 395, "unrelated_cancel_us": 710, "health_us": 792, "settlement_after_release_us": 2035713, "stdout_bytes": 98304}
+{"sample": 3, "ack": "before", "cancel_us": 250, "unrelated_cancel_us": 412, "health_us": 515, "settlement_after_release_us": 2603479, "stdout_bytes": 98304}
+{"sample": 4, "ack": "before", "cancel_us": 529, "unrelated_cancel_us": 731, "health_us": 818, "settlement_after_release_us": 155831, "stdout_bytes": 98304}
+{"sample": -1, "ack": "after", "cancel_us": 293, "unrelated_cancel_us": 448, "health_us": 532, "settlement_after_release_us": 23985, "stdout_bytes": 98304}
+{"sample": 0, "ack": "after", "cancel_us": 531, "unrelated_cancel_us": 688, "health_us": 767, "settlement_after_release_us": 22473, "stdout_bytes": 98304}
+{"sample": 1, "ack": "after", "cancel_us": 174, "unrelated_cancel_us": 342, "health_us": 429, "settlement_after_release_us": 26281, "stdout_bytes": 98304}
+{"sample": 2, "ack": "after", "cancel_us": 158, "unrelated_cancel_us": 521, "health_us": 734, "settlement_after_release_us": 23709, "stdout_bytes": 90112}
+{"sample": 3, "ack": "after", "cancel_us": 166, "unrelated_cancel_us": 528, "health_us": 784, "settlement_after_release_us": 23052, "stdout_bytes": 86016}
+{"sample": 4, "ack": "after", "cancel_us": 174, "unrelated_cancel_us": 337, "health_us": 415, "settlement_after_release_us": 25234, "stdout_bytes": 86016}

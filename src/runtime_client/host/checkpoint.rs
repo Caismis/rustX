@@ -1,8 +1,8 @@
+use super::super::trace_observation;
 use super::read::model_name_page_item;
 use super::read::transcript_native_field;
 use super::{
-    ClientInner, ConversationObservation, Ordering, RuntimeClientCursor, RuntimeClientError,
-    TranscriptFieldSource,
+    ClientInner, ConversationObservation, Ordering, RuntimeClientError, TranscriptFieldSource,
 };
 use crate::runtime_client::checkpoint::RuntimeClientCheckpoint;
 use std::sync::Arc;
@@ -10,21 +10,13 @@ use std::sync::Arc;
 impl ClientInner {
     pub(crate) fn checkpoint_page(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         domain: &str,
         offset: u64,
         limit: usize,
     ) -> Result<super::super::checkpoint::CheckpointPage, RuntimeClientError> {
-        if cut.conversation_id != self.conversation_id {
-            return Err(RuntimeClientError::ReadCutExpired);
-        }
-        let live = {
-            let state = self.lock_published_state();
-            state.projection.validate_checkpoint_cut(cut)?;
-            matches!(domain, "attempt.in_flight.blocks" | "attempt.foreground")
-                .then(|| state.projection.live_page_source(cut))
-                .flatten()
-        };
+        use super::read::DetailSource;
+        let source = self.detail_source(cut, domain)?;
         #[cfg(test)]
         {
             let hook = self.checkpoint_page_admitted_hook.lock().unwrap().take();
@@ -32,11 +24,27 @@ impl ClientInner {
                 hook();
             }
         }
-        if super::super::delivery::selection(domain).is_some() {
-            return super::super::delivery::page(self.store.as_ref(), cut, domain, offset, limit);
-        }
-        if super::super::occupancy::selection(domain).is_some() {
-            return super::super::occupancy::page(self.store.as_ref(), cut, domain, offset, limit);
+        if let DetailSource::History = source {
+            if trace_observation::workflow_selection(domain).is_some() && self.runtime.is_some() {
+                let published = self.lock_published_state().projection.checkpoint_seed();
+                if let Some(live) = published.live_workflows_at(cut) {
+                    return trace_observation::workflow_page(
+                        self.store.as_ref(),
+                        cut,
+                        domain,
+                        offset,
+                        limit,
+                        Some(live),
+                    );
+                }
+            }
+            return trace_observation::history_page(
+                self.store.as_ref(),
+                cut,
+                domain,
+                offset,
+                limit,
+            );
         }
         if domain == crate::runtime_client::auxiliary::DOMAIN {
             return crate::runtime_client::auxiliary::page(self.store.as_ref(), cut, offset, limit);
@@ -44,33 +52,11 @@ impl ClientInner {
         if let Some(page) = self.domain_source_page(cut, domain, offset, limit)? {
             return Ok(page);
         }
-        if let Some((source, revision)) = live {
+        if let DetailSource::Live { source, revision } = source {
             return self.live_page(cut, domain, offset, limit, &source, revision);
         }
         if domain == "attempt.foreground" && cut.canonical_foreground.is_some() {
             return self.canonical_foreground_page(cut, offset, limit);
-        }
-        if super::super::journal_observation::selection(domain).is_some() {
-            return super::super::journal_observation::page(
-                self.store.as_ref(),
-                cut,
-                domain,
-                offset,
-                limit,
-            );
-        }
-        if let Some(cursor) = super::super::response::identity_selection(domain) {
-            return super::super::response::identity_page(
-                self.store.as_ref(),
-                cut,
-                domain,
-                cursor,
-                offset,
-                limit,
-            );
-        }
-        if domain == "trace.records" {
-            return super::super::trace::checkpoint_page(self.store.as_ref(), cut, offset, limit);
         }
         if domain == "pending_interactions" {
             return self.pending_page(cut, offset, limit);
@@ -81,109 +67,23 @@ impl ClientInner {
         if domain == "jobs" || domain == "agents" {
             return self.collection_page(cut, domain, offset, limit);
         }
-        if let Some((ordinal, selected)) = super::super::interaction_observation::selection(domain)
-        {
-            return self.interaction_checkpoint_page(cut, domain, ordinal, selected, offset, limit);
-        }
-        if super::super::state_observation::selection(domain).is_some()
-            && self.state_source_available(cut, domain)?
-        {
-            return super::super::state_observation::page(
-                self.store.as_ref(),
-                cut,
-                domain,
-                offset,
-                limit,
-            );
-        }
-        if let Some(page) = self.trace_checkpoint_page(cut, domain, offset, limit) {
-            return page;
+        if let Some(source) = self.state_source(cut, domain)? {
+            return source.page(offset, limit);
         }
         if let Some(field) = transcript_native_field(domain) {
             return self.transcript_field_page(cut, domain, field.0, field.1, offset, limit);
         }
-        if let Some(page) = self.durable_checkpoint_page(cut, domain, offset, limit) {
-            return page;
+        if matches!(domain, "inbound.pending" | "inbound.followups")
+            && let Some(native) = cut.source_cut.as_ref()
+        {
+            return self.pending_checkpoint_page(cut, native, domain, offset, limit);
         }
         self.published_checkpoint_page(cut, domain, offset, limit)
     }
 
-    pub(super) fn trace_checkpoint_page(
-        &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
-        domain: &str,
-        offset: u64,
-        limit: usize,
-    ) -> Option<Result<super::super::checkpoint::CheckpointPage, RuntimeClientError>> {
-        if super::super::trace_observation::compaction_selection(domain).is_some() {
-            return Some(super::super::trace_observation::compaction_page(
-                self.store.as_ref(),
-                cut,
-                domain,
-                offset,
-                limit,
-            ));
-        }
-        if super::super::trace_observation::workflow_selection(domain).is_some() {
-            let current = self
-                .runtime
-                .as_ref()
-                .map(|_| self.lock_published_state().projection.checkpoint_seed());
-            let live = current
-                .as_ref()
-                .and_then(|current| current.live_workflows_at(cut));
-            return Some(super::super::trace_observation::workflow_page(
-                self.store.as_ref(),
-                cut,
-                domain,
-                offset,
-                limit,
-                live,
-            ));
-        }
-        if super::super::trace_observation::context_selection(domain).is_some() {
-            return Some(super::super::trace_observation::context_page(
-                self.store.as_ref(),
-                cut,
-                domain,
-                offset,
-                limit,
-            ));
-        }
-        if super::super::trace_observation::messages_selection(domain).is_some() {
-            return Some(super::super::trace_observation::messages_page(
-                self.store.as_ref(),
-                cut,
-                domain,
-                offset,
-                limit,
-            ));
-        }
-        let (sequence, selected) = super::super::trace_observation::selection(domain)?;
-        Some(if selected.is_empty() {
-            super::super::trace_observation::page(
-                self.store.as_ref(),
-                cut,
-                domain,
-                sequence,
-                offset,
-            )
-        } else {
-            super::super::trace_observation::field_page(
-                self.store.as_ref(),
-                cut,
-                domain,
-                sequence,
-                &selected,
-                offset,
-                limit,
-            )
-        })
-    }
-
     pub(super) fn published_checkpoint_page(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         domain: &str,
         offset: u64,
         limit: usize,
@@ -196,77 +96,9 @@ impl ClientInner {
         Ok(page)
     }
 
-    pub(super) fn durable_checkpoint_page(
-        &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
-        domain: &str,
-        offset: u64,
-        limit: usize,
-    ) -> Option<Result<super::super::checkpoint::CheckpointPage, RuntimeClientError>> {
-        let source_cut = cut.source_cut.as_ref()?;
-        if matches!(domain, "inbound.pending" | "inbound.followups") {
-            return Some(self.pending_checkpoint_page(cut, source_cut, domain, offset, limit));
-        }
-        if domain == "messages"
-            || domain == "transcript.entries"
-            || super::super::history_observation::code_mode_selection(domain).is_some()
-            || domain.rsplit_once('.').is_some_and(|(prefix, family)| {
-                prefix.starts_with("messages.") && matches!(family, "blocks" | "tools")
-            })
-        {
-            return Some(super::super::history_observation::page(
-                self.store.as_ref(),
-                cut,
-                domain,
-                offset,
-                limit,
-            ));
-        }
-        None
-    }
-
-    pub(super) fn interaction_checkpoint_page(
-        &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
-        domain: &str,
-        ordinal: u64,
-        mut selected: Vec<String>,
-        offset: u64,
-        limit: usize,
-    ) -> Result<super::super::checkpoint::CheckpointPage, RuntimeClientError> {
-        selected.splice(0..0, ["kind".to_owned(), "arguments".to_owned()]);
-        let header = self.pending_read_header(cut, ordinal)?;
-        let source = self.primary_pending_source(&header.interaction)?;
-        let page = source
-            .page(&selected, offset, limit)
-            .map_err(RuntimeClientError::observation_read_error)?;
-        let items = page
-            .fields
-            .into_iter()
-            .map(|field| crate::observation::cut::CheckpointPageItem {
-                offset: field.ordinal,
-                identity: field.ordinal.to_string(),
-                value: field.value.clone(),
-                deferred: field.value.is_none(),
-                key: None,
-                body_complete: None,
-                content: Vec::new(),
-            })
-            .collect();
-        Ok(super::super::checkpoint::CheckpointPage {
-            read_cut: cut.clone(),
-            cursor: RuntimeClientCursor::new(cut.revision),
-            domain: domain.into(),
-            total: page.total,
-            items,
-            next_offset: page.next_offset,
-            collections: Vec::new(),
-        })
-    }
-
     pub(super) fn pending_checkpoint_page(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         source_cut: &crate::durable::observation::ObservationReadCut,
         domain: &str,
         offset: u64,
@@ -297,7 +129,7 @@ impl ClientInner {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(super::super::checkpoint::CheckpointPage {
             collections: Vec::new(),
-            cursor: RuntimeClientCursor::new(cut.revision),
+
             read_cut: cut.clone(),
             domain: domain.into(),
             total: source.total,
@@ -308,7 +140,7 @@ impl ClientInner {
 
     pub(super) fn transcript_field_source(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         cursor: u64,
     ) -> Result<TranscriptFieldSource, RuntimeClientError> {
         let source_cut = cut
@@ -335,7 +167,7 @@ impl ClientInner {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn transcript_field_page(
         &self,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         domain: &str,
         cursor: u64,
         field: &str,
@@ -432,7 +264,7 @@ impl ClientInner {
         };
         Ok(super::super::checkpoint::CheckpointPage {
             collections: Vec::new(),
-            cursor: RuntimeClientCursor::new(cut.revision),
+
             read_cut: cut.clone(),
             domain: domain.into(),
             total,
@@ -531,7 +363,7 @@ impl ClientInner {
     pub(crate) fn checkpoint_with_trace(
         &self,
         records: &[crate::observation::trace::TraceCursor],
-    ) -> Result<super::super::checkpoint::RuntimeClientCheckpoint, RuntimeClientError> {
+    ) -> Result<RuntimeClientCheckpoint, RuntimeClientError> {
         if records.len() > super::super::trace::TRACE_RECORD_LIMIT {
             return Err(RuntimeClientError::InvalidRequest {
                 message: "Trace refresh limit is 8".into(),
@@ -626,13 +458,7 @@ impl ClientInner {
                     return Err(RuntimeClientError::ReadCutExpired);
                 }
                 if state.projection.read_domain_cut().is_none() {
-                    drop(state);
-                    if self.publication_gate.wait_installed(deadline) {
-                        return Ok(());
-                    }
-                    return Err(RuntimeClientError::ObservationUnavailable {
-                        message: "checkpoint Source repair deadline exhausted before its publication installed".into(),
-                    });
+                    return Ok(());
                 }
                 if self.pending.is_closed()
                     || !self.pending.can_publish_prepared_reads()
@@ -648,6 +474,16 @@ impl ClientInner {
                     message: "checkpoint Source repair deadline exhausted".into(),
                 });
             }
+            #[cfg(test)]
+            if let Some(hook) = self
+                .publication_gate
+                .repair_settle_hook
+                .lock()
+                .unwrap()
+                .take()
+            {
+                hook();
+            }
             self.publication_gate.wait_after(progress, deadline);
         }
     }
@@ -657,7 +493,7 @@ impl ClientInner {
         seed: &crate::runtime_client::projection::CheckpointSeed,
         records: &[crate::observation::trace::TraceCursor],
         deadline: std::time::Instant,
-    ) -> Result<super::super::checkpoint::RuntimeClientCheckpoint, RuntimeClientError> {
+    ) -> Result<RuntimeClientCheckpoint, RuntimeClientError> {
         #[cfg(test)]
         {
             let hook = self.checkpoint_read_hook.lock().unwrap().take();
@@ -666,16 +502,6 @@ impl ClientInner {
             }
         }
         let mut checkpoint = seed.checkpoint_with_read_domains(self.store.as_ref())?;
-        for index in 0..checkpoint.content.len() {
-            let binding = &checkpoint.content[index];
-            if let Some(reference) = self.materialize_content_binding(binding)?
-                && &reference != binding.content_ref.as_ref()
-            {
-                Arc::make_mut(&mut checkpoint.content)[index] =
-                    binding.resolve(&Arc::new(reference));
-            }
-        }
-        self.materialize_auxiliary_audit_frontier(&mut checkpoint, deadline)?;
         if !records.is_empty() {
             self.materialize_trace(&mut checkpoint.snapshot, &checkpoint.read_cut, records)?;
             let collections = Arc::make_mut(&mut checkpoint.collections);
@@ -690,77 +516,24 @@ impl ClientInner {
                 }
                 .into(),
             );
+            super::super::checkpoint::fit_checkpoint(&mut checkpoint)?;
         }
         if std::time::Instant::now() >= deadline {
             return Err(RuntimeClientError::ObservationUnavailable {
                 message: "checkpoint materialization deadline exhausted".into(),
             });
         }
-        super::super::checkpoint::fit_checkpoint(&mut checkpoint)?;
-        self.state
-            .lock()
-            .expect("published checkpoint fence")
-            .projection
-            .validate_checkpoint_cut(&checkpoint.read_cut)?;
         Ok(checkpoint)
     }
 
-    fn materialize_auxiliary_audit_frontier(
-        &self,
-        checkpoint: &mut super::checkpoint::RuntimeClientCheckpoint,
-        deadline: std::time::Instant,
-    ) -> Result<(), RuntimeClientError> {
-        if std::time::Instant::now() >= deadline {
-            return Err(RuntimeClientError::ObservationUnavailable {
-                message: "checkpoint auxiliary audit deadline exhausted".into(),
-            });
-        }
-        let total = self
-            .store
-            .auxiliary_audit_total(crate::model::auxiliary::AuxiliaryAuditCut {
-                journal: checkpoint.read_cut.through,
-            })
-            .map_err(RuntimeClientError::observation_store_error)?;
-        if total > 9_007_199_254_740_991 {
-            return Err(RuntimeClientError::ObservationUnavailable {
-                message: "auxiliary audit total exceeds the protocol integer domain".into(),
-            });
-        }
-        if std::time::Instant::now() >= deadline {
-            return Err(RuntimeClientError::ObservationUnavailable {
-                message: "checkpoint auxiliary audit deadline exhausted".into(),
-            });
-        }
-        let collections = Arc::make_mut(&mut checkpoint.collections);
-        collections.retain(|frontier| frontier.domain != crate::runtime_client::auxiliary::DOMAIN);
-        collections.push(
-            crate::observation::cut::CollectionFrontier {
-                domain: crate::runtime_client::auxiliary::DOMAIN.into(),
-                revision: checkpoint
-                    .read_cut
-                    .domain_revisions
-                    .get("auxiliary")
-                    .copied()
-                    .unwrap_or(0),
-                total,
-                loaded: 0,
-                next_offset: (total > 0).then_some(0),
-            }
-            .into(),
-        );
-        Ok(())
-    }
-
-    pub(crate) fn checkpoint(
-        &self,
-    ) -> Result<super::super::checkpoint::RuntimeClientCheckpoint, RuntimeClientError> {
+    pub(crate) fn checkpoint(&self) -> Result<RuntimeClientCheckpoint, RuntimeClientError> {
         self.checkpoint_with_trace(&[])
     }
 
     pub(super) fn materialize_trace(
         &self,
         snapshot: &mut super::super::snapshot::RuntimeClientSnapshot,
-        cut: &crate::observation::cut::CheckpointReadCut,
+        cut: &crate::observation::cut::ViewSources,
         records: &[crate::observation::trace::TraceCursor],
     ) -> Result<(), RuntimeClientError> {
         snapshot.trace_updates = super::super::trace::TraceProjection::at_cut(

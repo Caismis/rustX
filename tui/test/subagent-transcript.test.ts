@@ -1,9 +1,10 @@
+import { streamRef } from '../../protocol/app-server/test-support/stream.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { SubagentTranscript } from '../src/app-server/subagent-transcript.ts';
 import { emptyPresentationState } from '../src/presentation/projection.ts';
-import { checkpoint, snapshot, subagent, userMessage } from './support/fixtures.ts';
-import type { AgentObservation, AgentObservationCursor, RuntimeClientTranscriptPage } from '../../protocol/app-server/v107.ts';
+import { attemptView, checkpoint, foreground, snapshot, subagent, userMessage } from './support/fixtures.ts';
+import type { AgentObservation, AgentObservationCursor, RuntimeClientTranscriptPage } from '../../protocol/app-server/v108.ts';
 import { harness, nextRequest } from './support/app-server-harness.ts';
 const page = (id: string, next?: string): RuntimeClientTranscriptPage => ({ entries: [{ cursor: id, item: { type: 'message', message: userMessage(id, id) } }], next_cursor: next });
 function controlled(id = 'A') {
@@ -32,20 +33,17 @@ test('T18/T20 view disposal cancels observation only and fences late Child succe
     b.reads[0]!.resolve(b.observed(page('20'))); await b.waitRead(1);
     if (failure) a.reads[0]!.reject(new Error('Old source failed')); else a.reads[0]!.resolve(a.observed(page('10')));
     assert.equal(a.reader.page, undefined); assert.deepEqual(b.reader.page, page('20')); assert.equal(b.reader.error, undefined);
-    b.reader.dispose(); b.reads[1]!.resolve({ type: 'events', after: b.reads[1]!.after!, cursor: b.reads[1]!.after!, events: [] });
+    b.reader.dispose(); b.reads[1]!.resolve({type:'unchanged',cursor:b.reads[1]!.after!});
   }
 });
-test('T05/T18 native events follow Applied continuously and DurableOnly stops without execution settlement', async () => {
+test('T05/T18 a child follows the latest live view and DurableOnly stops without execution settlement', async () => {
   const live = controlled(); await live.reader.newest(); live.reads[0]!.resolve(live.observed(page('10'))); await live.waitRead(1);
   assert.equal(live.reads[1]!.after?.cursor, '0');
-  const after = live.reads[1]!.after!;
-  const next = live.observed(page('20'), 'live', '1').checkpoint;
-  live.reads[1]!.resolve({ type: 'events', after, cursor: { ...after, cursor: '1' }, events: [{ cursor: '1', event: { type:'projection_transition', metadata:{read_cut:next.read_cut,content:[],collections:[]},events:[
-    { type: 'message_committed', message: userMessage('20', '20'), transcript_cursor: '20' },
-    { type: 'read_domains_updated', transcript: next.snapshot.transcript, trace: next.snapshot.trace, todos: next.snapshot.todos, occupancy: next.snapshot.context?.occupancy??null },
-  ] } }] }); await live.waitRead(2);
-  assert.equal(live.reads[2]!.after?.cursor, '1'); assert.equal(live.reader.page?.entries?.at(-1)?.cursor, '20');
-  live.reader.dispose(); live.reads[2]!.resolve({ type: 'events', after: live.reads[2]!.after!, cursor: live.reads[2]!.after!, events: [] });
+  live.reads[1]!.resolve(live.observed(page('20'), 'live','43'));
+  await live.waitRead(2);
+  assert.equal(live.reads[2]!.after?.cursor, '43');
+  assert.equal(live.reader.page?.entries?.at(-1)?.cursor, '20');
+  live.reader.dispose(); live.reads[2]!.resolve({type:'unchanged',cursor:live.reads[2]!.after!});
   const durable = controlled(); await durable.reader.newest();
   const changed = new Promise<void>(resolve => { durable.reader.onChange = resolve; }); durable.reads[0]!.resolve(durable.observed(page('30'), 'durable_only')); await changed;
   assert.equal(durable.reader.phase, 'durableOnly'); assert.equal(durable.reads.length, 1); assert.equal(durable.reader.state?.attempt, undefined); durable.reader.dispose();
@@ -54,7 +52,7 @@ test('T20 historical paging replaces one bounded page and a late page cannot ove
   const h = controlled(); await h.reader.newest(); h.reads[0]!.resolve(h.observed(page('30', '30'))); await h.waitRead(1);
   const older = h.reader.older(); assert.equal(h.reads[1]!.signal.aborted, true); assert.equal(h.pages[0]!.before, '30');
   h.reader.dispose(); h.pages[0]!.resolve(page('20', '20')); await older; assert.equal(h.reader.page, undefined);
-  h.reads[1]!.resolve({ type: 'events', after: h.reads[1]!.after!, cursor: h.reads[1]!.after!, events: [] });
+  h.reads[1]!.resolve({type:'unchanged',cursor:h.reads[1]!.after!});
 });
 test('T18 source and activation mismatch is observation unavailability, never an execution outcome', async () => {
   const h = controlled(); await h.reader.newest();
@@ -109,9 +107,9 @@ test('T20 a late off-head status read cannot reopen a disposed Child view', asyn
 test('T20 repeated Home coalesces setup and waits for exact observation cancellation before replacement',async()=>{
  const h=controlled();await h.reader.newest();h.reads[0]!.resolve(h.observed(page('10')));await h.waitRead(1);
  const first=h.reader.newest(),second=h.reader.newest();assert.equal(first,second);assert.equal(h.reads[1]!.signal.aborted,true);assert.equal(h.reads.length,2);
- h.reads[1]!.resolve({type:'events',after:h.reads[1]!.after!,cursor:h.reads[1]!.after!,events:[]});await Promise.all([first,second]);
+ h.reads[1]!.resolve({type:'unchanged',cursor:h.reads[1]!.after!});await Promise.all([first,second]);
  assert.equal(h.reads.length,3);assert.equal(h.reads[2]!.after?.cursor,'0');
- h.reader.dispose();h.reads[2]!.resolve({type:'events',after:h.reads[2]!.after!,cursor:h.reads[2]!.after!,events:[]});
+ h.reader.dispose();h.reads[2]!.resolve({type:'unchanged',cursor:h.reads[2]!.after!});
 });
 
 test('T08/T19 Child Tool result reads carry its exact native cut and activation view ownership',async()=>{
@@ -131,7 +129,6 @@ test('T08/T19 Child Tool result reads carry its exact native cut and activation 
  await loading;assert.equal(reader.content?.text,bytes.toString('utf8'));assert.equal(h.session.state.cursor,'0');
  reader.dispose();h.client.close();
 });
-
 
 test('T19 Child binary content remains exact Base64 instead of entering a UTF8 decoder',async()=>{
  const agent=subagent('reader','definition','active');
@@ -153,7 +150,6 @@ test('T19 Child binary content remains exact Base64 instead of entering a UTF8 d
  assert.equal(reader.phase,'durableOnly');assert.equal(reader.state?.cursor,'0');
  reader.dispose();h.client.close();
 });
-
 
 test('T08 T19 DurableOnly Child failure bytes stay normalized and do not manufacture execution transitions', async () => {
   const {attemptView}=await import('./support/fixtures.ts');
@@ -184,7 +180,6 @@ test('T08 T19 DurableOnly Child failure bytes stay normalized and do not manufac
   reader.dispose();h.client.close();
 });
 
-
 test('T08 T19 Child UTF8 ranges preserve a split literal leading U+FEFF', async () => {
  const agent=subagent('reader','definition','active');
  const h=await harness(snapshot({agents:[agent]}));
@@ -205,4 +200,87 @@ test('T08 T19 Child UTF8 ranges preserve a split literal leading U+FEFF', async 
  await second;assert.equal(reader.content?.text,original);
  assert.equal(reader.phase,'durableOnly');assert.equal(reader.state?.cursor,'0');
  reader.dispose();h.client.close();
+});
+
+test('a replacement child stream retires loaded text at the same ordinal', async () => {
+  const agent = subagent('reader', 'definition', 'active');
+  const h = await harness(snapshot({ agents: [agent] }));
+  const reader = new SubagentTranscript(h.session, agent.agent_id);
+  const owner = { agent_id: agent.agent_id, activation_id: agent.activation_id, conversation_id: agent.child_conversation_id };
+  try {
+    await reader.newest();
+    for (const cursor of ['1', '2']) {
+      const observe = await nextRequest(h, 'agent/observe');
+      const native = checkpoint(snapshot({ conversation_id: owner.conversation_id }), cursor);
+      native.read_cut.activation_id = owner.activation_id;
+      const ref = streamRef(owner.conversation_id, 'attempt', 'msg', 0, 'OLD');
+      assert.equal(ref.source.type, 'live_publication_prefix');
+      ref.source.stream_id = 'stream-' + cursor;
+      native.content = [{ path: ['attempt', 'in_flight', 'blocks', '0', 'text'], source_path: [], content_ref: ref, deferred: true }];
+      const applied = new Promise<void>(resolve => { reader.onChange = resolve; });
+      h.transport.respond(observe.id, { type: 'agent_observe', observation: {
+        ...owner, type: 'checkpoint', source: 'live', checkpoint: native, cursor: { ...owner, cursor },
+      } });
+      await applied;
+      if (cursor === '1') {
+        const loaded = reader.loadContent(0);
+        const read = await nextRequest(h, 'conversation/contentRead');
+        h.transport.respond(read.id, { type: 'content_chunk', chunk: {
+          content_ref: ref, offset: 0, end_offset: 3, readable_end: 3, data_base64: btoa('OLD'), complete: true,
+        } });
+        await loaded;
+        assert.equal(reader.content?.text, 'OLD');
+      } else assert.equal(reader.content, undefined);
+    }
+  } finally { reader.dispose(); h.client.close(); }
+});
+
+test('a child stream at a former journal index starts at its own byte zero', async () => {
+  const agent = subagent('reader', 'definition', 'active');
+  const h = await harness(snapshot({ agents: [agent] }));
+  const reader = new SubagentTranscript(h.session, agent.agent_id);
+  const owner = { agent_id: agent.agent_id, activation_id: agent.activation_id, conversation_id: agent.child_conversation_id };
+  const reference = { sequence: 17, path: ['event', 'result'], encoded_bytes: 5 };
+  const attempt = attemptView({ foreground: [{
+    ...foreground('call', 'tool', 'name', { type: 'running', arguments: '{}' }),
+    result_source: reference,
+  }] });
+  try {
+    await reader.newest();
+    for (const cursor of ['1', '2', '3']) {
+      const observe = await nextRequest(h, 'agent/observe');
+      const native = checkpoint(snapshot({ conversation_id: owner.conversation_id, attempt: cursor === '1' ? attempt : null }), cursor);
+      native.read_cut.activation_id = owner.activation_id;
+      const text = cursor === '2' ? 'HELLO' : 'HELLO!';
+      const ref = streamRef(owner.conversation_id, 'attempt', 'msg', 0, text);
+      if (cursor !== '1') native.content = [{ path: ['attempt','in_flight','blocks','0','text'], source_path: [], content_ref: ref, deferred: true }];
+      const applied = new Promise<void>(resolve => { reader.onChange = resolve; });
+      h.transport.respond(observe.id, { type: 'agent_observe', observation: {
+        ...owner, type: 'checkpoint', source: 'live', checkpoint: native, cursor: { ...owner, cursor },
+      } });
+      await applied;
+      if (cursor === '1') {
+        const loaded = reader.loadContent(0);
+        const read = await nextRequest(h, 'conversation/checkpointValueRead');
+        h.transport.respond(read.id, { type: 'checkpoint_value_chunk', chunk: {
+          representation: 'canonical_json_v1', cut: native.read_cut, domain: 'journal.17',
+          item_offset: 0, path: reference.path, offset: 0, bytes_base64: btoa('"OLD"'), next_offset: null, readable_end: 5,
+        } });
+        await loaded;
+        assert.equal(reader.content?.text, '"OLD"');
+      } else {
+        assert.equal(reader.content, undefined);
+        if (cursor === '2') continue;
+        const loaded = reader.loadContent(0);
+        const read = await nextRequest(h, 'conversation/contentRead');
+        assert.equal(read.method, 'conversation/contentRead');
+        assert.equal(read.params.offset, 0);
+        h.transport.respond(read.id, { type: 'content_chunk', chunk: {
+          content_ref: ref, offset: 0, end_offset: text.length, readable_end: text.length, data_base64: btoa(text), complete: true,
+        } });
+        await loaded;
+        assert.deepEqual(reader.content, { index: 0, text, next: undefined });
+      }
+    }
+  } finally { reader.dispose(); h.client.close(); }
 });

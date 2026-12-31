@@ -1,5 +1,5 @@
-import { checkpointReadCutKey } from './content-identity.ts';
-import type { CheckpointPage, CheckpointPageItem, CheckpointReadCut, CollectionFrontier, ForegroundToolExecution } from './v107.ts';
+import { viewSourcesKey } from './content-identity.ts';
+import type { CheckpointPage, CheckpointPageItem, ViewSources, CollectionFrontier, ForegroundToolExecution } from './v108.ts';
 
 export const liveDomains = { blocks: 'attempt.in_flight.blocks', calls: 'attempt.foreground' } as const;
 
@@ -14,11 +14,10 @@ export function liveItemLabel(item: CheckpointPageItem) {
   return [item.identity, name, tool?.state?.type].filter(Boolean).join(' · ');
 }
 
-export function validateLivePage(page: CheckpointPage, cut: CheckpointReadCut, frontier: CollectionFrontier, offset: number) {
+export function validateLivePage(page: CheckpointPage, cut: ViewSources, frontier: CollectionFrontier, offset: number) {
   const canonical = frontier.domain === liveDomains.calls && cut.canonical_foreground;
   const end = offset + page.items.length;
-  if (page.domain !== frontier.domain || page.total !== frontier.total || page.cursor !== cut.revision ||
-      checkpointReadCutKey(page.read_cut) !== checkpointReadCutKey(cut) ||
+  if (page.domain !== frontier.domain || page.total !== frontier.total || viewSourcesKey(page.read_cut) !== viewSourcesKey(cut) ||
       !page.items.length || page.items.length > 32 || new Set(page.items.map(item => item.identity)).size !== page.items.length ||
       page.next_offset != null && (!Number.isSafeInteger(Number(page.next_offset)) || Number(page.next_offset) <= offset) ||
       canonical && page.items.some((item, index) => !Number.isSafeInteger(Number(item.offset)) ||

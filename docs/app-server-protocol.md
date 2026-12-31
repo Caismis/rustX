@@ -1,4 +1,6 @@
-# App Server protocol v107
+# App Server protocol v108
+
+Version 108 replaces display patches with current views and removes model-authored approval metadata. Tool arguments retain every field declared by the tool. Approval identifies the prepared call and includes the runtime decision reason. Upgrade the Server, Web Console and TUI together.
 
 Version 107 adds read-only cross-session message search with branch-aware navigation. Upgrade the server and both clients together.
 
@@ -34,27 +36,27 @@ When rolling back further than v98, also restore compatible workflow files.
 Older readers reject explicit workflow `exposure`. Removing `code_mode` would
 permit direct calls, so keep those workflows disabled on older servers.
 
-App Server v107 and Runtime Client v100 expose `workflow_delivery` transcript
+App Server v108 and Runtime Client v101 expose `workflow_delivery` transcript
 entries. The `by_workflow_delivery` locator selects a committed journal sequence
 within the owning Conversation. It is valid only for file delivery reads.
 See [Workflow delivery](file-delivery.md#workflow-delivery) for ordering and replay.
 
-App Server v107 replaces the Code Mode switch with tool mode and native exposure policies. Upgrade the server, TUI and Web Console together.
+App Server v108 replaces the Code Mode switch with tool mode and native exposure policies. Upgrade the server, TUI and Web Console together.
 
-App Server v107 adds the committed filename to each upload receipt. The Server validates the name with the Session, batch and token. Clients use that name after reconciliation and editor restoration.
+App Server v108 adds the committed filename to each upload receipt. The Server validates the name with the Session, batch and token. Clients use that name after reconciliation and editor restoration.
 
-App Server v107 and Runtime Client v100 express timeout, wait and deadline durations
+App Server v108 and Runtime Client v101 express timeout, wait and deadline durations
 in seconds with millisecond precision. For example, `job/output` accepts
 `"timeout_seconds": "0.5"` and `command/exec` accepts `"timeout_seconds": 0.5`.
 Expiry releases the Job output waiter. A standalone command deadline stops the command.
 
-App Server v107 and Runtime Client v100 add a decimal `handle` to Job observations.
+App Server v108 and Runtime Client v101 add a decimal `handle` to Job observations.
 Use it for supervised output and kill requests. The `job_id` on local observations
 still correlates native execution events. The protocol retains the `code_mode` Agent Status section
 and `code_mode_reset` projection provenance. Clients must negotiate the current
 version before they can receive these observations.
 
-App Server v107 and Runtime Client v100 carry both native model retry recovery and
+App Server v108 and Runtime Client v101 carry both native model retry recovery and
 Code Mode child observations. Retry recovery records the state of each retry and
 which interrupted drafts were superseded at the same journal cut as the
 transcript. A Code Mode tool occurrence carries its child call summary, and the
@@ -93,7 +95,7 @@ lookup also reports durable hook decisions by the original input ID.
 Queued edits require a stable caller-provided `editId` in addition to the
 expected pending sequence and revision.
 
-App Server v107 / Runtime Client v100 exposes the exact committed Projection Head
+App Server v108 / Runtime Client v101 exposes the exact committed Projection Head
 in the finite Compaction inspection header. The native operation's completion
 must exist through that header's frozen journal cut and match its checkpoint
 and activation identity. Ready and future commits provide no checkpoint here.
@@ -131,11 +133,6 @@ terminal states (`cancelled` and `skipped`), matched to their Started fact by
 operation ID. Both retain their actual end time after cold reads; neither
 supplies a successful checkpoint or projected Summary detail.
 
-Version 80 publishes cursor-relative typed projection edits. Runtime Client is
-v80. Metadata, bounded transcript rows and checkpoint fields reuse the exact
-previously published literals; unchanged fields are omitted. Earlier envelopes
-are rejected without a compatibility reader.
-
 Version 77 adds the optional LobeHub `icon` slug to Provider source views and
 writes. It is saved in the authored Provider, redacted with its other public
 fields, and excluded from the inference catalog. Selecting the default icon
@@ -148,7 +145,7 @@ a separate protocol field. Resolved invocation views still report the actual
 protocol. The native runtime and catalog documents carry no format version;
 clients and native servers must upgrade together.
 
-App Server v107 / Runtime Client v100 provide shared writable clients of one native
+App Server v108 / Runtime Client v101 provide shared writable clients of one native
 Conversation, exact Thread and native Attempt identities, instance authentication,
 start-or-steer admission, explicit Mailbox queueing, and bidirectional interaction
 and Host Tool callbacks. See the [method/identity/owner/test matrix](app-server/shared-control.md)
@@ -168,7 +165,7 @@ committed output appears as an Assistant message with `aborted: true`. Its
 uncommitted suffix is discarded, and the aborted entry is excluded from later
 model requests.
 
-## Agent Plugin management (v107)
+## Agent Plugin management (v108)
 
 | Method | Request and result |
 | --- | --- |
@@ -185,73 +182,66 @@ and `session/configuration` for pending, failed or adopted capabilities.
 `skills/read` and `mcp/sourceRead` expose package provenance. Use `tools/catalog`
 with the plugin registration for Tool declarations. Explicit `mcp/probe` or
 `mcp/catalog` diagnostics use the registration and probe revision.
-See the [v107 wire types](../protocol/app-server/v107.ts).
+See the [v108 wire types](../protocol/app-server/v108.ts).
 
-## Cursor-relative projection edits
+## Current views
 
-`session/event` retains one native cursor for each atomic transition. A
-`projection_delta` names `metadata.base_cursor`, the immediately preceding
-cursor; `metadata.read_cut.revision` is the new cursor. Conversation and
-activation remain explicit. Apply every edit against the immutable literals
-held before the transition, then run the existing scope, source and cursor
-validation and fold the reconstructed transition. Advance Applied only after
-the entire transition succeeds. A missing base or invalid index requires the
-existing checkpoint/subscription recovery.
+`session/view { target, registration_id, view }` delivers one self-contained
+`RuntimeClientCheckpoint`. The projection assigns its version (`cursor`) under
+the same lock that installs the published state. The version belongs to one
+runtime incarnation. It can skip any number of intermediate publications.
+An older or duplicate version cannot replace the installed view. Check the
+target and registration before comparing versions.
 
-The metadata `content` and `collections` edits are absent when unchanged.
-`ListDelta` contains ordered `slots`, new `values` and optional `patches`.
-An ordinary slot selects the base list followed by `values`; a slot with bit
-`0x80000000` set selects `patches[slot & 0x7fffffff]`. Each patch names its base
-row and carries only changed typed fields. Stable native identities select rows;
-indices do not address loaded history or mutable presentation caches. Read-cut
-maps carry removed keys and changed values. `Changed { value: null }` explicitly
-clears a nullable field; an absent edit preserves it.
+The projection retains one immutable seed. A subscriber captures the newest
+seed newer than its consumed version and advances only to that version under
+the projection lock. Registration reads the same state. Work committed between
+the initial checkpoint and registration is therefore visible on the first poll.
+A publication during an outstanding send leaves the next poll ready even when
+the Session goes quiet. The writer holds a single delivery per registration.
+Materialization and encoding run outside the projection lock. The first
+view can ship immediately. After accepting a view, the writer waits 33 ms
+before taking another from that registration, about 30 display updates per
+second. The deadline stays fixed across arrivals and cancelled polls. Only
+display delivery waits. Commands, status changes and auxiliary output have
+independent paths. App Server bounds each write to ten seconds.
 
-`read_domains_patched` edits the last transmitted transcript page, including its
-entry, binding, frontier and deferred-item lists. `message_descriptor_patched`
-edits the last transmitted descriptor head; its new descriptor also follows
-the base head in the index space. `checkpoint_patched` edits the last complete
-checkpoint snapshot, using the latest transmitted transcript and descriptor
-head for those two fields. It reconstructs the same complete checkpoint and
-retains the original replacement semantics. Tool facts may refine a rendered
-row without changing any of these literal bases.
+A view targets 786,432 bytes. It includes finite transcript, execution and
+interaction heads, content references and collection cursors. Each message
+descriptor and transcript page carries its own bindings. Clients look up
+those references at their source instead of expecting another copy in
+the top-level content array. `ViewSources`
+groups the evidence for individual reads. Committed data uses branch scope
+and durable provenance. Mutable collections use their own versions. A display
+version grants neither read access nor the right to mutate an execution.
 
-A subscription initializes its own domains. The first transition needing an
-uninitialized domain carries the original complete carrier, then subsequent
-records share the delta stream. Reconnect/replay and independent Child event
-batches establish their own bases. Complete carriers and checkpoints belong to
-the current v107/v100 vocabulary; no older protocol is decoded. When editing
-overhead exceeds the finite frame budget, an admitted complete carrier is still
-valid. Transcript and descriptor display limits remain 32 and 8 rows; native
-display events remain bounded to 786432 encoded bytes. The native replay ring
-retains its 4096-record/16-MiB limits, charging retained complete carrier evidence
-as well as edit bytes. Subscribers retain cursors and initialization bits, with
-no additional unbounded event queue or content dictionary.
+Live text has a short inline prefix. For the same publication stream the
+client reads only the newly advertised range. Replacement or truncation
+discards the old range. The committed Assistant message takes over the live
+occurrence by identity, including interrupted output. Fill gaps from the
+durable transcript using the native continuation until the ranges overlap
+or history ends. Empty integer intervals do not establish coverage.
 
 ## Bounded observation and acceptance
 
-A native Replay gap and an unavailable observation source are distinct. Healthy
-Replay eviction permits `session/resyncRequired` and a fresh checkpoint. A source
-failure instead emits bounded `session/observationUnavailable { target,
-registration_id, message }` without a cursor. Admission and checkpoint validation
-reject the unavailable source; a retained historical cut is not evidence of live
-serviceability. The exact registration fences its unaccepted events at the
-transport acceptance boundary. Clients preserve their last Applied Cursor and
-loaded state, enter SourceUnavailable, and stop automatic checkpoint recovery.
-An explicit checkpoint request may wake one retry of the failed derived read on
-the existing Projection worker. Concurrent requests at the same fence share that
-physical read and retain the checkpoint deadline. Only its successful current-cut
-installation restores serviceability; another failure stops with typed unavailable.
-After source repair, explicit refresh can obtain a serviceable checkpoint and new
-subscription. Neither transition repeats a mutation or settles execution.
+When a source cannot supply a coherent view, the server fences ordinary
+delivery and sends `session/observationUnavailable { target, registration_id,
+message }`. The client keeps its last applied state and can request a fresh
+checkpoint. The projection worker can rebuild the view from storage.
+Clients enable controls after installing the fresh view and subscribing
+to updates. Recovery never retries a command or decides its outcome.
 
-
-App Server v107 and Runtime Client v100 implement separate attachment, observation
+App Server v108 and Runtime Client v101 implement separate attachment, observation
 and execution lifetimes. `thread/resume` returns only `attached { target,
 configuration_revision, attachment_kind, observation_source }`. The connection's
 `session/attachmentStatus { session_id }` returns its current Target/revision or
 an absent Target, without loading or attaching. Use it to reconcile an uncertain
-Attach receipt on the same open connection.
+Attach receipt on the same open connection. A client releasing a display may
+retry detach only against its captured target. A missing or different target
+ends that release. Navigation and drafts can persist without a display.
+Background activity uses `thread/status/read` and status notifications.
+[Shared control](app-server/shared-control.md) describes explicit tool providers
+and the lifetime of callback deliveries.
 
 Root observation startup is Attach → Checkpoint(C) → Subscribe(C) → Following.
 A first local submission sends its native submission intent before waiting for
@@ -277,14 +267,23 @@ CanonicalMessageBlock, DurableTranscriptAudit or LivePublicationPrefix, and gran
 no authorization. Runtime/registry and durable/publication owners validate all
 source, identity, revision and readable-frontier evidence.
 
-`session/subscribe` returns `subscribed { target, registration_id, after_cursor }`.
-Its connection-local registration is PendingReceipt until the serialized receipt
-is physically accepted, then Following. Events and Resync carry the exact
-registration ID. RecoveryRequired fences every queued but unaccepted ordinary
-event, permits its exact Resync, and requires a new checkpoint/subscription.
-Resync includes a finite reason, `checkpoint_required` and optional
-`failed_at_cursor`; it does not assert what the client applied. A predecessor's
-Resync cannot invalidate a successor. Replay remains the native cursor history.
+`session/subscribe` returns `subscribed { target, registration_id,
+after_cursor, journal_through }`. The connection holds delivery until it
+accepts this receipt. The client installs the registration while handling
+the receipt. It drops unrecognized deliveries immediately. Replacement
+retires the old registration, including any unaccepted view. A future
+version fails admission without disturbing a valid registration.
+
+Each new attachment starts with an authorized checkpoint, even when the
+Runtime incarnation survives a disconnect. Web and TUI keep controls disabled
+until the new subscription receipt. A cached history preview carries no
+interaction or execution authority.
+
+Canonical messages can appear before the corresponding history page advances.
+The descriptor carries the native `transcript_cursor` for a committed occurrence
+when one exists. A client can display that message until the page covers its
+position. The page then supplies its process membership and response actions.
+A settled Attempt and the matching transcript can arrive in successive views.
 
 The final registration check, already encoded candidate selection, physical
 acceptance attempt and acceptance-state commit hold the same registration mutex.
@@ -307,9 +306,8 @@ replacement wakes a Pending writer so a stale queue head advances. Superseded
 unaccepted receipts select a pre-encoded bounded `subscription_superseded` error
 under the original RPC ID. After Stdio accepts the first positive write it finishes
 that exact record and newline, even if registration is subsequently replaced.
-WebSocket Flush is not a second semantic acceptance. The client's Applied Cursor
-advances only after complete parsing and contiguous fold; TransportAccepted is
-not an application ACK.
+The client advances its applied version after validating and installing
+the complete view. Transport acceptance only records the physical send.
 
 Request IDs are String or JavaScript-safe Integer, and their serialized JSON fits
 256 bytes. Validation precedes method/domain/capacity admission; invalid envelope
@@ -372,7 +370,7 @@ cancellation/revocation precedence; actual physical I/O failure closes the conne
 
 App Server v50 adds exact Message-positioned windows and the immutable inherited transcript boundary. Runtime Client v50 carries the boundary independently. App Server v50 also exposes `session/node { session_id, node_id } → node { node: SessionNode }`, an exact native metadata read. v45/v66 peers are rejected before initialization.
 
-App Server v107 / Runtime Client v100 share one Session workspace across Agents
+App Server v108 / Runtime Client v101 share one Session workspace across Agents
 and Workflows (#462). `RuntimeClientAgent.workspace` is the frozen Session
 binding path; the isolation, resource-state and handoff object is gone, and
 `subagent/disposeWorkspace` with its `workspace_disposed` result is removed.
@@ -389,7 +387,7 @@ the Harness turn navigation surface, including distant unloaded turns, previews,
 active marks and return to latest. Runtime Client's internal vocabulary also
 exposes the child reads; its version advances independently.
 
-App Server v107 / Runtime Client v100 distinguish adopted runtime, Agent and mixed
+App Server v108 / Runtime Client v101 distinguish adopted runtime, Agent and mixed
 inputs with `TraceKind::Context`. Only wholly human message batches are `User`.
 This classification is native and independent of preview text or adjacent records.
 There is no old-vocabulary fallback.
@@ -408,7 +406,7 @@ Trace. These asynchronous read-only methods neither resume nor settle a child,
 work after child process exit, and do not depend on its live inspection socket.
 `SubagentObservation.attempt_id` is the exact current child Attempt, cleared at
 settlement. Live repairs require that identity and exact request/tool identity;
-durable terminal facts always win. Clients must upgrade together to v107/v100.
+durable terminal facts always win. Clients must upgrade together to v108/v101.
 
 
 Child statistics remain available through `agent/statistics { target, agent_id }`.
@@ -448,19 +446,19 @@ is created.
 
 App Server v50 introduced committed-delivery access (#454):
 `delivery/read`, `delivery/locate`, the `session_file_location` result and the
-per-connection `ServerCapabilities.delivery_access` report. In v107, successful
+per-connection `ServerCapabilities.delivery_access` report. In v108, successful
 connection authentication grants common ordinary API eligibility. See
 [Committed delivery access](#committed-delivery-access-v50).
 
-App Server v107 / Runtime Client v100 refresh retained Trace input ownership at the
+App Server v108 / Runtime Client v101 refresh retained Trace input ownership at the
 current read cut. See [Trace retained-input ownership](#trace-retained-input-ownership-v50).
 
-App Server v107 / Runtime Client v100 remove manual Session configuration adoption:
+App Server v108 / Runtime Client v101 remove manual Session configuration adoption:
 `session/adoptConfiguration`, the `configuration_adoption` error, the available
 candidate on `ConfigurationApplication` and the Runtime Client adoption
 eligibility are gone. Native commits prepared configuration automatically and
 records each commit as one `configuration_applied` fact. See
-[Automatic Session configuration commit](#automatic-session-configuration-commit-v107).
+[Automatic Session configuration commit](#automatic-session-configuration-commit-v108).
 Only the one current version is accepted.
 
 The preceding v34 separated upload preparation/status from a bounded binary
@@ -507,21 +505,15 @@ Later admissions are excluded and each page reads current lifecycle states.
 Oversized fields remain deferred. A different registry or filter invalidates
 the cursor. Omit it to start a fresh listing.
 
-Version 27 / Runtime Client 52 add `read_domains_updated`: native bounded decorated
-transcript (including response/TurnProcess/statistics), occupancy and Todo facts.
-Tool assembly carries exact native `arguments_json`; `session/trace` accepts bounded
-loaded record identities and returns independent `page.updates` lifecycle repairs.
-Ordinary publication suffixes remain deltas. Clients require contiguous exact
-cursors; snapshots initialize, recover, or explicitly reconcile. The Web reducer
-and Chat frame contract are documented in [CHAT.md](../web-console/CHAT.md).
+A bounded view carries the transcript, process and response details,
+statistics, occupancy and Todo state. Match the target and registration
+before comparing versions. A newer view can skip intermediate versions.
+See the [Chat contract](../web-console/CHAT.md) for display and scrolling.
 
-`jobs`/`job_updated` carry
-`job_id` and terminal lifecycle; `agents`/`agent_updated` carry stable `agent_id`,
-parent lineage, child ConversationId, current/latest activation identity and explicit
-Admitting/Active/Stopping/Inactive/Unavailable state. Controls route directly to each domain owner. A
-resumed activation updates the same Agent row. Only current v107 generated artifacts are retained, following repository policy;
-Older peers are rejected without a compatibility decoder. See
-[Jobs and continuable Agents](jobs-and-agents.md).
+The `jobs` and `agents` collections identify rows by `job_id` and `agent_id`.
+A resumed activation updates the same Agent row. The Agent retains its
+parent, child Conversation, activation identity and lifecycle state.
+[Job and Agent controls](jobs-and-agents.md) use their native owners.
 
 
 The reviewed #406 contract introduced App Server v23 / Runtime Client v49. The
@@ -536,12 +528,12 @@ answer/TurnTail provenance and actions. Lineage remains selective: finalized
 completed-response provenance may cross into children; unsuccessful source
 execution outcomes do not. See [the Web Chat boundary contract](../web-console/CHAT.md)
 and [archived terminal-process ownership notes](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-406/terminal-process-ownership.md).
-Only App Server v107 / Runtime Client v100 are supported. Earlier peers are rejected without compatibility paths.
+Only App Server v108 / Runtime Client v101 are supported. Earlier peers are rejected without compatibility paths.
 
 The earlier v22/v49 revision introduced native whole-conversation Turn/Step
 totals, measured request timing, the latest exact Attempt clock, and authored
 `SessionModelsView::Available.default_model` from the same creation capture as
-its catalog. The current v107/v100 pair retains these capabilities. A browser product preference can
+its catalog. The current v108/v101 pair retains these capabilities. A browser product preference can
 seed new Session intent; it does not alter authored configuration or existing
 Sessions.
 
@@ -597,7 +589,7 @@ RequestSnapshot facts, not live Todo/Goal authority. See
 [native contribution lifecycle](native-context-contributions.md)
 for atomic startup and same-step reuse. Generated v14 artifacts are removed.
 
-App Server v107 identifies one complete mandatory vocabulary, including exact
+App Server v108 identifies one complete mandatory vocabulary, including exact
 `session/summary`, bounded historical Trace detail, and read-only Subagent
 transcripts. Initialization and WebSocket admission reject v96 and all earlier
 versions.
@@ -619,7 +611,7 @@ one client connection → AppServerConnection (initialize once)
                                  └→ Session B: host → ConversationRuntime
 ```
 
-The host's projection, attachment admission, replay ring and native controls
+The host's projection, attachment admission, subscriptions and native controls
 are reused. Clients do not initialize or wrap an inner Runtime Client protocol.
 The TUI consumes these generated DTOs through one typed App Server client, with
 stdio and WebSocket adapters. See [TUI architecture](tui-app-server.md).
@@ -701,7 +693,7 @@ All WebSocket listeners, including loopback, require one startup-loaded mode:
 `--shared-secret-file` for HS256 JWTs with required `exp`, optional `nbf`, and
 configured `--issuer`, `--audience`, `--max-clock-skew-seconds` checks.
 A native peer uses `Authorization: Bearer <credential>`; a browser offers
-`rustx.app-server.v107` and `rustx-token.<base64url-no-pad(credential bytes)>`. Both use the same validator.
+`rustx.app-server.v108` and `rustx-token.<base64url-no-pad(credential bytes)>`. Both use the same validator.
 Ambiguous carriers, unknown credential offers and query strings fail closed.
 Authentication grants every ordinary client equal instance-wide API eligibility.
 Stdio trusts its OS owner and accepts no network credential flags. JWT expiry is
@@ -720,7 +712,7 @@ The [local Web launcher](../web-console/CONNECTION.md) implements delivery throu
 a separate browser launch-token exchange and a process-ephemeral browser proof in
 origin-scoped sessionStorage (not a Cookie). A dedicated header authenticates
 same-origin carrier APIs. Its bootstrap returns the exact native
-endpoint/token; the browser then connects directly using the v107 subprotocols above.
+endpoint/token; the browser then connects directly using the v108 subprotocols above.
 The browser launch credential is never a valid substitute for the native credential.
 Remote Web attachment is explicit Settings configuration. Neither browser login
 nor remote attachment grants Product Host Workspace filesystem authority.
@@ -729,7 +721,7 @@ nor remote attachment grants Product Host Workspace filesystem authority.
 
 | Bound | Value | Terminal behavior |
 | --- | --- | --- |
-| Complete JSON-RPC record | 1,048,576 encoded UTF-8 bytes | Reject oversized input before dispatch; substitute a bounded correlated response error or exact-registration Resync for oversized output |
+| Complete JSON-RPC record | 1,048,576 encoded UTF-8 bytes | Reject oversized input. Return a bounded correlated error for an oversized reply or `session/observationUnavailable` for an oversized view on the current registration. |
 | Stdio read buffer | 8 KiB | Incremental bounded record assembly |
 | In-flight request-ID associations per connection | 50 | Bounded request-capacity refusal; 32 attachment lifecycle waits, eight Child observations, six ordinary RPCs, two Session metadata operations and two reserved controls |
 | Outbound queue per connection | 32 messages | Pause candidate production; a completed reply waits at most 10 seconds for capacity |
@@ -865,7 +857,7 @@ an ID does not deduplicate a mutation. Integer correlation IDs must fit the
 JavaScript safe integer range. String IDs are recommended for arbitrary IDs.
 
 ```json
-{"jsonrpc":"2.0","id":"init-1","method":"initialize","params":{"protocol_version":107,"client":{"name":"example","version":"1"},"presentation":{"images":true,"questionnaires":true,"reviews":true}}}
+{"jsonrpc":"2.0","id":"init-1","method":"initialize","params":{"protocol_version":108,"client":{"name":"example","version":"1"},"presentation":{"images":true,"questionnaires":true,"reviews":true}}}
 ```
 
 `APP_SERVER_PROTOCOL_VERSION` is independent of crate, manifest, journal,
@@ -1034,9 +1026,11 @@ See [Fleets](fleets.md) for `fleet/list`, `fleet/board`, `fleet/task`, `fleet/ca
 | `session/submissionIntent` | Capture first native submission receipt for the Session/node before MCP-dependent attachment or loading; no inbound content or model request |
 | `thread/resume`, `session/detach` | Load/reuse a runtime and acquire/release its external control attachment |
 | `session/switchNode` | Switch to a selected branch; manager owns retirement and composition |
-| `session/checkpoint`, `session/subscribe`, `session/transcript`, `session/turns`, `session/boundaries` | Authoritative projection, bounded replay, cut-bound transcript windows/native Attempt outline and lineage-specific user-message pages |
+| `session/checkpoint`, `session/subscribe`, `session/boundaries` | Current view, live registration and lineage-specific user-message pages |
+| `session/turns`, `session/history` | The selected node supplies Turn outlines and transcript windows at the same published boundary |
 | `conversation/changes`, `conversation/changeDiff` | Read-only, attachment-bound completed-Attempt workspace summaries and immutable per-file comparison hunks |
 | `turn/start`, `turn/steer`, `turn/interrupt` | Native inbound and attempt-cancellation owners; acceptance is not terminal execution |
+| `item/interaction/valueRead` | Read the current request by its owning Conversation and Interaction ID, including a routed child |
 | `item/interaction/request`, client result/error, `serverRequest/resolved` | Originating native coordinator; one broadcast response claim, including routed child interactions |
 | `session/settings` | Durable resolved Session selection; model mutation uses `session/setModel` |
 | `session/model`, `session/models`, `session/setModel`, `session/selectModel` | Bounded attached Session model/catalog reads and finite mutation receipts; complete authored selections or catalog defaults at exact native binding revision and ordinals |
@@ -1201,13 +1195,13 @@ fenced. Attachment cleanup does not grant durable deletion authority.
 
 ## Attachment and observation lifetime
 
-Protocol v107 admits independently closable writable clients of one native
+Protocol v108 admits independently closable writable clients of one native
 Conversation. They share its existing execution authority and have independent
 subscriptions. Detach/connection loss release only that client's resources;
 accepted work, pending native interactions, residency and durable history remain
 server-owned. There is no exclusive controller or handoff.
 
-`RuntimeAttachment`, `EventSubscription`, and the local single-runtime endpoint
+`RuntimeAttachment`, `ViewSubscription` and the local single-runtime endpoint
 hold weak host references. The resident composition owns the host and live
 resource graph. A successful unload can release that graph and native
 allocation locks while stale handles remain alive. Only manager-admitted
@@ -1219,16 +1213,10 @@ Unload joins the projection worker after native execution shutdown, so a final
 in-flight observation fold cannot outlive successful resource release.
 Removing/destroying a projection subscription wakes parked receivers.
 
-Resume admits an independent writable attachment and returns a bounded identity receipt. Checkpoint
-captures one published native cut independently, without materializing content
-under the Projection lock. Subscribe installs a native replay subscription and
-connection registration together; its receipt must be TransportAccepted before
-ordinary events for that registration. Events concurrent with the checkpoint
-remain in the bounded native Replay ring. Cursors are monotonic within one
-incarnation; a replay gap is reported as `session/resyncRequired`. Clients load a
-new bounded checkpoint and subscribe after its cursor to recover.
-Invalid re-subscription leaves the prior registration intact. Transcript cursors
-are a separate durable paging domain, not event cursors.
+Resume admits an independent writable attachment and returns a bounded
+identity receipt. See [current views](#current-views) for the handoff from
+checkpoint to subscription. Durable transcript cursors remain independent
+of display versions.
 
 ### `session/summaryInvalidated`
 
@@ -1277,12 +1265,34 @@ stale metadata. A pre-visibility failure announces nothing. Recording an
 invalidation never waits on a client, a socket, or an acknowledgement, and
 never happens while the Catalog mutex is held for client delivery.
 
-Approval and Questionnaire publication availability follows the bound runtime,
-not controller presence. A loaded runtime may publish and retain a pending
-interaction with zero external clients. Reattachment observes it through the
-authoritative snapshot. Only the originating InteractionCoordinator selects a
-terminal response/cancel winner, validates the response and commits its audit.
-Runtime unload retains the existing explicit shutdown/cancellation semantics.
+### Reading and answering a pending request
+
+A loaded runtime can publish an approval or question with zero external clients.
+A new subscription receives each live `item/interaction/request`. Clients enable
+answers only while they hold that callback and current control authority. A
+row from a snapshot or audit grants no permission to reply.
+
+The callback carries the `InteractionRef` and a finite header. A complete
+questionnaire of up to 4096 encoded bytes can travel inline. To fetch deferred
+input, call `item/interaction/valueRead` with the current attachment `target`,
+`interaction`, `path`, byte `offset` and `max_bytes`. An empty path selects
+the original `InteractionRequest`. For example, `["kind","arguments"]`
+selects the approval input. The `interaction_value_chunk` result repeats the
+ref, path and offset and carries `bytes_base64`, `readable_end` and an optional
+`next_offset`. Advance by the decoded length. A changed target, child route
+or callback invalidates the partial result. No display revision, page ordinal
+or replay membership participates in this read.
+
+Answer or decline using the JSON-RPC ID of that delivery. A replacement
+retires the old ID and any partial read. A late `serverRequest/resolved`
+names only the retired delivery. Sending a reply proves neither receipt nor
+durable settlement. The callback broker accepts one reply across clients.
+The originating coordinator chooses the winner among a valid response,
+cancellation and timeout. Only that owner can commit a decision. If the
+connection drops, enumerate current requests before any explicit new answer.
+A read or reconnect never resends an earlier decision. An executable native
+question can rejoin its durable tool occurrence after restart. A historical
+approval, review or external callback cannot authorize a new execution.
 
 ## Generation and validation
 
@@ -1337,8 +1347,8 @@ DTO's standalone serde/schema representation.
 
 Generated client-neutral artifacts are in `protocol/app-server/`:
 
-- `v107.schema.json`: complete JSON Schema generated with Schemars from Rust DTOs.
-- `v107.ts`: TypeScript generated from that schema using pinned
+- `v108.schema.json`: complete JSON Schema generated with Schemars from Rust DTOs.
+- `v108.ts`: TypeScript generated from that schema using pinned
   `json-schema-to-typescript` and its committed pnpm lockfile.
 - `fixtures.json`: serialized Rust messages, including nulls, string/numeric
   request IDs, timestamps, exact domains above 2^53 and lossless Questionnaire
@@ -1424,16 +1434,13 @@ idle_grace_seconds = 300
 shutdown_deadline_seconds = 30
 ```
 
-By default `max_resident_runtimes` is unset (`None` / uncapped), matching DSH's
-model of no fixed server resident runtime quota (`recentViewLimit = 10` remains
-only a soft client cache). The five-minute idle grace (`idle_grace_seconds`) avoids
-recomposing on ordinary focus changes while letting the idle reaper reclaim
-unattached idle runtimes; the thirty-second host deadline bounds operational
-shutdown independently of native settlement; and hard transport/host limits
-(`max_connections`, `max_external_attachments`, and per-connection 32 routes)
-remain enforced. These are product defaults, not throughput or user-per-host
-claims. One process still represents one user environment. Zero values are
-invalid (including `max_resident_runtimes = 0`). Upper authoring bounds are
+By default `max_resident_runtimes` is unset. The five-minute idle grace
+(`idle_grace_seconds`) allows reuse during ordinary focus changes. Unattached,
+idle runtimes can be reclaimed once native work and operations settle.
+The thirty-second host deadline bounds operational shutdown. The server enforces
+`max_connections`, `max_external_attachments` and 32 routes per connection.
+One process represents one user environment. Zero is invalid for each configured
+limit. Upper authoring bounds are
 respectively 256 runtimes (when configured), 1024 connections, 4096 attachments,
 one day of idle grace, and one hour of shutdown grace. Invalid policy fails
 before traffic admission.
@@ -1609,17 +1616,17 @@ ArtifactStore identities. There is no artifact upload method.
 
 `session/trace { target, before?: TraceCursor, limit: 1..32 }` is a mandatory read,
 returning `{ type: "trace", page: TracePage, refreshed: number }`. The checkpoint reports the
-Trace collection size so clients can request a separate page when needed. Payloadless `trace_changed` notifications
-use the existing subscription as invalidation signals. Neither historical reads
-nor Trace cursors advance a subscription cursor. See [Trace architecture](trace.md)
+Trace collection size. A view can advance the journal beyond the Trace
+head it carries. Clients can then refresh that head independently. A
+historical read leaves the subscription version alone. See [Trace](trace.md)
 for source authorities, ordering, read cuts, repair, bounds and unavailable facts.
 
-Generated Rust Schema/TypeScript, Web Console and TUI negotiate App Server v107
-and Runtime Client v100 in their independent version domains.
+Generated Rust Schema/TypeScript, Web Console and TUI negotiate App Server v108
+and Runtime Client v101 in their independent version domains.
 Earlier versions are rejected; there are no aliases or dual-version paths.
-Live Assistant messages carry their provider `request_id` when opened by a model
-request. Live block and foreground pages use the checkpoint revision to resolve
-that request's retained output prefix on the server.
+A live Assistant message carries the provider `request_id` when opened by
+a model request. Read a live range by stream identity and the advertised
+prefix. A replacement stream needs its own reference.
 
 `session/trace` accepts optional `records: TraceCursor[]` (maximum 128) and returns
 `page.updates` for a complete bounded prefix of those interests without a Session snapshot.
@@ -1645,7 +1652,7 @@ commit receipt cannot publish it. Historical `session/trace` independently captu
 a represented semantic prefix and native lifecycle snapshot on live hosts, without
 folding observations or changing the live cursor. Inactive durable inspection
 captures its own SQLite frontier and has no live publication boundary.
-This remains mandatory protocol v107; no compatibility path is provided.
+This remains mandatory protocol v108; no compatibility path is provided.
 
 ### Fork editor input
 
@@ -1680,7 +1687,7 @@ boundary.
 
 ## Exact pending inbound controls (WEB-06)
 
-Protocol v107 includes `inbound/edit { target, editId, expected, text }` and
+Protocol v108 includes `inbound/edit { target, editId, expected, text }` and
 `inbound/remove { target, expected }`. `target` is the ordinary exact Session,
 Conversation, runtime incarnation and exact attachment authority.
 `expected` contains the native `sequence` and `revision` from
@@ -1727,9 +1734,9 @@ no queue mutation commands. Live observation and snapshot repair consume the
 same committed pending state. Web success waits for an authoritative reread;
 stale edits preserve drafts for conscious reconciliation. A lost response remains
 uncertain, is never replayed, and reconnect replaces transient state from the
-native snapshot. Pending mutation invalidates loaded Web transcript windows so
-removed entries cannot survive a historical-page merge. Recovery reconstructs
-only committed rows and revisions; no browser queue is persisted.
+native snapshot. An edit replaces the pending row without interrupting a
+committed history read. Recovery restores committed rows and revisions.
+The browser never persists the queue.
 
 The pending revision column was one of the earlier pre-1.0 schema changes; the
 current store requires [Session format 4](durable-sessions.md).
@@ -1942,7 +1949,7 @@ There are no `mcp/connect`, `mcp/status` or `mcp/disconnect` settings methods.
 Configuration reads never acquire external MCP resources; runtime
 connections belong exclusively to the native capability generation owner.
 
-Protocol v107 uses one `SourceTarget`: `{kind:"user"}` or
+Protocol v108 uses one `SourceTarget`: `{kind:"user"}` or
 `{kind:"workspace",directory:"/canonical/native/context"}`. Source read, write and
 reconcile have no Session parameter; mutations carry no second scope authority.
 Product Host translates an authorized registered Workspace ID into this native
@@ -2149,7 +2156,7 @@ sequences already delivered for other sources. A client that forgets sources
 therefore cannot order a change notice of a source it no longer holds by
 arrival; it rereads that source (see [TUI and App Server](tui-app-server.md)). Receipts are not persisted, not Event Journal facts and never canonical history.
 
-## Automatic Session configuration commit (v107)
+## Automatic Session configuration commit (v108)
 
 Native commits a Session's prepared configuration itself; no client confirms,
 schedules or adopts anything. A complete prepared candidate is staged in the
@@ -2166,7 +2173,6 @@ commit frontier outside the lock to commit and resume exactly that admission.
 ConfigurationApplication.units.*   preparing → ready → applied | failed | uncertain
                                    (ready = prepared, waiting for the safe boundary)
 RuntimeEvent::ConfigurationApplied one Journal fact per effective change
-RuntimeClientEvent                 configuration_applied { item, transcript_cursor }
 RuntimeClientTranscriptItem        configuration_applied { event_id, timestamp, change, instructions, catalog }
 TraceRecord.kind = configuration   with TraceRecord.configuration = change,
                                    TraceRecord.configuration_instructions = instructions,
@@ -2322,9 +2328,9 @@ the authored unit in that scope. Clients never write whole config documents.
 
 ## Current Session lifecycle contract
 
-Initialization requires exactly v107 and WebSocket requires `rustx.app-server.v107`.
-v106 and all earlier versions are rejected. Rust DTOs generate
-`v107.ts`, `v107.schema.json`, and the serialized fixtures; only the current version is kept.
+Initialization requires exactly v108 and WebSocket requires `rustx.app-server.v108`.
+v107 and all earlier versions are rejected. Rust DTOs generate
+`v108.ts`, `v108.schema.json`, and the serialized fixtures; only the current version is kept.
 Manual runtime unload is absent from the public method/result vocabulary.
 Session lists have no residency field. Deletion blockers have no current-Session
 or ordinary-residency case: external allocation exclusion is `resource_conflict`.
@@ -2353,8 +2359,8 @@ recovery uses existing idempotent cleanup/finalization and idempotent fence rele
 
 A client-side unknown outcome requires authoritative observation, not cleanup
 recovery or mutation replay. Only server-confirmed committed outcomes grant the
-explicit recovery action. These recovery semantics remain in App Server v107;
-native Runtime Client is v100.
+explicit recovery action. These recovery semantics remain in App Server v108;
+native Runtime Client is v101.
 
 ## Rich historical Trace inspection (#364)
 
@@ -2372,7 +2378,7 @@ Tool nodes within a Workflow can expose a `definition` field selector in
 model request’s frozen catalog through the usual Trace value reader at the
 same cut.
 
-In v107 a Context contribution emission appears at its original journal position
+In v108 a Context contribution emission appears at its original journal position
 as a `context` Trace record. `TraceRecord.context` describes its canonical
 message and carries its content locator. A request’s ordered `context_additions`
 remain available for inspection. An addition with `emitted: true` also has its
@@ -2411,23 +2417,22 @@ Unknown Session/capacity use their existing failures. No raw storage/provider
 error is projected. See [Session archive safety and errors](session-archive.md).
 
 
-## Read-only native Agent observation (v52)
+## Read-only native Agent observation
 
 `agent/observe { target, agent_id, after? }` returns `agent_observe { observation }`.
-The three observation classes are `checkpoint`, `events`, and `resync_required`.
-A Live checkpoint identifies the exact Agent, child Conversation, Activation and
-native cursor. Further requests read that Child's native Replay and wait at most
-ten seconds for new events. A DurableOnly checkpoint has no followable cursor;
-retained history does not establish an execution outcome. Activation replacement
-rejects old cursors. Unavailable source, capacity, read-cut expiry and content
-retention are typed read failures, not fabricated execution failure or Resync.
+A live `checkpoint` identifies the exact Agent, Child conversation, activation
+and view version. A follow-up waits up to ten seconds for a newer checkpoint
+and returns `unchanged` on timeout. A replacement activation requires a fresh
+observation (`resync_required`). A DurableOnly checkpoint has no followable
+cursor. Unavailable sources, read expiry and capacity failures have typed
+errors. Only native settlement establishes an execution outcome.
 
 `agent/observeCancel { request_id }` cancels only this connection's exact admitted
 observation. Admission installs request ownership, capacity and `(Target, AgentId)`
 occupancy before the future is polled. Cancellation before first poll starts no
 Child connection. The existing Agent, Tool and activation owners remain intact.
 The Child inspection handshake carries read-only identity/capabilities; explicit
-bounded checkpoint/event/content/page requests follow. It carries no snapshot.
+bounded checkpoint, view, content and page requests follow. It carries no snapshot.
 One absolute fifteen-second budget covers Child observation setup and reads.
 
 The Web Console applies its response deadline (30 seconds by default) to
@@ -2439,8 +2444,8 @@ can use the last two slots.
 
 Frozen Child canonical message pages keep the `source_cut` supplied by
 `agent/transcript`, independently of subsequent live checkpoints. Their
-`CheckpointReadCut` carries the exact Child conversation and activation, revision
-zero, `through = source_cut.read.journal`, empty domain/collection revisions and
+`ViewSources` carries the exact Child conversation and activation,
+`through = source_cut.read.journal`, empty domain and collection revisions and
 no live-publication or foreground selector. The Registry resolves the owned
 Child store for those pages and immutable canonical content bytes even while the
 Child is active. Append-only source growth preserves reconstructible history;
@@ -2465,12 +2470,12 @@ and publication fences as root reads. Browser paths grant no access.
 
 `agent/transcript { target, agent_id, at, limit }` returns a child-owned
 `transcript_window { window }`, with the same cut-bound `latest`, `older`, `newer`
-and `turn` positions as `session/transcript`. The `at.turn` identity and read cut
+and `turn` positions as `session/history`. The `at.turn` identity and read cut
 must belong to that exact child's store. `agent/turns { target, agent_id, offset?,
 limit }` returns `conversation_turns { page }`, counting every native Attempt
 across activations while retaining at most 64 directory rows. Both survive
 terminal child exit and parent restart, neither starts a child. The former
-`before`-only child transcript request is removed; all clients upgrade to v107.
+`before`-only child transcript request is removed; all clients upgrade to v108.
 
 `target` is the **parent** AttachmentTarget (Session,
 Conversation, runtime incarnation, attachment). App Server validates that route;
@@ -2530,9 +2535,10 @@ The local controls below operate on the attached Conversation. `job/status`,
 `job/wait` and `job/cancel` use `RuntimeClientJob.job_id`, the native execution
 identity that also keys Trace records and deferred observation reads.
 
-Job status is non-blocking and `job/wait` waits on the registry's exact finite
-Job ID through physical settlement. No client poll loop discovers completion;
-`job_updated` and canonical inbound publish terminal facts proactively.
+`job/status` returns without waiting for settlement. `job/wait` follows
+one Job ID through physical settlement. The Job collection and canonical
+inbound delivery publish terminal facts. A live text preview can sample
+`job/output` while the operation runs.
 
 `agent/sendMessage` accepts stable AgentId, message and Session-owned upload receipts. Text may be empty when an attachment is present. Active-vs-Inactive
 arbitration, resume reservation and guidance/seal ordering belong to the registry.
@@ -2576,7 +2582,7 @@ from diagnostic/activity snapshots.
 
 Agent lifecycle publication is one combined owner cut: AgentSnapshot and latest
 activation install before their single Event Journal receipt releases. A fresh
-`agent/status`, reconnect snapshot and live `agent_updated` after the same cut
+`agent/status`, a reconnect snapshot and a live view of the same cut
 agree. Clients must not derive AgentState from finite activation state.
 `agent/list` captures all returned Agent/activation pairs in one registry lock.
 
@@ -2600,7 +2606,7 @@ catalog membership as well as the named summary; `false` invalidates only the
 summary. Every membership visibility commit publishes invalidation independently
 of attachment or deletion cleanup. The sequence coalescer preserves an unobserved membership change even
 when a newer preview change arrives for that Session. Catalog reads must not gate
-attach or first admission. v107 is mandatory; no earlier-version decoder or compatibility path
+attach or first admission. v108 is mandatory; no earlier-version decoder or compatibility path
 is retained. See [archived ownership and evidence](https://github.com/Caismis/rustX/blob/archive/pre-pstack-cleanup-2026-12-11/docs/issue-419/ownership.md).
 
 
@@ -2617,7 +2623,7 @@ checkpoint value-read contract. Original raw Tool-call JSON uses its explicit
 Generated schemas, fixtures, Web and TUI consume only the current vocabulary.
 See [the semantic ledger contract](trajectory-harness-convergence.md).
 
-App Server v107 adds the frozen `provider_id`, the logical step's transient
+App Server v108 adds the frozen `provider_id`, the logical step's transient
 `max_retries`, and the scheduled `retry_delay_ms` to request inspection.
 Model usage can report `cache_write_input_tokens` separately from cached reads.
 Cache writes are already included in the total input count. The persisted
@@ -2639,16 +2645,19 @@ bounded further reading for deferred bodies and retain the captured Journal
 evidence on frozen history pages. A current typed header may refine a live cached
 row only for the exact canonical occurrence.
 
-## Image admission vocabulary (#425)
+## Tool directory and process identity
 
-App Server v29 combined the v28 Harness semantic ledger with required
-`CapabilityView.configured_tools` and image/Bash Tool presentation. The required
-field changes the complete mandatory vocabulary, so v28 is rejected. Rust DTOs
-remain the sole schema authority; only the v107 generated pair is retained.
+The v108 capability view lists active tools in registry order and available
+tools in catalog order. A display carries each tool's identity, name,
+description, origin and execution policies. `resources/read` returns the
+same bounded header and collection frontiers. For tools, `loaded` counts
+summaries. Read the full definitions including schemas from offset zero
+with `conversation/checkpointPage`. Use `conversation/checkpointValueRead`
+for deferred fields.
 
 ### Native process identity for reconnecting presentation
 
-The current mandatory v107 `initialized` result includes `authority_id`, an opaque
+The current mandatory v108 `initialized` result includes `authority_id`, an opaque
 UUID allocated once by `AppServerHost`. Cloned hosts/connections share it; a new
 native process owner has a new identity even when it listens at the same endpoint.
 It is observation identity, never authorization or persistent Session membership.
@@ -2658,10 +2667,9 @@ this field; there is no reader for the previous result shape.
 
 ## Conversation reading windows
 
-The v50 revision replaced the v29 root transcript request/result. App Server v107 is
-mandatory; all consumers negotiate v107 and only its generated schema/TypeScript pair is retained.
-Root `session/transcript` uses `ConversationWindowAt` (`latest`, `older`, `newer`, `turn`) and
-returns `transcript_window` with one contiguous finite page. `session/turns`
+App Server v108 uses `session/history` for all root transcript windows.
+Each request selects a session and an optional node. Each `session_history`
+response names the conversation and returns one contiguous window. `session/turns`
 supplies the ordered, paged native Attempt outline, stamped with the
 `ConversationReadCut` it was captured at. See
 [conversation-reading.md](conversation-reading.md) for normative identity, lineage,
@@ -2676,10 +2684,10 @@ a Session fork. Turn navigation locates the destination's own transcript,
 while an explicit source action opens the recorded Session/node and locates
 `source_message` in that source lineage.
 
-The v52 `ConversationReadCut` fields are `conversation_id`, inclusive `journal`
-and `transcript` bounds, and `mutation_revision`. Latest reads capture a new cut;
-Turn and continuation reads name the captured cut and reject semantic mutation. Surface revision and pending
-population/aggregate revision are removed from this contract. `AttachmentTarget`
+A latest read captures a `ConversationReadCut`. The conversation and committed
+frontiers bound Turn and continuation reads. Later inbox changes preserve
+committed positions. Pending inbox reads and live checkpoint construction
+still require the current `mutation_revision`. An `AttachmentTarget`
 retains independent runtime/attachment authority. The current Attempt may be
 displayed before its cursor exists; its first native location makes it reachable
 without settlement.
@@ -2704,7 +2712,7 @@ the returned page offset; an omitted offset always means native latest.
 
 `ToolExecutionResult.deliveries` contains runtime-owned `SessionFileReference`
 facts, distinct from managed `FileReference` / `ArtifactId`. Only committed
-successful Tool results authorize cards. App Server v107 exposes no generic
+successful Tool results authorize cards. App Server v108 exposes no generic
 Session-file read Method or caller-supplied root authorization. `delivery/read`
 is an ordinary API under the client's exact attachment and native provenance.
 Browser actions
@@ -2782,7 +2790,7 @@ it. An accepted response is never retracted. See
 [file delivery](file-delivery.md#delivery-access-for-app-server-clients) for
 the synchronization.
 
-The internal Runtime Client vocabulary is v100. Only App Server v107 clients
+The internal Runtime Client vocabulary is v101. Only App Server v108 clients
 are generated; earlier versions are rejected, with no aliases or compatibility
 decoder. The SQLite store, the session catalog, the runtime configuration
 document and the event envelope carry no format version; the current internal
@@ -2796,14 +2804,14 @@ child Conversation and the parent attachment's native delivery authority.
 `context/compact.params.request_id` is a `ManualCompactionRequestId`: 1–64 ASCII
 letters, digits, underscores or hyphens. UUID strings are accepted. The same native
 type validates JSON deserialization before runtime dispatch and describes the
-v107 schema's length/pattern constraints. Invalid IDs return invalid params without
+v108 schema's length/pattern constraints. Invalid IDs return invalid params without
 admission, lifecycle publication or provider execution. This ID correlates native
 read evidence only; it does not authorize execution or provide exactly-once replay.
 An exact correlated native release frees Web's gesture guard independently of the
 original transport acknowledgement. The unresolved RPC still settles normally,
 with its callbacks fenced from any later explicit request.
 
-Generic uploads use the current [v107 upload policy](#generic-file-upload-policy-v107).
+Generic uploads use the current [v108 upload policy](#generic-file-upload-policy-v108).
 Preparation reserves intent; binary handshake admission linearizes against host
 drain. Prepared capabilities are revoked; accepted carriers retain a host upload
 guard until settlement. See [Session uploads](session-uploads.md).
@@ -2817,7 +2825,7 @@ unallocated operation is Absent; consumed work survives control disconnect.
 
 ### Trace retained-input ownership (v52)
 
-App Server v107 / Runtime Client v100 require `TraceLifecycle.location` in each
+App Server v108 / Runtime Client v101 require `TraceLifecycle.location` in each
 retained-record refresh. An idle `InboundTurnAdopted` initially has no Attempt;
 its answering Attempt is resolved natively at the read cut after that Attempt
 starts. Summary pages and retained-record refreshes use the same resolution.
@@ -2829,14 +2837,29 @@ rejected; no compatibility decoder or client-side ownership inference is added.
 
 ### Quiet opening and durable history (v52)
 
+The `session/read` result can include `idle_history: true` for an initialized
+Conversation with saved entries. The server checks its current recovery
+frontier, outstanding work and runtime status. This hint lets the Web console
+open a saved Session without a runtime claim. It grants no read or execution
+authority. An absent or false hint uses ordinary attachment. An active status
+can trigger attachment while the user is reading. A command must still verify
+the current Node and acquire the execution target before dispatch.
+The hint also accounts for controls owned by a composed runtime. A current
+Goal, a native Todo publication or a resident Workflow, child Agent or Job
+can require an attachment even when no model request is running.
+
 `session/history { session_id, node_id?, at, limit }` returns `session_history`
 with the native `conversation_id` and a decorated durable transcript `window`.
-The page limit is 1..=64. The read retains allocation access through its bounded
+The page limit is 1..=32. An initial latest or unpinned Message window can
+include `statuses` from the resident publication that supplied the read cut.
+These Agent Status annotations use the checkpoint item and page limits.
+They expire with that publication. A cold runtime starts with no annotations.
+The original request contributions remain available in Trace.
+The read retains allocation access through its bounded
 SQLite read, validates the read cut, and neither composes a runtime nor acquires
 control. Unknown/deleting identities and invalid nodes fail through the existing
-Session errors. Connection preparation may run concurrently. Clients display this
-as read-only history until attachment, and ignore late reads after attachment or
-navigation replacement. Only a submitted local prompt displays connecting feedback.
+Session errors. Connection preparation may run concurrently. Clients discard
+late reads after attachment, a change of selection or a connection replacement.
 
 `session/traceHistory { session_id, node_id?, before?, limit }` and
 `session/traceHistoryDetail { session_id, node_id?, record_id }` provide the same
@@ -2846,10 +2869,24 @@ cold-read path for trajectory pages and inspection details. They return
 use `session/tracePage` and `session/traceValueRead` with the captured cut. Pages are bounded to
 1..=32 records; detail identities to 256 bytes. Both retain allocation access and
 reuse the native durable TraceProjection without loading configuration or tools.
+`session/traceHistoryLocateTool { session_id, node_id, locator }` returns
+`trace_tool_location` for the selected occurrence. The last record on a
+matching page is the selected execution. Inherited records keep their
+original source cuts. An excluded occurrence has no location.
+
+The `projections` domain of `session/historyPage` counts from the most recent
+activation at the supplied cut. Use the returned `next_offset` even when a
+byte limit splits a page. The identity of each item is its activation ID.
+
 For `session/historyPage`, `session/historyContentRead` and `session/historyValueRead`,
-pass `{ conversation_id, through }` from the returned `source_cut.read`. The
-position identifies an immutable entry prefix. A shared input adoption is one
-boundary. Pending input remains editable and is available at the live head.
+pass `{ conversation_id, through }` from the returned `source_cut.read`. Each
+request selects the session node and resolves this position in its visible
+prefix. A shared input adoption is one boundary. Pending input remains
+editable at the live head. An empty value path selects the entire record.
+The history and trace methods return the same original bytes for a given
+record, field and range. A range can cross later commits and display eviction.
+For `session/traceContentRead`, pass the full cut that scoped the reference.
+A live publication prefix still requires its owning attachment.
 The root `trace.records` domain is also available at that exact cut. Its page
 offset is an exclusive Journal-sequence boundary (`0` starts at latest), and
 deferred headers use `traceValueRead` with their advertised sequence as
@@ -2932,21 +2969,19 @@ supervisor exit. Failures retain capacity and remain observable. This publicatio
 does not replace process containment or transfer authority to a browser holding
 a terminal ID.
 
-### v52 message-positioned transcript windows
+### Message-positioned transcript windows
 
-The session/transcript Message selector is { type: "message", id: MessageId,
-cut: ConversationReadCut | null }. It is a read-only operation on the attached
-Conversation. Native resolves the canonical message index and returns a forward
-window of at most 64 entries, with the exact target_cursor and no fabricated
-Turn target. Unknown, foreign, future-cut and retired message locations fail.
-No older protocol files, alternate subprotocol or historical-page scan remain.
+Use `session/history` with `{ type: "message", id, cut }` to open an exact
+message on the selected node. The native message index supplies the position.
+The window starts at `target_cursor` and contains up to 32 entries. Only a
+Turn selection sets `target`. Unknown, foreign and out-of-prefix messages fail.
 
 ### Exact Tool occurrence navigation
 
 App Server exposes `session/traceLocateTool` and `agent/traceLocateTool`.
 Both take the current parent `target` and a `locator` containing
 `occurrence: { assistant_message_id, block_index }`, `call_id`, and `tool_id`.
-The Agent method also takes the registered `agent_id`. Runtime Client v100 carries
+The Agent method also takes the registered `agent_id`. Runtime Client v101 carries
 `agent_trace_locate_tool` through the child inspection protocol.
 
 The native reader validates the canonical assistant block, then searches indexed
@@ -2979,13 +3014,13 @@ Tool associations in frozen request detail carry nullable `wire_id`. Null means
 both occurrences are covered by native continuation and this request transmits no
 correlation field for them. Stored Responses results retain the actual accepted
 output's native ID; stateless replay and full explicit history retain their encoded
-request-local IDs. This observation contract is App Server v107 / Runtime Client v100;
+request-local IDs. This observation contract is App Server v108 / Runtime Client v101;
 only the current schema generation is shipped.
 
 
-## Generic file upload policy (v107)
+## Generic file upload policy (v108)
 
-App Server v107 retains the removal of generic file count, per-file bytes and aggregate bytes
+App Server v108 retains the removal of generic file count, per-file bytes and aggregate bytes
 from `ServerCapabilities.upload_policy`. It now advertises transport flow control
 only: `max_concurrent_transfers` and `max_chunk_bytes`. The native Session accepts
 ordinary workspace attachments without a product count/size cap, matching DSH.
@@ -2999,8 +3034,8 @@ receipts. One bounded filename and one receipt per operation keep every committe
 wire upload recoverable through repeatable `session/uploadStatus` reads, including
 after a lost carrier acknowledgment.
 
-Web and TUI negotiate only `rustx.app-server.v107`. Earlier peers are rejected
-explicitly. The current native contract is Runtime Client v100, with a
+Web and TUI negotiate only `rustx.app-server.v108`. Earlier peers are rejected
+explicitly. The current native contract is Runtime Client v101, with a
 versionless catalog and SQLite Session format 4. There are no old
 policy fields, alternate upload paths or compatibility handlers. See [Shared workspace uploads](session-uploads.md).
 
@@ -3061,7 +3096,7 @@ rereading, never by replaying the write.
 
 ## Named auxiliary consumers
 
-Protocol v107 exposes `auxiliary/classify`, `auxiliary/btw`, `auxiliary/status`, `auxiliary/result`, `auxiliary/submissionLookup`, `auxiliary/cancel` and `auxiliary/discard`. Starts return bounded native receipts; notifications use `auxiliary/segment` and the current registration slot. Every carrier uses the existing DeliveryAccess/Writer publication fence. Cancellation retains reserved control capacity. [Semantics, exact correlation, limits and ownership](auxiliary-consumers.md) apply to generated direct, Stdio and WebSocket clients.
+Protocol v108 exposes `auxiliary/classify`, `auxiliary/btw`, `auxiliary/status`, `auxiliary/result`, `auxiliary/submissionLookup`, `auxiliary/cancel` and `auxiliary/discard`. Starts return bounded native receipts; notifications use `auxiliary/segment` and the current registration slot. Every carrier uses the existing DeliveryAccess/Writer publication fence. Cancellation retains reserved control capacity. [Semantics, exact correlation, limits and ownership](auxiliary-consumers.md) apply to generated direct, Stdio and WebSocket clients.
 
 ## Scheduler controls
 
@@ -3135,7 +3170,7 @@ Web Open Session performs fresh Product Host authorization before this command;
 TUI explicit reselection can recover a known failed attachment. Initial create
 continuation and transport recovery do not emit it.
 
-## Thread runtime status (v107)
+## Thread runtime status (v108)
 
 `thread/read` and each `thread/list` row include `status`, `statusRevision` and
 nullable `runtimeIncarnation`. `thread/loaded/list { offset, limit }` returns
@@ -3146,7 +3181,7 @@ so metadata and other Threads stay readable; the retained identity accepts later
 recovery notifications. Strong Thread reads return observation-unavailable errors
 until Native facts can be captured. Status has camelCase tags `notLoaded`, `idle`, `systemError`, or
 `active` with `activeFlags: []`, `waitingOnApproval`, `waitingOnUserInput`, or both
-in that order. Generated v107 DTOs and schema are authoritative.
+in that order. Generated v108 DTOs and schema are authoritative.
 
 Initialized clients receive instance-level `thread/status/changed` without a
 transcript subscription. The payload is `{ threadId, status, revision,

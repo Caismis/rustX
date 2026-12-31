@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createActor } from 'xstate';
 import type {
   CheckpointPage,
-  CheckpointReadCut,
+  ViewSources,
   CheckpointValueChunk,
   ContentChunk,
   ContentRef,
@@ -18,7 +18,7 @@ import type {
   WorkflowRunId,
   WorkflowRunView,
   WorkflowTraceNode,
-} from '../../protocol/app-server/v107';
+} from '../../protocol/app-server/v108';
 import { METHOD_POLICY } from '../../protocol/app-server/method-policy';
 import type { WorkflowSource } from '../../protocol/app-server/workflow-documents';
 import type { Observation } from '../src/client/session-lifecycle/port';
@@ -190,8 +190,8 @@ describe('WorkflowRunCanvas UI and integration', () => {
   it('renders nested run canvas with arbitrary Start ID, preserves selected visit, lazily reads fields, and avoids relayout/focus theft on live status updates', async () => {
     const doc = makeNestedDoc();
     const runId = baseRunId('1');
-    const cut: CheckpointReadCut = { conversation_id: 'conv-ui', revision: '1', through: '1', domain_revisions: {}, collection_cuts: {} };
-    const valueSpy = vi.fn(async (_cut: CheckpointReadCut, source: Parameters<TraceFieldReader['value']>[1]): Promise<CheckpointValueChunk> => {
+    const cut: ViewSources = { conversation_id: 'conv-ui', through: '1', domain_revisions: {}, collection_cuts: {} };
+    const valueSpy = vi.fn(async (_cut: ViewSources, source: Parameters<TraceFieldReader['value']>[1]): Promise<CheckpointValueChunk> => {
       const bytes = Buffer.from(JSON.stringify(nodeBody(source.domain)), 'utf8');
       return {
         representation: 'canonical_json_v1',
@@ -207,7 +207,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
     });
     const reader: TraceFieldReader = {
       value: valueSpy,
-      content: vi.fn(async (_cut: CheckpointReadCut, reference: ContentRef): Promise<ContentChunk> => ({
+      content: vi.fn(async (_cut: ViewSources, reference: ContentRef): Promise<ContentChunk> => ({
         content_ref: reference,
         offset: 0,
         data_base64: '',
@@ -523,7 +523,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
   it('supports bounded incremental trace paging and preserves selected visits beyond the initial loaded prefix', async () => {
     const doc = makeNestedDoc();
     const runId = baseRunId('57');
-    const cut: CheckpointReadCut = { conversation_id: 'conv-ui', revision: 'cut-40', through: '40', domain_revisions: {}, collection_cuts: {} };
+    const cut: ViewSources = { conversation_id: 'conv-ui', through: '40', domain_revisions: {}, collection_cuts: {} };
     const total = 45;
     const allNodes: WorkflowTraceNode[] = Array.from({ length: total }, (_, idx) =>
       makeTraceNode(`wn-p-${idx}`, runId, idx + 1, 0, { type: 'settled', outcome: 'completed' }),
@@ -544,11 +544,11 @@ describe('WorkflowRunCanvas UI and integration', () => {
       has_detail: false,
       truncated: false,
     };
-    const pageSpy = vi.fn(async (_cut: CheckpointReadCut, domain: string, offset: number): Promise<CheckpointPage> => {
+    const pageSpy = vi.fn(async (_cut: ViewSources, domain: string, offset: number): Promise<CheckpointPage> => {
       const slice = allNodes.slice(offset, offset + 32);
       const next = offset + slice.length;
       return {
-        cursor: 'cut-40',
+
         read_cut: cut,
         domain,
         total: String(total),
@@ -627,7 +627,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
     });
 
     openSpy.mockClear();
-    const cut: CheckpointReadCut = { conversation_id: 'conv-chat', revision: 'c1', through: '10', domain_revisions: {}, collection_cuts: {} };
+    const cut: ViewSources = { conversation_id: 'conv-chat', through: '10', domain_revisions: {}, collection_cuts: {} };
     const traceRoot: TraceRecord = {
       id: 'trace:10',
       position: '10',
@@ -649,7 +649,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
       value: vi.fn(),
       content: vi.fn(),
       page: vi.fn(async (): Promise<CheckpointPage> => ({
-        cursor: 'r1',
+
         domain: 'trace.records.10.workflow.nodes',
         read_cut: cut,
         total: '1',
@@ -677,12 +677,11 @@ describe('WorkflowRunCanvas UI and integration', () => {
     expect(openSpy.mock.calls[0]?.[0].selectedVisit).toEqual(traceNode.instance);
     expect(openSpy.mock.calls[0]?.[0].selectedTraceNode).toEqual(traceNode);
 
-
   });
 
-  const cutFor = (conversationId = 'conv-ui'): CheckpointReadCut => ({
+  const cutFor = (conversationId = 'conv-ui'): ViewSources => ({
     conversation_id: conversationId,
-    revision: '1',
+
     through: '1',
     domain_revisions: {},
     collection_cuts: {},
@@ -731,7 +730,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
       details: {},
       fields: {
         page: vi.fn(async (): Promise<CheckpointPage> => ({
-          cursor: '1',
+
           domain: 'trace.records.interp.workflow.nodes',
           read_cut: cut,
           total: '1',
@@ -784,7 +783,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
         const next = offset + slice.length;
         return {
           domain,
-          cursor: '1',
+
           read_cut: cut,
           total: '70',
           collections: [],
@@ -870,7 +869,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
     };
     const run = baseRunId('53', 'conv-hist');
     const cut1 = cutFor('conv-hist');
-    const cut2: CheckpointReadCut = { ...cut1, revision: '2', through: '2' };
+    const cut2: ViewSources = { ...cut1, through: '2' };
     const transport = makeTransport(doc, run);
     const organizeSpy = vi.fn(async (d: WorkflowFileDocument) => d);
     const openWorkflowSpy = vi.fn(async () => {});
@@ -895,9 +894,9 @@ describe('WorkflowRunCanvas UI and integration', () => {
       output: { type: 'value', field: 'result', domain: 'out-cut2', item_offset: 0, path: [], encoded_bytes: String(new TextEncoder().encode(JSON.stringify('{"ok":"arrived"}')).length) },
       output_preview: '{"ok":"arrived"}',
     };
-    const workflowDetailPage = (readCut: CheckpointReadCut, rootRecord: TraceRecord, targetRun: WorkflowRunId, wfId: string): CheckpointPage => ({
+    const workflowDetailPage = (readCut: ViewSources, rootRecord: TraceRecord, targetRun: WorkflowRunId, wfId: string): CheckpointPage => ({
       domain: 'trace.records.101.detail',
-      cursor: readCut.revision,
+
       read_cut: readCut,
       total: '1',
       collections: [],
@@ -937,7 +936,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
         if (domain === 'trace.records.101.detail') return workflowDetailPage(cut1, traceRoot, run, 'nested_flow');
         return {
           domain: 'trace.records.101.workflow.nodes',
-          cursor: '1',
+
           read_cut: cut1,
           total: '1',
           collections: [],
@@ -953,7 +952,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
         if (domain === 'trace.records.101.detail') return workflowDetailPage(cut2, traceRoot, run, 'nested_flow');
         return {
           domain: 'trace.records.101.workflow.nodes',
-          cursor: '2',
+
           read_cut: cut2,
           total: '1',
           collections: [],
@@ -1423,7 +1422,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
     const firstCut = { ...cutFor('conv-A'), through: '10' }, nextCut = { ...cutFor('conv-A'), revision: '2', through: '20' };
     const transport = makeTransport(makeNestedDoc(), run);
     const header = await transport.readHeader(() => true), chunk = await transport.readChunk(0, 65536, () => true);
-    let currentCut: CheckpointReadCut = firstCut;
+    let currentCut: ViewSources = firstCut;
     const bodies: Record<string, string> = {
       'journal.7': JSON.stringify({ answer: 'obsolete selected visit' }),
       'journal.9': JSON.stringify({ answer: 'current payload' }),
@@ -1438,7 +1437,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
     const root = (): TraceRecord => ({
       id: 'trace:1', position: 'trace:1', kind: 'workflow', state: 'completed', location: {}, timing: node(1).timing,
       calls: [], attachments: [], fields: [], has_detail: false, truncated: false,
-      collections: [{ domain: 'trace.records.1.workflow.nodes', revision: currentCut.revision, total: '2', loaded: '0', next_offset: '0' }],
+      collections: [{ domain: 'trace.records.1.workflow.nodes', revision: currentCut.through, total: '2', loaded: '0', next_offset: '0' }],
       native_id: null,
     });
     server.handlers.set('conversation/workflowRunSnapshotHeader', () => ({ type: 'workflow_run_snapshot_header', header }));
@@ -1452,13 +1451,13 @@ describe('WorkflowRunCanvas UI and integration', () => {
     });
     server.handlers.set('session/tracePage', request => {
       if (request.method !== 'session/tracePage') throw Error('wrong page method');
-      return { type: 'checkpoint_page', page: { domain: request.params.domain, read_cut: request.params.cut, cursor: request.params.cut.revision, total: '2', collections: [], next_offset: null,
+      return { type: 'checkpoint_page', page: { domain: request.params.domain, read_cut: request.params.cut, total: '2', collections: [], next_offset: null,
         items: [node(1), node(2)].map((visit, index) => ({ offset: String(index), identity: visit.id, value: visit as unknown as Record<string, unknown>, content: [], deferred: false, body_complete: true })),
       } };
     });
     server.handlers.set('session/traceValueRead', request => {
       if (request.method !== 'session/traceValueRead') throw Error('wrong value method');
-      if (request.params.cut.revision === '1' && request.params.domain === 'journal.9') {
+      if (request.params.cut.through === '1' && request.params.domain === 'journal.9') {
         throw new RpcFailure({ code: -32000, message: 'stale retained cut', data: { kind: 'read_cut_expired' } });
       }
       const bytes = Buffer.from(JSON.stringify(bodies[request.params.domain]));
@@ -1470,7 +1469,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
       instances: [1, 2].map(iteration => makeVisitInstance(run, iteration, 0, { state: { type: 'settled', outcome: 'completed' } })), omitted_instances: 0,
       steps_consumed: 2, steps_max: 4096, agents_consumed: 0, model_calls_consumed: 0,
     };
-    const surface = (cut: CheckpointReadCut, ownerCurrent = true) => <ConversationRunCanvasHost
+    const surface = (cut: ViewSources, ownerCurrent = true) => <ConversationRunCanvasHost
       client={server.client} sessionId="A" conversationId="conv-A" attachmentTarget={target} ownerCurrent={ownerCurrent}
       liveCheckpointCut={cut} liveRuns={[liveRun]}><WorkflowRunPanel run={liveRun} /></ConversationRunCanvasHost>;
     const before = server.requests.length, ui = render(surface(firstCut));
@@ -1519,9 +1518,9 @@ describe('WorkflowRunCanvas UI and integration', () => {
     const doc = makeNestedDoc();
     if (doc.block.nodes.outer.type === 'loop') doc.block.nodes.outer.loop_count = 69;
     const run = baseRunId('69', 'conv-paged');
-    const cut1: CheckpointReadCut = { conversation_id: 'conv-paged', revision: '1', through: '1', domain_revisions: {}, collection_cuts: {}, activation_id: 'act-1' };
-    const cut2: CheckpointReadCut = { conversation_id: 'conv-paged', revision: '2', through: '2', domain_revisions: {}, collection_cuts: {}, activation_id: 'act-1' };
-    const cut3: CheckpointReadCut = { conversation_id: 'conv-paged', revision: '3', through: '3', domain_revisions: {}, collection_cuts: {}, activation_id: 'act-2' };
+    const cut1: ViewSources = { conversation_id: 'conv-paged', through: '1', domain_revisions: {}, collection_cuts: {}, activation_id: 'act-1' };
+    const cut2: ViewSources = { conversation_id: 'conv-paged', through: '2', domain_revisions: {}, collection_cuts: {}, activation_id: 'act-1' };
+    const cut3: ViewSources = { conversation_id: 'conv-paged', through: '3', domain_revisions: {}, collection_cuts: {}, activation_id: 'act-2' };
     const transport = makeTransport(doc, run, { hasSourcePresentation: false });
 
     const makeNode = (iter: number, state: WorkflowTraceNode['state'], outputDomain: string | null, rev = '1'): WorkflowTraceNode => {
@@ -1565,12 +1564,12 @@ describe('WorkflowRunCanvas UI and integration', () => {
       has_detail: true,
       truncated: false,
     };
-    const makePrefixPage = (cut: CheckpointReadCut, offset: number): CheckpointPage => {
+    const makePrefixPage = (cut: ViewSources, offset: number): CheckpointPage => {
       const start = offset === 0 ? 1 : 33;
       const slice = Array.from({ length: 32 }, (_, idx) => makeNode(start + idx, { type: 'settled', outcome: 'completed' }, `out-${start + idx}`));
       return {
         domain: 'trace.records.70.workflow.nodes',
-        cursor: cut.revision,
+
         read_cut: cut,
         total: '70',
         collections: [],
@@ -1592,7 +1591,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
     const reader1: TraceFieldReader = {
       page: vi.fn(async (cut, _domain, offset) => makePrefixPage(cut, offset)),
       workflowNode: vi.fn(async (cut) => {
-        if (cut.revision === '1') {
+        if (cut.through === '1') {
           return new Promise<WorkflowTraceNode | null>((_resolve, reject) => {
             rejectCut1Lookup = reject;
           });
@@ -1600,8 +1599,8 @@ describe('WorkflowRunCanvas UI and integration', () => {
         return iter69Cut2;
       }),
       value: vi.fn(async (_cut, field) => {
-        valueCalls.push(`${field.domain}:${_cut.revision}`);
-        const payload = JSON.stringify({ domain: field.domain, rev: _cut.revision });
+        valueCalls.push(`${field.domain}:${_cut.through}`);
+        const payload = JSON.stringify({ domain: field.domain, rev: _cut.through });
         const bytes = new TextEncoder().encode(JSON.stringify(payload));
         let bin = '';
         for (const b of bytes) bin += String.fromCharCode(b);
@@ -1621,7 +1620,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
       ...reader1,
       page: vi.fn(async (cut, _domain, offset) => makePrefixPage(cut, offset)),
       workflowNode: vi.fn(async (cut) => {
-        if (cut.revision === '2') {
+        if (cut.through === '2') {
           return new Promise<WorkflowTraceNode | null>((resolve) => {
             resolveCut2Lookup = resolve;
           });
@@ -1702,7 +1701,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
         rejectSlowCut2Error = rej;
       })),
     };
-    const cut2b: CheckpointReadCut = { ...cut2, revision: '2b', through: '2b' };
+    const cut2b: ViewSources = { ...cut2, through: '2b' };
     ui.rerender(
       <WorkflowRunCanvas
         target={{
@@ -1759,9 +1758,9 @@ describe('WorkflowRunCanvas UI and integration', () => {
       origin: { type: 'tool', attempt_id: `att"\\${'z'.repeat(200)}` },
       invocation: '9',
     };
-    const cut: CheckpointReadCut = {
+    const cut: ViewSources = {
       conversation_id: convId,
-      revision: '12',
+
       through: '12',
       domain_revisions: {},
       collection_cuts: {},
@@ -1792,7 +1791,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
         if (domain !== 'trace.records.202.detail') throw new Error(`Unexpected domain ${domain}`);
         return {
           domain,
-          cursor: reqCut.revision,
+
           read_cut: reqCut,
           total: '1',
           collections: [],
@@ -1843,7 +1842,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
       ...reader,
       page: vi.fn(async (reqCut, domain) => ({
         domain,
-        cursor: reqCut.revision,
+
         read_cut: reqCut,
         total: '1',
         collections: [],
@@ -1953,7 +1952,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
     }
 
     const traceDomain = 'trace.records.404.workflow.nodes';
-    const valueSpy = vi.fn(async (_cut: CheckpointReadCut, source: Parameters<TraceFieldReader['value']>[1]): Promise<CheckpointValueChunk> => {
+    const valueSpy = vi.fn(async (_cut: ViewSources, source: Parameters<TraceFieldReader['value']>[1]): Promise<CheckpointValueChunk> => {
       const bytes = Buffer.from(JSON.stringify(nodeBody(source.domain)), 'utf8');
       return {
         representation: 'canonical_json_v1',
@@ -1975,7 +1974,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
         const next = offset + slice.length;
         return {
           domain,
-          cursor: cut.revision,
+
           read_cut: cut,
           total: String(allVisits.length),
           collections: [],
@@ -2001,7 +2000,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
       calls: [],
       attachments: [],
       fields: [],
-      collections: [{ domain: traceDomain, revision: cut.revision, total: String(allVisits.length), loaded: '0', next_offset: '0' }],
+      collections: [{ domain: traceDomain, revision: cut.through, total: String(allVisits.length), loaded: '0', next_offset: '0' }],
       native_id: null,
       originating_tool_call_id: null,
       has_detail: false,
@@ -2092,7 +2091,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
       calls: [],
       attachments: [],
       fields: [],
-      collections: [{ domain: traceDomain, revision: cut.revision, total: String(total), loaded: '0', next_offset: '0' }],
+      collections: [{ domain: traceDomain, revision: cut.through, total: String(total), loaded: '0', next_offset: '0' }],
       native_id: JSON.stringify(runId),
       originating_tool_call_id: null,
       has_detail: false,
@@ -2111,7 +2110,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
         const next = offset + slice.length;
         return {
           domain,
-          cursor: cut.revision,
+
           read_cut: cut,
           total: String(total),
           collections: [],
@@ -2196,7 +2195,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
       calls: [],
       attachments: [],
       fields: [],
-      collections: [{ domain: traceDomain, revision: cut.revision, total: String(total), loaded: '0', next_offset: '0' }],
+      collections: [{ domain: traceDomain, revision: cut.through, total: String(total), loaded: '0', next_offset: '0' }],
       native_id: null,
       originating_tool_call_id: null,
       has_detail: true,
@@ -2212,7 +2211,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
         if (domain === detailDomain) {
           return {
             domain,
-            cursor: reqCut.revision,
+
             read_cut: reqCut,
             total: '1',
             collections: [],
@@ -2236,7 +2235,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
         const next = offset + slice.length;
         const page: CheckpointPage = {
           domain,
-          cursor: reqCut.revision,
+
           read_cut: reqCut,
           total: String(total),
           collections: [],
@@ -2308,9 +2307,9 @@ describe('WorkflowRunCanvas UI and integration', () => {
   it('surfaces cold trace failure with independent trace retry and preserves coherent cut/total on refresh failure while fencing held responses', async () => {
     const doc = makeNestedDoc();
     const runId = baseRunId('407', 'conv-trace-err');
-    const cut1: CheckpointReadCut = { conversation_id: 'conv-trace-err', revision: '1', through: '1', domain_revisions: {}, collection_cuts: {}, activation_id: 'act-1' };
-    const cut2: CheckpointReadCut = { ...cut1, revision: '2', through: '2', activation_id: 'act-1' };
-    const cut3: CheckpointReadCut = { ...cut1, revision: '3', through: '3', activation_id: 'act-2' };
+    const cut1: ViewSources = { conversation_id: 'conv-trace-err', through: '1', domain_revisions: {}, collection_cuts: {}, activation_id: 'act-1' };
+    const cut2: ViewSources = { ...cut1, through: '2', activation_id: 'act-1' };
+    const cut3: ViewSources = { ...cut1, through: '3', activation_id: 'act-2' };
     const transport = makeTransport(doc, runId, { hasSourcePresentation: false });
     const readHeaderSpy = vi.spyOn(transport, 'readHeader');
     const organizeSpy = vi.fn(async (d: WorkflowFileDocument) => d);
@@ -2338,8 +2337,8 @@ describe('WorkflowRunCanvas UI and integration', () => {
     });
 
     let failCut1 = true;
-    const valueSpy = vi.fn(async (reqCut: CheckpointReadCut, field: Parameters<TraceFieldReader['value']>[1]): Promise<CheckpointValueChunk> => {
-      const bytes = Buffer.from(JSON.stringify({ domain: field.domain, cutRev: reqCut.revision }), 'utf8');
+    const valueSpy = vi.fn(async (reqCut: ViewSources, field: Parameters<TraceFieldReader['value']>[1]): Promise<CheckpointValueChunk> => {
+      const bytes = Buffer.from(JSON.stringify({ domain: field.domain, cutRev: reqCut.through }), 'utf8');
       return {
         representation: 'canonical_json_v1',
         cut: reqCut,
@@ -2361,7 +2360,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
         const next = offset + slice.length;
         return {
           domain,
-          cursor: reqCut.revision,
+
           read_cut: reqCut,
           total: String(total),
           collections: [],
@@ -2475,7 +2474,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
         const next = offset + slice.length;
         return {
           domain,
-          cursor: reqCut.revision,
+
           read_cut: reqCut,
           total: String(cut3Total),
           collections: [],
@@ -2492,8 +2491,8 @@ describe('WorkflowRunCanvas UI and integration', () => {
       }),
     };
 
-    const cut2b: CheckpointReadCut = { ...cut2, revision: '2b', through: '2b' };
-    const cut2c: CheckpointReadCut = { ...cut2, revision: '2c', through: '2c' };
+    const cut2b: ViewSources = { ...cut2, through: '2b' };
+    const cut2c: ViewSources = { ...cut2, through: '2c' };
     ui.rerender(
       <WorkflowRunCanvas
         target={{
@@ -2559,7 +2558,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
       heldResponses[0]!.reject(new Error('stale cut2b failure'));
       heldResponses[1]!.resolve({
         domain: traceDomain,
-        cursor: cut2c.revision,
+
         read_cut: cut2c,
         total: String(total),
         collections: [],
@@ -2586,8 +2585,8 @@ describe('WorkflowRunCanvas UI and integration', () => {
     const attTarget = server.client.getSnapshot().views.A!.target!;
     const convId = attTarget.conversation_id;
     const runId = baseRunId('408', convId);
-    const cut1: CheckpointReadCut = { conversation_id: convId, revision: '1', through: '1', domain_revisions: {}, collection_cuts: {}, activation_id: 'act-1' };
-    const cut2: CheckpointReadCut = { ...cut1, revision: '2', through: '2', activation_id: 'act-1' };
+    const cut1: ViewSources = { conversation_id: convId, through: '1', domain_revisions: {}, collection_cuts: {}, activation_id: 'act-1' };
+    const cut2: ViewSources = { ...cut1, through: '2', activation_id: 'act-1' };
     const transport = makeTransport(doc, runId, { workflowId: 'nested_flow' });
     const header = await transport.readHeader(() => true);
     const chunk = await transport.readChunk(0, 65536, () => true);
@@ -2650,8 +2649,8 @@ describe('WorkflowRunCanvas UI and integration', () => {
     let refreshHeld = false;
     let releaseCut2Refresh = null as (() => void) | null;
     const cut2PageOffsets: number[] = [];
-    const exactLookupCalls: Array<{ cut: CheckpointReadCut; visitKey: string }> = [];
-    const valueSpy = vi.fn(async (reqCut: CheckpointReadCut, source: Parameters<TraceFieldReader['value']>[1]): Promise<CheckpointValueChunk> => {
+    const exactLookupCalls: Array<{ cut: ViewSources; visitKey: string }> = [];
+    const valueSpy = vi.fn(async (reqCut: ViewSources, source: Parameters<TraceFieldReader['value']>[1]): Promise<CheckpointValueChunk> => {
       const bytes = Buffer.from(JSON.stringify(nodeBody(source.domain)), 'utf8');
       return {
         representation: 'canonical_json_v1',
@@ -2671,17 +2670,17 @@ describe('WorkflowRunCanvas UI and integration', () => {
       content: vi.fn(),
       workflowNode: vi.fn(async (reqCut, instance) => {
         exactLookupCalls.push({ cut: reqCut, visitKey: visitIdentityKey(instance) });
-        if (reqCut.revision === '2' && visitIdentityKey(instance) === visitIdentityKey(cut2Nodes[targetIdx]!.instance)) {
+        if (reqCut.through === '2' && visitIdentityKey(instance) === visitIdentityKey(cut2Nodes[targetIdx]!.instance)) {
           return cut2Nodes[targetIdx]!;
         }
         return null;
       }),
       page: vi.fn(async (reqCut, domain, offset): Promise<CheckpointPage> => {
         if (domain === detailDomain) {
-          const root = reqCut.revision === '2' ? traceRoot2 : traceRoot1;
+          const root = reqCut.through === '2' ? traceRoot2 : traceRoot1;
           return {
             domain,
-            cursor: reqCut.revision,
+
             read_cut: reqCut,
             total: '1',
             collections: [],
@@ -2701,12 +2700,12 @@ describe('WorkflowRunCanvas UI and integration', () => {
             }],
           };
         }
-        const sourceNodes = reqCut.revision === '2' ? cut2Nodes : cut1Nodes;
+        const sourceNodes = reqCut.through === '2' ? cut2Nodes : cut1Nodes;
         const slice = sourceNodes.slice(offset, offset + 32);
         const next = offset + slice.length;
         const page: CheckpointPage = {
           domain,
-          cursor: reqCut.revision,
+
           read_cut: reqCut,
           total: String(total),
           collections: [],
@@ -2720,13 +2719,13 @@ describe('WorkflowRunCanvas UI and integration', () => {
             body_complete: true,
           })),
         };
-        if (reqCut.revision === '2' && offset === 0 && !refreshHeld) {
+        if (reqCut.through === '2' && offset === 0 && !refreshHeld) {
           refreshHeld = true;
           return new Promise(resolve => {
             releaseCut2Refresh = () => resolve(page);
           });
         }
-        if (reqCut.revision === '2') cut2PageOffsets.push(offset);
+        if (reqCut.through === '2') cut2PageOffsets.push(offset);
         return page;
       }),
     };
@@ -2807,7 +2806,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
   it('keeps keyboard focus inside the modal when focused Retry trace button vanishes on retry', async () => {
     const doc = makeNestedDoc();
     const runId = baseRunId('409', 'conv-trace-focus');
-    const cut: CheckpointReadCut = { conversation_id: 'conv-trace-focus', revision: '1', through: '1', domain_revisions: {}, collection_cuts: {} };
+    const cut: ViewSources = { conversation_id: 'conv-trace-focus', through: '1', domain_revisions: {}, collection_cuts: {} };
     const transport = makeTransport(doc, runId, { hasSourcePresentation: false });
     const traceDomain = 'trace.records.409.workflow.nodes';
     const traceRoot: TraceRecord = {
@@ -2876,7 +2875,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
     await act(async () => {
       releaseRetry({
         domain: traceDomain,
-        cursor: cut.revision,
+
         read_cut: cut,
         total: '2',
         collections: [],
@@ -2899,10 +2898,10 @@ describe('WorkflowRunCanvas UI and integration', () => {
     const doc = makeNestedDoc();
     if (doc.block.nodes.outer.type === 'loop') doc.block.nodes.outer.loop_count = 70;
     const run = baseRunId('70', 'conv-strict-visit');
-    const cut1: CheckpointReadCut = { conversation_id: 'conv-strict-visit', revision: '1', through: '1', domain_revisions: {}, collection_cuts: {}, activation_id: 'act-1' };
-    const cut2: CheckpointReadCut = { conversation_id: 'conv-strict-visit', revision: '2', through: '2', domain_revisions: {}, collection_cuts: {}, activation_id: 'act-1' };
-    const cut3: CheckpointReadCut = { conversation_id: 'conv-strict-visit', revision: '3', through: '3', domain_revisions: {}, collection_cuts: {}, activation_id: 'act-1' };
-    const cut4: CheckpointReadCut = { conversation_id: 'conv-strict-visit', revision: '4', through: '4', domain_revisions: {}, collection_cuts: {}, activation_id: 'act-1' };
+    const cut1: ViewSources = { conversation_id: 'conv-strict-visit', through: '1', domain_revisions: {}, collection_cuts: {}, activation_id: 'act-1' };
+    const cut2: ViewSources = { conversation_id: 'conv-strict-visit', through: '2', domain_revisions: {}, collection_cuts: {}, activation_id: 'act-1' };
+    const cut3: ViewSources = { conversation_id: 'conv-strict-visit', through: '3', domain_revisions: {}, collection_cuts: {}, activation_id: 'act-1' };
+    const cut4: ViewSources = { conversation_id: 'conv-strict-visit', through: '4', domain_revisions: {}, collection_cuts: {}, activation_id: 'act-1' };
     const transport = makeTransport(doc, run, { hasSourcePresentation: false });
 
     const makeReviewNode = (
@@ -2950,19 +2949,19 @@ describe('WorkflowRunCanvas UI and integration', () => {
       has_detail: true,
       truncated: false,
     };
-    const makePrefixPage = (cut: CheckpointReadCut, offset: number): CheckpointPage => {
+    const makePrefixPage = (cut: ViewSources, offset: number): CheckpointPage => {
       const start = offset === 0 ? 0 : 32;
       const slice = Array.from({ length: 32 }, (_, idx) => {
         const iter = start + idx;
         return makeReviewNode(
           iter,
-          cut.revision,
+          cut.through,
           iter === 63 ? { childAgentId: 'child-agent-63', childActivationId: 'child-act-63' } : undefined,
         );
       });
       return {
         domain: 'trace.records.700.workflow.nodes',
-        cursor: cut.revision,
+
         read_cut: cut,
         total: '70',
         collections: [],
@@ -2987,19 +2986,19 @@ describe('WorkflowRunCanvas UI and integration', () => {
     const makeReader = (): TraceFieldReader => ({
       page: vi.fn(async (cut, _domain, offset) => makePrefixPage(cut, offset)),
       workflowNode: vi.fn(async (cut, instance) => {
-        exactLookupCalls.push({ rev: cut.revision, visitKey: visitIdentityKey(instance) });
-        if (cut.revision === '1') return visit69Cut1;
-        if (cut.revision === '2') {
+        exactLookupCalls.push({ rev: cut.through, visitKey: visitIdentityKey(instance) });
+        if (cut.through === '1') return visit69Cut1;
+        if (cut.through === '2') {
           return new Promise<WorkflowTraceNode | null>(resolve => { releaseCut2Lookup = resolve; });
         }
-        if (cut.revision === '3') {
+        if (cut.through === '3') {
           return new Promise<WorkflowTraceNode | null>((_resolve, reject) => { rejectCut3Lookup = reject; });
         }
         return new Promise<WorkflowTraceNode | null>(resolve => { releaseCut4Lookup = resolve; });
       }),
       value: vi.fn(async (cut, field) => {
-        valueCalls.push(`${field.domain}:${cut.revision}`);
-        const payload = `${field.domain}/rev${cut.revision}`;
+        valueCalls.push(`${field.domain}:${cut.through}`);
+        const payload = `${field.domain}/rev${cut.through}`;
         const bytes = new TextEncoder().encode(JSON.stringify(payload));
         let bin = '';
         for (const b of bytes) bin += String.fromCharCode(b);
@@ -3181,7 +3180,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
     const doc = makeNestedDoc();
     if (doc.block.nodes.outer.type === 'loop') doc.block.nodes.outer.loop_count = 70;
     const run = baseRunId('71', 'conv-same-node-click');
-    const cut: CheckpointReadCut = { conversation_id: 'conv-same-node-click', revision: '1', through: '1', domain_revisions: {}, collection_cuts: {}, activation_id: 'act-1' };
+    const cut: ViewSources = { conversation_id: 'conv-same-node-click', through: '1', domain_revisions: {}, collection_cuts: {}, activation_id: 'act-1' };
     const transport = makeTransport(doc, run, { hasSourcePresentation: false });
 
     const makeNode = (iter: number, nodeId = 'worker'): WorkflowTraceNode => {
@@ -3245,7 +3244,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
         }));
         const page: CheckpointPage = {
           domain: 'trace.records.710.workflow.nodes',
-          cursor: '1',
+
           read_cut: cut,
           total: '70',
           collections: [],
@@ -3341,8 +3340,8 @@ describe('WorkflowRunCanvas UI and integration', () => {
     const convId = attTarget.conversation_id;
     const doc = makeNestedDoc();
     const run = baseRunId('801', convId);
-    const cut10: CheckpointReadCut = { conversation_id: convId, revision: '10', through: '10', domain_revisions: {}, collection_cuts: {}, activation_id: null };
-    const cut11: CheckpointReadCut = { conversation_id: convId, revision: '11', through: '11', domain_revisions: {}, collection_cuts: {}, activation_id: null };
+    const cut10: ViewSources = { conversation_id: convId, through: '10', domain_revisions: {}, collection_cuts: {}, activation_id: null };
+    const cut11: ViewSources = { conversation_id: convId, through: '11', domain_revisions: {}, collection_cuts: {}, activation_id: null };
 
     const traceDomain10 = 'trace.records.801.workflow.nodes';
     const traceDomain11 = 'trace.records.801b.workflow.nodes';
@@ -3418,13 +3417,13 @@ describe('WorkflowRunCanvas UI and integration', () => {
     });
     server.handlers.set('session/tracePage', request => {
       if (request.method !== 'session/tracePage') throw new Error('unexpected method');
-      const isCut11 = request.params.cut.revision === '11';
+      const isCut11 = request.params.cut.through === '11';
       const node = isCut11 ? node11 : node10;
       return {
         type: 'checkpoint_page' as const,
         page: {
           domain: request.params.domain,
-          cursor: request.params.cut.revision,
+
           read_cut: request.params.cut,
           total: '1',
           collections: [],
@@ -3622,8 +3621,8 @@ describe('WorkflowRunCanvas UI and integration', () => {
   it('does not let an earlier loader batch error hide or misdirect retry of a later Host frontier refresh failure', async () => {
     const doc = makeNestedDoc();
     const run = baseRunId('802', 'conv-batch-vs-host');
-    const cut10: CheckpointReadCut = { conversation_id: 'conv-batch-vs-host', revision: '10', through: '10', domain_revisions: {}, collection_cuts: {}, activation_id: null };
-    const cut11: CheckpointReadCut = { conversation_id: 'conv-batch-vs-host', revision: '11', through: '11', domain_revisions: {}, collection_cuts: {}, activation_id: null };
+    const cut10: ViewSources = { conversation_id: 'conv-batch-vs-host', through: '10', domain_revisions: {}, collection_cuts: {}, activation_id: null };
+    const cut11: ViewSources = { conversation_id: 'conv-batch-vs-host', through: '11', domain_revisions: {}, collection_cuts: {}, activation_id: null };
     const transport = makeTransport(doc, run, { hasSourcePresentation: false });
 
     const traceRoot10: TraceRecord = {
@@ -3700,8 +3699,8 @@ describe('WorkflowRunCanvas UI and integration', () => {
     const attTarget = server.client.getSnapshot().views.A!.target!;
     const convId = attTarget.conversation_id;
     const run = baseRunId('803', convId);
-    const liveCut: CheckpointReadCut = { conversation_id: convId, revision: '4', through: '10', domain_revisions: {}, collection_cuts: {}, activation_id: null };
-    const historyCut: CheckpointReadCut = { conversation_id: convId, revision: '0', through: '10', domain_revisions: {}, collection_cuts: {}, activation_id: null };
+    const liveCut: ViewSources = { conversation_id: convId, through: '10', domain_revisions: {}, collection_cuts: {}, activation_id: null };
+    const historyCut: ViewSources = { conversation_id: convId, through: '10', domain_revisions: {}, collection_cuts: {}, activation_id: null };
     const transport = makeTransport(doc, run, { workflowId: 'nested_flow' });
     const header = await transport.readHeader(() => true);
     const chunk = await transport.readChunk(0, 65536, () => true);
@@ -3736,7 +3735,7 @@ describe('WorkflowRunCanvas UI and integration', () => {
     const reader: TraceFieldReader = {
       page: vi.fn(async () => ({
         domain: 'trace.records.803.workflow.nodes',
-        cursor: '0',
+
         read_cut: historyCut,
         total: '1',
         collections: [],

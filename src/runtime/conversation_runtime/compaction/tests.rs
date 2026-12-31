@@ -45,7 +45,6 @@ async fn manual_compaction_commits_and_restores_the_idle_conversation() {
     let host = crate::runtime_client::host::RuntimeClientHost::new(
         crate::runtime_client::host::RuntimeClientHostConfig {
             runtime: runtime.clone(),
-            replay_limit: None,
         },
     )
     .expect("native client source owner");
@@ -295,7 +294,6 @@ async fn summary_only_manual_compaction_skips_and_publishes_receipt() {
     let host = crate::runtime_client::host::RuntimeClientHost::new(
         crate::runtime_client::host::RuntimeClientHostConfig {
             runtime: runtime.clone(),
-            replay_limit: None,
         },
     )
     .expect("native client source owner");
@@ -351,7 +349,6 @@ async fn manual_compaction_lost_commit_ack_publishes_the_original_receipt_after_
     let host = crate::runtime_client::RuntimeClientHost::new(
         crate::runtime_client::RuntimeClientHostConfig {
             runtime: runtime.clone(),
-            replay_limit: None,
         },
     )
     .unwrap();
@@ -367,7 +364,7 @@ async fn manual_compaction_lost_commit_ack_publishes_the_original_receipt_after_
     let (attachment, _) = host
         .attach(crate::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION)
         .unwrap();
-    let subscription = attachment.subscribe_events(before.cursor).unwrap();
+    let subscription = attachment.subscribe_view(before.cursor).unwrap();
     let gate = Arc::new(Gate::default());
     let _release = gate.arm_scoped();
     runtime

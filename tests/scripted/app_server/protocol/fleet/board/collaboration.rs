@@ -53,7 +53,6 @@ async fn fleet_tools_follow_root_routes_and_never_enter_child_catalogs() {
                 &snapshot,
                 Arc::new(tokio::sync::Semaphore::new(1)),
             );
-            let visible = directory.review_capabilities();
             for name in NAMES
                 .into_iter()
                 .chain(session::NAMES)
@@ -64,10 +63,6 @@ async fn fleet_tools_follow_root_routes_and_never_enter_child_catalogs() {
                 } else {
                     NAMES.contains(&name)
                 };
-                assert_eq!(
-                    visible["tools"].as_array().unwrap().contains(&json!(name)),
-                    eligible
-                );
                 assert_eq!(directory.correction(name).is_some(), eligible);
                 let has = |registry: &crate::tools::executor::ToolRegistry| {
                     registry.definition_refs().any(|tool| tool.name == name)
@@ -78,11 +73,15 @@ async fn fleet_tools_follow_root_routes_and_never_enter_child_catalogs() {
             }
             directory
         };
+        let cancel = crate::runtime::ExecutionCancellation::detached(
+            crate::runtime::CancellationSignal::new(),
+            crate::runtime::types::CancellationReason::UserRequested,
+        );
         let ordinary = check_routes(true);
         let fleet = running(&f, &client).await;
         for name in session::NAMES {
             assert!(ordinary.correction(name).is_none());
-            assert!(ordinary.resolve_plan(&[name.into()]).unwrap().is_none());
+            assert!(ordinary.resolve(&[name.into()], &cancel).await.is_err());
         }
         let pinned = check_routes(false);
         command(
@@ -98,9 +97,14 @@ async fn fleet_tools_follow_root_routes_and_never_enter_child_catalogs() {
         assert!(capture(ConversationRole::Root).is_none());
         for name in NAMES {
             assert!(pinned.correction(name).is_none());
-            assert!(pinned.resolve_plan(&[name.into()]).unwrap().is_none());
+            assert!(pinned.resolve(&[name.into()], &cancel).await.is_err());
         }
-        assert!(!pinned.review_capabilities().to_string().contains("fleet_"));
+        assert!(
+            !pinned
+                .resumable_capabilities()
+                .to_string()
+                .contains("fleet_")
+        );
         drop(runtime);
         f.close().await;
     })

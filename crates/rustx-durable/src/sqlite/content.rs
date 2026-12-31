@@ -226,35 +226,7 @@ pub fn descriptor(
     representation: Rep,
 ) -> Result<Option<ContentRef>, ConversationStoreError> {
     let (source, position) = descriptor_source(connection, source)?;
-    descriptor_resolved(connection, conversation, &source, representation, position)
-}
-
-/// The caller just read this source's ledger position in the same transaction.
-/// It must not retain this fact across a write (including a trigger or rollback).
-pub fn canonical_descriptor_at_position(
-    connection: &Connection,
-    conversation: &ConversationId,
-    source: &Source,
-    representation: Rep,
-    position: u64,
-) -> Result<Option<ContentRef>, ConversationStoreError> {
-    validate_resolved_canonical(source, position)?;
-    descriptor_resolved(
-        connection,
-        conversation,
-        source,
-        representation,
-        Some(position),
-    )
-}
-
-fn descriptor_resolved(
-    connection: &Connection,
-    conversation: &ConversationId,
-    source: &Source,
-    representation: Rep,
-    position: Option<u64>,
-) -> Result<Option<ContentRef>, ConversationStoreError> {
+    let source = source.as_ref();
     Ok(
         representation_value(connection, conversation, source, representation, position)?.map(
             |value| ContentRef {
@@ -287,8 +259,17 @@ pub fn read(
     reference: &ContentRef,
     offset: u64,
     max_bytes: u32,
+    cut: Option<&crate::observation::ObservationReadCut>,
 ) -> Result<ContentChunk, ConversationStoreError> {
-    let (bytes, end) = read_bytes(connection, conversation, reference, offset, max_bytes)?;
+    let source = cut.map_or(ReadSource::Current, ReadSource::Published);
+    let (bytes, end) = read_bytes_from(
+        connection,
+        conversation,
+        reference,
+        offset,
+        max_bytes,
+        source,
+    )?;
     #[cfg(any(test, feature = "test-hooks"))]
     SOURCE_WORK.with(|work| {
         let (lookups, encodes) = work.get();
@@ -305,20 +286,7 @@ pub fn read(
     })
 }
 
-/// Same validation and bytes as the public content chunk, without its transport
-/// Base64 allocation or `ContentRef` clone. No evidence survives this call.
-pub fn read_bytes(
-    connection: &Connection,
-    conversation: &ConversationId,
-    reference: &ContentRef,
-    offset: u64,
-    max_bytes: u32,
-) -> Result<(Vec<u8>, u64), ConversationStoreError> {
-    read_bytes_at_position(connection, conversation, reference, offset, max_bytes, None)
-}
-
-/// Like `canonical_descriptor_at_position`, this is only for a continuous read
-/// phase whose caller already resolved the same source in the current snapshot.
+/// The caller resolved the source in this transaction, with no intervening writes.
 pub fn canonical_read_bytes_at_position(
     connection: &Connection,
     conversation: &ConversationId,
@@ -327,23 +295,30 @@ pub fn canonical_read_bytes_at_position(
     max_bytes: u32,
     position: u64,
 ) -> Result<(Vec<u8>, u64), ConversationStoreError> {
-    read_bytes_at_position(
+    read_bytes_from(
         connection,
         conversation,
         reference,
         offset,
         max_bytes,
-        Some(position),
+        ReadSource::Canonical(position),
     )
 }
 
-fn read_bytes_at_position(
+#[derive(Clone, Copy)]
+enum ReadSource<'a> {
+    Current,
+    Canonical(u64),
+    Published(&'a crate::observation::ObservationReadCut),
+}
+
+fn read_bytes_from(
     connection: &Connection,
     conversation: &ConversationId,
     reference: &ContentRef,
     offset: u64,
     max_bytes: u32,
-    known_position: Option<u64>,
+    source: ReadSource<'_>,
 ) -> Result<(Vec<u8>, u64), ConversationStoreError> {
     #[cfg(any(test, feature = "test-hooks"))]
     LAST_READ_WORK.with(|work| work.set((0, 0)));
@@ -353,11 +328,17 @@ fn read_bytes_at_position(
     if max_bytes == 0 || max_bytes > CONTENT_READ_MAX_BYTES {
         return Err(ConversationStoreError::InvalidContentRange);
     }
-    let position = if let Some(position) = known_position {
-        validate_resolved_canonical(&reference.source, position)?;
-        Some(position)
-    } else {
-        validate_source(connection, &reference.source)?
+    let position = match source {
+        ReadSource::Canonical(position) => {
+            validate_resolved_canonical(&reference.source, position)?;
+            Some(position)
+        }
+        ReadSource::Current => validate_source(connection, &reference.source)?,
+        ReadSource::Published(cut) => {
+            let position = validate_source(connection, &reference.source)?;
+            validate_prefix(connection, &reference.source, position, cut)?;
+            position
+        }
     };
     let value = representation_value(
         connection,
@@ -509,7 +490,7 @@ fn message_metadata(
     canonical_json(&MessageMetadata(message, reference))
 }
 
-fn todo_effects_value(message: MessageBlock) -> Result<Option<Value>, ConversationStoreError> {
+fn todo_effects_value(message: &MessageBlock) -> Result<Option<Value>, ConversationStoreError> {
     let MessageBlock::Tool(tool) = message else {
         return Ok(None);
     };
@@ -518,7 +499,7 @@ fn todo_effects_value(message: MessageBlock) -> Result<Option<Value>, Conversati
     }
     Ok(Some(Value::TodoEffects {
         len: todo_effects_len(&tool.result)?,
-        result: tool.result,
+        result: std::sync::Arc::clone(&tool.result),
     }))
 }
 
@@ -538,6 +519,113 @@ fn block_metadata(
         .transpose()
 }
 
+pub(super) struct MessageFields<'a> {
+    connection: &'a Connection,
+    conversation: &'a ConversationId,
+    locator: &'a CanonicalContentLocator,
+    position: u64,
+    inline: Option<MessageBlock>,
+}
+
+impl<'a> MessageFields<'a> {
+    pub(super) fn from_resolved_position(
+        connection: &'a Connection,
+        conversation: &'a ConversationId,
+        locator: &'a CanonicalContentLocator,
+        position: u64,
+    ) -> Self {
+        Self {
+            connection,
+            conversation,
+            locator,
+            position,
+            inline: None,
+        }
+    }
+
+    pub(super) fn descriptor(
+        &mut self,
+        component: CanonicalContentComponent,
+        block: u32,
+        representation: Rep,
+    ) -> Result<Option<ContentRef>, ConversationStoreError> {
+        let source = Source::CanonicalMessageBlock {
+            locator: self.locator.clone(),
+            component,
+            block_index: ContentBlockIndex::new(block),
+        };
+        validate_resolved_canonical(&source, self.position)?;
+        Ok(self
+            .value(component, block, representation)?
+            .map(|value| ContentRef {
+                conversation_id: self.conversation.clone(),
+                source,
+                representation,
+                content_revision: 1,
+                readable_end: value.len(),
+            }))
+    }
+
+    fn value(
+        &mut self,
+        component: CanonicalContentComponent,
+        block_index: u32,
+        rep: Rep,
+    ) -> Result<Option<Value>, ConversationStoreError> {
+        use CanonicalContentComponent::{
+            BlockMetadata, MessageMetadata as Metadata, Payload, TodoEffects,
+        };
+        let connection = self.connection;
+        let conversation = self.conversation;
+        let position = self.position;
+        if (component, rep) == (Payload, Rep::RawJsonUtf8) {
+            let inline: Option<String> = connection.query_row_cached(
+                    "SELECT CASE WHEN octet_length(record)<=?2 THEN raw_tool_arguments END FROM ledger_entries WHERE message_ordinal=?1",
+                    params![position,CONTENT_READ_MAX_BYTES], |row| row.get(0),
+                ).map_err(|error| super::sqlite_error(&error,error.to_string()))?;
+            if let Some(json) = inline {
+                record_read(json.len());
+                let mut raw: BTreeMap<u32, String> =
+                    super::decode(&json, "canonical raw arguments")?;
+                return Ok(raw
+                    .remove(&block_index)
+                    .map(|text| Value::Bytes(text.into_bytes())));
+            }
+            return pages::lookup(connection, &pages::raw_key(position, block_index));
+        }
+        if self.inline.is_none() {
+            if let pages::CanonicalField::Indexed(value) =
+                pages::canonical(connection, position, block_index, component, rep)?
+            {
+                return Ok(value);
+            }
+            self.inline = Some(message_at(connection, position)?);
+        }
+        let index = block_index as usize;
+        let message = self.inline.as_ref().expect("inline canonical message");
+        match (component, rep) {
+            (Metadata, Rep::CanonicalJsonV1) => message_metadata(
+                conversation,
+                message,
+                &super::observation::message_locator(message.id(), position),
+            )
+            .map(|bytes| Some(Value::Bytes(bytes))),
+            (TodoEffects, Rep::CanonicalJsonV1) => todo_effects_value(message),
+            (BlockMetadata, Rep::CanonicalJsonV1) => {
+                Ok(block_metadata(message, index)?.map(Value::Bytes))
+            }
+            (Payload, Rep::BinaryBytes) => {
+                let Some(id) = artifact_id(message, index) else {
+                    return Ok(None);
+                };
+                Ok(artifact(connection, id))
+            }
+            (Payload, _) => payload(message, index, rep).map(|bytes| bytes.map(Value::Bytes)),
+            _ => Ok(None),
+        }
+    }
+}
+
 fn representation_value(
     connection: &Connection,
     conversation: &ConversationId,
@@ -545,63 +633,17 @@ fn representation_value(
     rep: Rep,
     position: Option<u64>,
 ) -> Result<Option<Value>, ConversationStoreError> {
-    use CanonicalContentComponent::{
-        BlockMetadata, MessageMetadata as Metadata, Payload, TodoEffects,
-    };
-    let bytes = match source {
+    match source {
         Source::CanonicalMessageBlock {
             block_index,
             component,
-            ..
+            locator,
         } => {
             let position = position.expect("resolved canonical source");
-            if (*component, rep) == (Payload, Rep::RawJsonUtf8) {
-                // Small records retain the ledger's exact raw JSON and validation.
-                // octet_length on a stored column reads only the SQLite record header.
-                let inline: Option<String> = connection.query_row_cached(
-                    "SELECT CASE WHEN octet_length(record)<=?2 THEN raw_tool_arguments END FROM ledger_entries WHERE message_ordinal=?1",
-                    params![position,CONTENT_READ_MAX_BYTES], |row| row.get(0),
-                ).map_err(|error| super::sqlite_error(&error,error.to_string()))?;
-                if let Some(json) = inline {
-                    record_read(json.len());
-                    let mut raw: BTreeMap<u32, String> =
-                        super::decode(&json, "canonical raw arguments")?;
-                    return Ok(raw
-                        .remove(&block_index.get())
-                        .map(|text| Value::Bytes(text.into_bytes())));
-                }
-                return pages::lookup(connection, &pages::raw_key(position, block_index.get()));
-            }
-            if let pages::CanonicalField::Indexed(value) =
-                pages::canonical(connection, position, block_index.get(), *component, rep)?
-            {
-                return Ok(value);
-            }
-            let index = block_index.get() as usize;
-            let message = message_at(connection, position)?;
-            match (component, rep) {
-                (Metadata, Rep::CanonicalJsonV1) => message_metadata(
-                    conversation,
-                    &message,
-                    &super::observation::message_locator(message.id(), position),
-                )?,
-                (TodoEffects, Rep::CanonicalJsonV1) => return todo_effects_value(message),
-                (BlockMetadata, Rep::CanonicalJsonV1) => {
-                    return Ok(block_metadata(&message, index)?.map(Value::Bytes));
-                }
-                (Payload, Rep::BinaryBytes) => {
-                    let Some(id) = artifact_id(&message, index) else {
-                        return Ok(None);
-                    };
-                    return Ok(artifact(connection, id));
-                }
-                (Payload, _) => {
-                    return payload(&message, index, rep).map(|bytes| bytes.map(Value::Bytes));
-                }
-                _ => return Ok(None),
-            }
+            MessageFields::from_resolved_position(connection, conversation, locator, position)
+                .value(*component, block_index.get(), rep)
         }
-        Source::LivePublicationPrefix { .. } => return Ok(None),
+        Source::LivePublicationPrefix { .. } => Ok(None),
         Source::ConfigurationInstructions { journal_sequence }
         | Source::ConfigurationCatalog { journal_sequence } => {
             if rep != Rep::Utf8Text {
@@ -612,10 +654,9 @@ fn representation_value(
             } else {
                 "catalog"
             };
-            return pages::lookup(connection, &format!("config/{journal_sequence}/{field}"));
+            pages::lookup(connection, &format!("config/{journal_sequence}/{field}"))
         }
-    };
-    Ok(Some(Value::Bytes(bytes)))
+    }
 }
 
 fn artifact(connection: &Connection, id: &ArtifactId) -> Option<Value> {
@@ -820,35 +861,35 @@ pub fn store_raw_arguments(
     )
 }
 
-pub fn validate_source_cut(
+fn validate_prefix(
     connection: &Connection,
-    conversation: &ConversationId,
-    reference: &ContentRef,
+    source: &Source,
+    position: Option<u64>,
     cut: &crate::observation::ObservationReadCut,
 ) -> Result<(), ConversationStoreError> {
-    if reference.conversation_id != *conversation
-        || cut.read.conversation_id != *conversation
-        || cut.ledger_through != cut.read.ledger_through
-    {
-        return Err(invalid());
-    }
-    super::observation::validate(connection, conversation, cut)?;
-    validate_source(connection, &reference.source)?;
-    let allowed = match &reference.source {
-        Source::CanonicalMessageBlock { locator, .. } => {
-            let position = canonical_position(connection, locator)?;
-            position<=cut.ledger_through && connection.query_row("SELECT (header_journal<=?2 OR conversation_id<>rustx_conversation_row()) AND (transcript_kind IS NULL OR position<=?3) FROM ledger_entries WHERE message_ordinal=?1 AND header_json IS NOT NULL",params![position,cut.read.journal,cut.read.transcript],|row|row.get::<_,bool>(0)).optional().map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?.unwrap_or(false)
+    let allowed = match source {
+        Source::CanonicalMessageBlock { .. } => {
+            let position = position.ok_or_else(invalid)?;
+            position <= cut.ledger_through
+                && connection
+                    .query_row(
+                        "SELECT (header_journal<=?2 OR conversation_id<>rustx_conversation_row())
+                   AND (transcript_kind IS NULL OR position<=?3)
+                 FROM ledger_entries WHERE message_ordinal=?1 AND header_json IS NOT NULL",
+                        params![position, cut.read.journal, cut.read.transcript],
+                        |row| row.get::<_, bool>(0),
+                    )
+                    .optional()
+                    .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?
+                    .unwrap_or(false)
         }
-        Source::LivePublicationPrefix { .. } => true,
+        Source::LivePublicationPrefix { .. } => false,
         Source::ConfigurationInstructions { journal_sequence }
         | Source::ConfigurationCatalog { journal_sequence } => {
             *journal_sequence <= cut.read.journal
         }
     };
-    if !allowed {
-        return Err(invalid());
-    }
-    Ok(())
+    allowed.then_some(()).ok_or_else(invalid)
 }
 
 #[cfg(test)]

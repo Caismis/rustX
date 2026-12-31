@@ -114,9 +114,9 @@ fn issued_metadata_roots_do_not_clone_historical_leaves_and_survive_working_evic
         original_checkpoint
     );
     publish_source_fact(&mut projection, |projection| {
-        projection.publish(RuntimeClientEvent::TraceChanged);
+        projection.publish();
     });
-    assert!(projection.checkpoint_read_cut().revision > original_checkpoint.read_cut.revision);
+    assert!(projection.cursor() > original_checkpoint.cursor);
     assert_eq!(
         original.checkpoint_candidate().unwrap(),
         original_checkpoint
@@ -140,71 +140,48 @@ fn context_source(count: u64) -> Arc<super::super::super::domain::DomainSource> 
 }
 
 #[test]
-fn published_source_root_keeps_exact_owner_while_working_root_changes_and_evicts() {
+fn publication_keeps_source_and_version_together_when_replaced_or_failed() {
     let (mut projection, _store) = initialized_source_projection();
     let original = context_source(1);
     projection.domain_revisions.insert("context".into(), 1);
-    projection.install_domain_sources(vec![(
-        "context".into(),
-        Arc::clone(&original),
-        original.encoded_weight(),
-    )]);
+    projection.install_domain_sources([Arc::clone(&original)]);
     projection.initialize_publication_view();
-    let issued = projection.published_sources.as_ref().unwrap().clone();
+    let issued = projection.checkpoint_seed().domain_sources.clone();
     let old_cut = projection.checkpoint_read_cut();
     assert!(issued.ptr_eq(&projection.domain_sources));
     assert_eq!(Arc::strong_count(&original), 2);
     let replacement = context_source(2);
     projection.domain_revisions.insert("context".into(), 2);
-    projection.install_domain_sources(vec![(
-        "context".into(),
-        Arc::clone(&replacement),
-        replacement.encoded_weight(),
-    )]);
+    projection.install_domain_sources([Arc::clone(&replacement)]);
     assert!(Arc::ptr_eq(
-        &projection.domain_source("context", 0).unwrap(),
+        &projection.domain_source("context").unwrap(),
         &original
     ));
     for index in 0..32 {
-        let source = context_source(index);
-        projection.install_domain_sources(vec![(
-            format!("agents.{index}"),
-            Arc::clone(&source),
-            source.encoded_weight(),
-        )]);
+        projection.install_domain_sources([context_source(index)]);
     }
-    assert!(projection.domain_source_bytes <= 16 * 1024 * 1024);
-    assert!(projection.domain_sources.len() < 32);
-    assert!(Arc::ptr_eq(&issued.get("context").unwrap().0, &original));
+    assert_eq!(projection.domain_sources.len(), 1);
+    projection.install_domain_sources([Arc::clone(&replacement)]);
+    assert!(Arc::ptr_eq(issued.get("context").unwrap(), &original));
     assert_eq!(projection.checkpoint_read_cut(), old_cut);
     publish_source_fact(&mut projection, |projection| {
-        projection.publish(RuntimeClientEvent::TraceChanged);
+        projection.publish();
     });
     assert!(Arc::ptr_eq(
-        &projection.domain_source("context", 0).unwrap(),
+        &projection.domain_source("context").unwrap(),
         &replacement
     ));
-    let published = projection.published_sources.as_ref().unwrap().clone();
+    let published = projection.checkpoint_seed();
     let unpublished = context_source(3);
     projection.domain_revisions.insert("context".into(), 3);
-    projection.install_domain_sources(vec![(
-        "context".into(),
-        Arc::clone(&unpublished),
-        unpublished.encoded_weight(),
-    )]);
+    projection.install_domain_sources([unpublished]);
     projection.publication_failed(&RuntimeClientError::ObservationUnavailable {
         message: "fixture encoding failure after source preparation".into(),
     });
-    assert!(
-        projection
-            .published_sources
-            .as_ref()
-            .unwrap()
-            .ptr_eq(&published)
-    );
-    assert!(Arc::ptr_eq(&issued.get("context").unwrap().0, &original));
+    assert!(Arc::ptr_eq(&projection.checkpoint_seed(), &published));
+    assert!(Arc::ptr_eq(issued.get("context").unwrap(), &original));
     assert!(Arc::ptr_eq(
-        &projection.domain_source("context", 0).unwrap(),
+        &projection.domain_source("context").unwrap(),
         &replacement
     ));
 }
@@ -297,20 +274,12 @@ fn auxiliary_metadata_seed_maps_share_roots_and_keep_issued_cuts() {
         projection
             .domain_revisions
             .insert(domain.clone().into(), index);
-        projection
-            .head_bindings
-            .insert(MessageId::new(domain), Vec::new().into());
     }
     let seed = projection.capture_working_seed();
     let old_wire = serde_json::to_vec(&seed.read_cut).unwrap();
-    assert!(seed.head_bindings.ptr_eq(&projection.head_bindings));
     assert!(seed.source_frontiers.ptr_eq(&projection.source_frontiers));
     assert!(seed.live_frontiers.ptr_eq(&projection.live_frontiers));
-    assert!(seed.collection_cuts.same_owner(&projection.collection_cuts));
-    assert!(
-        seed.domain_revisions
-            .same_owner(&projection.domain_revisions)
-    );
+
     assert!(
         seed.read_cut
             .collection_cuts
@@ -342,17 +311,20 @@ fn auxiliary_metadata_seed_maps_share_roots_and_keep_issued_cuts() {
         .get_mut("auxiliary-000")
         .unwrap()
         .total = 999;
-    projection
-        .head_bindings
-        .remove(&MessageId::new("auxiliary-000"));
     let updated = projection.capture_working_seed();
-    assert!(!seed.collection_cuts.same_owner(&updated.collection_cuts));
-    assert!(!seed.domain_revisions.same_owner(&updated.domain_revisions));
-    assert!(!seed.source_frontiers.ptr_eq(&updated.source_frontiers));
     assert!(
-        seed.head_bindings
-            .contains_key(&MessageId::new("auxiliary-000"))
+        !seed
+            .read_cut
+            .collection_cuts
+            .same_owner(&updated.read_cut.collection_cuts)
     );
+    assert!(
+        !seed
+            .read_cut
+            .domain_revisions
+            .same_owner(&updated.read_cut.domain_revisions)
+    );
+    assert!(!seed.source_frontiers.ptr_eq(&updated.source_frontiers));
     assert_eq!(seed.source_frontiers.get("auxiliary-000").unwrap().total, 0);
     assert_eq!(
         updated
@@ -417,12 +389,4 @@ fn indexed_source_frontier_merge_preserves_linear_oracle_with_duplicate_domains(
             );
         }
     }
-}
-
-#[test]
-fn replay_event_layout_does_not_inline_large_optional_read_heads() {
-    assert!(
-        std::mem::size_of::<RuntimeClientEvent>() <= 400,
-        "large read heads must not inflate every scalar replay fact"
-    );
 }

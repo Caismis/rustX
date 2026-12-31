@@ -19,8 +19,8 @@ import sys
 import time
 import urllib.request
 
-import websockets
 
+from session_cost import SessionCost, environment
 from turn_growth_oracle import PERMISSION_REMINDER, text_content
 
 REPO = Path(__file__).resolve().parents[2]
@@ -68,42 +68,76 @@ def retained_files(root):
     return result
 
 
-def effects(value):
-    if isinstance(value, dict):
-        if value.get('type') == 'attempt_settled':
-            yield value
-        else:
-            for child in value.values():
-                yield from effects(child)
-    elif isinstance(value, list):
-        for child in value:
-            yield from effects(child)
+class ObservationFailure(AssertionError):
+    pass
 
 
 class Client:
-    def __init__(self, ws, path):
+    def __init__(self, ws, path, cost):
+        self.cost = cost
         self.ws, self.path = ws, path
         self.sequence = 0
         self.pending = {}
-        self.settled = collections.defaultdict(asyncio.Queue)
-        self.notifications = collections.Counter()
+        self.subscriptions = {}
+        self.progress = {}
+        self.changed = collections.defaultdict(asyncio.Event)
         self.ordinary = asyncio.Semaphore(6)
         self.metadata = asyncio.Semaphore(2)
         self.control = asyncio.Semaphore(2)
         self.task = asyncio.create_task(self.read())
 
     @classmethod
-    async def open(cls, endpoint, path):
+    async def open(cls, endpoint, path, cost):
+        import websockets
         bearer = base64.urlsafe_b64encode(TOKEN.encode()).decode().rstrip('=')
         ws = await websockets.connect(endpoint,
                                       subprotocols=[f'rustx.app-server.v{PROTOCOL_VERSION}', 'rustx-token.' + bearer],
                                       compression=None, max_size=1048576, max_queue=32)
-        self = cls(ws, path)
+        self = cls(ws, path, cost)
         initialized = await self.call('initialize', {
             'protocol_version': PROTOCOL_VERSION, 'client': {'name': 'capacity', 'version': '1'},
             'presentation': {'images': False, 'questionnaires': False, 'reviews': False}})
         assert initialized['type'] == 'initialized', initialized
         return self
+
+    def observe(self, params):
+        target, view = params['target'], params['view']
+        thread = target['conversation_id']
+        registration = self.subscriptions.get(thread)
+        if not registration or registration['target'] != target or registration['registration_id'] != params['registration_id']:
+            return
+        if int(view['cursor']) <= int(registration['after_cursor']):
+            return
+        registration['after_cursor'] = view['cursor']
+        snapshot = view['snapshot']
+        attempt = snapshot.get('attempt')
+        if not attempt:
+            return
+        identity = attempt['attempt_id']
+        progress = self.progress.get(thread)
+        if not progress or progress['attempt_id'] != identity:
+            progress = self.progress[thread] = {'attempt_id': identity}
+        now = time.monotonic_ns()
+        flight = attempt.get('in_flight') or {}
+        if any(block.get('text') for block in flight.get('blocks', [])) or any(
+                (entry.get('turn_process') or {}).get('attempt_id') == identity
+                and entry['item'].get('message', {}).get('role') == 'assistant'
+                for entry in snapshot['transcript'].get('entries', [])):
+            progress.setdefault('output', now)
+        phase = attempt['phase']
+        if phase['type'] == 'settled':
+            progress.setdefault('outcome', phase['outcome'])
+            progress.setdefault('settled', now)
+        self.changed[thread].set()
+
+    async def wait_for_turn(self, thread, identity, field, timeout):
+        async with asyncio.timeout(timeout):
+            while True:
+                progress = self.progress.get(thread)
+                if progress and progress['attempt_id'] == identity and field in progress:
+                    return progress
+                self.changed[thread].clear()
+                await self.changed[thread].wait()
 
     async def read(self):
         try:
@@ -111,40 +145,61 @@ class Client:
                 async for raw in self.ws:
                     value = json.loads(raw)
                     if 'id' in value:
-                        log.write(json.dumps({'id': value['id'], 'error': value.get('error')}) + '\n')
-                        future = self.pending.pop(value['id'])
+                        future, method, start, sent = self.pending.pop(value['id'])
+                        self.cost.call(method, self.path.stem, start, sent, len(raw.encode()), value.get('error'))
+                        log.write(json.dumps({'id': value['id'], 'method': method, 'ok': 'error' not in value}) + '\n')
+                        if method == 'session/subscribe' and 'result' in value:
+                            receipt = value['result']
+                            self.subscriptions[receipt['target']['conversation_id']] = receipt.copy()
                         future.set_result(value)
                     else:
                         method = value['method']
-                        self.notifications[method] += 1
-                        if method == 'session/event':
-                            params = value['params']
-                            for terminal in effects(params['event']):
-                                self.settled[params['target']['conversation_id']].put_nowait(terminal)
-                        elif method in ['session/observationUnavailable', 'session/resyncRequired']:
-                            raise AssertionError(value)
+                        self.cost.deliveries[method] += 1
+                        self.cost.notifications['frames'] += 1
+                        self.cost.notifications['bytes'] += len(raw.encode())
+                        if method == 'thread/status/changed':
+                            self.cost.status(self.path.stem, value['params'], time.monotonic_ns())
+                        elif method == 'session/view':
+                            self.observe(value['params'])
+                        elif method == 'session/observationUnavailable':
+                            if not self.pending:
+                                self.cost.call(method, self.path.stem, time.monotonic_ns(), 0, 0,
+                                               {'data': {'kind': 'observation_failure'}})
+                            raise ObservationFailure(method)
+            if self.pending:
+                raise ConnectionError("App Server disconnected")
         except BaseException as error:
-            for future in self.pending.values():
+            for future, *_ in self.pending.values():
                 if not future.done():
                     future.set_exception(error)
             if not isinstance(error, asyncio.CancelledError):
                 raise
 
-    async def call(self, method, params, *, allow_unavailable=False):
+    async def call(self, method, params, *, allow_unavailable=False, measure_expiry=False):
         lane = (self.control if method in ['turn/interrupt', 'session/detach']
                 else self.metadata if method == 'thread/read' else self.ordinary)
         async with lane:
             self.sequence += 1
             identity = self.sequence
             future = asyncio.get_running_loop().create_future()
-            self.pending[identity] = future
-            await self.ws.send(json.dumps({'jsonrpc': '2.0', 'id': identity,
-                                           'method': method, 'params': params}))
-            value = await asyncio.wait_for(future, 60)
+            raw = json.dumps({'jsonrpc': '2.0', 'id': identity, 'method': method, 'params': params})
+            self.pending[identity] = future, method, time.monotonic_ns(), len(raw.encode())
+            self.cost.peak_pending = max(self.cost.peak_pending, len(self.pending))
+            try:
+                await self.ws.send(raw)
+                value = await asyncio.wait_for(future, 60)
+            except BaseException as error:
+                if pending := self.pending.pop(identity, None):
+                    reason = str(error) if isinstance(error, ObservationFailure) else type(error).__name__
+                    self.cost.call(method, self.path.stem, pending[2], pending[3], 0, {'data': {'kind': reason}})
+                raise
             if (allow_unavailable and value.get('error', {}).get('data', {}).get('kind')
                     == 'observation_unavailable'):
                 return None
-            assert 'error' not in value, value
+            if measure_expiry and value.get('error', {}).get('data', {}).get('kind') == 'read_cut_expired':
+                return None
+            if error := value.get('error'):
+                raise AssertionError((method, (error.get('data') or {}).get('kind', 'rpc_error')))
             return value['result']
 
     async def close(self):
@@ -152,19 +207,101 @@ class Client:
         await self.task
 
 
+async def hold_history(client, session):
+    branch = {'session_id': session, 'node_id': None}
+    trace = await client.call('session/traceHistory', {**branch, 'limit': 32})
+    request = next(item for item in trace['page']['records'] if item['kind'] == 'request')
+    detail = await client.call('session/traceHistoryDetail', {**branch, 'record_id': request['id']})
+    cut = detail['page']['read_cut']
+    entry = {key: cut['source_cut']['read'][key] for key in ('conversation_id', 'through')}
+    blocks = {**branch, 'cut': entry, 'domain': 'messages.ledger:1.blocks', 'offset': 0, 'limit': 1}
+    page = (await client.call('session/historyPage', blocks))['page']
+    ref = page['items'][0]['content'][0]['content_ref']
+    field = {'domain': detail['page']['domain'], 'item_offset': 0, 'path': []}
+    first = await client.call('session/traceValueRead', {**branch, **field, 'cut': cut, 'offset': 0, 'max_bytes': 31})
+    prefix = first['chunk']
+    assert prefix['offset'] == 0 and prefix['next_offset'] == 31
+    original = await client.call('session/historyContentRead', {**branch, 'cut': entry, 'content_ref': ref,
+                                                              'offset': 0, 'max_bytes': 7})
+    assert original['chunk']['next_offset'] == 7
+
+    async def request_bytes(method, source, offset, selection=field):
+        data = bytearray()
+        while True:
+            part = (await client.call(method, {**branch, **selection, 'cut': source,
+                                                'offset': offset, 'max_bytes': 4096}))['chunk']
+            assert part['offset'] == offset
+            block = base64.b64decode(part['bytes_base64'], validate=True)
+            assert 0 < len(block) <= 4096
+            data.extend(block)
+            offset += len(block)
+            if part.get('next_offset') is None:
+                assert offset == part['readable_end']
+                return data
+            assert part['next_offset'] == offset < part['readable_end']
+
+    async def verify_request_fields():
+        latest = await client.call('session/traceHistory', {**branch, 'limit': 32})
+        last = next(item for item in reversed(latest['page']['records']) if item['kind'] == 'request')
+        page = (await client.call('session/traceHistoryDetail', {**branch, 'record_id': last['id']}))['page']
+        source = page['read_cut']
+        position = {key: source['source_cut']['read'][key] for key in entry}
+        selection = {**field, 'domain': page['domain']}
+        whole = json.loads(await request_bytes('session/traceValueRead', source, 0, selection))['request']
+        checked = 0
+        for name in ('generation', 'predecessor', 'usage'):
+            if not isinstance(whole[name], dict):
+                continue
+            domain = f"{page['domain']}.request.{name}"
+            items = (await client.call('session/tracePage', {**branch, 'cut': source, 'domain': domain,
+                                                           'limit': 32, 'offset': 0}))['page']['items']
+            assert items, name
+            for row in items:
+                key = row['identity'].split('.')[-1]
+                expected = whole[name][key]
+                assert row['value'] == expected, (name, key)
+                value = {**field, 'domain': domain, 'item_offset': int(row['offset'])}
+                assert json.loads(await request_bytes('session/historyValueRead', position, 0, value)) == expected
+                checked += 1
+        return checked
+
+    async def resume():
+        reread = (await client.call('session/historyPage', blocks))['page']
+        assert reread['items'] == page['items']
+        suffix = await client.call('session/traceContentRead', {**branch, 'cut': cut, 'content_ref': ref,
+                                                               'offset': 7, 'max_bytes': 4096})
+        assert suffix['chunk']['offset'] == 7 and suffix['chunk']['complete']
+        payload = b''.join(base64.b64decode(result['chunk']['data_base64'], validate=True)
+                           for result in (original, suffix))
+        assert payload == b'capacity turn session=0000 turn=0000'
+        actual = base64.b64decode(prefix['bytes_base64'], validate=True)
+        assert len(actual) == prefix['next_offset']
+        actual += await request_bytes('session/historyValueRead', entry, len(actual))
+        baseline = await request_bytes('session/traceValueRead', cut, 0)
+        assert len(baseline) == prefix['readable_end']
+        assert actual == baseline, (len(actual), len(baseline), prefix['next_offset'])
+        return {'stable_page': True, 'message_bytes': len(payload), 'request_bytes': len(actual), 'fields_checked': await verify_request_fields(),
+                'entry_through': entry['through'], 'journal_through': cut['through']}
+
+    return resume
+
+
 async def main(a):
+    import websockets
     out = a.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
+    cost = SessionCost(out / 'session-cost.json')
     os.sched_setaffinity(0, [2, 8])
     assert subprocess.run(['pgrep', '-x', 'rustc'], capture_output=True).returncode != 0, 'compiler overlap'
     provider_sources = subprocess.check_output(
         ['git', 'ls-files', '--', 'test-support/fake-provider'], cwd=REPO, text=True).splitlines()
     inputs = {str(path.relative_to(REPO)): hashlib.sha256(path.read_bytes()).hexdigest()
               for path in [Path(__file__), Path(__file__).with_name('app-server-capacity-provider.py'),
-                           Path(__file__).with_name('turn_growth_oracle.py'),
+                           Path(__file__).with_name('turn_growth_oracle.py'), Path(__file__).with_name('session_cost.py'),
                            *(REPO / name for name in provider_sources)] if path.is_file()}
     write(out / 'identity.json', {
-        'binary': str(a.binary.resolve()),
+        'binary': str(a.binary.resolve()), 'environment': environment(), 'read_samples': a.read_samples, 'hold_read': a.hold_read,
+        'retention_profile': a.retention_profile,
         'sha256': hashlib.sha256(a.binary.read_bytes()).hexdigest(),
         'websockets': websockets.__version__, 'affinity': sorted(os.sched_getaffinity(0)),
         'sessions': a.sessions, 'history_turns': a.history, 'widths': a.widths,
@@ -174,6 +311,8 @@ async def main(a):
         'idle_seconds': a.idle_seconds,
         'history_checkpoints': a.history_checkpoints,
         'session_names': 'Explicit fixture names; automatic title generation is not part of this workload.',
+        'output': 'First nonempty live block or published transcript entry for the accepted attempt. '
+                  'The transcript can follow settlement when the server coalesces in-flight views.',
         'retirement': 'Observe native idle after terminal delivery before starting another turn; CPU windows include these reads.',
         'scope': 'Actual native App Server over authenticated WebSocket. '
         'Single-process samples, not a production capacity/P99 guarantee. '
@@ -244,6 +383,10 @@ shutdown_deadline_seconds = 30
         token.write_text(TOKEN)
         token.chmod(0o600)
         server_env = os.environ | {'RUSTX_CAPACITY_KEY': 'fixture', 'TOKIO_WORKER_THREADS': '4'}
+        server_env.pop('RUSTX_RETENTION_PROFILE', None)
+        profile = out / 'retention.json'
+        if a.retention_profile:
+            server_env['RUSTX_RETENTION_PROFILE'] = str(profile)
         if a.cpu_profiler:
             server_env.update(LD_PRELOAD=str(a.cpu_profiler.resolve()),
                               CPUPROFILE=str(out / 'active.cpu'),
@@ -274,20 +417,27 @@ shutdown_deadline_seconds = 30
             async for line in process.stderr:
                 stderr_log.write(line.decode())
         draining = asyncio.create_task(drain())
-        client = await Client.open(endpoint, out / 'client.log')
+        client = await Client.open(endpoint, out / 'client.log', cost)
         clients.append(client)
 
         async def sample(name):
+            if a.retention_profile:
+                profile.with_suffix('.request').touch()
             diagnostic = await client.call('server/diagnostics', {})
+            cost.sample(name, process.pid, diagnostic['snapshot'])
+            if a.retention_profile:
+                cost.retention(profile)
             phases.append({'phase': name, 'monotonic_ns': time.monotonic_ns(),
                            'process': counter(process.pid), 'diagnostics': diagnostic['snapshot'],
-                           'notifications': dict(sum((owner.notifications for owner in clients),
-                                                     collections.Counter())),
+                           'notifications': dict(cost.deliveries),
                            'retained_files': retained_files(out / 'runtime')})
             write(out / 'phases.json', phases)
 
         async def attach(session, observer=True, owner=client):
+            started = time.monotonic_ns()
             target = (await owner.call('thread/resume', {'threadId': threads[session]}))['target']
+            if cost.phase in ('initial_attach', 'reload'):
+                cost.resumed(owner.path.stem, target, started)
             if observer:
                 await subscribe(target, owner)
             return target
@@ -309,9 +459,11 @@ shutdown_deadline_seconds = 30
             accepted = time.monotonic_ns()
             if accepted_turn is not None:
                 accepted_turn.set_result(acknowledgement['turnId'])
-            terminal = await asyncio.wait_for(owners[index].settled[target['conversation_id']].get(), 60)
+            thread, attempt = target['conversation_id'], acknowledgement['turnId']
+            progress = await owners[index].wait_for_turn(thread, attempt, 'settled', 60)
+            terminal = {'attempt_id': progress['attempt_id'], 'outcome': progress['outcome']}
             assert terminal['outcome']['type'] == expected, terminal
-            finished = time.monotonic_ns()
+            finished = progress['settled']
             checks = 0
             deadline = time.monotonic() + 30
             while True:
@@ -325,7 +477,10 @@ shutdown_deadline_seconds = 30
                         break
                 assert time.monotonic() < deadline, status
                 await asyncio.sleep(0)
-            return {'session': index, 'turn': turn, 'accepted_us': (accepted - began) / 1000,
+            first = (await owners[index].wait_for_turn(thread, attempt, 'output', 60))['output']
+            assert began <= first and began <= finished
+            return {'first_output_us': (first - began) / 1000,
+                    'session': index, 'turn': turn, 'accepted_us': (accepted - began) / 1000,
                     'settled_us': (finished - began) / 1000,
                     'retirement_checks': checks, 'idle_us': (time.monotonic_ns() - began) / 1000,
                     'began_monotonic_ns': began, 'settled_monotonic_ns': finished,
@@ -342,25 +497,73 @@ shutdown_deadline_seconds = 30
         await sample('metadata_only')
         primary_connections = (a.sessions + 31) // 32
         for i in range(1, primary_connections):
-            clients.append(await Client.open(endpoint, out / f'controller-{i}.log'))
+            clients.append(await Client.open(endpoint, out / f'controller-{i}.log', cost))
         for index, session in enumerate(sessions):
+            cost.phase = 'initial_attach'
             owner = clients[index % primary_connections]
             owners.append(owner)
             targets.append(await attach(session, observer=False, owner=owner))
-            if index + 1 in set([1, 8, 32, 64, a.sessions]):
+            if index + 1 in set([1, 5, 8, 20, 32, 50, 64, a.sessions]):
                 await sample(f'empty_attached_{index + 1}')
         for index, session in enumerate(sessions):
+            cost.phase = 'initial_subscription'
             await subscribe(targets[index], owners[index])
-            if index + 1 in set([1, 8, 32, 64, a.sessions]):
+            if index + 1 in set([1, 5, 8, 20, 32, 50, 64, a.sessions]):
                 await sample(f'subscribed_{index + 1}')
         await sample('all_subscribed_empty')
         routing = [dict(target) for target in targets]
         write(out / 'routing.json', routing)
+        if a.hold_read:
+            start_view = (await client.call('session/checkpoint', {'target': targets[0], 'trace_records': []}))['checkpoint']
+            held_cut = start_view['read_cut']
+            params = {'target': targets[0], 'cut': held_cut, 'domain': 'pending_interactions', 'offset': 0, 'limit': 1}
+            initial = await client.call('conversation/checkpointPage', params)
+            assert not initial['page']['items']
         for seed in range(a.history):
+            cost.phase = 'seed'
             for start in range(0, a.sessions, 8):
                 await asyncio.gather(*(turn(i) for i in range(start, min(start + 8, a.sessions))))
+            if seed == 0 and a.hold_read:
+                cost.phase = 'history_prefix'
+                resume_history = await hold_history(client, sessions[0])
             if seed + 1 in [1, a.history, *a.history_checkpoints]:
                 await sample(f'seeded_history_{seed + 1}')
+        if a.hold_read:
+            end_view = (await client.call('session/checkpoint', {'target': targets[0], 'trace_records': []}))['checkpoint']
+            latest = end_view['read_cut']
+            cost.phase = 'unchanged_pending_after_append'
+            assert held_cut['collection_cuts']['pending_primary'] == latest['collection_cuts']['pending_primary']
+            assert held_cut['collection_cuts']['pending_children'] == latest['collection_cuts']['pending_children']
+            held = await client.call('conversation/checkpointPage', params, measure_expiry=True)
+            fresh = await client.call('conversation/checkpointPage', {**params, 'cut': latest})
+            assert not fresh['page']['items']
+            cost.phase = 'history_suffix'
+            write(out / 'held-history.json', await resume_history())
+            write(out / 'held-read.json', {'method': 'conversation/checkpointPage', 'domain': 'pending_interactions',
+                'source': 'live', 'starting_view': start_view['cursor'], 'ending_view': end_view['cursor'],
+                'same_generation': True, 'expired': held is None})
+            assert held is not None and held['page']['items'] == initial['page']['items']
+        if a.read_samples:
+            for repeat in range(a.read_samples):
+                cost.phase = 'initial_reads' if repeat == 0 else 'repeat_reads'
+                for session in sessions:
+                    params = {'session_id': session, 'node_id': None}
+                    history = await client.call('session/history', {**params, 'at': {'type': 'latest'}, 'limit': 2})
+                    window = history['window']
+                    if before := window['page'].get('next_cursor'):
+                        cost.phase = 'repeat_older' if repeat else 'initial_older'
+                        await client.call('session/history', {**params, 'limit': 2,
+                            'at': {'type': 'older', 'cut': window['cut'], 'before': before}})
+                        cost.phase = 'repeat_reads' if repeat else 'initial_reads'
+                    cut = window['cut']
+                    entry = await client.call('session/historyPage', {**params, 'limit': 1, 'offset': 0,
+                        'cut': {k: cut[k] for k in ('conversation_id', 'through')}, 'domain': 'messages.ledger:1.blocks'})
+                    assert entry['page']['items']
+                    trace = await client.call('session/traceHistory', {**params, 'before': None, 'limit': 16})
+                    records = trace['page']['records']
+                    if records:
+                        await client.call('session/traceHistoryDetail', {**params, 'record_id': records[0]['id']})
+            await sample('read_passes_finished')
         if a.idle_seconds:
             idle_began = time.monotonic()
             for seconds in a.idle_seconds:
@@ -413,6 +616,7 @@ shutdown_deadline_seconds = 30
                 if profiling:
                     process.send_signal(signal.SIGUSR2)
                 for repeat in range(a.rounds):
+                    cost.phase = f'{"held" if not repeat else "running"}_{width}'
                     if repeat:
                         await asyncio.gather(*(control(f'gates/active-{width}-{repeat}-{i}/release', True)
                                                for i in range(width)))
@@ -435,7 +639,7 @@ shutdown_deadline_seconds = 30
                 write(out / f'active-{width}.json', {'before': before, 'after': counter(process.pid),
                                                    'rows': [r for r in latencies if r['width'] == width]})
             for copy in range(3):
-                observer = await Client.open(endpoint, out / f'observer-{copy}.log')
+                observer = await Client.open(endpoint, out / f'observer-{copy}.log', cost)
                 clients.append(observer)
                 for index in range(8 + 8 * copy, min(16 + 8 * copy, a.sessions - 1)):
                     await owners[index].call('session/detach', {'target': targets[index]})
@@ -452,7 +656,7 @@ shutdown_deadline_seconds = 30
                                                        'before': None, 'limit': 16})
             await control('gates/browse/release', True)
             await task
-            slow = await Client.open(endpoint, out / 'slow-client.log')
+            slow = await Client.open(endpoint, out / 'slow-client.log', cost)
             clients.append(slow)
             slow_index = a.sessions - 1
             await owners[slow_index].call('session/detach', {'target': targets[slow_index]})
@@ -481,9 +685,10 @@ shutdown_deadline_seconds = 30
             accepted_turn = asyncio.get_running_loop().create_future()
             cancel = asyncio.create_task(turn(0, 'cancelled', accepted_turn))
             await gate('cancel')
+            attempt = await asyncio.wait_for(accepted_turn, 30)
+            await owners[0].wait_for_turn(targets[0]['conversation_id'], attempt, 'output', 15)
             began = time.monotonic_ns()
-            await client.call('turn/interrupt', {'target': targets[0],
-                'turnId': await asyncio.wait_for(accepted_turn, 30)})
+            await client.call('turn/interrupt', {'target': targets[0], 'turnId': attempt})
             cancelled = await cancel
             await control('observations/await?kind=client_disconnected&count=1&timeoutMs=30000')
             await control('gates/cancel/release', True)
@@ -505,6 +710,7 @@ shutdown_deadline_seconds = 30
             await asyncio.sleep(0.1)
         await sample('all_unloaded')
         for cycle in range(3):
+            cost.phase = 'reload'
             reused = [await attach(s, observer=False) for s in sessions[:min(8, a.sessions)]]
             for target in reused:
                 await client.call('session/checkpoint', {'target': target, 'trace_records': []})
@@ -562,12 +768,17 @@ shutdown_deadline_seconds = 30
             assert text_content(users[1]['content']) == PERMISSION_REMINDER
             del users[1]
             assistants = [m for m in messages if m['role'] == 'assistant']
-            assert len(assistants) == turn_counts[index] - int(not a.memory_only and index == 0)
+            assert len(assistants) == turn_counts[index]
             for turn, user in enumerate(users):
                 assert user['content'] == [{'type': 'text',
                     'text': f'capacity turn session={index:04} turn={turn:04}'}]
             for turn, assistant in enumerate(assistants):
-                text = 'S' * 32768 if not a.memory_only and index == slow_index and turn == len(assistants) - 1 else 'capacity response'
+                text = 'capacity response'
+                if not a.memory_only and turn == len(assistants) - 1:
+                    if index == slow_index:
+                        text = 'S' * 32768
+                    elif index == 0:
+                        text = 'partial'
                 assert assistant['content'] == [{'type': 'text', 'text': text}]
             assert not any('forbidden' in json.dumps(m) for m in messages)
             native.append({'path': str(db.relative_to(out)),
@@ -606,6 +817,7 @@ shutdown_deadline_seconds = 30
                 except asyncio.TimeoutError:
                     child.kill()
                     await child.wait()
+        cost.save()
         provider_log.close()
 
 
@@ -617,6 +829,9 @@ if __name__ == '__main__':
     parser.add_argument('--history', type=int, default=8)
     parser.add_argument('--widths', type=int, nargs='+', default=[1, 4, 8])
     parser.add_argument('--rounds', type=int, default=16)
+    parser.add_argument('--retention-profile', action='store_true')
+    parser.add_argument('--hold-read', action='store_true')
+    parser.add_argument('--read-samples', type=int, default=0)
     parser.add_argument('--cpu-profiler', type=Path)
     parser.add_argument('--rotate-active', action='store_true', help='Advance the active session group each repeat instead of keeping a fixed prefix')
     parser.add_argument('--idle-seconds', type=int, nargs='+', default=[], help='Sample unchanged loaded memory at these seconds after seeding; requires memory-only')
@@ -626,7 +841,7 @@ if __name__ == '__main__':
     options = parser.parse_args()
     assert (1 if options.memory_only else 2) <= options.sessions <= 256
     assert options.memory_only or max(options.widths) <= options.sessions
-    assert options.history > 0 and options.rounds > 0
+    assert options.history > 0 and options.rounds > 0 and options.read_samples >= 0
     assert (options.history_checkpoints == sorted(set(options.history_checkpoints))
             and all(0 < depth <= options.history for depth in options.history_checkpoints))
     assert not options.idle_seconds or (options.memory_only and not options.cache_probes

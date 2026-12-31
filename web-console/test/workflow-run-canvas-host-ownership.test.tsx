@@ -1,7 +1,7 @@
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { useLayoutEffect, type ComponentProps } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { CheckpointReadCut, MethodResult, Request, TraceRecord, WorkflowRunId } from '../../protocol/app-server/v107';
+import type { ViewSources, MethodResult, Request, TraceRecord, WorkflowRunId } from '../../protocol/app-server/v108';
 import { RpcFailure } from '../src/client/errors';
 import { Server } from './fixture';
 import { ConversationRunCanvasHost } from '../src/app/workflows/run-canvas/ConversationRunCanvasHost';
@@ -44,11 +44,11 @@ function OpenerBridge({ onReady }: { onReady: (open: (target: WorkflowRunCanvasT
 
 function makeWorkflowRoot(id: string, rev: string, convId: string, activationId: string | null): {
   root: TraceRecord;
-  cut: CheckpointReadCut;
+  cut: ViewSources;
 } {
-  const cut: CheckpointReadCut = {
+  const cut: ViewSources = {
     conversation_id: convId,
-    revision: rev,
+
     through: rev,
     domain_revisions: {},
     collection_cuts: {},
@@ -232,9 +232,9 @@ describe('ConversationRunCanvasHost onRetryTrace ownership', () => {
     const convId = attTarget.conversation_id;
 
     const runA: WorkflowRunId = { conversation_id: convId, origin: { type: 'tool', attempt_id: 'a-frontier' }, invocation: '10' };
-    const cut10: CheckpointReadCut = { conversation_id: convId, revision: '10', through: '10', domain_revisions: {}, collection_cuts: {}, activation_id: null };
-    const cut11: CheckpointReadCut = { conversation_id: convId, revision: '11', through: '11', domain_revisions: {}, collection_cuts: {}, activation_id: null };
-    const cut12: CheckpointReadCut = { conversation_id: convId, revision: '12', through: '12', domain_revisions: {}, collection_cuts: {}, activation_id: null };
+    const cut10: ViewSources = { conversation_id: convId, through: '10', domain_revisions: {}, collection_cuts: {}, activation_id: null };
+    const cut11: ViewSources = { conversation_id: convId, through: '11', domain_revisions: {}, collection_cuts: {}, activation_id: null };
+    const cut12: ViewSources = { conversation_id: convId, through: '12', domain_revisions: {}, collection_cuts: {}, activation_id: null };
 
     const locateOutcomes = new Map<string, () => MethodResult>();
     server.held.add('session/traceLocateWorkflow');
@@ -276,7 +276,22 @@ describe('ConversationRunCanvasHost onRetryTrace ownership', () => {
       }));
       await act(async () => { server.reply(req1); });
       await waitFor(() => expect(screen.getByTestId('mock-run-canvas').getAttribute('data-trace-status')).toBe('ready'));
-      expect(capturedCanvasProps.at(-1)!.resolvedTrace?.traceCut.revision).toBe('10');
+      expect(capturedCanvasProps.at(-1)!.resolvedTrace?.traceCut.through).toBe('10');
+
+      ui.rerender(
+        <ConversationRunCanvasHost
+          client={server.client}
+          sessionId="A"
+          conversationId={convId}
+          expectedActivationId={null}
+          attachmentTarget={attTarget}
+          ownerCurrent
+          liveCheckpointCut={{...cut10, domain_revisions:{capabilities:'42'}, live:{stream_id:'same-turn',revision:'99'}}}
+        >
+          <OpenerBridge onReady={open => { openCanvas = open; }} />
+        </ConversationRunCanvasHost>,
+      );
+      expect(requestsForRun()).toHaveLength(1);
 
       ui.rerender(
         <ConversationRunCanvasHost
@@ -299,7 +314,7 @@ describe('ConversationRunCanvasHost onRetryTrace ownership', () => {
 
       await waitFor(() => expect(screen.getByTestId('mock-run-canvas').getAttribute('data-trace-status')).toBe('error'));
       expect(screen.getByTestId('mock-run-canvas').getAttribute('data-trace-error')).toContain('cut 11 refresh failed');
-      expect(capturedCanvasProps.at(-1)!.resolvedTrace?.traceCut.revision).toBe('10');
+      expect(capturedCanvasProps.at(-1)!.resolvedTrace?.traceCut.through).toBe('10');
       const retryAtCut11 = capturedCanvasProps.at(-1)!.onRetryTrace!;
 
       act(() => { retryAtCut11(); });
@@ -354,8 +369,8 @@ describe('ConversationRunCanvasHost onRetryTrace ownership', () => {
     const convId = attTarget.conversation_id;
 
     const runA: WorkflowRunId = { conversation_id: convId, origin: { type: 'tool', attempt_id: 'a-retry-fence' }, invocation: '20' };
-    const cut10: CheckpointReadCut = { conversation_id: convId, revision: '10', through: '10', domain_revisions: {}, collection_cuts: {}, activation_id: null };
-    const cut11: CheckpointReadCut = { conversation_id: convId, revision: '11', through: '11', domain_revisions: {}, collection_cuts: {}, activation_id: null };
+    const cut10: ViewSources = { conversation_id: convId, through: '10', domain_revisions: {}, collection_cuts: {}, activation_id: null };
+    const cut11: ViewSources = { conversation_id: convId, through: '11', domain_revisions: {}, collection_cuts: {}, activation_id: null };
 
     const locateOutcomes = new Map<string, () => MethodResult>();
     server.held.add('session/traceLocateWorkflow');
@@ -433,7 +448,7 @@ describe('ConversationRunCanvasHost onRetryTrace ownership', () => {
             status: props.traceStatus,
             error: props.traceError,
             root: props.resolvedTrace?.traceRoot.id,
-            cutRev: props.resolvedTrace?.traceCut.revision,
+            cutRev: props.resolvedTrace?.traceCut.through,
           });
           props.onRetryTrace();
           retry1();
@@ -479,7 +494,7 @@ describe('ConversationRunCanvasHost onRetryTrace ownership', () => {
       const req4 = await server.waitFor('session/traceLocateWorkflow', 4);
       expect(requestsForRun()).toHaveLength(4);
       expect(screen.getByTestId('mock-run-canvas').getAttribute('data-trace-status')).toBe('loading');
-      expect(capturedCanvasProps.at(-1)!.resolvedTrace?.traceCut.revision).toBe('10');
+      expect(capturedCanvasProps.at(-1)!.resolvedTrace?.traceCut.through).toBe('10');
 
       const { root: root11, cut: resCut11 } = makeWorkflowRoot('trace:11', '11', convId, null);
       locateOutcomes.set(String(req4.id), () => ({
@@ -511,9 +526,9 @@ describe('ConversationRunCanvasHost onRetryTrace ownership', () => {
     const convId = attTarget.conversation_id;
 
     const runA: WorkflowRunId = { conversation_id: convId, origin: { type: 'tool', attempt_id: 'a-frontier-retag' }, invocation: '21' };
-    const cut10: CheckpointReadCut = { conversation_id: convId, revision: '10', through: '10', domain_revisions: {}, collection_cuts: {}, activation_id: null };
-    const cut11: CheckpointReadCut = { conversation_id: convId, revision: '11', through: '11', domain_revisions: {}, collection_cuts: {}, activation_id: null };
-    const cut12: CheckpointReadCut = { conversation_id: convId, revision: '12', through: '12', domain_revisions: {}, collection_cuts: {}, activation_id: null };
+    const cut10: ViewSources = { conversation_id: convId, through: '10', domain_revisions: {}, collection_cuts: {}, activation_id: null };
+    const cut11: ViewSources = { conversation_id: convId, through: '11', domain_revisions: {}, collection_cuts: {}, activation_id: null };
+    const cut12: ViewSources = { conversation_id: convId, through: '12', domain_revisions: {}, collection_cuts: {}, activation_id: null };
 
     const locateOutcomes = new Map<string, () => MethodResult>();
     server.held.add('session/traceLocateWorkflow');
@@ -591,7 +606,7 @@ describe('ConversationRunCanvasHost onRetryTrace ownership', () => {
             status: props.traceStatus,
             error: props.traceError,
             root: props.resolvedTrace?.traceRoot.id,
-            cutRev: props.resolvedTrace?.traceCut.revision,
+            cutRev: props.resolvedTrace?.traceCut.through,
           });
           props.onRetryTrace();
           retryCut11();
@@ -650,7 +665,7 @@ describe('ConversationRunCanvasHost onRetryTrace ownership', () => {
       expect(requestsForRun()).toHaveLength(4);
       expect(screen.getByTestId('mock-run-canvas').getAttribute('data-trace-status')).toBe('loading');
       expect(screen.getByTestId('mock-run-canvas').getAttribute('data-trace-error')).toBe('');
-      expect(capturedCanvasProps.at(-1)!.resolvedTrace?.traceCut.revision).toBe('10');
+      expect(capturedCanvasProps.at(-1)!.resolvedTrace?.traceCut.through).toBe('10');
 
       const { root: root12, cut: resCut12 } = makeWorkflowRoot('trace:12', '12', convId, null);
       locateOutcomes.set(String(req4.id), () => ({

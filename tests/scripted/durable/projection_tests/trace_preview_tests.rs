@@ -1,7 +1,7 @@
 use super::*;
 use crate::durable::observation::EnvelopeNativeObservation;
 use crate::durable::observation::bounded::decode_domain_value;
-use crate::durable::observation::cut::CheckpointReadCut;
+use crate::durable::observation::cut::ViewSources;
 use crate::durable::observation::trace::{TraceKind, TraceState};
 use crate::durable::projection::ProjectionCommitReceipt;
 use crate::durable::{CanonicalStore, JournalStore, ProjectionStore};
@@ -38,7 +38,7 @@ fn compact_with_trace(
 }
 fn inspected_compaction(
     store: &SqliteConversationStore,
-    cut: &CheckpointReadCut,
+    cut: &ViewSources,
     start: u64,
 ) -> TraceInspectionHead {
     let page = crate::runtime_client::trace_observation::history_detail(

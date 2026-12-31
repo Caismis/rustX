@@ -17,8 +17,8 @@ import { CommandSession } from '../src/app/commands/native';
 import { CommandPanel } from '../src/app/commands/CommandPanel';
 import { App } from '../src/app/App';
 import { OutcomeUncertain, RpcFailure } from '../src/client/errors';
-import type { MethodResult, Request, SessionNodeObservation, SessionUserMessageBoundaryObservation, UserInputBlock } from '../../protocol/app-server/v107';
-import { Server, snapshot } from './fixture';
+import type { MethodResult, Request, SessionNodeObservation, SessionUserMessageBoundaryObservation, UserInputBlock } from '../../protocol/app-server/v108';
+import { readCut, Server, snapshot } from './fixture';
 
 let server: Server;
 beforeEach(() => {
@@ -330,7 +330,7 @@ describe('successful command draft consumption', () => {
     server.held.add('resources/read');
     server.handlers.set('resources/read', () => {
       if (failure) throw new RpcFailure({ code: -32000, message: 'Capability read refused' });
-      return domainReceipt('capabilities',[{ configured_tools: [], revision: '0' }]);
+      return domainReceipt('capabilities',[{ revision: '0' }]);
     });
     const input = await open('/tools');
     expect(input).toHaveProperty('value', '/tools');
@@ -344,7 +344,7 @@ describe('successful command draft consumption', () => {
 describe('inbound transport frontier', () => {
   it('counts inbound already in the bounded client pipeline before a socket slot is available', async () => {
     await subject(); server.held.add('resources/read'); server.held.add('turn/start');
-    server.handlers.set('resources/read', () => (domainReceipt('capabilities',[{ configured_tools: [], revision: '0' }])));
+    server.handlers.set('resources/read', () => (domainReceipt('capabilities',[{ revision: '0' }])));
     const reads = Array.from({ length: 6 }, () => server.client.request({ method: 'resources/read', params: { target: server.client.target('A') } }, 'domain_page'));
     const work = server.client.send('A', 'queued transport');
     expect(methods()).not.toContain('turn/start');
@@ -620,6 +620,24 @@ describe('typed native operations and continuation fencing', () => {
     expect(row).toHaveProperty('disabled', true);
     await act(() => server.update('A', { ...fixture.original, messages: [{ role: 'user', source: 'human', id: 'accepted-user', content: [{ type: 'text', text: 'accepted' }] }] }));
     expect(row).toHaveProperty('disabled', false);
+  });
+  it('holds dependent sends until a command confirms the deferred model once', async () => {
+    const { scope } = await subject();
+    const apply = server.handlers.get('session/setModel')!;
+    server.handlers.set('session/setModel', request => {
+      const result = apply(request), next = server.snapshots.get('A')!;
+      next.model = undefined;
+      next.model_status = { available: true, body_deferred: true, binding_revision: '2' };
+      return result;
+    });
+    server.held.add('session/model');
+    const work = scope.setModel('fixture/second');
+    const body = await server.waitFor('session/model', 1);
+    await expect(server.client.send('A', 'before confirmation')).rejects.toThrow('Reread');
+    server.reply(body);
+    expect((await work)?.current.configured.model).toBe('fixture/second');
+    expect(methods().filter(method => method === 'session/model')).toHaveLength(1);
+    expect(server.client.getSnapshot().views.A.modelMutation).toBeUndefined();
   });
   it('selects native model identities without any command-string RPC', async () => {
     const { scope, fixture } = await subject();
@@ -959,7 +977,7 @@ it('UI retirement after committed Switch and before follow-up admission leaves a
 });
 it('Retry retires queued input before dispatch without replaying the committed Branch or Switch', async () => {
   const { scope, selection, navigation } = await subject(), original = server.client.sendContent.bind(server.client);
-  server.handlers.set('resources/read', () => (domainReceipt('capabilities',[{ configured_tools: [], revision: '0' }])));
+  server.handlers.set('resources/read', () => (domainReceipt('capabilities',[{ revision: '0' }])));
   let reads: Promise<unknown>[] = [];
   let queued!: () => void; const staged = new Promise<void>(resolve => { queued = resolve; });
   vi.spyOn(server.client, 'sendContent').mockImplementation((...args) => {
@@ -972,4 +990,63 @@ it('Retry retires queued input before dispatch without replaying the committed B
   server.held.delete('resources/read'); for(const row of server.requests.filter(row => row.request.method === 'resources/read')) server.reply(row.request); await Promise.all(reads); await refused;
   expect(methods()).not.toContain('turn/start'); expect(methods().filter(method=>method==='session/branch')).toHaveLength(1); expect(methods().filter(method=>method==='session/switchNode')).toHaveLength(1);
   expect(server.client.getSnapshot().views.A.inboundRequests).toBe(0); expect(server.client.target('A').conversation_id).toBe('conversation-branch-A');
+});
+
+it.each(['0', '1'] as const)('edits an observed message with %s inherited entries and submits only the replacement on Retry', async inherited => {
+  const { original, boundary } = nativeFixture();
+  original.transcript.source_cut = { read: readCut(), ledger_through: '1', transcript_total: '1', surface_revision: '0', inherited_through: inherited };
+  original.transcript.entries!.unshift({ cursor: '0', item: { type: 'message', message: {
+    role: 'user', source: 'human', kind: 'message', id: 'user-cut', content: [{ type: 'text', text: 'Try this' }],
+  } } });
+  server.idleHistory.add('A');
+  server.handlers.set('session/historyPage', request => {
+    if (request.method !== 'session/historyPage' || request.params.domain !== 'projections') throw Error('Unexpected history page');
+    return { type: 'checkpoint_page', page: { domain: request.params.domain, total: '0', next_offset: null, items: [], collections: [],
+      read_cut: { ...request.params.cut, source_cut: original.transcript.source_cut, domain_revisions: {}, collection_cuts: {} } } };
+  });
+  server.handlers.set('session/messageBoundary', () => ({ type: 'session_message_boundary', boundary: {
+    node_id: 'node-A', conversation_id: 'conversation-A', surface_revision: boundary.surface_revision,
+    boundary: { type: 'by_message_id', message_id: 'user-cut' },
+  } }));
+  await server.connect();
+  localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint: server.client.getSnapshot().endpoint, openViews: ['A'], route: { kind: 'session', sessionId: 'A' } }));
+  await act(async () => render(<App client={server.client} workspaceHost={server.workspaceHost} />));
+  const edit = await screen.findByRole('button', { name: 'Edit message' });
+  if (inherited === '1') {
+    expect(methods()).not.toContain('session/statistics');
+    await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'Session statistics' })));
+  }
+  await server.waitFor('session/statistics', 1);
+  await act(async () => fireEvent.click(edit));
+  const input = await screen.findByRole('textbox', { name: 'Edit your message' });
+  fireEvent.change(input, { target: { value: 'Only the replacement' } });
+  expect(methods()).not.toContain('thread/resume');
+  expect(methods()).not.toContain('session/branch');
+  const retry = screen.getByRole('button', { name: 'Retry' });
+  await act(async () => { fireEvent.click(retry); fireEvent.click(retry); });
+  await waitFor(() => expect(methods()).toContain('turn/start'));
+  const sent = await server.waitFor('turn/start', 1);
+  expect(sent.params).toMatchObject({ target: { session_id: 'A', conversation_id: 'conversation-branch-A' },
+    content: [{ type: 'text', text: 'Only the replacement' }, { type: 'upload', name: 'note.txt' }] });
+  expect(methods().filter(method => ['thread/resume', 'session/messageBoundary', 'session/branch', 'session/switchNode', 'turn/start'].includes(method)))
+    .toEqual(['thread/resume', 'session/messageBoundary', 'session/branch', 'session/switchNode', 'thread/resume', 'turn/start']);
+  expect(original.transcript.entries![0]).toMatchObject({ item: { message: { content: [{ text: 'Try this' }] } } });
+});
+
+it('restores native uploads after /fork from observed history without resubmitting them', async () => {
+  nativeFixture().content.reverse();
+  server.idleHistory.add('A');
+  await server.connect();
+  localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint: server.client.getSnapshot().endpoint, openViews: ['A'], route: { kind: 'session', sessionId: 'A' } }));
+  await act(async () => render(<App client={server.client} workspaceHost={server.workspaceHost}/>));
+  await waitFor(() => expect(server.client.getSnapshot().views.A?.passiveHistory).toBe('observing'));
+  expect(methods()).not.toContain('thread/resume');
+  const message = () => screen.getByRole('textbox', { name: 'Message' });
+  fireEvent.change(message(), { target: { value: '/fork' } });
+  await act(async () => fireEvent.keyDown(message(), { key: 'Enter' }));
+  await act(async () => fireEvent.click(await screen.findByRole('option', { name: /Try this/ })));
+  await waitFor(() => expect(message()).toHaveProperty('value', 'Try this'));
+  expect(screen.getByText('note.txt')).toBeTruthy();
+  await waitFor(() => expect(server.requests.filter(({ request }) => request.method === 'session/detach' && request.params.target.session_id === 'A')).toHaveLength(1));
+  expect(methods().filter(method => ['thread/fork', 'session/uploadPrepare', 'turn/start'].includes(method))).toEqual(['thread/fork']);
 });

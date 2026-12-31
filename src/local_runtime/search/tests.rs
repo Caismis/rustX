@@ -114,7 +114,7 @@ fn apply_docs(
         .expect("apply_batch")
 }
 
-fn uncompacted_scope(
+pub(super) fn uncompacted_scope(
     session_id: &str,
     conversation_id: &str,
     readable_end_entry: u64,
@@ -727,8 +727,6 @@ fn scope_before_limit_months_recency_and_frequencies() {
         checkpoint_id: CheckpointId::new("cp1"),
         base_frontier: 3,
         retired_entry_ends: BTreeMap::from([(conv("c1"), 3)]),
-        checkpoint_original_ids: BTreeSet::new(),
-        checkpoint_original_ordinals: active_through_base.clone(),
         retired_partition: RetiredPartition::NonContiguous {
             base_frontier: 3,
             active_through_base,
@@ -851,8 +849,6 @@ fn scope_before_limit_months_recency_and_frequencies() {
         checkpoint_id: CheckpointId::new("cp2"),
         base_frontier: 2,
         retired_entry_ends: BTreeMap::from([(conv("c1"), 2)]),
-        checkpoint_original_ids: BTreeSet::new(),
-        checkpoint_original_ordinals: BTreeSet::new(),
         retired_partition: RetiredPartition::ContinuousPrefix {
             retired_before_ordinal: 3,
         },
@@ -950,8 +946,7 @@ fn lifecycle_reopen_readonly_rebuild_and_transient_preserves_db() {
     {
         let locker = rusqlite::Connection::open(&db_path).expect("locker");
         locker.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; UPDATE index_meta SET value = value WHERE key = 'revision';").expect("lock");
-        let err =
-            SearchIndexStore::open_or_rebuild_with_timeout(&db_path, Duration::from_millis(20));
+        let err = SearchIndexStore::open_or_rebuild(&db_path);
         assert!(matches!(err, Err(SearchError::TransientStorage(_))));
         locker
             .execute_batch("ROLLBACK; PRAGMA locking_mode = NORMAL;")
@@ -1987,8 +1982,6 @@ fn seed_precheck_scope(dir: &TempDir) -> (SearchIndexStore, ConversationSearchSc
                 checkpoint_id: CheckpointId::new("cp1"),
                 base_frontier: 11,
                 retired_entry_ends: BTreeMap::from([(conv("anc"), 1), (conv("loc"), 11)]),
-                checkpoint_original_ids: BTreeSet::new(),
-                checkpoint_original_ordinals: BTreeSet::from([5]),
                 retired_partition: RetiredPartition::NonContiguous {
                     base_frontier: 11,
                     active_through_base: BTreeSet::from([5]),
@@ -2098,6 +2091,30 @@ fn precheck_terms_enforces_df_cap_scope_isolation_and_clean_excerpts() {
     }
 }
 
+fn interruptible_revision_read(store: &SearchIndexStore, entered: std::sync::mpsc::Sender<()>) {
+    use rusqlite::functions::FunctionFlags;
+    let conn = store.lock_conn().unwrap();
+    conn.create_scalar_function(
+        "query_started",
+        0,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_INNOCUOUS,
+        move |_| {
+            let _ = entered.send(());
+            Ok(1_i64)
+        },
+    )
+    .unwrap();
+    conn.execute_batch(
+        "CREATE TEMP VIEW IF NOT EXISTS index_meta AS
+         SELECT key,value FROM main.index_meta WHERE (
+            WITH RECURSIVE delay(i) AS (
+                SELECT query_started() UNION ALL SELECT i+1 FROM delay WHERE i<1000000
+            ) SELECT max(i) FROM delay
+         ) < 0",
+    )
+    .unwrap();
+}
+
 #[test]
 fn sqlite_interrupt_aborts_search_and_precheck_and_leaves_store_healthy() {
     let dir = TempDir::new().expect("tempdir");
@@ -2148,11 +2165,12 @@ fn sqlite_interrupt_aborts_search_and_precheck_and_leaves_store_healthy() {
     );
 
     let (tx, rx) = std::sync::mpsc::channel();
-    store.install_slow_progress_handler_for_test(Duration::from_millis(2), tx);
+    interruptible_revision_read(&store, tx);
     let cancel_search = tokio_util::sync::CancellationToken::new();
     let trigger = cancel_search.clone();
     let canceller = std::thread::spawn(move || {
-        rx.recv().expect("query started");
+        rx.recv_timeout(Duration::from_secs(3))
+            .expect("query started");
         trigger.cancel();
     });
     let search_err = store.search_with_cancel(&req, &cancel_search);
@@ -2160,11 +2178,12 @@ fn sqlite_interrupt_aborts_search_and_precheck_and_leaves_store_healthy() {
     assert_eq!(search_err, Err(SearchError::Cancelled));
 
     let (tx, rx) = std::sync::mpsc::channel();
-    store.install_slow_progress_handler_for_test(Duration::from_millis(2), tx);
+    interruptible_revision_read(&store, tx);
     let cancel_precheck = tokio_util::sync::CancellationToken::new();
     let trigger = cancel_precheck.clone();
     let canceller = std::thread::spawn(move || {
-        rx.recv().expect("precheck started");
+        rx.recv_timeout(Duration::from_secs(3))
+            .expect("precheck started");
         trigger.cancel();
     });
     let precheck_err =
@@ -2173,7 +2192,7 @@ fn sqlite_interrupt_aborts_search_and_precheck_and_leaves_store_healthy() {
     assert_eq!(precheck_err, Err(SearchError::Cancelled));
 
     let (tx, _rx) = std::sync::mpsc::channel();
-    store.install_slow_progress_handler_for_test(Duration::from_millis(2), tx);
+    interruptible_revision_read(&store, tx);
     let deadline_err = store.precheck_terms(
         &scope,
         &["needle".to_owned()],
@@ -2183,7 +2202,11 @@ fn sqlite_interrupt_aborts_search_and_precheck_and_leaves_store_healthy() {
     );
     assert_eq!(deadline_err, Err(SearchError::Cancelled));
 
-    store.clear_progress_handler_for_test();
+    store
+        .lock_conn()
+        .unwrap()
+        .execute_batch("DROP VIEW temp.index_meta")
+        .unwrap();
     let page = store.search(&req).expect("post-cancel search");
     assert_eq!(page.total_unique_messages, 40);
 }
@@ -2238,8 +2261,6 @@ fn precheck_terms_two_stage_handles_common_terms_and_rare_entity_under_budget() 
         checkpoint_id: CheckpointId::new("cp-perf"),
         base_frontier: 1_500,
         retired_entry_ends: BTreeMap::from([(conv("c_perf"), 1_500)]),
-        checkpoint_original_ids: BTreeSet::new(),
-        checkpoint_original_ordinals: BTreeSet::new(),
         retired_partition: RetiredPartition::ContinuousPrefix {
             retired_before_ordinal: 1_501,
         },
@@ -2350,4 +2371,513 @@ fn precheck_excludes_tool_parts_of_matching_assistant_messages() {
     assert_eq!(candidates.len(), 1);
     assert!(candidates[0].excerpt_text.contains("visible assistant"));
     assert_eq!(candidates[0].tool_name, None);
+}
+
+#[test]
+fn rare_ranked_pages_visit_matches_without_scanning_the_ledger() {
+    use rustx_durable::sqlite::query_work;
+    let root = TempDir::new().unwrap();
+    let store = SearchIndexStore::open_or_create(&root.path().join("index.sqlite")).unwrap();
+    let docs = (1..=2048)
+        .map(|id| {
+            let text = if matches!(id, 1 | 2047 | 2048) {
+                "irisquartz"
+            } else {
+                "other"
+            };
+            make_doc("s1", "c1", id, i64::try_from(id).unwrap(), text)
+        })
+        .collect();
+    apply_docs(&store, "s1", "c1", 0, 2048, docs);
+    apply_docs(
+        &store,
+        "s1",
+        "sibling",
+        0,
+        1,
+        vec![make_doc("s1", "sibling", 1, 1, "irisquartz")],
+    );
+    let mut scope = uncompacted_scope("s1", "c1", 2048, 2048);
+    scope.exclude_message_ids.push(msg("m-s1-c1-2048"));
+    let mut req = search_req(
+        "irisquartz",
+        QueryPolicy::Strict,
+        SearchScope::Conversation(Box::new(scope)),
+    );
+    req.include_month_buckets = true;
+    req.limit = 1;
+    query_work::capture(&store.lock_conn().unwrap());
+    let first = store.search(&req).unwrap();
+    req.expected_revision = Some(first.revision.clone());
+    req.offset = 1;
+    let second = store.search(&req).unwrap();
+    let work = query_work::finish(&store.lock_conn().unwrap());
+    assert!(first.has_more && !second.has_more);
+    assert_eq!(first.total_unique_messages, 2);
+    assert_eq!(first.by_month.values().sum::<u64>(), 2);
+    assert_eq!(second.total_unique_messages, first.total_unique_messages);
+    let ids = [
+        first.hits[0].message_ordinal,
+        second.hits[0].message_ordinal,
+    ];
+    assert_eq!(BTreeSet::from(ids), BTreeSet::from([1, 2047]));
+    let steps: i64 = work.values().map(|statement| statement.total_steps).sum();
+    assert!(
+        (1..50_000).contains(&steps),
+        "two rare pages used {steps} SQLite instructions"
+    );
+}
+
+#[test]
+fn narrow_ranked_pages_skip_unrelated_common_term_hits() {
+    use rustx_durable::sqlite::query_work;
+    let root = TempDir::new().unwrap();
+    let store = SearchIndexStore::open_or_create(&root.path().join("index.sqlite")).unwrap();
+    for (session, count) in [("s1", 5), ("other", 4096)] {
+        let docs = (1..=count)
+            .map(|id| make_doc(session, "c", id, 1, "common"))
+            .collect();
+        apply_docs(&store, session, "c", 0, count, docs);
+    }
+    let scope = uncompacted_scope("s1", "c", 5, 5);
+    let mut req = search_req(
+        "common",
+        QueryPolicy::Strict,
+        SearchScope::Conversation(Box::new(scope)),
+    );
+    req.include_month_buckets = true;
+    req.limit = 3;
+    query_work::capture(&store.lock_conn().unwrap());
+    let page = store.search(&req).unwrap();
+    let work = query_work::finish(&store.lock_conn().unwrap());
+    assert!(page.has_more);
+    assert_eq!(page.hits.len(), 3);
+    assert!(page.hits.iter().all(|hit| hit.session_id == session("s1")));
+    assert_eq!(page.total_unique_messages, 5);
+    assert_eq!(page.by_month.values().sum::<u64>(), 5);
+    let steps: i64 = work.values().map(|statement| statement.total_steps).sum();
+    assert!(
+        (1..20_000).contains(&steps),
+        "a five-message scope used {steps} instructions"
+    );
+}
+
+#[test]
+fn narrow_role_search_skips_unrelated_postings_even_when_the_ordinal_window_is_wide() {
+    use rustx_durable::sqlite::query_work;
+    let root = TempDir::new().unwrap();
+    let store = SearchIndexStore::open_or_create(&root.path().join("index.sqlite")).unwrap();
+    for (session, count) in [("s1", 64), ("other", 2984)] {
+        let docs = (1..=count)
+            .map(|id| {
+                let mut document = make_doc(session, "c", id, 1, "common");
+                if id == 1 {
+                    document.role = SearchMessageRole::Assistant;
+                }
+                document
+            })
+            .collect();
+        apply_docs(&store, session, "c", 0, count, docs);
+    }
+    let mut scope = uncompacted_scope("s1", "c", 64, 64);
+    scope.roles = Some(vec![SearchMessageRole::Assistant]);
+    let req = search_req(
+        "common",
+        QueryPolicy::Strict,
+        SearchScope::Conversation(Box::new(scope)),
+    );
+    query_work::capture(&store.lock_conn().unwrap());
+    let page = store.search(&req).unwrap();
+    let work = query_work::finish(&store.lock_conn().unwrap());
+    assert_eq!(page.total_unique_messages, 1);
+    assert_eq!(page.hits[0].message_id, msg("m-s1-c-1"));
+    let steps: i64 = work.values().map(|statement| statement.total_steps).sum();
+    assert!(
+        (1..20_000).contains(&steps),
+        "single assistant used {steps} instructions"
+    );
+}
+
+#[test]
+fn ranked_role_probe_stops_at_the_smaller_of_time_window_and_postings() {
+    use rustx_durable::sqlite::query_work;
+    let root = TempDir::new().unwrap();
+    let store = SearchIndexStore::open_or_create(&root.path().join("index.sqlite")).unwrap();
+    let docs = (1..=8192)
+        .map(|id| {
+            let term = if id <= 100 { "common" } else { "other" };
+            make_doc("s1", "c", id, i64::try_from(id).unwrap(), term)
+        })
+        .collect();
+    apply_docs(&store, "s1", "c", 0, 8192, docs);
+    for (query, since, until, budget) in [
+        ("common", None, Some(2), 10_000),
+        ("common", Some(101), None, 10_000),
+        ("other", Some(1), Some(2048), 40_000),
+    ] {
+        let mut scope = uncompacted_scope("s1", "c", 8192, 8192);
+        scope.since_ms = since;
+        scope.until_ms = until;
+        scope.roles = Some(vec![SearchMessageRole::Assistant]);
+        let mut req = search_req(
+            query,
+            QueryPolicy::Strict,
+            SearchScope::Conversation(Box::new(scope)),
+        );
+        req.include_month_buckets = true;
+        query_work::capture(&store.lock_conn().unwrap());
+        let page = store.search(&req).unwrap();
+        let work = query_work::finish(&store.lock_conn().unwrap());
+        assert_eq!(page.total_unique_messages, 0);
+        assert!(page.by_month.is_empty() && page.hits.is_empty());
+        let steps: i64 = work.values().map(|statement| statement.total_steps).sum();
+        assert!(
+            (1..budget).contains(&steps),
+            "window {since:?} to {until:?} used {steps} instructions"
+        );
+    }
+}
+
+#[test]
+fn ranked_pages_use_the_requested_retirement_partition() {
+    use rustx_durable::sqlite::query_work;
+    let root = TempDir::new().unwrap();
+    let store = SearchIndexStore::open_or_create(&root.path().join("index.sqlite")).unwrap();
+    let docs = (1..=8192)
+        .map(|id| {
+            make_doc(
+                "s1",
+                "c",
+                id,
+                1,
+                if id <= 64 || id == 8192 {
+                    "common"
+                } else {
+                    "other"
+                },
+            )
+        })
+        .collect();
+    apply_docs(&store, "s1", "c", 0, 8192, docs);
+    for (filter, base, partition, expected) in [
+        (
+            RetirementFilter::RetiredOnly,
+            1,
+            RetiredPartition::ContinuousPrefix {
+                retired_before_ordinal: 2,
+            },
+            &[1][..],
+        ),
+        (
+            RetirementFilter::ActiveOnly,
+            8191,
+            RetiredPartition::ContinuousPrefix {
+                retired_before_ordinal: 8192,
+            },
+            &[8192][..],
+        ),
+        (
+            RetirementFilter::RetiredOnly,
+            2,
+            RetiredPartition::NonContiguous {
+                base_frontier: 2,
+                active_through_base: BTreeSet::from([1]),
+            },
+            &[2][..],
+        ),
+        (
+            RetirementFilter::ActiveOnly,
+            8192,
+            RetiredPartition::NonContiguous {
+                base_frontier: 8192,
+                active_through_base: BTreeSet::from([7]),
+            },
+            &[7][..],
+        ),
+        (
+            RetirementFilter::ActiveOnly,
+            8191,
+            RetiredPartition::NonContiguous {
+                base_frontier: 8191,
+                active_through_base: BTreeSet::from([7]),
+            },
+            &[7, 8192][..],
+        ),
+    ] {
+        let mut scope = uncompacted_scope("s1", "c", 8192, 8192);
+        let checkpoint = CheckpointId::new("ranked");
+        scope.history.checkpoint_id = Some(checkpoint.clone());
+        scope.history.retirement = CompactionRetirement::Compacted {
+            checkpoint_id: checkpoint,
+            base_frontier: base,
+            retired_entry_ends: BTreeMap::from([(conv("c"), base)]),
+            retired_partition: partition,
+        };
+        scope.retirement_filter = filter;
+        let mut req = search_req(
+            "common",
+            QueryPolicy::Strict,
+            SearchScope::Conversation(Box::new(scope)),
+        );
+        req.include_month_buckets = true;
+        query_work::capture(&store.lock_conn().unwrap());
+        let page = store.search(&req).unwrap();
+        let work = query_work::finish(&store.lock_conn().unwrap());
+        assert_eq!(page.total_unique_messages, expected.len() as u64);
+        assert_eq!(
+            page.by_month.values().sum::<u64>(),
+            page.total_unique_messages
+        );
+        let mut ordinals: Vec<_> = page.hits.iter().map(|hit| hit.message_ordinal).collect();
+        ordinals.sort_unstable();
+        assert_eq!(ordinals, expected);
+        let steps: i64 = work.values().map(|statement| statement.total_steps).sum();
+        assert!(
+            (1..20_000).contains(&steps),
+            "{filter:?} for {expected:?} used {steps} instructions"
+        );
+    }
+}
+
+#[test]
+fn deep_ranked_filters_bound_work_before_expanding_prefixes() {
+    use rustx_durable::sqlite::query_work;
+    let root = TempDir::new().unwrap();
+    let store = SearchIndexStore::open_or_create(&root.path().join("index.sqlite")).unwrap();
+    let mut scope = uncompacted_scope("s", "31", 256, 8192);
+    scope.history.segments.clear();
+    for segment in 0..32 {
+        let id = segment.to_string();
+        let docs = (1..=256)
+            .map(|entry| {
+                let ordinal = segment * 256 + entry;
+                let text = if ordinal <= 8 {
+                    "common rare"
+                } else {
+                    "common"
+                };
+                let mut doc = make_doc("s", &id, entry, 1, text);
+                doc.message_ordinal = ordinal;
+                doc
+            })
+            .collect();
+        apply_docs(&store, "s", &id, 0, 256, docs);
+        scope.history.segments.push(LineageSegment {
+            conversation_id: conv(&id),
+            entry_through: 256,
+            is_local: segment == 31,
+        });
+    }
+    scope.roles = Some(vec![SearchMessageRole::Tool]);
+    let check = |scope: ConversationSearchScope, text: &str, budget| {
+        let req = search_req(
+            text,
+            QueryPolicy::Strict,
+            SearchScope::Conversation(Box::new(scope)),
+        );
+        query_work::capture(&store.lock_conn().unwrap());
+        let page = store.search(&req).unwrap();
+        let work = query_work::finish(&store.lock_conn().unwrap());
+        assert_eq!(page.total_unique_messages, 0);
+        assert_eq!(page.hits, []);
+        let steps: i64 = work.values().map(|statement| statement.total_steps).sum();
+        assert!(
+            (1..budget).contains(&steps),
+            "{text} used {steps} instructions"
+        );
+        if text.ends_with('*') {
+            assert!(!work.keys().any(|sql| sql.contains("MATCH")));
+        }
+    };
+    let mut narrow = scope.clone();
+    narrow.before_ordinal = Some(17);
+    narrow.until_ms = Some(1);
+    check(narrow, "rare", 10_000);
+    check(scope.clone(), "com*", 120_000);
+
+    let checkpoint = CheckpointId::new("deep");
+    scope.history.checkpoint_id = Some(checkpoint.clone());
+    scope.history.retirement = CompactionRetirement::Compacted {
+        checkpoint_id: checkpoint,
+        base_frontier: 8192,
+        retired_entry_ends: scope
+            .history
+            .segments
+            .iter()
+            .map(|segment| (segment.conversation_id.clone(), 256))
+            .collect(),
+        retired_partition: RetiredPartition::NonContiguous {
+            base_frontier: 8192,
+            active_through_base: (1..8192).step_by(2).collect(),
+        },
+    };
+    scope.retirement_filter = RetirementFilter::ActiveOnly;
+    check(scope, "common", 240_000);
+}
+
+#[test]
+fn ranked_time_window_skips_matches_outside_one_instant() {
+    use rustx_durable::sqlite::query_work;
+    let root = TempDir::new().unwrap();
+    let store = SearchIndexStore::open_or_create(&root.path().join("index.sqlite")).unwrap();
+    let docs = (1..=2048)
+        .map(|id| make_doc("s1", "c", id, i64::try_from(id).unwrap(), "common"))
+        .collect();
+    apply_docs(&store, "s1", "c", 0, 2048, docs);
+    for (since, until, expected) in [(Some(2048), None, 2048), (None, Some(1), 1)] {
+        let mut scope = uncompacted_scope("s1", "c", 2048, 2048);
+        scope.since_ms = since;
+        scope.until_ms = until;
+        let req = search_req(
+            "common",
+            QueryPolicy::Strict,
+            SearchScope::Conversation(Box::new(scope)),
+        );
+        query_work::capture(&store.lock_conn().unwrap());
+        let page = store.search(&req).unwrap();
+        let work = query_work::finish(&store.lock_conn().unwrap());
+        assert_eq!(page.total_unique_messages, 1);
+        assert_eq!(page.hits[0].message_id, msg(&format!("m-s1-c-{expected}")));
+        let steps: i64 = work.values().map(|statement| statement.total_steps).sum();
+        assert!(
+            (1..20_000).contains(&steps),
+            "single instant used {steps} instructions"
+        );
+    }
+}
+
+#[test]
+fn partial_rebuild_cannot_relax_a_previously_covered_query() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("index.sqlite");
+    let scope = uncompacted_scope("s1", "c", 2, 2);
+    let original = SearchIndexStore::open_or_create(&path).unwrap();
+    apply_docs(
+        &original,
+        "s1",
+        "c",
+        0,
+        2,
+        vec![
+            make_doc("s1", "c", 1, 1, "alpha"),
+            make_doc("s1", "c", 2, 2, "alpha beta"),
+        ],
+    );
+    assert!(
+        original
+            .is_lineage_covered(&scope.session_id, &scope.history)
+            .unwrap()
+            .covered
+    );
+    drop(original);
+    super::store::rebuild_atomically(&path).unwrap();
+    let store = SearchIndexStore::open_or_create(&path).unwrap();
+    apply_docs(
+        &store,
+        "s1",
+        "c",
+        0,
+        1,
+        vec![make_doc("s1", "c", 1, 1, "alpha")],
+    );
+    let req = search_req(
+        "alpha beta",
+        QueryPolicy::Relaxed,
+        SearchScope::Conversation(Box::new(scope)),
+    );
+    let page = store.search(&req).unwrap();
+    assert!(page.incomplete);
+    assert!(!page.relaxed_applied);
+    assert_eq!(page.hits, []);
+}
+
+#[test]
+fn explicit_read_waits_for_a_brief_exclusive_lock() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("index.sqlite");
+    let revision = SearchIndexStore::open_or_create(&path)
+        .unwrap()
+        .current_revision()
+        .unwrap();
+    let exclusive = rusqlite::Connection::open(&path).unwrap();
+    exclusive
+        .execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE")
+        .unwrap();
+    std::thread::scope(|threads| {
+        threads.spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            drop(exclusive);
+        });
+        assert_eq!(
+            SearchIndexStore::open_readonly(&path)
+                .unwrap()
+                .current_revision()
+                .unwrap(),
+            revision
+        );
+    });
+}
+
+#[test]
+fn opening_a_locked_index_bounds_precheck_and_explicit_search_waits() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("index.sqlite");
+    drop(SearchIndexStore::open_or_create(&path).unwrap());
+    let exclusive = rusqlite::Connection::open(&path).unwrap();
+    exclusive
+        .execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE")
+        .unwrap();
+    for budget in [Some(Duration::from_millis(50)), None] {
+        let start = std::time::Instant::now();
+        let result =
+            SearchIndexStore::open_readonly_until(&path, budget.map(|limit| start + limit));
+        assert!(matches!(result, Err(SearchError::TransientStorage(_))));
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "{budget:?} {:?}",
+            start.elapsed()
+        );
+    }
+    drop(exclusive);
+    SearchIndexStore::open_readonly(&path)
+        .unwrap()
+        .current_revision()
+        .unwrap();
+}
+
+#[test]
+fn a_reused_reader_bounds_lock_waits_after_a_precheck() {
+    let root = TempDir::new().unwrap();
+    let path = root.path().join("index.sqlite");
+    let (store, scope) = seed_precheck_scope(&root);
+    let revision = store.current_revision().unwrap();
+    drop(store);
+    let exclusive = rusqlite::Connection::open(&path).unwrap();
+    exclusive
+        .execute_batch("PRAGMA journal_mode=DELETE")
+        .unwrap();
+    let reader = SearchIndexStore::open_readonly(&path).unwrap();
+    let lookup = reader
+        .precheck_terms(
+            &scope,
+            &["rarealpha".into()],
+            5,
+            &tokio_util::sync::CancellationToken::new(),
+            Some(std::time::Instant::now() + Duration::from_secs(1)),
+        )
+        .unwrap();
+    assert_eq!(lookup.revision, revision);
+    exclusive.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let start = std::time::Instant::now();
+    assert!(matches!(
+        reader.current_revision(),
+        Err(SearchError::TransientStorage(_))
+    ));
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        start.elapsed()
+    );
+    drop(exclusive);
+    assert_eq!(reader.current_revision().unwrap(), revision);
 }

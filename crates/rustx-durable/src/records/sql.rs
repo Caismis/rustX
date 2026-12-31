@@ -254,7 +254,7 @@ CREATE TABLE IF NOT EXISTS document_revisions (
     display_provenance BLOB CHECK(display_provenance IS NULL OR length(display_provenance)<=16384),
     observation_json BLOB CHECK(observation_json IS NULL OR length(observation_json)<=16384),
     PRIMARY KEY(document_id, seq)
-) STRICT, WITHOUT ROWID;
+) STRICT;
 CREATE VIEW IF NOT EXISTS addressed_revisions AS
     SELECT d.kind,d.owner_id AS scope,d.key_value AS key,r.document_id,r.seq,r.position,r.content,r.retry_message_id
     FROM documents d CROSS JOIN document_revisions r ON r.document_id=d.id

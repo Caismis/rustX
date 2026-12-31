@@ -129,6 +129,20 @@ impl LocalExecutionEndpoint {
             let admission = connection
                 .open_context(id.clone(), path.clone(), Some(identity))?
                 .clone();
+            let workspace_skills = {
+                let mut scopes = self
+                    .reservation()
+                    .skill_scopes
+                    .lock()
+                    .expect("workspace skill scopes");
+                scopes.retain(|_, scope| scope.strong_count() > 0);
+                let scope = scopes.entry((registration.id, identity)).or_default();
+                scope.upgrade().unwrap_or_else(|| {
+                    let skills = Arc::default();
+                    *scope = Arc::downgrade(&skills);
+                    skills
+                })
+            };
             Ok(Arc::new_cyclic(|endpoint| {
                 let mut context = Self::from_authority(
                     path.clone(),
@@ -137,6 +151,7 @@ impl LocalExecutionEndpoint {
                         id: id.clone(),
                         lane: std::sync::Mutex::new(lane),
                         workspace_id: registration.id,
+                        workspace_skills,
                         workspace_identity: identity,
                         endpoint: endpoint.clone(),
                     },

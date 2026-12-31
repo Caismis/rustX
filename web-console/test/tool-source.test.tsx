@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ContentChunk, ContentRef, ForegroundToolExecution } from '../../protocol/app-server/v107';
+import type { ContentChunk, ContentRef, ForegroundToolExecution } from '../../protocol/app-server/v108';
 import { Content } from '../src/app/agent/Message';
 import { Tool } from '../src/app/agent/Tool';
 import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
@@ -19,9 +19,16 @@ const chunk = (offset: number): ContentChunk => {
 async function fixture() {
   const server = new Server(); await server.attached('A');
   const cut = { ...checkpoint(snapshot()).read_cut, source_cut: { read: readCut(), ledger_through: '0', transcript_total: '0', surface_revision: '0', inherited_through: '0' } };
-  const page = (domain: string) => ({ type: 'checkpoint_page' as const, page: { read_cut: cut, cursor: cut.revision, domain, total: '1', items: [{ offset: '0', identity: 'native-write:0', value: deferred as never, deferred: true, content: [{ path: ['state', 'arguments'], content_ref: reference, deferred: true }] }], collections: [], next_offset: null } });
-  server.handlers.set('conversation/checkpointPage', request => { if (request.method !== 'conversation/checkpointPage') throw Error(); return page(request.params.domain); });
-  const read = vi.spyOn(server.client.reads, 'readContent').mockImplementation(async (_target, _agent, _ref, offset) => chunk(offset));
+  const page = (domain: string) => ({ type: 'checkpoint_page' as const, page: { read_cut: cut, domain, total: '1', items: [{ offset: '0', identity: 'native-write:0', value: deferred as never, deferred: true, content: [{ path: ['state', 'arguments'], content_ref: reference, deferred: true }] }], collections: [], next_offset: null } });
+  server.handlers.set('session/tracePage', request => { if (request.method !== 'session/tracePage') throw Error(); return page(request.params.domain); });
+  const read = vi.fn(chunk);
+  for (const method of ['session/traceContentRead', 'session/historyContentRead', 'conversation/contentRead'] as const) {
+    server.handlers.set(method, request => {
+      if (request.method !== method) throw Error('Unexpected content reader');
+      expect(request.params.content_ref).toEqual(reference);
+      return { type: 'content_chunk', chunk: read(request.params.offset) };
+    });
+  }
   const source = { client: server.client, target: server.target('A'), cut: () => cut, owned: () => true };
   return { server, source, read, cut, page };
 }
@@ -60,7 +67,7 @@ it('an accepted canonical call reads its omitted native descriptor instead of cl
     const trigger = await ui.findByRole('button', { expanded: false });
     fireEvent.click(trigger);
     expect(await ui.findByText('# Native write report')).toBeTruthy();
-    expect(server.requests.filter(item => item.request.method === 'conversation/checkpointPage')).toHaveLength(2);
+    expect(server.requests.filter(item => item.request.method === 'session/tracePage')).toHaveLength(2);
   } finally { server.client.disconnect(); }
 });
 it('optional inline ids never hide an exact canonical block occurrence', () => {
@@ -71,19 +78,18 @@ it('optional inline ids never hide an exact canonical block occurrence', () => {
 it('a physically late argument read cannot enter a replacement source', async () => {
   const { server, source, read } = await fixture();
   try {
-    let finish!: (chunk: ContentChunk) => void;
-    read.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    server.held.add('session/traceContentRead');
     const ui = render(<JournalSourceProvider source={source}><Tool tool={deferred}/></JournalSourceProvider>);
     fireEvent.click(ui.getByRole('button', { expanded: false }));
-    await waitFor(() => expect(read).toHaveBeenCalledOnce());
+    const held = await server.waitFor('session/traceContentRead', 1);
+    const response = server.commit(held);
     ui.rerender(<JournalSourceProvider source={undefined}><Tool tool={original}/></JournalSourceProvider>);
-    await act(async () => finish(chunk(0)));
+    await act(async () => server.socket.deliver(response));
     expect(ui.queryByRole('alert')).toBeNull();
     expect(ui.getByText('# Native write report')).toBeTruthy();
     expect(read).toHaveBeenCalledOnce();
   } finally { server.client.disconnect(); }
 });
-
 
 it.each(['root','child'] as const)('a frozen %s descriptor stays at C0 after live C1 advances; argument hydration cannot upgrade its lifecycle', async mode => {
   const { server, source, cut, page } = await fixture();
@@ -96,7 +102,7 @@ it.each(['root','child'] as const)('a frozen %s descriptor stays at C0 after liv
       result.page.items[0].value = frozen as never;
       return result;
     });
-    const current = { ...source, agentId: mode === 'child' ? 'worker' : undefined, cut: () => ({ ...cut, activation_id: mode === 'child' ? 'worker-activation' : undefined, revision: '999', through: '999', source_cut: { ...cut.source_cut!, read: { ...cut.source_cut!.read, journal: '999' } } }) };
+    const current = { ...source, agentId: mode === 'child' ? 'worker' : undefined, cut: () => ({ ...cut, activation_id: mode === 'child' ? 'worker-activation' : undefined, through: '999', source_cut: { ...cut.source_cut!, read: { ...cut.source_cut!.read, journal: '999' } } }) };
     server.handlers.set('conversation/checkpointPage', request => {
       if (request.method !== 'conversation/checkpointPage') throw Error();
       const result = page(request.params.domain);
@@ -109,7 +115,9 @@ it.each(['root','child'] as const)('a frozen %s descriptor stays at C0 after liv
     expect(await ui.findByText('# Native write report')).toBeTruthy();
     expect(ui.container.querySelector('[data-tool-renderer="write"] [data-state]')?.getAttribute('data-state')).toBe('running');
     const requests = server.requests.filter(({request})=>request.method === (mode === 'child' ? 'conversation/checkpointPage' : 'session/historyPage'));
-    expect(requests[0].request.params).toMatchObject(mode === 'child' ? {agent_id:'worker',cut:{activation_id:'worker-activation',revision:'0',source_cut:cut.source_cut}} : {cut:{conversation_id:cut.source_cut!.read.conversation_id,through:cut.source_cut!.read.through}});
+    expect(server.requests.filter(({request}) => request.method === (mode === 'child' ? 'conversation/contentRead' : 'session/historyContentRead')).length).toBeGreaterThan(1);
+    expect(server.requests.some(({request}) => request.method === 'session/traceContentRead')).toBe(false);
+    expect(requests[0].request.params).toMatchObject(mode === 'child' ? {agent_id:'worker',cut:{activation_id:'worker-activation',through:cut.through,source_cut:cut.source_cut}} : {cut:{conversation_id:cut.source_cut!.read.conversation_id,through:cut.source_cut!.read.through}});
   } finally { server.client.disconnect(); }
 });
 
@@ -118,11 +126,11 @@ it('a deferred live descriptor refreshes J state at the new native cut without c
   try {
     let latest = cut;
     const live = { ...source, cut: () => latest };
-    server.handlers.set('conversation/checkpointPage', request => {
-      if (request.method !== 'conversation/checkpointPage') throw Error();
+    server.handlers.set('session/tracePage', request => {
+      if (request.method !== 'session/tracePage') throw Error();
       const result = page(request.params.domain);
       result.page.read_cut = request.params.cut as typeof cut;
-      result.page.items[0].value = { ...original, state: latest.revision === cut.revision ? { type: 'running', arguments: original.state.arguments } : original.state } as never;
+      result.page.items[0].value = { ...original, state: latest.through === cut.through ? { type: 'running', arguments: original.state.arguments } : original.state } as never;
       return result;
     });
     const subject = () => <JournalSourceProvider source={live}><Content messageId={original.message_id!} blocks={[{ type: 'tool_call', id: original.call_id!, tool_id: 'tool-write', name: 'write', arguments: {} }]}/></JournalSourceProvider>;
@@ -130,7 +138,7 @@ it('a deferred live descriptor refreshes J state at the new native cut without c
     fireEvent.click(await ui.findByRole('button', { expanded: false }));
     expect(ui.getByText('# Native write report')).toBeTruthy();
     expect(ui.container.querySelector('[data-state]')?.getAttribute('data-state')).toBe('running');
-    latest = { ...cut, revision: '1' };
+  latest = { ...cut, through: '1',source_cut:{...cut.source_cut,read:{...cut.source_cut.read,journal:'1'}} };
     ui.rerender(subject());
     await waitFor(() => expect(ui.container.querySelector('[data-state]')?.getAttribute('data-state')).toBe('ok'));
     expect(ui.getByRole('button', { expanded: true })).toBeTruthy();

@@ -27,7 +27,6 @@ enum Record {
         code: String,
         store: BTreeMap<String, Value>,
         capabilities: Value,
-        approved: bool,
         environment: Environment,
         fingerprint: String,
         deadline: Option<u64>,
@@ -97,6 +96,7 @@ struct History {
     effects: effects::Effects,
     projected: u32,
     revision: u64,
+    unstarted: BTreeSet<RequestId>,
     interrupted: BTreeSet<RequestId>,
     ready: BTreeMap<RequestId, u64>,
     candidate: Option<(Box<ToolExecutionResult>, Option<StoreChanges>)>,
@@ -116,7 +116,11 @@ impl History {
                     output.append(value).map_err(Stop::Failed)?;
                     self.projected += 1;
                 }
+                Record::Issued(id, _) => {
+                    self.unstarted.insert(id);
+                }
                 Record::Dispatched(id, name) => {
+                    self.unstarted.remove(&id);
                     self.observed_peer |= peer_observation(&name);
                     self.interrupted.insert(id);
                 }
@@ -137,6 +141,7 @@ impl History {
                         .map_err(Stop::Failed)?;
                 }
                 Record::Ready(id, _) => {
+                    self.unstarted.remove(&id);
                     self.interrupted.remove(&id);
                     self.ready.insert(id, self.revision);
                 }
@@ -161,6 +166,7 @@ pub(super) struct Replay<'a> {
     pub environment: Environment,
     deadline: Option<u64>,
     pub candidate: Option<(Box<ToolExecutionResult>, Option<StoreChanges>)>,
+    unstarted: BTreeSet<RequestId>,
     interrupted: BTreeSet<RequestId>,
     ready: BTreeMap<RequestId, u64>,
     cursor: Mutex<Cursor>,
@@ -208,7 +214,6 @@ impl<'a> Replay<'a> {
             code: code.into(),
             store: authority.store.snapshot(),
             capabilities: serde_json::json!({"revision":authority.capability.snapshot().revision(),"selection":authority.directory.resumable_capabilities()}),
-            approved: authority.review == crate::tools::invocation::Review::HumanApproved,
             environment,
             fingerprint: fingerprint().into(),
             deadline,
@@ -245,6 +250,7 @@ impl<'a> Replay<'a> {
             projected,
             revision,
             candidate,
+            unstarted,
             interrupted,
             ready,
         } = history;
@@ -252,6 +258,7 @@ impl<'a> Replay<'a> {
             progress,
             deadline,
             candidate,
+            unstarted,
             interrupted,
             ready,
             store: authority.journal.clone(),
@@ -289,6 +296,17 @@ impl<'a> Replay<'a> {
             {
                 return Err(Stop::Unknown(format!(
                     "Code Mode child #{id} was dispatched without a recoverable result"
+                )));
+            }
+        }
+        for &id in &self.unstarted {
+            if self
+                .store
+                .script_approval_requested(&self.child(id))
+                .map_err(control)?
+            {
+                return Err(Stop::Failed(format!(
+                    "Code Mode child #{id} lost its live approval before execution. The operation did not start."
                 )));
             }
         }

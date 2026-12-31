@@ -269,6 +269,8 @@ pub struct ObservationEventField {
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ObservationEventWitness {
+    #[serde(skip)]
+    pub entry_position: Option<u64>,
     /// Exact native Compaction reading, including explicit absence; independent of body layout.
     pub occupancy: Option<OccupancyObservation>,
     /// Same-J native anchor total; absence explicitly denotes unavailable derived evidence.
@@ -552,6 +554,14 @@ pub struct InheritedModelPage {
     pub next_offset: Option<u64>,
 }
 
+/// Bounded Trace presentation. Exact field sizes belong to the full inspection.
+pub struct RequestPreview {
+    pub value: serde_json::Value,
+    pub outcome: Option<RequestObservationOutcome>,
+    pub messages: CollectionFrontier,
+    pub deferred: bool,
+}
+
 /// One immutable allowlisted request inspection field at its native start cut.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RequestObservationHeader {
@@ -594,12 +604,9 @@ pub struct RequestObservationPage {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RequestObservationOutcome {
     pub terminal_sequence: u64,
-    pub event_id: Option<rustx_types::runtime::identity::EventId>,
     pub usage: Option<rustx_types::model::types::ModelUsage>,
     pub failure: Option<crate::observation::trace::TraceRequestFailure>,
     pub generation: Option<crate::observation::trace::TraceGeneration>,
-    pub failure_deferred: bool,
-    pub encoded_bytes: u64,
 }
 
 /// Read-only native Surface append index; Compaction ownership is unchanged.

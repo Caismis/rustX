@@ -3,7 +3,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { Message } from '../src/app/agent/Message';
 import { installTranscriptWindow } from '../src/client/transcript';
-import { snapshot, readingWindow, checkpoint, contentAdvance } from './fixture';
+import { streamRef } from '../../protocol/app-server/test-support/stream';
+import { snapshot, readingWindow, checkpoint } from './fixture';
 import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
 import type { AppServerClient } from '../src/client/app-server';
 
@@ -17,10 +18,10 @@ it('opens the 33rd live block and foreground call and retires both on commit', a
   const live = checkpoint({ ...snapshot(), attempt: { attempt_id:'a', phase:{type:'running'}, turn:1,
     in_flight:{message_id:'stream',blocks:blocks.slice(0,32)}, foreground:foreground.slice(0,32) } });
   const delta = blocks[32]!.arguments;
-  const {content_ref} = contentAdvance({attempt_id:'a',message_id:'stream',block_index:32,kind:'tool_call_arguments',delta});
+  const content_ref = streamRef('conversation-A','a','stream',32,delta,'raw_json_utf8');
   const readContent = vi.fn(async () => ({content_ref,offset:0,end_offset:delta.length,readable_end:delta.length,complete:true,data_base64:btoa(delta)}));
   const collections = ['attempt.in_flight.blocks','attempt.foreground'].map(domain=>({domain,revision:'0',loaded:'32',total:'33',next_offset:'32'}));
-  const request = vi.fn(async ({params:{domain,offset}}) => ({page:{domain,read_cut:live.read_cut,cursor:'0',total:'33',items:[{offset:String(offset),identity:'tool_call:32',content:[{path:['payload'],content_ref,deferred:true}],value:{kind:'tool_call',block_index:32}}]}}));
+  const request = vi.fn(async ({params:{domain,offset}}) => ({page:{domain,read_cut:live.read_cut,total:'33',items:[{offset:String(offset),identity:'tool_call:32',content:[{path:['payload'],content_ref,deferred:true}],value:{kind:'tool_call',block_index:32}}]}}));
   const source = {client:{request,reads:{readContent},getSnapshot:()=>({})} as unknown as AppServerClient,target:{runtime_incarnation:'r',attachment_id:'one',session_id:'A',conversation_id:live.snapshot.conversation_id},cut:()=>live.read_cut,owned:()=>true,collections};
   const show = (value:typeof live.snapshot) => <JournalSourceProvider source={source}><AgentTranscript snapshot={value}/></JournalSourceProvider>;
   const ui = render(show(live.snapshot));
@@ -44,7 +45,7 @@ it('opens the 33rd live block and foreground call and retires both on commit', a
   expect(screen.getAllByText('Committed reply')).toHaveLength(1);
   expect(screen.queryByText(/tool_call:32/)).toBeNull();
 });
-import type { RuntimeClientTranscriptEntry } from '../../protocol/app-server/v107';
+import type { RuntimeClientTranscriptEntry } from '../../protocol/app-server/v108';
 
 const entry = (cursor: string, text: string): RuntimeClientTranscriptEntry => ({ cursor, item: { type: 'message', message: { id: `m-${cursor}`, role: 'assistant', content: [{ type: 'text', text }] } } });
 afterEach(cleanup);

@@ -1,6 +1,6 @@
 import { createContext, useContext, useRef, useState, type ReactNode } from 'react';
 import { randomUuid } from '../../../../protocol/app-server/random';
-import type { PeerStatus, RuntimeClientPeer } from '../../../../protocol/app-server/v107';
+import type { PeerStatus, RuntimeClientPeer } from '../../../../protocol/app-server/v108';
 import { actionError } from '../../bindings/action-error';
 import type { AppServerClient } from '../../client/app-server';
 import { isOutcomeUncertain } from '../../client/errors';

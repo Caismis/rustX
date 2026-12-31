@@ -18,7 +18,7 @@ async fn first_turn_admission_preserves_precancel_and_committed_observer_order()
         let mut execution = AgentExecution::new(
             request(&adapter), lease, &cancellation,
             crate::scripted_suites::support::default_execution_policy(),
-            runtime(&adapter), &tool_runtime, crate::agent::AttemptLifecycle::inert(),
+            runtime(&adapter), &tool_runtime, crate::agent::AttemptLifecycle::full_access(),
         ).unwrap();
         execution.observe(&observer);
         let result = execution.run().await;
@@ -62,7 +62,7 @@ async fn first_turn_admission_failure_never_publishes_a_partial_start_or_calls_p
         let mut execution = AgentExecution::new(
             request(&adapter), lease, &cancellation,
             crate::scripted_suites::support::default_execution_policy(),
-            runtime(&adapter), &tool_runtime, crate::agent::AttemptLifecycle::inert(),
+            runtime(&adapter), &tool_runtime, crate::agent::AttemptLifecycle::full_access(),
         ).unwrap();
         execution.observe(&observer);
         let result = execution.run().await;

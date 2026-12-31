@@ -100,6 +100,7 @@ struct SearchCursor {
     scope: String,
     revision: IndexRevision,
     relaxed: bool,
+    incomplete: bool,
     now_ms: i64,
     offset: usize,
 }
@@ -336,11 +337,6 @@ fn execute_search(
     );
     let roles = request.role.map(|role| vec![SearchMessageRole::from(role)]);
     let cursor = request.cursor.as_ref();
-    let coverage = || {
-        backend
-            .is_lineage_covered(&authority.scope)
-            .map_err(|error| map_backend_error(error, read_route))
-    };
     let (policy, now_ms, base_offset, first_page_incomplete) = if let Some(cursor) = cursor {
         validate_search_cursor(cursor, authority, request, scope_label)?;
         let policy = if cursor.relaxed {
@@ -348,7 +344,7 @@ fn execute_search(
         } else {
             QueryPolicy::Strict
         };
-        (policy, cursor.now_ms, cursor.offset, false)
+        (policy, cursor.now_ms, cursor.offset, cursor.incomplete)
     } else {
         let catch_up = backend
             .catch_up_lineage(
@@ -361,8 +357,7 @@ fn execute_search(
                 cancel,
             )
             .map_err(|error| map_backend_error(error, read_route))?;
-        let covered = coverage()?.covered;
-        let incomplete = !catch_up.is_complete() || !covered;
+        let incomplete = !catch_up.is_complete();
         let policy = if incomplete {
             QueryPolicy::Strict
         } else {
@@ -397,11 +392,7 @@ fn execute_search(
     let page = backend
         .search(search, cancel)
         .map_err(|error| map_backend_error(error, read_route))?;
-    let incomplete = if cursor.is_some() {
-        !coverage()?.covered
-    } else {
-        first_page_incomplete
-    };
+    let incomplete = first_page_incomplete || page.incomplete;
 
     build_budgeted_output(
         authority,
@@ -459,97 +450,65 @@ fn build_budgeted_output(
     read_route: SourceExposure,
 ) -> Result<ConversationSearchOutput, SearchToolError> {
     let query_digest = blake3::hash(request.query.as_bytes()).to_hex();
-    let notes = build_search_notes(page, incomplete, read_route);
-    let sanitized_snippets: Vec<String> = page
-        .hits
-        .iter()
-        .map(|hit| sanitize_display_text(&hit.excerpt.text))
-        .collect();
-    let original_len = page.hits.len();
-    let mut snippet_cap = SNIPPET_CHAR_STEPS[0];
-    let mut kept_count = original_len;
-
-    let make_output =
-        |kept: usize, max_chars: usize, extra_note: Option<&str>, include_by_month: bool| {
-            let mut out_notes = notes.clone();
-            if let Some(note) = extra_note {
-                out_notes.push(note.to_owned());
-            }
-            let next_cursor = (page.has_more || kept < original_len)
-                .then_some(kept)
-                .filter(|&k| k > 0)
-                .map(|k| {
-                    encode_cursor(&SearchCursor {
-                        conversation_id: authority.context.conversation_id.as_str().to_owned(),
-                        query_digest: query_digest.to_string(),
-                        before_ordinal: request.before_ordinal,
-                        include_active: request.include_active,
-                        role: request.role,
-                        since_ms: request.since_ms,
-                        until_ms: request.until_ms,
-                        limit: request.limit,
-                        readable_end_ordinal: authority.scope.readable_end_ordinal,
-                        segments_digest: authority.segments_digest.clone(),
-                        excluded_digest: authority.excluded_digest.clone(),
-                        scope: scope_label.to_owned(),
-                        revision: page.revision.clone(),
-                        relaxed: page.relaxed_applied,
-                        now_ms,
-                        offset: base_offset.saturating_add(k),
-                    })
+    let cursor_for = |kept: usize| {
+        (page.has_more || kept < page.hits.len())
+            .then_some(kept)
+            .filter(|&k| k > 0)
+            .map(|k| {
+                encode_cursor(&SearchCursor {
+                    conversation_id: authority.context.conversation_id.as_str().to_owned(),
+                    query_digest: query_digest.to_string(),
+                    before_ordinal: request.before_ordinal,
+                    include_active: request.include_active,
+                    role: request.role,
+                    since_ms: request.since_ms,
+                    until_ms: request.until_ms,
+                    limit: request.limit,
+                    readable_end_ordinal: authority.scope.readable_end_ordinal,
+                    segments_digest: authority.segments_digest.clone(),
+                    excluded_digest: authority.excluded_digest.clone(),
+                    scope: scope_label.to_owned(),
+                    revision: page.revision.clone(),
+                    relaxed: page.relaxed_applied,
+                    incomplete,
+                    now_ms,
+                    offset: base_offset.saturating_add(k),
                 })
-                .transpose()?;
-            let hits = page.hits[..kept]
-                .iter()
-                .zip(&sanitized_snippets[..kept])
-                .map(|(hit, snippet)| format_hit(hit, snippet, max_chars))
-                .collect();
-            Ok::<ConversationSearchOutput, String>(ConversationSearchOutput {
-                framing: UNTRUSTED_HISTORY_FRAMING.to_owned(),
-                total: page.total_unique_messages,
-                by_month: if include_by_month {
-                    page.by_month.clone()
-                } else {
-                    BTreeMap::new()
-                },
-                scope: scope_label.to_owned(),
-                relaxed: page.relaxed_applied,
-                incomplete,
-                hits,
-                next_cursor,
-                notes: out_notes,
             })
-        };
-
-    for &step in &SNIPPET_CHAR_STEPS {
-        snippet_cap = step;
-        let candidate = make_output(kept_count, snippet_cap, None, true)?;
-        if fits_token_budget(&candidate, SEARCH_OUTPUT_TOKEN_BUDGET)? {
-            return Ok(candidate);
+            .transpose()
+    };
+    let mut output = ConversationSearchOutput {
+        framing: UNTRUSTED_HISTORY_FRAMING.to_owned(),
+        total: page.total_unique_messages,
+        by_month: page.by_month.clone(),
+        scope: scope_label.to_owned(),
+        relaxed: page.relaxed_applied,
+        incomplete,
+        hits: page.hits.iter().map(format_hit).collect(),
+        next_cursor: cursor_for(page.hits.len())?,
+        notes: build_search_notes(page, incomplete, read_route),
+    };
+    if output.fit_snippets(&SNIPPET_CHAR_STEPS)? {
+        return Ok(output);
+    }
+    if output.hits.len() > 1 {
+        output.notes.push(format!(
+            "Trimmed trailing hits to fit the {SEARCH_OUTPUT_TOKEN_BUDGET}-token response budget; continue with next_cursor."
+        ));
+        while output.hits.len() > 1 {
+            output.hits.pop();
+            output.next_cursor = cursor_for(output.hits.len())?;
+            if fits_token_budget(&output, SEARCH_OUTPUT_TOKEN_BUDGET)? {
+                return Ok(output);
+            }
         }
     }
-
-    let trim_note = format!(
-        "Trimmed trailing hits to fit the {SEARCH_OUTPUT_TOKEN_BUDGET}-token response budget; continue with next_cursor."
-    );
-    while kept_count > 1 {
-        kept_count -= 1;
-        let candidate = make_output(kept_count, snippet_cap, Some(&trim_note), true)?;
-        if fits_token_budget(&candidate, SEARCH_OUTPUT_TOKEN_BUDGET)? {
-            return Ok(candidate);
-        }
+    if output.fit_snippets(&OVERFLOW_SNIPPET_STEPS)? {
+        return Ok(output);
     }
-
-    let extra_note = (kept_count < original_len).then_some(trim_note.as_str());
-    for &step in &OVERFLOW_SNIPPET_STEPS {
-        let candidate = make_output(kept_count, step, extra_note, true)?;
-        if fits_token_budget(&candidate, SEARCH_OUTPUT_TOKEN_BUDGET)? {
-            return Ok(candidate);
-        }
-    }
-    let without_months = make_output(kept_count, 0, extra_note, false)?;
-    if fits_token_budget(&without_months, SEARCH_OUTPUT_TOKEN_BUDGET)? {
-        return Ok(without_months);
+    output.by_month.clear();
+    if fits_token_budget(&output, SEARCH_OUTPUT_TOKEN_BUDGET)? {
+        return Ok(output);
     }
     Err(SearchToolError::Failed(
         "A search hit exceeds the response budget. Use conversation_read to inspect the range."
@@ -578,22 +537,33 @@ fn build_search_notes(
     notes
 }
 
-fn format_hit(
-    hit: &ScopedConversationSearchHit,
-    sanitized_snippet: &str,
-    max_chars: usize,
-) -> ConversationSearchHitOutput {
+impl ConversationSearchOutput {
+    fn fit_snippets(&mut self, steps: &[usize]) -> Result<bool, String> {
+        for &max_chars in steps {
+            for hit in &mut self.hits {
+                truncate_chars_utf8(&mut hit.snippet, max_chars);
+            }
+            if fits_token_budget(self, SEARCH_OUTPUT_TOKEN_BUDGET)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+fn format_hit(hit: &ScopedConversationSearchHit) -> ConversationSearchHitOutput {
     ConversationSearchHitOutput {
         message_id: hit.message_id.as_str().to_owned(),
         source_conversation_id: hit.source_conversation_id.as_str().to_owned(),
         ordinal: hit.message_ordinal,
         timestamp: format_timestamp_ms(hit.committed_at_ms),
         role: hit.role.as_str().to_owned(),
-        tool_name: hit
-            .tool_name
-            .as_deref()
-            .map(|name| truncate_chars_utf8(&sanitize_display_text(name), MAX_TOOL_NAME_CHARS)),
-        snippet: truncate_chars_utf8(sanitized_snippet, max_chars),
+        tool_name: hit.tool_name.as_deref().map(|name| {
+            let mut text = sanitize_display_text(name);
+            truncate_chars_utf8(&mut text, MAX_TOOL_NAME_CHARS);
+            text
+        }),
+        snippet: sanitize_display_text(&hit.excerpt.text),
     }
 }
 

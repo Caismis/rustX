@@ -864,7 +864,7 @@ async function answerRead(harnessed: Awaited<ReturnType<typeof harness>>): Promi
 
 function assertReadOnly(harnessed: Awaited<ReturnType<typeof harness>>) {
   const methods = new Set(harnessed.transport.log.requests.map(request => request.method));
-  for (const method of methods) assert.ok(["initialize", "session/read", "thread/read", "session/node", "thread/resume", "session/checkpoint", "session/subscribe", "session/summary", "session/configuration", "session/settings", "configuration/sourcesRead", "configuration/sourceValueRead"].includes(method), method);
+  for (const method of methods) assert.ok(["initialize", "session/read", "thread/status/read", "session/node", "thread/resume", "session/checkpoint", "session/subscribe", "session/summary", "session/configuration", "session/settings", "configuration/sourcesRead", "configuration/sourceValueRead"].includes(method), method);
 }
 
 function body(outcome: Awaited<ReturnType<CommandDispatcher["submit"]>>): string {

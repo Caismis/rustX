@@ -65,8 +65,7 @@ pub use managed_output::{BackgroundOutput, ResultSpill};
 pub use managed_output::{ManagedOutputError, ManagedToolOutput};
 pub use runtime::ConversationToolRuntime;
 pub use schema::{
-    ELEVATION_REASON_FIELD, SchemaError, compile_model_definition, resolve_invocation_metadata,
-    validate_business_arguments, validate_canonical_schema,
+    SchemaError, compile_model_definition, validate_business_arguments, validate_canonical_schema,
 };
 pub use todo::{
     TODO_TOOL_ID, TodoCounts, TodoEffect, TodoRebuildError, TodoSnapshot, TodoSnapshotError,

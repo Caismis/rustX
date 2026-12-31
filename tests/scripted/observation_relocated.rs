@@ -56,14 +56,13 @@ fn t11_t14_t20_ordered_schema_properties_preserve_complete_checkpoint_bytes_and_
     let mut checkpoint = crate::runtime_client::projection::RuntimeClientProjection::new(
         crate::runtime::identity::ConversationId::new("conv_77621431-ad5b-7155-9eca-9f21014c0bc9"),
         Vec::new(),
-        serde_json::from_value(serde_json::json!({"configured_tools":[],"revision":1})).unwrap(),
+        serde_json::from_value(serde_json::json!({"revision":1})).unwrap(),
         None,
-        64,
     )
     .checkpoint_candidate()
     .unwrap();
     checkpoint.read_cut.through = u64::MAX;
-    checkpoint.read_cut.revision = u64::MAX;
+    checkpoint.cursor = crate::runtime_client::RuntimeClientCursor::new(u64::MAX);
     checkpoint
         .read_cut
         .domain_revisions
@@ -83,5 +82,9 @@ fn t11_t14_t20_ordered_schema_properties_preserve_complete_checkpoint_bytes_and_
     assert!(ordered > 100 && fallbacks < old_fallbacks);
     let value: Value = serde_json::from_slice(actual.0.as_ref().unwrap()).unwrap();
     assert_eq!(value["read_cut"]["through"], u64::MAX.to_string());
-    assert_eq!(value["read_cut"]["revision"], u64::MAX.to_string());
+    assert_eq!(value["cursor"], u64::MAX.to_string());
+    assert_eq!(
+        value["read_cut"]["domain_revisions"]["trace"],
+        u64::MAX.to_string()
+    );
 }

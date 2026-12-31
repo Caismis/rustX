@@ -39,8 +39,8 @@ use rustx::runtime_client::transport::stdio::{
 };
 use rustx::runtime_client::{
     RUNTIME_CLIENT_PROTOCOL_VERSION, RuntimeClientAttemptPhase, RuntimeClientCursor,
-    RuntimeClientEndpoint, RuntimeClientEvent, RuntimeClientHost, RuntimeClientOutcome,
-    RuntimeClientProtocolEvent, RuntimeClientResponse, RuntimeClientResult,
+    RuntimeClientEndpoint, RuntimeClientHost, RuntimeClientOutcome, RuntimeClientResponse,
+    RuntimeClientResult,
 };
 use support::fake::{FakeStep, model_release};
 use support::runtime_client_fixture::RuntimeClientFixture;
@@ -54,7 +54,7 @@ const PIPE_BYTES: usize = 256 * 1024;
 const LARGE_PIPE_BYTES: usize = 2 * STDIO_JSONL_MAX_RECORD_BYTES;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn driver_detach_retires_buffered_notifications_before_replay() {
+async fn driver_detach_retires_buffered_notifications_before_replacement() {
     support::runtime_client_conformance::stdio_subscription_change_retires_buffered_notifications(
         true,
     )
@@ -478,11 +478,11 @@ fn assert_subscribed(record: &str, cursor: RuntimeClientCursor) {
     );
 }
 
-fn as_event(record: &str) -> RuntimeClientProtocolEvent {
+fn as_view(record: &str) -> rustx::runtime_client::checkpoint::RuntimeClientCheckpoint {
     serde_json::from_str(record).expect("the record is a Runtime Client notification")
 }
 
-fn is_event(record: &str) -> bool {
+fn is_view(record: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(record)
         .expect("the record is JSON")
         .get("cursor")
@@ -720,7 +720,7 @@ async fn eof_distinguishes_a_boundary_from_a_truncated_record() {
 /// The interleaving is established, never timed:
 ///
 /// 1. `initialize`, an independent checkpoint, and its successful
-///    `subscribe_events` receipt make the subscription branch live;
+///    `subscribe_view` receipt make the subscription branch live;
 /// 2. only a prefix of the next request is fed, with no terminating LF;
 /// 3. the input stream's `(bytes taken, reader parked)` watch proves the
 ///    prefix was consumed and the reader is waiting for more bytes, which
@@ -752,17 +752,17 @@ async fn a_partly_read_record_survives_an_event_winning_the_select() {
 
     let mut fed = input.push(&initialize_record(1));
     fed += input.push(b"{\"method\":\"checkpoint_get\",\"id\":4}\n");
-    sink.await_record(|record| !is_event(record) && as_response(record).id.get() == 4)
+    sink.await_record(|record| !is_view(record) && as_response(record).id.get() == 4)
         .await;
     let cursor = bootstrap_cursor(
         &sink.complete_records(),
         "conv_35db73dd-716a-7150-92fc-a523f3847c9d",
     );
     fed += input.push(
-        format!("{{\"method\":\"subscribe_events\",\"id\":2,\"after_cursor\":{cursor}}}\n")
+        format!("{{\"method\":\"subscribe_view\",\"id\":2,\"after_cursor\":{cursor}}}\n")
             .as_bytes(),
     );
-    sink.await_record(|record| !is_event(record) && as_response(record).id.get() == 2)
+    sink.await_record(|record| !is_view(record) && as_response(record).id.get() == 2)
         .await;
     assert_subscribed(&sink.complete_records()[2], cursor);
 
@@ -773,15 +773,8 @@ async fn a_partly_read_record_survives_an_event_winning_the_select() {
         fixture.host.shutdown().await,
         Ok(RuntimeClientResult::ShutdownCompleted)
     );
-    sink.await_record(|record| {
-        is_event(record)
-            && as_event(record)
-                .event
-                .facts()
-                .iter()
-                .any(|fact| matches!(fact, RuntimeClientEvent::RuntimeShutdown))
-    })
-    .await;
+    sink.await_record(|record| is_view(record) && as_view(record).snapshot.shutting_down)
+        .await;
     let written = sink.complete_records();
     assert_eq!(
         written.len(),
@@ -790,12 +783,12 @@ async fn a_partly_read_record_survives_an_event_winning_the_select() {
          record was not answered, fabricated, or split, got {written:?}"
     );
     assert!(
-        is_event(&written[3]),
+        is_view(&written[3]),
         "the event overtook a record the transport had already partly read"
     );
 
     input.push(REQUEST_SUFFIX);
-    sink.await_record(|record| !is_event(record) && as_response(record).id.get() == 7)
+    sink.await_record(|record| !is_view(record) && as_response(record).id.get() == 7)
         .await;
     input.close();
     let result = tokio::time::timeout(LIVENESS_GUARD, session)
@@ -993,7 +986,7 @@ async fn t04_large_canonical_source_has_bounded_stdio_initialize_and_checkpoint(
 
 async fn stdio_original_message_items(
     host: &RuntimeClientHost,
-    cut: &rustx::observation::cut::CheckpointReadCut,
+    cut: &rustx::observation::cut::ViewSources,
     frontier: &rustx::observation::cut::CollectionFrontier,
 ) -> Vec<rustx::observation::cut::CheckpointPageItem> {
     let mut items = Vec::new();
@@ -1080,7 +1073,7 @@ async fn the_output_stream_is_protocol_only_and_ordered() {
         .await
         .expect("write initialize");
     client
-        .write_all(b"{\"method\":\"subscribe_events\",\"id\":2,\"after_cursor\":0}\n")
+        .write_all(b"{\"method\":\"subscribe_view\",\"id\":2,\"after_cursor\":0}\n")
         .await
         .expect("write subscribe");
     client
@@ -1092,12 +1085,10 @@ async fn the_output_stream_is_protocol_only_and_ordered() {
     // Barrier: wait until the settlement record reached the wire, so the
     // captured stream is complete before EOF stops servicing.
     sink.await_record(|record| {
-        is_event(record)
-            && as_event(record)
-                .event
-                .facts()
-                .iter()
-                .any(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
+        is_view(record)
+            && as_view(record).snapshot.attempt.is_some_and(|attempt| {
+                matches!(attempt.phase, RuntimeClientAttemptPhase::Settled { .. })
+            })
     })
     .await;
     drop(client);
@@ -1111,12 +1102,12 @@ async fn the_output_stream_is_protocol_only_and_ordered() {
     let mut responses = Vec::new();
     let mut cursors = Vec::new();
     let mut subscribe_index = None;
-    let mut first_event_index = None;
+    let mut first_view_index = None;
     for (index, record) in records.iter().enumerate() {
-        if is_event(record) {
-            let event = as_event(record);
+        if is_view(record) {
+            let event = as_view(record);
             cursors.push(event.cursor);
-            first_event_index.get_or_insert(index);
+            first_view_index.get_or_insert(index);
         } else {
             let response = as_response(record);
             if matches!(
@@ -1133,19 +1124,9 @@ async fn the_output_stream_is_protocol_only_and_ordered() {
         cursors.windows(2).all(|pair| pair[1] > pair[0]),
         "notification cursors preserve RuntimeClientCursor order: {cursors:?}"
     );
+    assert!(cursors.first().is_some_and(|cursor| cursor.get() > 0));
     assert!(
-        cursors
-            .windows(2)
-            .all(|pair| pair[1].get() == pair[0].get() + 1),
-        "one subscription observes strictly contiguous cursors: {cursors:?}"
-    );
-    assert_eq!(
-        cursors.first().copied(),
-        Some(RuntimeClientCursor::new(1)),
-        "the subscription resumed after cursor 0"
-    );
-    assert!(
-        subscribe_index < first_event_index,
+        subscribe_index < first_view_index,
         "the subscribe response precedes the first event of that subscription"
     );
 }
@@ -1212,26 +1193,24 @@ async fn eof_detaches_without_cancelling_the_running_attempt() {
         ),
         "the dropped session released the attachment"
     );
-    let response = endpoint.handle_request(
-        rustx::runtime_client::RuntimeClientRequest::SubscribeEvents {
+    let response =
+        endpoint.handle_request(rustx::runtime_client::RuntimeClientRequest::SubscribeView {
             id: rustx::runtime_client::RequestId::new(2),
             after_cursor: cursor,
-        },
-    );
+        });
     assert!(response.error.is_none());
 
     release.send_replace(true);
     let settled = tokio::time::timeout(LIVENESS_GUARD, async {
         loop {
-            let rustx::runtime_client::EventDelivery::Event(event) = endpoint.next_event().await
+            let rustx::runtime_client::ViewDelivery::View(event) = endpoint.next_view().await
             else {
                 panic!("the subscription stays open");
             };
-            if let Some(outcome) = event.event.facts().iter().find_map(|fact| match fact {
-                RuntimeClientEvent::AttemptSettled { outcome, .. } => Some(outcome.clone()),
-                _ => None,
-            }) {
-                return outcome;
+            if let Some(attempt) = &event.snapshot.attempt
+                && let RuntimeClientAttemptPhase::Settled { outcome } = &attempt.phase
+            {
+                return outcome.clone();
             }
         }
     })
@@ -1322,7 +1301,7 @@ async fn detach_keeps_the_byte_stream_open() {
     host.projection_settled().await;
     let cursor = host.checkpoint().expect("settled startup cut").cursor;
     let subscribe = format!(
-        "{{\"method\":\"subscribe_events\",\"id\":2,\"after_cursor\":{}}}\n",
+        "{{\"method\":\"subscribe_view\",\"id\":2,\"after_cursor\":{}}}\n",
         cursor.get()
     );
     let outcome = run_session(
@@ -1368,7 +1347,7 @@ async fn detach_keeps_the_byte_stream_open() {
     };
     assert_ne!(first, second, "reconnecting receives a fresh identity");
     assert!(
-        !outcome.records.iter().any(|record| is_event(record)),
+        !outcome.records.iter().any(|record| is_view(record)),
         "no notification is pumped while unattached"
     );
 }
@@ -1392,21 +1371,14 @@ async fn shutdown_does_not_close_the_transport() {
 
     for record in [
         initialize_record(1),
-        b"{\"method\":\"subscribe_events\",\"id\":2,\"after_cursor\":0}\n".to_vec(),
+        b"{\"method\":\"subscribe_view\",\"id\":2,\"after_cursor\":0}\n".to_vec(),
         b"{\"method\":\"shutdown\",\"id\":3}\n".to_vec(),
     ] {
         client.write_all(&record).await.expect("write record");
     }
 
-    sink.await_record(|record| {
-        is_event(record)
-            && as_event(record)
-                .event
-                .facts()
-                .iter()
-                .any(|fact| matches!(fact, RuntimeClientEvent::RuntimeShutdown))
-    })
-    .await;
+    sink.await_record(|record| is_view(record) && as_view(record).snapshot.shutting_down)
+        .await;
 
     for record in [
         b"{\"method\":\"checkpoint_get\",\"id\":4}\n".to_vec(),
@@ -1416,7 +1388,7 @@ async fn shutdown_does_not_close_the_transport() {
     ] {
         client.write_all(&record).await.expect("write record");
     }
-    sink.await_record(|record| !is_event(record) && as_response(record).id.get() == 6)
+    sink.await_record(|record| !is_view(record) && as_response(record).id.get() == 6)
         .await;
 
     // Only EOF ends the transport — not the accepted shutdown.
@@ -1430,7 +1402,7 @@ async fn shutdown_does_not_close_the_transport() {
     let records = sink.records();
     let responses: Vec<RuntimeClientResponse> = records
         .iter()
-        .filter(|record| !is_event(record))
+        .filter(|record| !is_view(record))
         .map(|record| as_response(record))
         .collect();
     assert_eq!(
@@ -1487,7 +1459,6 @@ async fn a_blocked_consumer_stalls_the_transport_not_the_runtime() {
         ]
     };
     let fixture = RuntimeClientFixture::builder("conv_3597d6e9-eaa8-78c2-a2ec-39be7714d35b")
-        .replay_limit(Some(2))
         .script(turn("first"))
         .script(turn("second"))
         .build()
@@ -1518,7 +1489,7 @@ async fn a_blocked_consumer_stalls_the_transport_not_the_runtime() {
     );
     client
         .write_all(
-            format!("{{\"method\":\"subscribe_events\",\"id\":2,\"after_cursor\":{cursor}}}\n")
+            format!("{{\"method\":\"subscribe_view\",\"id\":2,\"after_cursor\":{cursor}}}\n")
                 .as_bytes(),
         )
         .await
@@ -1566,11 +1537,9 @@ async fn a_blocked_consumer_stalls_the_transport_not_the_runtime() {
     tokio::time::timeout(LIVENESS_GUARD, fixture.runtime.attempt_settlement(1))
         .await
         .expect("the second attempt settles before taking a repair cursor");
-    let (progressed, _) = fixture
-        .host
-        .checkpoint()
-        .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
-        .expect("snapshot");
+    fixture.host.projection_settled().await;
+    let current = fixture.host.checkpoint().unwrap();
+    let progressed = &current.snapshot;
     assert!(
         progressed.messages.len() >= 3,
         "the first attempt settled and the queued message drained while the \
@@ -1585,24 +1554,18 @@ async fn a_blocked_consumer_stalls_the_transport_not_the_runtime() {
     );
 
     sink.open();
-    let result = tokio::time::timeout(LIVENESS_GUARD, session)
-        .await
-        .expect("the session must terminate")
-        .expect("the session task must not panic");
-    let Err(StdioTransportError::SubscriptionLagged {
-        after_cursor,
-        earliest_serviceable,
-    }) = result
-    else {
-        panic!("expected the typed transport lag error, got {result:?}");
-    };
-    assert!(earliest_serviceable > after_cursor);
-    assert_eq!(
-        sink.record_count(),
-        4,
-        "the blocked record completed once, and nothing was queued behind it"
-    );
+    sink.await_records(5).await;
+    let records = sink.complete_records();
+    assert_eq!(records.len(), 5);
+    assert_eq!(as_view(&records[4]), current);
     drop(client);
+    assert!(matches!(
+        tokio::time::timeout(LIVENESS_GUARD, session)
+            .await
+            .unwrap()
+            .unwrap(),
+        Ok(StdioSessionEnd::InputEof)
+    ));
 
     let (final_snapshot, _) = fixture
         .host
@@ -1615,7 +1578,7 @@ async fn a_blocked_consumer_stalls_the_transport_not_the_runtime() {
     {
         assert!(
             !matches!(outcome, RuntimeClientOutcome::Cancelled { .. }),
-            "transport lag never cancels runtime work"
+            "a slow reader does not cancel runtime work"
         );
     }
 
@@ -1626,7 +1589,7 @@ async fn a_blocked_consumer_stalls_the_transport_not_the_runtime() {
             protocol_version: rustx::runtime_client::RUNTIME_CLIENT_PROTOCOL_VERSION,
         });
     let Some(RuntimeClientResult::Initialized { .. }) = response.result else {
-        panic!("the lagged transport released its attachment");
+        panic!("the closed transport released its attachment");
     };
     let response =
         endpoint.handle_request(rustx::runtime_client::RuntimeClientRequest::CheckpointGet {
@@ -1636,12 +1599,11 @@ async fn a_blocked_consumer_stalls_the_transport_not_the_runtime() {
         panic!("explicit repair checkpoint")
     };
     let cursor = checkpoint.cursor;
-    let response = endpoint.handle_request(
-        rustx::runtime_client::RuntimeClientRequest::SubscribeEvents {
+    let response =
+        endpoint.handle_request(rustx::runtime_client::RuntimeClientRequest::SubscribeView {
             id: rustx::runtime_client::RequestId::new(2),
             after_cursor: cursor,
-        },
-    );
+        });
     assert!(
         response.error.is_none(),
         "a fresh snapshot cursor is always serviceable"

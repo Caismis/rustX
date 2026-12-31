@@ -14,7 +14,7 @@ import { TraceFields } from './TraceFields';
 import { RequestInput } from './RequestInput';
 import { CompactionInspection } from './CompactionInspection';
 import { Button } from '@/components/ui/button';
-import { parseJson, isJsonNumber } from '../../presentation/primitives/json';
+import { parseJson } from '../../../../protocol/app-server/json';
 import type { Translate } from '../../locale/translation';
 import { useTranslation } from '../../locale/react';
 import { backgroundLaunch, bashOutput } from '../../bindings/jobs';
@@ -25,7 +25,7 @@ import { recordedToolDetails } from '../../bindings/recorded-tool-details';
 /* Copyright (c) 2026 DeepSeek. MIT. Adapted from pinned Harness ui-trajectory/TrajectoryTable.tsx inspector; see PROVENANCE.md. */
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { structuredPatch } from 'diff';
-import type { InFlightAssistantMessage, TraceArtifact, TraceContentBlock, TraceDetail, TraceJson, TraceLiveInspection, TraceRecord, TraceToolDefinition, WorkflowNodeInstance } from '../../../../protocol/app-server/v107';
+import type { InFlightAssistantMessage, TraceArtifact, TraceContentBlock, TraceDetail, TraceJson, TraceLiveInspection, TraceRecord, TraceToolDefinition, WorkflowNodeInstance } from '../../../../protocol/app-server/v108';
 import { writeClipboard } from '../../presentation/primitives/clipboard';
 import { jsonLabels } from './json-labels';
 import { JsonTree } from '../../presentation/primitives/JsonTree';
@@ -155,7 +155,7 @@ function jsonStringWrapping(tx: Translate) {
 function Json({ value, label, preview = false, error = false }: { value: unknown; label: string; preview?: boolean; error?: boolean }) {
   const tx = useTranslation();
   const className = [preview ? trajectoryCss.jsonPreview : trajectoryCss.jsonPayload, error ? trajectoryCss.errorPayload : undefined].filter(Boolean).join(' ');
-  if (value === null || typeof value !== 'object' || isJsonNumber(value)) return <pre className={[trajectoryCss.payload, preview ? trajectoryCss.payloadPreview : undefined, error ? trajectoryCss.errorPayload : undefined].filter(Boolean).join(' ')}>{JSON.stringify(value)}</pre>;
+  if (value === null || typeof value !== 'object' || JSON.isRawJSON(value)) return <pre className={[trajectoryCss.payload, preview ? trajectoryCss.payloadPreview : undefined, error ? trajectoryCss.errorPayload : undefined].filter(Boolean).join(' ')}>{JSON.stringify(value)}</pre>;
   return <JsonTree data={value} label={label} labels={jsonLabels(tx)} stringWrapping={jsonStringWrapping(tx)} collapsedStringLines={preview ? 3 : 12} className={className} />;
 }
 
@@ -392,7 +392,7 @@ function ToolResult({ record, detail, preview = false }: { record: TraceRecord; 
   const error = result.outcome !== 'success';
   const artifacts = [...new Map([...record.attachments, ...result.attachments, ...blockArtifacts(result.blocks)].map(artifact => [artifact.artifact_id, artifact])).values()];
   const imageRead = !error && record.tool?.tool_id === READ_TOOL && artifacts.some(artifact => artifact.image);
-  const args = modelToolCall(detail?.arguments?.value)?.arguments;
+  const args = modelToolCall(detail?.arguments?.value);
   const path = args && typeof args === 'object' && 'path' in args && typeof args.path === 'string' ? args.path : undefined;
   const imageName = imageRead ? readImageName(path) ?? tx('tools:tool-card.read-image') : undefined;
   const blocks = imageRead ? result.blocks.filter(block => block.type !== 'text' || block.text.truncated || block.text.text !== READ_IMAGE_RECEIPT) : result.blocks;
@@ -584,9 +584,9 @@ export interface TrajectoryInspectorProps {
   facet: TrajectoryFacet;
   onFacet: (facet: TrajectoryFacet) => void;
   detail?: TraceDetail | undefined;
-  inputCut?:import('../../../../protocol/app-server/v107').CheckpointReadCut;
+  inputCut?:import('../../../../protocol/app-server/v108').ViewSources;
   inputReader?:import('../../client/trace').TraceFieldReader;
-  detailPage?:import('../../../../protocol/app-server/v107').CheckpointPage;
+  detailPage?:import('../../../../protocol/app-server/v108').CheckpointPage;
   detailReader?:import('../../client/trace').TraceFieldReader;
   messageHistory?: TrajectoryRowActions['messageHistory'];
   loading?: boolean | undefined;
@@ -705,7 +705,7 @@ export function TrajectoryInspector({ inputCut, inputReader, detailPage,detailRe
   const [programOpen, setProgramOpen] = useState(false);
   const programRun = useCodeModeRun({
     identity: JSON.stringify([detailReader?.scope, record.id]),
-    revision: detailPage?.read_cut.revision,
+    revision: detailPage?.read_cut.through,
     children: programOpen,
     cut: detailPage?.read_cut,
     domain: programDomain ?? undefined,

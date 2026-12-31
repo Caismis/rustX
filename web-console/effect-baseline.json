@@ -29,31 +29,11 @@
       },
       {
         "owner": "AppSurface",
-        "hash": "56220e3cfade"
-      },
-      {
-        "owner": "AppSurface",
         "hash": "7f72b408fa0a"
       },
       {
         "owner": "AppSurface",
-        "hash": "faae1f522d23"
-      },
-      {
-        "owner": "AppSurface",
-        "hash": "cebb8948486e"
-      },
-      {
-        "owner": "AppSurface",
-        "hash": "81eace1435ad"
-      },
-      {
-        "owner": "AppSurface",
         "hash": "46f5c22a9aa0"
-      },
-      {
-        "owner": "AppSurface",
-        "hash": "0882be430c8d"
       },
       {
         "owner": "AppSurface",
@@ -182,20 +162,6 @@
         "hash": "9b86b2a1f66a"
       }
     ],
-    "src/app/agent/Interactions.tsx": [
-      {
-        "owner": "Interactions",
-        "hash": "286b4a29b646"
-      },
-      {
-        "owner": "Interactions",
-        "hash": "7c074afee290"
-      },
-      {
-        "owner": "PendingQuestionnaire",
-        "hash": "206b9a244a54"
-      }
-    ],
     "src/app/agent/OpenWorkspace.tsx": [
       {
         "owner": "WorkspaceAction",
@@ -270,24 +236,16 @@
       {
         "owner": "NativeTurnDeliveries",
         "hash": "ce12132e2512"
-      },
-      {
-        "owner": "NativeTurnDeliveries",
-        "hash": "2a0908b2897c"
       }
     ],
     "src/app/agent/TurnNavigator.tsx": [
       {
         "owner": "TurnNavigator",
-        "hash": "b343a0a5a30f"
+        "hash": "e7808a634aba"
       },
       {
         "owner": "TurnNavigator",
         "hash": "421cb257ae65"
-      },
-      {
-        "owner": "TurnNavigation",
-        "hash": "9f3140bd5bce"
       },
       {
         "owner": "TurnRail",
@@ -304,22 +262,10 @@
         "hash": "3e59ab5bb8af"
       }
     ],
-    "src/app/agent/message-version-reading.ts": [
-      {
-        "owner": "useMessageVersions",
-        "hash": "85effa57093d"
-      }
-    ],
     "src/app/agent/session-panel-state.ts": [
       {
         "owner": "SessionPanelProvider",
         "hash": "a19c9549dfc4"
-      }
-    ],
-    "src/app/agent/useCompactionHistory.ts": [
-      {
-        "owner": "useCompactionHistory",
-        "hash": "b24da7a47ac6"
       }
     ],
     "src/app/agent/useComposerContent.ts": [
@@ -331,7 +277,7 @@
     "src/app/agent/useWorkflowContent.ts": [
       {
         "owner": "useWorkflowContent",
-        "hash": "87e8ee41e89b"
+        "hash": "2f75226ed1de"
       }
     ],
     "src/app/agent/user-message-edit.ts": [
@@ -909,7 +855,7 @@
       },
       {
         "owner": "WorkflowRunCanvas",
-        "hash": "d6c69b4549a5"
+        "hash": "ca56ad3aa544"
       },
       {
         "owner": "WorkflowRunCanvas",

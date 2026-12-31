@@ -24,7 +24,7 @@
 //!
 //! and, concurrently:
 //!
-//! RuntimeClientEndpoint::next_event
+//! RuntimeClientEndpoint::next_view
 //!   -> serde_json::to_string::<RuntimeClientProtocolEvent>
 //!   -> write one JSONL line
 //! ```
@@ -66,7 +66,7 @@
 use std::sync::{Arc, Mutex, Weak};
 
 use super::attachment::RuntimeAttachment;
-use super::host::{EventDelivery, EventSubscription, RuntimeClientHost};
+use super::host::{RuntimeClientHost, ViewDelivery, ViewSubscription};
 use crate::runtime_client::types::{
     RequestId, RuntimeClientError, RuntimeClientRequest, RuntimeClientResponse,
 };
@@ -270,7 +270,7 @@ impl RuntimeClientEndpoint {
     ///
     /// Panics only if the endpoint attachment lock is poisoned.
     #[must_use]
-    pub fn subscription(&self) -> Option<EventSubscription> {
+    pub fn subscription(&self) -> Option<ViewSubscription> {
         self.attachment
             .lock()
             .expect("runtime client endpoint lock poisoned")
@@ -281,21 +281,21 @@ impl RuntimeClientEndpoint {
 
     /// Waits for the next notification to frame.
     ///
-    /// Returns [`EventDelivery::Closed`] when the endpoint is unattached or
+    /// Returns [`ViewDelivery::Closed`] when the endpoint is unattached or
     /// has no active subscription. No lock is held across the await.
-    pub async fn next_event(&self) -> EventDelivery {
+    pub async fn next_view(&self) -> ViewDelivery {
         let Some(subscription) = self.subscription() else {
-            return EventDelivery::Closed;
+            return ViewDelivery::Closed;
         };
         subscription.next().await
     }
 
     /// Polls for the next notification to frame without waiting.
     #[must_use]
-    pub fn try_next_event(&self) -> EventDelivery {
+    pub fn try_next_view(&self) -> ViewDelivery {
         match self.subscription() {
             Some(subscription) => subscription.try_next(),
-            None => EventDelivery::Closed,
+            None => ViewDelivery::Closed,
         }
     }
 

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { mergeTranscriptPage, reduce } from "../src/presentation/projection.ts";
+import { mergeTranscriptPage, replaceFromSnapshot } from "../src/presentation/projection.ts";
 import { renderFooter } from "../src/ui/components/status.ts";
 import { plainText } from "../src/ui/theme.ts";
-import { runtimeCursor } from "./support/fixtures.ts";
+import { runtimeCursor, snapshot } from "./support/fixtures.ts";
 import { stateOf, transcriptString } from "./support/render.ts";
 
 const none = { names: [], total: 0 };
@@ -29,10 +29,10 @@ const expected = [
 ].join("\n");
 
 describe("configuration change notice", () => {
-  it("renders one concise notice from the live event and the paged row alike", () => {
-    const live = reduce(stateOf(), { cursor: runtimeCursor(1), event: { type: "configuration_applied", item, transcript_cursor: "7" } });
+  it("renders one concise notice from the current view and the paged row alike", () => {
+    const live = replaceFromSnapshot(snapshot({transcript:{entries:[{cursor:"7",item}]}}),runtimeCursor(1),stateOf());
     assert.equal(transcriptString(live), expected);
-    const paged = mergeTranscriptPage(stateOf(), { entries: [{ cursor: "7", item }] } as never);
+    const paged = mergeTranscriptPage(stateOf(), { entries: [{ cursor: "7", item }] });
     assert.equal(transcriptString(paged), expected);
   });
 

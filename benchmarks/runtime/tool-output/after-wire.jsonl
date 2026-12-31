@@ -1,0 +1,7 @@
+{"bytes": 0, "tool_content_bytes": 98, "continued": false, "reported_omitted": 0, "actual_omitted": 0, "preview_bytes": 0}
+{"bytes": 1024, "tool_content_bytes": 1122, "continued": false, "reported_omitted": 0, "actual_omitted": 0, "preview_bytes": 1024}
+{"bytes": 16384, "tool_content_bytes": 16482, "continued": false, "reported_omitted": 0, "actual_omitted": 0, "preview_bytes": 16384}
+{"bytes": 16385, "tool_content_bytes": 16868, "continued": true, "reported_omitted": 29, "actual_omitted": 29, "preview_bytes": 16384}
+{"bytes": 51200, "tool_content_bytes": 16868, "continued": true, "reported_omitted": 34847, "actual_omitted": 34847, "preview_bytes": 16384}
+{"bytes": 1048576, "tool_content_bytes": 16868, "continued": true, "reported_omitted": 1032225, "actual_omitted": 1032225, "preview_bytes": 16384}
+{"bytes": 104857600, "tool_content_bytes": 16868, "continued": true, "reported_omitted": 104841251, "actual_omitted": 104841251, "preview_bytes": 16384}

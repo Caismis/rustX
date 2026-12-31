@@ -151,7 +151,7 @@ impl AgentExecution<'_> {
                 None
             }
             Ok(StartAdjudication::Started((None, Some(event)))) => {
-                steering.open = false;
+                steering.target = crate::runtime::inbound::SteeringTarget::Completed;
                 self.precommitted_terminal = Some(event.event.clone());
                 self.terminal_emitted = true;
                 self.record_persisted_event(event);
@@ -254,7 +254,7 @@ mod tests {
             crate::scripted_suites::support::default_execution_policy(),
             runtime(&adapter),
             &tools,
-            crate::agent::AttemptLifecycle::inert(),
+            crate::agent::AttemptLifecycle::full_access(),
         )
         .unwrap();
         let (pause, control, _) = super::super::test_sync::StartBoundaryPause::install(true, false);

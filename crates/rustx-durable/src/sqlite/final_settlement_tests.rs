@@ -766,6 +766,35 @@ fn assert_adopted_items(
 }
 
 #[test]
+fn final_model_stages_producer_input_until_its_consuming_request() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("stage.db");
+    let id = ConversationId::generate();
+    let fixture =
+        FinalFixture::with_store(SqliteConversationStore::open(id.clone(), &path).unwrap());
+    let trigger = rustx_types::message::types::ProducerTrigger::Actionable;
+    let mut input = draft("producer message");
+    input.kind = trigger.inbound_kind();
+    input.source = rustx_types::message::types::UserSource::Runtime;
+    input.correlation = Some("producer:1".into());
+    let accepted = fixture.store.accept_inbound(input).unwrap();
+    let mut settlement = fixture.candidate(None);
+    settlement.boundary.as_mut().unwrap().pending = Some(crate::BoundaryInput::StageForRequest);
+    let committed = fixture.store.settle_model_turn(settlement).unwrap();
+    let boundary = committed.boundary.unwrap();
+    assert!(boundary.attempt_completed.is_none());
+    assert!(boundary.adopted.is_none());
+    let message = fixture.message.clone();
+    drop(fixture);
+    let reopened = SqliteConversationStore::open(id, &path).unwrap();
+    assert_eq!(reopened.load_canonical().unwrap(), [message]);
+    let pending = reopened.load_pending().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].message_id, accepted.message_id);
+    assert_eq!(pending[0].delivery.as_ref().unwrap().trigger, trigger);
+}
+
+#[test]
 fn final_model_adopts_finite_pending_order_without_terminal_and_assigns_cursors() {
     let fixture = FinalFixture::new();
     let first = fixture.store.accept_inbound(draft("first")).unwrap();
@@ -1421,7 +1450,7 @@ fn publication_header_reuses_one_body_capture() {
             };
         }
         let before = fixture.store.observation_read_cut().unwrap();
-        observation::take_publication_capture_work();
+        observation::index::take_publication_captures();
         let mut candidate = fixture.candidate(None);
         if tool {
             candidate.boundary = None;
@@ -1435,8 +1464,8 @@ fn publication_header_reuses_one_body_capture() {
             "{kind}"
         );
         assert_eq!(
-            observation::take_publication_capture_work(),
-            (1, 0),
+            observation::index::take_publication_captures(),
+            1,
             "{kind}"
         );
         let actual = publication_display_rows(&fixture.store);
@@ -1482,12 +1511,12 @@ fn publication_header_keeps_shared_failure_repair_and_custom_trigger_order() {
             fixture.store.lock().unwrap().execute_batch(sql).unwrap();
         }
         original.store.lock().unwrap().execute_batch("CREATE TEMP TRIGGER original_display_order AFTER INSERT ON entries BEGIN SELECT NEW.message_ordinal; END").unwrap();
-        observation::take_publication_capture_work();
+        observation::index::take_publication_captures();
         let settle = |fixture: &FinalFixture| {
             fixture.store.settle_model_turn(fixture.candidate(None)).unwrap()
         };
         let actual = settle(&prepared);
-        let work = observation::take_publication_capture_work();
+        let work = observation::index::take_publication_captures();
         let expected = settle(&original);
         assert_eq!(
             publication_display_rows(&prepared.store),
@@ -1509,7 +1538,7 @@ fn publication_header_keeps_shared_failure_repair_and_custom_trigger_order() {
             prepared.store.load_canonical().unwrap(),
             original.store.load_canonical().unwrap()
         );
-        assert_eq!(work, (1, 0), "{fault}");
+        assert_eq!(work, 1, "{fault}");
         if fault == "header_before_t" {
             let connection = prepared.store.lock().unwrap();
             assert!(

@@ -1,19 +1,19 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { CheckpointPage, CheckpointReadCut, TraceInspectionCompactionCall, TraceInspectionCompactionCalls } from '../../protocol/app-server/v107';
+import type { CheckpointPage, ViewSources, TraceInspectionCompactionCall, TraceInspectionCompactionCalls } from '../../protocol/app-server/v108';
 import { CompactionInspection } from '../src/app/trajectory/CompactionInspection';
 import { compactionPageOffset, compactionRequestsPage } from '../src/client/compaction-inspection';
 import type { TraceFieldReader } from '../src/client/trace';
 import { checkpoint, snapshot } from './fixture';
 
 afterEach(cleanup);
-const cut: CheckpointReadCut = { ...checkpoint(snapshot()).read_cut, through: '100' };
+const cut: ViewSources = { ...checkpoint(snapshot()).read_cut, through: '100' };
 const domain = 'trace.records.10.detail.calls';
 const call = (id: string, started = '10'): TraceInspectionCompactionCall => ({ call_id: id, started_sequence: started,
   outcome: 'completed', settled_sequence: '90', strategy: 'native', request_count: '1', requests_domain: `${domain}.${id}.requests` });
 const calls = (items: TraceInspectionCompactionCall[], total = String(items.length), next?: string): TraceInspectionCompactionCalls => ({ domain, total, items, next_offset: next });
-function page(cut: CheckpointReadCut, domain: string, values: { id: string; offset: string; value: unknown }[], total = String(values.length), next?: string): CheckpointPage {
-  return { read_cut: cut, cursor: cut.revision, domain, total, next_offset: next, collections: [],
+function page(cut: ViewSources, domain: string, values: { id: string; offset: string; value: unknown }[], total = String(values.length), next?: string): CheckpointPage {
+  return { read_cut: cut, domain, total, next_offset: next, collections: [],
     items: values.map(item => ({ identity: item.id, offset: item.offset, value: item.value, content: [], deferred: false, body_complete: true })) };
 }
 function request(selected: TraceInspectionCompactionCall, provider = 'historical-provider') {
@@ -22,7 +22,7 @@ function request(selected: TraceInspectionCompactionCall, provider = 'historical
     usage: { input_tokens: '18446744073709551615', output_tokens: '0', details: {} }, request_evidence: null,
     ignored_private_body: { system_prompt: 'TRUSTED INPUT MUST NOT DISPLAY', reasoning: 'PRIVATE REASONING' } };
 }
-const requestPage = (cut: CheckpointReadCut, selected: TraceInspectionCompactionCall, provider?: string) => page(cut, selected.requests_domain,
+const requestPage = (cut: ViewSources, selected: TraceInspectionCompactionCall, provider?: string) => page(cut, selected.requests_domain,
   [{ id: `request-${selected.call_id}`, offset: '0', value: request(selected, provider) }]);
 function reader(scope: string, read: TraceFieldReader['page']): TraceFieldReader {
   return { scope, page: read, value: async () => { throw Error('No original value read'); }, content: async () => { throw Error('No original content read'); } };
@@ -122,7 +122,7 @@ it('retains a selected Call beyond the first page when the native cut advances',
   fireEvent.change(screen.getByRole('combobox'), { target: { value: 'B' } });
   expect(await screen.findByText('provider-B')).toBeTruthy();
   const later = { ...cut, revision: '2', through: '101' };
-  const read = vi.fn(async (_cut: CheckpointReadCut, requested: string) => requested === domain
+  const read = vi.fn(async (_cut: ViewSources, requested: string) => requested === domain
     ? page(later, domain, [{ id: b.call_id, offset: b.started_sequence, value: b }], '2')
     : requestPage(later, b, 'provider-B-new'));
   view.rerender(<CompactionInspection initial={calls([a], '2', '10')} cut={later} reader={reader('same-source', read)}/>);

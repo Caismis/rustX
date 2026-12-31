@@ -1,7 +1,8 @@
 import { threadFor } from '../../protocol/app-server/testing.ts';
 import { domainReceipt } from './fixture';
-import { settingsReceipt } from './fixture';
-import { contentAdvance } from './fixture';
+import { readCut, settingsReceipt } from './fixture';
+import { RpcFailure } from '../src/client/errors';
+
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { ConversationHeader } from '../src/app/agent/ConversationHeader';
 import { HomeSidebar } from '../src/presentation/sidebar/HomeSidebar';
@@ -9,13 +10,14 @@ import { WorkspaceNavigation } from '../src/workspaces/WorkspaceNavigation';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { App } from '../src/app/App';
+import { PreviewWorkspaceOwner } from '../src/app/preview-workspace';
 import { AgentComposer } from '../src/app/agent/AgentComposer';
 import { AppFrame } from '../src/presentation/layout/AppFrame';
 import { modelPreferences, NewSessionModelPreference, selectSessionModel } from '../src/app/model-preference';
 import { inputTrigger } from '../src/app/composer/input-trigger';
 import { cfg3Source, cfg3Effective } from './cfg3-data';
 import { Server, snapshot, endpoint } from './fixture';
-import type { CatalogModelView, RuntimeClientEvent, RuntimeClientSnapshot, SessionModelConfig, SourceSettings } from '../../protocol/app-server/v107';
+import type { CatalogModelView, RuntimeClientSnapshot, SessionModelConfig, SourceSettings } from '../../protocol/app-server/v108';
 import { firstSubmissions } from '../src/app/new-conversation/first-submit';
 
 vi.mock('../src/app/agent/AgentComposer', async original => {
@@ -36,9 +38,7 @@ function live(text = 'first token'): RuntimeClientSnapshot {
 }
 it('streaming publications update the transcript but do not render AppFrame or composer; local clock ticks stay local', async () => {
   await server.attached('A');
-  const emit = (event: RuntimeClientEvent) => server.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target: server.target('A'), cursor: String(++server.cursor), event } });
-  emit({ type: 'attempt_started', attempt_id: 'exact-attempt' });
-  emit({ type: 'assistant_message_started', attempt_id: 'exact-attempt', message_id: 'exact-message', request_id: 'request' });
+  server.durableUpdate('A', live(''));
   localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint, openViews: ['A'], route: { kind: 'session', sessionId: 'A' } }));
   await act(async () => { render(<App client={server.client} workspaceHost={server.workspaceHost}/>); });
   const message = input(), seat = message.closest('[data-composer-seat]'), header = screen.getByLabelText('Session title').closest('header');
@@ -46,7 +46,7 @@ it('streaming publications update the transcript but do not render AppFrame or c
   const frameCalls = vi.mocked(AppFrame).mock.calls.length, composerCalls = vi.mocked(AgentComposer).mock.calls.length;
   const reads = server.requests.filter(row => row.request.method === 'session/checkpoint').length;
   for (let index = 0; index < 5; index++) await act(async () => {
-    emit(contentAdvance({attempt_id:'exact-attempt',message_id:'exact-message',block_index:0,kind:'text',delta:String(index)}, index, index + 1));
+    server.durableUpdate('A', live('01234'.slice(0, index + 1)));
   });
   expect(screen.getByText('01234')).toBeTruthy();
   expect(server.requests.filter(row => row.request.method === 'session/checkpoint')).toHaveLength(reads);
@@ -57,11 +57,12 @@ it('streaming publications update the transcript but do not render AppFrame or c
   expect(document.activeElement).toBe(message); expect([message.selectionStart, message.selectionEnd]).toEqual([4, 7]);
   expect(message.value).toBe('untouched draft'); expect(header?.textContent).not.toContain('/workspace');
   vi.useFakeTimers(); vi.setSystemTime(new Date('2026-09-25T00:00:00Z'));
-  await act(async () => emit({ type: 'attempt_started', attempt_id: 'clock-attempt' }));
+  await act(async () => server.durableUpdate('A',{...snapshot(),attempt:{attempt_id:'clock-attempt',turn:0,phase:{type:'running'}}}));
   expect(vi.mocked(AgentComposer).mock.calls.length).toBeGreaterThan(composerCalls);
   expect(vi.mocked(AppFrame).mock.calls.length).toBe(frameCalls);
   const clock = live(); clock.transcript.statistics!.latest_turn!.attempt_id = 'clock-attempt';
-  await act(async () => emit({ type: 'read_domains_updated', transcript: clock.transcript, trace: clock.trace, todos: clock.todos }));
+  clock.attempt!.attempt_id = 'clock-attempt';
+  await act(async () => server.durableUpdate('A',clock));
   const before = [vi.mocked(AppFrame).mock.calls.length, vi.mocked(AgentComposer).mock.calls.length];
   await act(async () => vi.advanceTimersByTime(5000));
   expect(screen.getByText('Deep diving for 5s ···')).toBeTruthy();
@@ -181,11 +182,13 @@ it.each([false, true])('a confirmed native model selection seeds the next Sessio
   await act(async () => fireEvent.click(screen.getByRole('menuitemradio', { name: 'fixture/chosen' })));
   if (navigate) {
     const request = await server.waitFor('session/setModel', 1);
+    server.commit(request);
     await act(async () => fireEvent.click(screen.getAllByRole('button', { name: 'New Conversation' })[0]));
     await act(async () => server.reply(request));
   }
   expect(modelPreferences().read(endpoint)).toEqual({ model: 'fixture/chosen' });
-  expect(server.client.getSnapshot().views.B.snapshot!.model!.configured).toEqual({ model: 'fixture/root' });
+  expect(server.snapshots.get('B')!.model!.configured).toEqual({ model: 'fixture/root' });
+  expect(server.client.getSnapshot().views.B.snapshot).toBeUndefined();
   if (!navigate) await act(async () => fireEvent.click(screen.getAllByRole('button', { name: 'New Conversation' })[0]));
   await waitFor(() => expect(screen.getByRole('button', { name: 'Model and thinking effort' }).textContent).toContain('fixture/chosen'));
   expect(server.requests.filter(row => row.request.method === 'session/setModel')).toHaveLength(1);
@@ -385,6 +388,101 @@ it('restoring a cold selected view does not retire its own in-flight admission',
   expect(server.client.getSnapshot().views.A.tracePreview).toBeUndefined();
 });
 
+async function observedModel() {
+  await server.connect(); nativeModel(); server.idleHistory.add('A');
+  const saved = server.snapshots.get('A')!;
+  saved.transcript.source_cut = { read: readCut(), ledger_through: '0', transcript_total: '0', surface_revision: '0', inherited_through: '0' };
+  server.handlers.set('session/historyPage', () => ({ type: 'checkpoint_page', page: domainReceipt('projections', []).page }));
+  return saved;
+}
+
+async function chooseReplacement(trigger: HTMLElement) {
+  fireEvent.click(trigger);
+  const drill = screen.queryByRole('menuitem', { name: 'Model' });
+  if (drill) fireEvent.click(drill);
+  await act(async () => fireEvent.click(screen.getByRole('menuitemradio', { name: 'fixture/chosen' })));
+}
+
+it.each(['confirm', 'reject'])('Send from observed history waits for the model choice made before resume (%s)', async outcome => {
+  const saved = await observedModel();
+  server.handlers.set('session/settings', () => settingsReceipt({ cwd: '/workspace/A', model: saved.model!.configured }));
+  server.held.add('thread/resume');
+  server.held.add('session/setModel');
+  if (outcome === 'reject') server.handlers.set('session/setModel', () => { throw new RpcFailure({ code: -32000, message: 'Model removed' }); });
+  await act(async () => { render(<App client={server.client} workspaceHost={host()}/>); });
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session A' })));
+  fireEvent.change(input(), { target: { value: 'Only with the chosen model' } });
+  await chooseReplacement(screen.getByRole('button', { name: 'Model and thinking effort' }));
+  const opening = await server.waitFor('thread/resume', 1);
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })));
+  await server.waitFor('session/submissionIntent', 1);
+  await act(async () => server.reply(opening));
+  const choice = await server.waitFor('session/setModel', 1);
+  expect(choice.params).toMatchObject({ config: { model: 'fixture/chosen' } });
+  const effects = () => server.requests.map(row => row.request.method).filter(method => ['thread/resume', 'session/setModel', 'turn/start'].includes(method));
+  expect(effects()).toEqual(['thread/resume', 'session/setModel']);
+  await act(async () => server.reply(choice));
+  if (outcome === 'reject') {
+    await waitFor(() => expect(firstSubmissions(server.client).session('A')?.phase).toBe('failed'));
+    expect(input().value).toBe('Only with the chosen model');
+    expect(effects()).toEqual(['thread/resume', 'session/setModel']);
+  } else {
+    expect(server.client.getSnapshot().views.A.snapshot?.model?.configured.model).toBe('fixture/chosen');
+    expect(effects()).toEqual(['thread/resume', 'session/setModel', 'turn/start']);
+    expect((await server.waitFor('turn/start', 1)).params).toMatchObject({ content: [{ type: 'text', text: 'Only with the chosen model' }] });
+  }
+});
+
+it.each(['replace', 'reject', 'empty'])('gates a removed observed model until the replacement is confirmed (%s)', async outcome => {
+  const saved = await observedModel();
+  saved.attempt = { attempt_id: 'previous', turn: 1, phase: { type: 'settled', outcome: { type: 'cancelled', reason: 'user_requested' } } };
+  saved.model_status = { available: false, body_deferred: false, binding_revision: '1' };
+  const configured = { model: 'fixture/removed', auxiliary: { mode: 'explicit' as const, model: 'fixture/root' } };
+  saved.model!.configured = configured;
+  server.handlers.set('session/settings', () => settingsReceipt({ cwd: '/workspace/A', model: configured }));
+  const workspace = host();
+  if (outcome === 'empty') (await workspace.configureWorkspace()).projection.session_models = { kind: 'unavailable', diagnostic: 'No models' };
+  await act(async () => { render(<App client={server.client} workspaceHost={workspace}/>); });
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session A' })));
+  const unavailable = 'This conversation’s model is unavailable. Choose another model to continue.';
+  expect(await screen.findByText(unavailable)).toBeTruthy();
+  const trigger = screen.getByRole('button', { name: 'Model and thinking effort' });
+  expect(trigger.textContent).toContain(configured.model);
+  fireEvent.change(input(), { target: { value: 'Keep this draft' } });
+  const send = screen.getByRole('button', { name: 'Send' });
+  expect(send).toHaveProperty('disabled', true);
+  fireEvent.keyDown(input(), { key: 'Enter' });
+  expect(server.requests.filter(row => ['thread/resume', 'session/submissionIntent', 'turn/start'].includes(row.request.method))).toEqual([]);
+  if (outcome === 'empty') return;
+  if (outcome === 'reject') server.handlers.set('session/setModel', () => {
+    throw new RpcFailure({ code: -32000, message: 'Operation rejected', data: { kind: 'model_unavailable', diagnostic: configured.model } });
+  });
+  if (outcome === 'replace') server.held.add('session/setModel');
+  await chooseReplacement(trigger);
+  if (outcome === 'reject') {
+    expect(await screen.findByText('fixture/removed (model_unavailable)')).toBeTruthy();
+    expect(screen.getByText(unavailable)).toBeTruthy();
+    expect(send).toHaveProperty('disabled', true);
+  } else {
+    const selection = await server.waitFor('session/setModel', 1);
+    server.held.add('session/checkpoint');
+    server.held.add('session/subscribe');
+    await act(async () => server.reply(selection));
+    for (const method of ['session/checkpoint', 'session/subscribe'] as const) {
+      const refreshing = await server.waitFor(method, 2);
+      expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+      expect(screen.getByRole('button', { name: 'Send' })).toHaveProperty('disabled', true);
+      await act(async () => server.reply(refreshing));
+    }
+    await waitFor(() => expect(send).toHaveProperty('disabled', false));
+    expect(screen.queryByText(unavailable)).toBeNull();
+  }
+  expect(input().value).toBe('Keep this draft');
+  expect(server.requests.filter(row => row.request.method === 'session/setModel').map(row => row.request.params)).toMatchObject([
+    { config: { model: 'fixture/chosen', auxiliary: configured.auxiliary } },
+  ]);
+});
+
 it('cold composer reads native model and whole-conversation usage before runtime is ready', async () => {
   await server.connect(); nativeModel(); server.held.add('thread/resume');
   server.snapshots.get('A')!.transcript.statistics = { turns: '8', steps: '46', completed_responses: '8', model_requests: '46', requests_with_usage: '46', reported_usage: { input_tokens: "900000", output_tokens: "100000", total_tokens: "1000000" } };
@@ -425,6 +523,42 @@ it('cold /model uses the workspace catalog and applies the last choice before th
   expect(server.client.getSnapshot().views.A.snapshot?.model?.configured.model).toBe('fixture/chosen');
   expect(server.client.getSnapshot().views.A.modelIntent).toBeUndefined();
   await act(async () => server.reply(start));
+});
+
+it('leaves a retained preview idle while Settings hides Home and resumes once on return', async () => {
+  const selected = vi.spyOn(PreviewWorkspaceOwner.prototype, 'selectSession');
+  await server.connect();
+  nativeModel();
+  await act(async () => { render(<App client={server.client} workspaceHost={server.workspaceHost}/>); });
+  const click = (name: string) => act(async () => fireEvent.click(screen.getByRole('button', { name })));
+  await click('Open Session A');
+  const owner = selected.mock.contexts.at(-1);
+  selected.mockRestore();
+  if (!(owner instanceof PreviewWorkspaceOwner)) throw new Error('Missing preview owner');
+  const file = { scope: { conversation_id: 'original', device: '1', inode: '2' }, path: 'sub/file.md', name: 'file.md', description: 'Report', mime_type: 'text/markdown' };
+  await act(async () => {
+    owner.openPreview({ source: { kind: 'session_file', conversationId: 'conversation-A', locator: { type: 'by_message_id', message_id: 'canonical-tool' }, index: 0, file }, name: file.name, image: false });
+  });
+  await click('Open Session B');
+  server.idleHistory.add('A');
+  server.requests.length = 0;
+  const admit = server.client.admitSessionOperation.bind(server.client);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  vi.spyOn(server.client, 'admitSessionOperation').mockImplementation(async (id, current) => {
+    if (id === 'A' && owner.getSnapshot().mode === 'preview') await gate;
+    return admit(id, current);
+  });
+  await click('Open Session A');
+  expect(server.client.isAttachmentPreparing('A')).toBe(true);
+  await click('Settings');
+  await act(async () => release());
+  const resumes = () => server.requests.filter(row => row.request.method === 'thread/resume');
+  expect(resumes()).toHaveLength(0);
+  expect(server.client.getSnapshot().views.A.passiveHistory).toBe('observing');
+  await click('Home');
+  expect(resumes()).toHaveLength(1);
+  expect(owner.getSnapshot().leases.size).toBe(1);
 });
 
 it.each(['release', 'switch'] as const)('Composer controls agree with synchronous %s revocation while the native reply is held', async transition => {

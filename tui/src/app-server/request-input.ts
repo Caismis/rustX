@@ -1,15 +1,15 @@
 import { sameTarget } from '../../../protocol/app-server/attachment-identity.ts';
-import { checkpointReadCutKey } from '../../../protocol/app-server/content-identity.ts';
+import { traceSourceKey, viewSourcesKey } from '../../../protocol/app-server/content-identity.ts';
 import { validateObservationCut } from '../../../protocol/app-server/observation.ts';
 import { readTraceSelectedWindow } from '../../../protocol/app-server/trace-field.ts';
 import { validateCanonicalInspectionPage } from '../../../protocol/app-server/trace-inspection.ts';
-import type { CheckpointPage, CheckpointReadCut, TracePage, TraceRecord, TraceRequestSummary } from '../../../protocol/app-server/v107.ts';
+import type { CheckpointPage, ViewSources, TracePage, TraceRecord, TraceRequestSummary } from '../../../protocol/app-server/v108.ts';
 import type { SessionReadPort } from './session-readers.ts';
 
 export interface InputSelection {
   record: TraceRecord;
   request: TraceRequestSummary;
-  cut?: CheckpointReadCut;
+  cut?: ViewSources;
   title: string;
 }
 
@@ -24,7 +24,7 @@ export async function requestChoices(port: SessionReadPort, before?: string) {
   return { page, choices: requestSelections(page), records: page.records, before: page.next_cursor ?? undefined };
 }
 
-export function requestSelections(page: TracePage, snapshotCut?: CheckpointReadCut) {
+export function requestSelections(page: TracePage, snapshotCut?: ViewSources) {
   const choices: InputSelection[] = [];
   for (let index = page.records.length - 1; index >= 0; index--) {
     const record = page.records[index]!;
@@ -46,7 +46,7 @@ export function requestSelections(page: TracePage, snapshotCut?: CheckpointReadC
 
 export class FrozenInputReader {
   readonly #port: SessionReadPort;
-  readonly #cut: CheckpointReadCut;
+  readonly #cut: ViewSources;
   readonly #id: string;
   readonly #root: string;
   readonly #target: ReturnType<SessionReadPort['target']>;
@@ -57,7 +57,7 @@ export class FrozenInputReader {
   constructor(port: SessionReadPort, selection: InputSelection) {
     const { record, cut } = selection;
     if (!cut || !/^trace:[0-9]+$/.test(record.id)) throw Error('Request source unavailable.');
-    validateObservationCut(cut, port.target().conversation_id, null, cut.revision);
+    validateObservationCut(cut, port.target().conversation_id, null);
     this.#target = port.target();
     this.#port = port;
     this.#cut = cut;
@@ -66,7 +66,7 @@ export class FrozenInputReader {
   }
 
   matches(selection: InputSelection) {
-    return this.#current() && selection.record.id === this.#id && selection.cut != null && checkpointReadCutKey(selection.cut) === checkpointReadCutKey(this.#cut);
+    return this.#current() && selection.record.id === this.#id && selection.cut != null && traceSourceKey(selection.cut) === traceSourceKey(this.#cut);
   }
 
   #current() {
@@ -80,10 +80,10 @@ export class FrozenInputReader {
     const held = this.#pages.get(key);
     if (held) return held;
     const cut = this.#cut;
-    const work = this.#port.call('conversation/checkpointPage', {
-      target: this.#target, agent_id: null, cut, domain, offset, limit: 16,
+    const work = this.#port.call('session/tracePage', {
+      ...this.#port.history(), cut, domain, offset, limit: 16,
     }, 'checkpoint_page').then(({ page }) => {
-      if (!this.#current() || page.domain !== domain || page.cursor !== cut.revision || checkpointReadCutKey(page.read_cut) !== checkpointReadCutKey(cut)) throw Error('Request page unavailable.');
+      if (!this.#current() || page.domain !== domain || viewSourcesKey(page.read_cut) !== viewSourcesKey(cut)) throw Error('Request page unavailable.');
       validateCanonicalInspectionPage(page, offset, this.#totals.get(domain) ?? page.total, offset > 0);
       this.#totals.set(domain, page.total);
       return page;
@@ -99,8 +99,8 @@ export class FrozenInputReader {
     const key = JSON.stringify([field, ordinal, path, offset]);
     const held = this.#ranges.get(key);
     if (held) return held;
-    const work = readTraceSelectedWindow(source, cut, offset, async at => (await this.#port.call('conversation/checkpointValueRead', {
-      target: this.#target, agent_id: null, cut, ...source, offset: at, max_bytes: 8192,
+    const work = readTraceSelectedWindow(source, cut, offset, async at => (await this.#port.call('session/traceValueRead', {
+      ...this.#port.history(), cut, ...source, offset: at, max_bytes: 8192,
     }, 'checkpoint_value_chunk')).chunk, () => this.#current(), end).catch(error => { this.#ranges.delete(key); throw error; });
     this.#ranges.set(key, work);
     return work;

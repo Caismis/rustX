@@ -62,7 +62,7 @@ import { CommandDispatcher } from "../commands/dispatcher.ts";
 import type { ExpandTarget, PreferenceChange } from "../commands/outcome.ts";
 import type { DebugDiagnostics } from "../commands/presentation.ts";
 import { CODE_MODE_PAGE_SIZE, codeModeChild, codeModeDomain } from '../../../protocol/app-server/code-mode.ts';
-import type { CheckpointReadCut, CodeModeObservation } from '../../../protocol/app-server/v107.ts';
+import type { ViewSources, CodeModeObservation } from '../../../protocol/app-server/v108.ts';
 import { correlateTools } from "../presentation/tools.ts";
 import type { PresentationState } from "../presentation/state.ts";
 import type { AppServerHost } from "../app-server/host.ts";
@@ -153,7 +153,7 @@ type PendingSessionConnection = ConnectingSession & {
 };
 
 type CodeModePageRead = {
-  cut: CheckpointReadCut;
+  cut: ViewSources;
   depth: number;
   view?: CodeModeObservation;
 };
@@ -373,6 +373,7 @@ export class RustxTuiApp {
       replacement = await this.#reconnect();
       replacement.inheritModelSelectionUncertainty(oldHost);
       replacement.inheritInputUncertainty(oldHost);
+      await replacement.client.restoreProviders(oldHost.client);
       let focus = focused;
       let observedDeletion: SessionDeleteResult | undefined;
       if (deletionTarget !== undefined) {
@@ -399,8 +400,9 @@ export class RustxTuiApp {
         await this.#focusSession(focus.sessionId, focus.nodeId, undefined, undefined, this.#presentationLease(), false, focus);
         if (this.#quitting || this.#finished || this.#host !== replacement) return;
         if (replacement.client.closed !== undefined) throw replacement.client.closed;
-        if (this.#session === undefined) { this.#reconnectChild = undefined; return; }
       }
+      replacement.restoreStatusInterests(oldHost);
+      if (focus && !this.#session) { this.#reconnectChild = undefined; return; }
       const session = this.#session;
       if (session !== undefined && this.#reconnectChild !== undefined) this.#openChildTranscript(this.#reconnectChild);
       this.#reconnectChild = undefined;
@@ -541,12 +543,6 @@ export class RustxTuiApp {
     this.#refreshDraftLabel();
   }
 
-  /**
-   * Moves the terminal's focus to a different Session.
-   *
-   * Attach is idempotent per Session on one connection, so returning to a
-   * Session reuses the attachment and its continuously followed projection.
-   */
   async #focusSession(
     sessionId: string,
     nodeId: string | undefined,
@@ -582,6 +578,7 @@ export class RustxTuiApp {
       return;
     }
     this.#switching = true;
+    const leaving = this.#session;
     const previousDraft = this.#draft;
     this.#captureDraft();
     const host = this.#host;
@@ -609,6 +606,7 @@ export class RustxTuiApp {
     this.#editor.disableSubmit = true;
     if (!existing?.controlReady || changingNode) this.#renderConnecting();
     let installed: AppServerSession | undefined;
+    let acquired: AppServerSession | undefined;
     try {
       const selection = nodeId === undefined ? await host.readSession(sessionId) : undefined;
       const selectedNode = nodeId ?? selection!.active_node;
@@ -625,12 +623,13 @@ export class RustxTuiApp {
       const next = resident ?? (changingNode
         ? await host.openNode(sessionId, selectedNode, () => beginConnecting(selectedNode))
         : await host.attach(sessionId, selectedNode, previous, selectedThread));
+      acquired = next;
       if (!this.#isCurrentPresentationLease(lease) || this.#host !== host) return;
       if (targetConversation !== undefined && next.target.conversation_id !== targetConversation) {
         throw new Error('The attached Conversation changed. Original input remains in its previous Conversation draft; select the current target explicitly.');
       }
       connection.prepared = next;
-      if (!resident || !next.controlReady) await next.resync();
+      if (!next.controlReady) await next.resync();
       while (connection.intent) {
         const intent = connection.intent;
         await intent;
@@ -687,6 +686,14 @@ export class RustxTuiApp {
         `could not open Session ${sessionId}: ${compactDiagnostic(error)} · Input retained; nothing sent.`,
       );
     } finally {
+      if (this.#host === host && !host.client.closed) {
+        for (const session of new Set([leaving, acquired])) {
+          if (!session || this.#session === session || session.serverClosed) continue;
+          void host.detach(session.sessionId, session).catch(error => {
+            if (this.#host === host && !this.#finished) this.#showTransient('error', compactDiagnostic(error));
+          });
+        }
+      }
       if (this.#host === host && !this.#recovering) this.#switching = false;
       if (!this.#finished) {
         this.#editor.disableSubmit = this.#switching || this.#quitting || this.#recovering || this.#host.client.closed !== undefined;

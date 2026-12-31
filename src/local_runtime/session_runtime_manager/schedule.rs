@@ -578,10 +578,9 @@ impl SessionRuntimeManager {
                             return Err(error("Scheduler storage flight capacity exhausted"));
                         }
                         let flight = StorageFlight::new(binding.clone());
-                        state.entries.insert(
-                            binding.conversation_id.clone(),
-                            Entry::StorageOnly(flight.clone()),
-                        );
+                        state
+                            .entries
+                            .insert(&binding.conversation_id, Entry::StorageOnly(flight.clone()));
                         self.spawn_schedule_storage(
                             flight.clone(),
                             controller.clone(),

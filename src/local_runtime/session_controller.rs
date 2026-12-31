@@ -20,7 +20,7 @@ pub(crate) struct SessionStatisticsReading {
     pub(crate) conversation_id: crate::runtime::identity::ConversationId,
     pub(crate) statistics: crate::observation::statistics::ConversationStatistics,
     pub(crate) occupancy: Option<crate::observation::occupancy::RuntimeClientContextOccupancy>,
-    pub(crate) read_cut: crate::observation::cut::CheckpointReadCut,
+    pub(crate) read_cut: crate::observation::cut::ViewSources,
 }
 
 /// Retained allocation admission. Different Conversations may be held together.
@@ -213,6 +213,7 @@ mod settings;
 #[cfg(test)]
 mod tests;
 mod trace_lineage;
+pub(crate) use trace_lineage::TraceFilter;
 mod uploads;
 
 pub(crate) enum SessionCreationId {
@@ -506,8 +507,9 @@ impl SessionController {
             .catalog
             .lock()
             .await
-            .lineage(id, node)
-            .map(|(node, _)| node)?;
+            .selected_lineage(id, node)?
+            .0
+            .clone();
         if node.archived {
             return Err(SessionError::Catalog {
                 detail: "archived Threads cannot execute".into(),

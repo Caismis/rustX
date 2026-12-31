@@ -21,7 +21,7 @@ pub(crate) fn selection(domain: &str) -> Option<OccupancyModelSource> {
 
 pub(crate) fn value_read(
     store: &dyn crate::durable::ConversationStore,
-    cut: &crate::observation::cut::CheckpointReadCut,
+    cut: &crate::observation::cut::ViewSources,
     domain: &str,
     item_offset: u64,
     path: &[String],
@@ -62,7 +62,7 @@ pub(crate) fn value_read(
 
 pub(crate) fn page(
     store: &dyn crate::durable::ConversationStore,
-    cut: &crate::observation::cut::CheckpointReadCut,
+    cut: &crate::observation::cut::ViewSources,
     domain: &str,
     offset: u64,
     limit: usize,
@@ -103,7 +103,6 @@ pub(crate) fn page(
         });
     }
     Ok(super::checkpoint::CheckpointPage {
-        cursor: super::RuntimeClientCursor::new(cut.revision),
         read_cut: cut.clone(),
         domain: domain.into(),
         total: 1,

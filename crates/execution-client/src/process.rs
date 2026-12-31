@@ -2408,7 +2408,12 @@ async fn run_operation(
         use std::os::unix::process::ExitStatusExt as _;
         let signal = termination.exit_status.and_then(|status| status.signal());
         let (result, _) = capture
-            .finish(!output_failed, witness.start_crossed(), signal)
+            .finish(
+                !output_failed,
+                witness.start_crossed(),
+                signal,
+                allocate_capture,
+            )
             .await;
         let mut guard = inner.lock().expect("operation registry");
         if let Some(Record::Full(op)) = guard.records.get_mut(&key.operation) {
@@ -5611,6 +5616,60 @@ mod tests {
         }
     }
 
+    fn cancel_during_spill(
+        server: &mut std::os::unix::net::UnixStream,
+        overflow: &ProcessOperationKey,
+        other: ProcessOperationKey,
+    ) -> rustx_execution_protocol::ControlPoll {
+        use rustx_execution_protocol::transport::{read_record, write_record};
+        use rustx_execution_protocol::{ControlPoll, ControlReply, ControlRequest, ControlTurn};
+
+        let mut poll: ControlPoll = read_record(server).unwrap();
+        let cancel = std::time::Instant::now();
+        for (request, receipt) in [
+            (
+                ControlRequest::CancelProcess {
+                    key: overflow.clone(),
+                },
+                ControlReply::ProcessCancelled {
+                    key: overflow.clone(),
+                    disposition: ProcessCancelDisposition::CancellationRequested,
+                },
+            ),
+            (
+                ControlRequest::CancelProcess { key: other.clone() },
+                ControlReply::ProcessCancelled {
+                    key: other,
+                    disposition: ProcessCancelDisposition::CancelledBeforeStart,
+                },
+            ),
+            (
+                ControlRequest::Health { nonce: 7.into() },
+                ControlReply::Healthy { nonce: 7.into() },
+            ),
+        ] {
+            write_record(
+                server,
+                &ControlTurn {
+                    sequence: poll.sequence,
+                    health: poll.health,
+                    request: Some(request),
+                },
+            )
+            .unwrap();
+            poll = read_record(server).unwrap();
+            assert_eq!(poll.receipt, Some(receipt));
+            if std::env::var_os("RUSTX_FILE_TOOL_MEASUREMENT").is_some() {
+                eprintln!(
+                    "control_ack_us {} {:?}",
+                    cancel.elapsed().as_micros(),
+                    poll.receipt
+                );
+            }
+        }
+        poll
+    }
+
     #[test]
     fn lazy_foreground_allocation_does_not_block_cancel_or_health() {
         use rustx_execution_protocol::transport::{read_record, write_record};
@@ -5623,7 +5682,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let adm = admission(dir.path());
         let ops = Arc::new(Operations::new(adm.clone()).unwrap());
-        let overflow = register_bash_capture(&ops, &adm, "printf '%65536s' ''", false);
+        let overflow = register_bash_capture(&ops, &adm, "head -c 104857600 /dev/zero", false);
         let other = fresh_key(&adm);
         assert_eq!(
             register(&ops, &other, &spec(&["/bin/touch", "other-started"])),
@@ -5656,32 +5715,7 @@ mod tests {
         server
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
-        let mut poll: ControlPoll = read_record(&mut server).unwrap();
-        for (request, receipt) in [
-            (
-                ControlRequest::CancelProcess { key: other.clone() },
-                ControlReply::ProcessCancelled {
-                    key: other,
-                    disposition: ProcessCancelDisposition::CancelledBeforeStart,
-                },
-            ),
-            (
-                ControlRequest::Health { nonce: 7.into() },
-                ControlReply::Healthy { nonce: 7.into() },
-            ),
-        ] {
-            write_record(
-                &mut server,
-                &ControlTurn {
-                    sequence: poll.sequence,
-                    health: poll.health,
-                    request: Some(request),
-                },
-            )
-            .unwrap();
-            poll = read_record(&mut server).unwrap();
-            assert_eq!(poll.receipt, Some(receipt));
-        }
+        let poll = cancel_during_spill(&mut server, &overflow, other);
         assert!(ops.captures.path().is_none());
         assert!(!dir.path().join("other-started").exists());
         write_record(
@@ -5704,10 +5738,21 @@ mod tests {
         });
         assert!(ops.settle(Duration::ZERO) >= 1);
         assert_eq!(ops.captures.available(), MAX_BASH_CAPTURES - 1);
+        let release = std::time::Instant::now();
         resume.send(()).unwrap();
         let receipt: ControlPoll = read_record(&mut server).unwrap();
         assert_eq!(receipt.receipt, Some(ControlReply::Revoked));
-        assert!(await_settled(&ops, &overflow).physical_settlement_proven);
+        let settled = await_settled(&ops, &overflow);
+        assert!(settled.physical_settlement_proven);
+        assert_eq!(settled.disposition, SettledDisposition::Cancelled);
+        assert!(settled.stdout_total.get() < 104_857_600);
+        if std::env::var_os("RUSTX_FILE_TOOL_MEASUREMENT").is_some() {
+            eprintln!(
+                "settlement_after_release_us {} bytes {}",
+                release.elapsed().as_micros(),
+                settled.stdout_total.get()
+            );
+        }
         assert_eq!(ops.captures.available(), MAX_BASH_CAPTURES);
         assert!(ops.captures.path().is_none());
         worker.stop();

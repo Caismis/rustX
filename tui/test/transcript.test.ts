@@ -1,12 +1,10 @@
 import { ComposerContext } from "../src/ui/components/composer-context.ts";
 import { ComposerDraft } from "../src/ui/composer-draft.ts";
-import { contentAdvance } from './support/fixtures.ts';
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { Markdown } from "@earendil-works/pi-tui";
 
-import { reduce } from "../src/presentation/projection.ts";
 import { correlateTools } from "../src/presentation/tools.ts";
 import { renderTranscript } from "../src/ui/components/transcript.ts";
 import { compactionKey, withToggledCompaction } from '../src/ui/preferences.ts';
@@ -14,11 +12,11 @@ import { markdownTheme, role } from "../src/ui/theme.ts";
 import {
   assistantBlocks,
   assistantMessage,
-  attemptModel,
+
   attemptView,
-  nextCursor,
+
   runtimeInbound,
-  runtimeCursor,
+
   transcriptCursor,
   toolCallBlock,
   userMessage,
@@ -47,27 +45,9 @@ describe("assistant text", () => {
   });
 
   it("renders streaming and committed assistant text identically", () => {
-    let streaming = stateOf();
-    for (const event of [
-      {
-        type: "attempt_started" as const,
-        attempt_id: "a1",
-        execution_settings: null,
-        model: attemptModel("alpha/model-a"),
-      },
-      {
-        type: "assistant_message_started" as const,
-        attempt_id: "a1",
-        message_id: "m1",
-        request_id: "r1",
-      },
-      contentAdvance({attempt_id:"a1",message_id:"m1",block_index:0,kind:'text',delta:"final answer"}, 0, 1),
-    ]) {
-      streaming = reduce(streaming, {
-        cursor: nextCursor(streaming.cursor),
-        event,
-      });
-    }
+    const streaming = stateOf({attempt:attemptView({in_flight:{message_id:"m1",blocks:[
+      {type:"text",block_index:0,text:"final answer"},
+    ]}})});
     const committed = stateOf({
       messages: [assistantMessage("m1", "final answer")],
     });

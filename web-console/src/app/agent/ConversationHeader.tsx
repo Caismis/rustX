@@ -15,13 +15,13 @@ import { useTranslation } from '../../locale/react';
 import { useRef, useState, type ReactNode } from 'react';
 import type { AppServerClient } from '../../client/app-server';
 import type { SessionSummary, SessionView } from '../../client/contracts';
-import type { SourceTarget } from '../../../../protocol/app-server/v107';
+import type { SourceTarget } from '../../../../protocol/app-server/v108';
 import { useClientSelector } from '../../client/selectors';
 import { Menu } from '../../presentation/primitives/Menu';
 import { Button } from '@/components/ui/button';
 import { IconEllipsisOutline16, IconDownloadOutline16, IconForkOutline16 } from '../../presentation/primitives/icons';
 import { navigateTabs } from '../../presentation/primitives/tabs';
-import { lineageSwitchSafe } from '../../bindings/projection';
+import { canActivateHistory, lineageSwitchSafe } from '../../bindings/projection';
 import { sessionDisplayTitle } from '../../bindings/session-title';
 import { SessionConfiguration } from '../SessionConfiguration';
 import { conversationCss } from '../../presentation/agent/conversationCss';
@@ -67,12 +67,12 @@ function SessionActions({ openFleets, client, sessionId, connected, attached, co
   const trigger = useRef<HTMLButtonElement>(null);
   const [details, setDetails] = useState(false);
   const [sessionMenuOpen, setSessionMenuOpen] = useState(false);
-  const safe = useClientSelector(client, state => lineageSwitchSafe(state.views[sessionId]));
+  const safe = useClientSelector(client, state => attached ? lineageSwitchSafe(state.views[sessionId]) : connected && canActivateHistory(state.views[sessionId]));
   return <>
     {details && <PeerDetails client={client} sessionId={sessionId} onClose={() => setDetails(false)} finalFocus={() => trigger.current ?? false}/>}
     <Menu open={sessionMenuOpen} onClose={() => setSessionMenuOpen(false)} align="end" dense autoFocus
           anchor={<Button ref={trigger} variant="ghost" size="sm" className={conversationCss.iconButton} aria-label={tx('agent:conversation-header.session-actions')} aria-haspopup="menu" aria-expanded={sessionMenuOpen} onClick={() => setSessionMenuOpen(value => !value)}><IconEllipsisOutline16 /></Button>}
-          items={[{ id: 'details', label: tx('inbound:details'), disabled: !connected }, { id: 'fleets', label: tx('sidebar:navigation.fleets') }, { id: 'export', label: tx('agent:conversation-header.export'), icon: <IconDownloadOutline16/>, disabled: !connected }, { id: 'tree', label: tx('agent:conversation-header.session-tree'), icon: <IconForkOutline16/>, disabled: !attached || commandOpen || !safe }]}
+          items={[{ id: 'details', label: tx('inbound:details'), disabled: !connected }, { id: 'fleets', label: tx('sidebar:navigation.fleets') }, { id: 'export', label: tx('agent:conversation-header.export'), icon: <IconDownloadOutline16/>, disabled: !connected }, { id: 'tree', label: tx('agent:conversation-header.session-tree'), icon: <IconForkOutline16/>, disabled: commandOpen || !safe }]}
           onSelect={id => { setSessionMenuOpen(false); if (id === 'details') setDetails(true); else if (id === 'fleets') openFleets(); else if (id === 'tree') tree(); else if (id === 'export') exportSession(); }} />
   </>;
 }

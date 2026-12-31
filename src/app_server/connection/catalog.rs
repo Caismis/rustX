@@ -21,6 +21,31 @@ impl AppServerConnection {
                 definitions,
             } => self.stage_tools(previous.as_ref(), count, &definitions),
             Method::ThreadToolsAbort { catalog } => self.abort_tools(&catalog),
+            Method::ThreadToolsProvide {
+                thread_id,
+                runtime_incarnation,
+                enabled,
+            } => {
+                let callbacks = self.host.callbacks();
+                if enabled {
+                    let lifecycle = self
+                        .host
+                        .manager()
+                        .provider_lifecycle(&thread_id, runtime_incarnation)
+                        .ok_or_else(|| domain(ErrorData::StaleAttachment))?;
+                    callbacks
+                        .follow(
+                            &self.callbacks.id,
+                            &thread_id,
+                            lifecycle,
+                            Some(runtime_incarnation),
+                        )
+                        .map_err(domain)?;
+                } else {
+                    callbacks.unfollow(&self.callbacks.id, &thread_id, Some(runtime_incarnation));
+                }
+                Ok(MethodResult::ThreadToolsProvided {})
+            }
             Method::ThreadToolsRead {
                 thread_id,
                 catalog,
@@ -46,6 +71,23 @@ impl AppServerConnection {
                         StatusRead::Immediate,
                     )
                     .await?,
+                })
+            }
+            Method::ThreadStatusRead { thread_ids } => {
+                if !(1..=64).contains(&thread_ids.len()) {
+                    return Err(domain(ErrorData::InvalidParams));
+                }
+                let statuses = self
+                    .host
+                    .manager()
+                    .thread_status_proofs(thread_ids)
+                    .await
+                    .map_err(manager_error)?;
+                Ok(MethodResult::ThreadStatuses {
+                    data: statuses
+                        .into_iter()
+                        .map(|entry| entry.map(Into::into))
+                        .collect(),
                 })
             }
             Method::ThreadLoadedList { offset, limit } => {
@@ -171,7 +213,10 @@ impl AppServerConnection {
                             .set_current_node(&target.session_id, &node_id)
                             .await
                             .map_err(session_error)?;
-                        Ok(MethodResult::Session { session })
+                        Ok(MethodResult::Session {
+                            session,
+                            idle_history: false,
+                        })
                     }
                     .await;
                     release_route(&host, &routes, &route);
@@ -380,13 +425,31 @@ impl AppServerConnection {
                 .expect("one Session summary");
                 Ok(MethodResult::SessionSummary { summary })
             }
-            Method::SessionRead { session_id } => Ok(MethodResult::Session {
-                session: self
+            Method::SessionRead { session_id } => {
+                let session = self
                     .sessions
                     .read_session(&session_id)
                     .await
-                    .map_err(session_error)?,
-            }),
+                    .map_err(session_error)?;
+                let idle_history = self
+                    .sessions
+                    .read_history(
+                        &session_id,
+                        &session.active_node,
+                        crate::durable::SqliteConversationStore::has_idle_history,
+                    )
+                    .await
+                    .is_ok_and(|(id, idle)| idle && id == session.active_conversation_id)
+                    && self
+                        .host
+                        .manager()
+                        .can_browse_history(session.active_conversation_id.clone())
+                        .await;
+                Ok(MethodResult::Session {
+                    session,
+                    idle_history,
+                })
+            }
             Method::SessionCreate {
                 mut settings,
                 input_references,
@@ -416,6 +479,7 @@ impl AppServerConnection {
                 transition(result, &self.sessions, self.host.manager()).await
             }
             Method::SessionName { session_id, name } => Ok(MethodResult::Session {
+                idle_history: false,
                 session: self
                     .sessions
                     .rename_session(&session_id, &name)

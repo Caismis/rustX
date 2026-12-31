@@ -333,7 +333,7 @@ async fn native_cancellation_remains_available_during_real_observation_source_fa
         before.cursor > before_started.cursor,
         "Started publishes after the request-arrival baseline"
     );
-    let subscription = attachment.subscribe_events(before.cursor).unwrap();
+    let subscription = attachment.subscribe_view(before.cursor).unwrap();
     let fault = super::source_recovery_tests::corrupt_occupancy(&fixture);
     let inner = fixture.host.weak_inner().upgrade().unwrap();
     inner
@@ -345,7 +345,7 @@ async fn native_cancellation_remains_available_during_real_observation_source_fa
         .push(ConversationObservation::JournalSourceReady);
     let delivery = subscription.next().await;
     assert!(
-        matches!(delivery, EventDelivery::Unavailable { .. }),
+        matches!(delivery, ViewDelivery::Unavailable { .. }),
         "{delivery:?}"
     );
     let preparation = HeldPreparation::new(inner.clone());
@@ -500,7 +500,7 @@ async fn auxiliary_cancellation_bypasses_real_failed_and_blocked_projection_read
         let mut read_release = None;
         let mut read_cancelled = None;
         if unavailable {
-            let subscription = attachment.subscribe_events(before.cursor).unwrap();
+            let subscription = attachment.subscribe_view(before.cursor).unwrap();
             fault = Some(super::source_recovery_tests::corrupt_occupancy(&fixture));
             inner
                 .lock_published_state()
@@ -513,7 +513,7 @@ async fn auxiliary_cancellation_bypasses_real_failed_and_blocked_projection_read
             await_failed_occupancy_read(&inner, &mut turns).await;
             let delivery = subscription.next().await;
             assert!(
-                matches!(&delivery, EventDelivery::Unavailable { message } if message.contains("occupancy")),
+                matches!(&delivery, ViewDelivery::Unavailable { message } if message.contains("occupancy")),
                 "{delivery:?}; {}",
                 inner.projection_source_debug()
             );

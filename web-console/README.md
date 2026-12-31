@@ -74,7 +74,7 @@ that operator-owned integration. Use the launcher for complete local composition
 
 Native authentication admits trusted clients of one user's App Server. WebUI,
 TUI and external clients may share writable attachments to one Conversation.
-The browser sends subprotocols `rustx.app-server.v107` and `rustx-token.<base64url-no-pad(token bytes)>` in its
+The browser sends subprotocols `rustx.app-server.v108` and `rustx-token.<base64url-no-pad(token bytes)>` in its
 WebSocket handshake. No arbitrary authorization header, native URL credential,
 OAuth, tenancy, BFF or production hosting layer is introduced. Use the matching
 App Server transport token, never a provider key. Provider/MCP credentials are
@@ -135,7 +135,7 @@ and never rewrites an unsaved draft's base outside the explicit review workflow.
   come from `snapshot.messages`; current activity comes from `snapshot.attempt`.
   An in-flight message with an already committed ID is suppressed. No Harness
   event model, fake V3 Session log, optimistic conversation or event reducer exists.
-- `src/client/`: one WebSocket, generated `protocol/app-server/v107.ts` unions,
+- `src/client/`: one WebSocket, generated `protocol/app-server/v108.ts` unions,
   correlation IDs, initialize/capabilities, bounded requests, native routing,
   replaceable snapshots, connection/attachment fences and wire observer. Rust DTOs
   remain authoritative. The shared generator normalizes schema `$ref` siblings
@@ -156,23 +156,28 @@ recovery response, reconnect observes `session/deletePreview` for the target bef
 reattachment; only a fresh committed observation restores recovery. Neither mutation
 is replayed. A recovery notice remains available when another Session is focused.
 
-Each Session has its own target tuple (SessionId, ConversationId, runtime
-incarnation, attachment ID), Applied cursor and bounded checkpoint. A/B notifications
-cannot share a projection. Successful attach yields an identity receipt, followed
-by an independent checkpoint and receipt-gated subscription. Cursor-contiguous
-events deterministically fold the same read model below React. Bounded checkpoints
-initialize, recover or explicitly reconcile. Gaps and `resyncRequired` retire incremental continuation,
-coalesce an authoritative read, then subscribe after its cursor. Native bounded
-replay owns checkpoint overlap; no browser event log exists. See [CHAT.md](CHAT.md).
+Each visible Session has one display owner. An attachment identifies the
+Session, conversation, runtime incarnation and attachment ID. The client
+installs a checkpoint and subscribes after its version. Only a newer
+`session/view` with the exact target and registration can replace that state.
+History fills from durable transcript pages. A returning tab can display a
+bounded history preview during attachment. Preview data cannot enable controls.
+See [CHAT.md](CHAT.md).
 
-Session selection lives only in the Sidebar. The center header identifies the
-current Session and offers bounded actions and Chat/Trajectory views;
-there is no top Session tab strip or alternate picker. Close view is in each open
-Session's Sidebar row menu; the 32-view bound is actionable there. Internal
-`openViews` represents actual browser controller ownership, never a hidden tab UI.
-Sidebar View options → Close all views also releases unlisted/restored views, so
-missing catalog entries cannot strand capacity. This is explicit, never eviction;
-server-owned work continues exactly as for closing one view.
+The Sidebar owns Session selection. Its row menu closes a view and View options
+can close all views. `openViews` preserves navigation order across reloads.
+Selecting another conversation releases the previous display. Leaving Home for
+a primary page also releases the display once no owner needs it. Session Settings,
+an admitted startup draft and a mounted native artifact preview can keep the
+Home attachment while they use it. Workspace file tabs use workspace authority.
+Each tool-file read requires a current attachment to its own conversation.
+Drafts, pins, reading anchors, unread activity and operation evidence survive
+independently. Reopening uses the selected node and waits for a fresh observation
+before enabling controls. A lost detach response is reconciled against the exact
+target on that connection. Background rows use native Thread status and directory
+summaries, including flags for questions and approvals. Reconnection restores the
+visible display and any explicit tool providers. Unfinished deletions are inspected
+without repeating the mutation.
 
 Every ordinary Session label uses `sessionDisplayTitle`: explicit native name >
 native `SessionSummary.generated_title.text` > native `SessionSummary.preview` > exact Session identity. Before a Session exists, the shell shows **New session**.
@@ -242,30 +247,24 @@ attaching or cold-loading the Session to discover the outcome. Only a later
 explicit **Open Session** sets wanted intent again. A fresh attach
 cannot by itself prove the previous mutation's outcome, so uncertainty remains.
 
-The v3 endpoint/openViews/route navigation hints retain only wanted views and
-the last safe selected page for reload restoration at the same normalized
-endpoint; they never choose connection material. Open-view order is not the
-selected Session. Cold Session restoration still requires native attachment;
-new explicit navigation supersedes an unfinished startup restore. Workflows,
-Schedules and New Conversation retain their own safe route hints. Uncommitted
-Session drafts, input, commands and observations are not persisted. Only native
-`unknown_session` can remove a missing saved identity; a partial catalog cannot.
-Replacing App Server authority closes active browser views
-and focus instead of reinterpreting their IDs against the new server. Old uncertain
-operations and unresolved deletion obligations remain detached, read-only evidence;
-they do not block replacement except at the explicit diagnostic capacity bound. See [connection ownership](CONNECTION.md).
-A released Session remains in the Sidebar catalog, without
-remaining a resume hint; no persisted observation or request state is introduced.
-On a fresh page the Session remains available through the native list
-for explicit Open. Opening or resuming resolves through rustX's canonical
-configuration owners.
+The v3 navigation preference stores the endpoint, ordered open tabs and
+the last safe route. On reload, the same endpoint can restore that route.
+An explicit navigation supersedes startup restoration. Uncommitted drafts,
+inputs, commands and observations stay in memory. A partial catalog page
+leaves saved identities alone. A native `unknown_session` response removes
+a missing identity. Closing a view removes its resume hint and leaves the
+Session in the native catalog.
+
+Replacing App Server authority clears focus and open tabs. Old uncertain
+operations and unresolved deletions remain read-only evidence within the
+diagnostic capacity bound. See [connection ownership](CONNECTION.md).
 
 AppFrame owns narrow-sidebar visibility and reports explicit Escape, backdrop,
 toggle and breakpoint dismissal to the XState v5 ShellNavigationMachine. Its
 committed route is independent from its single disposable preparing actor. Beginning or retiring a
-pending gesture leaves the displayed conversation's Stop/upload controls valid;
-only a different conversation publication or authority replacement revokes its
-committed fence. Primary-page publication retains Home operation ownership.
+pending gesture leaves the displayed conversation's Stop and upload controls
+valid. Changing the displayed conversation or authority retires those controls.
+An admitted Home operation keeps its identity across primary pages.
 Sidebar catalog search owns only its directory read identity; it cannot replace
 the route or retire an unrelated navigation intent.
 Failure retires only its own pending intent, without refreshing, reopening or
@@ -570,11 +569,11 @@ managed artifact service, never browser access to a local path.
 
 ## Conversation reading
 
-The selected conversation stays open. The Web console also keeps ten recently
-visited idle conversations, favoring pinned conversations. Running conversations,
-pending questions and unread completions have separate retention. Opening another
-conversation can release an older view. Its saved history stays available in the
-sidebar. Reloading the page reconnects the selected conversation.
+The selected conversation follows live details. Switching releases its display
+without closing the tab or stopping accepted work. Drafts, reading positions,
+pins and unread updates stay with the conversation. Sidebar rows use Thread
+status for activity and pending input. Reloading restores the selected
+conversation and tab membership.
 
 An operator can set a native runtime limit. When runtime or attachment slots are
 full, the selected conversation opens with read-only history. **Resume chat**

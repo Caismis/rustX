@@ -156,7 +156,7 @@ fn lineage_product_paths_preserve_reused_provider_ids_without_compaction() {
     let source_store = store_for(&catalog, &source_session, &source_conversation);
     let revision = source_store.load_head().unwrap().revision;
     let source = lineage_at(&source_store, &source_conversation, revision);
-    assert_eq!(source.messages, source.canonical);
+    assert_eq!(source.canonical, history);
     assert!(
         source
             .surface_history
@@ -364,7 +364,7 @@ fn fork_uses_retained_surface_revision_after_real_compaction() {
         )
         .expect("real compaction commit");
     let retained = lineage_at(&source_store, &source_conversation, retained_revision);
-    assert_eq!(retained.messages.len(), history.len());
+    assert_eq!(retained.canonical.len(), history.len());
 
     let (prepared_fork, editor_content) = catalog
         .prepare_fork_session(
@@ -428,7 +428,7 @@ fn fork_seeds_before_user_and_returns_uncommitted_prompt() {
     }));
 
     let source_after_prepare = source
-        .messages
+        .canonical
         .iter()
         .map(crate::conversation::message_id_of)
         .collect::<Vec<_>>();

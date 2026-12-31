@@ -353,7 +353,7 @@ test('sidebar recency updates grouped, flat and search rows while preserving the
 });
 
 
-test('primary sidebar navigation retires the narrow overlay without changing runtime ownership', async ({ page }) => {
+test('primary sidebar navigation releases hidden displays without interrupting work', async ({ page }) => {
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`${fixtureOrigin}/test/fixtures/shell.html`);
@@ -362,7 +362,7 @@ test('primary sidebar navigation retires the narrow overlay without changing run
   const composer = page.getByRole('textbox', { name: 'Message', exact: true });
   await expect(page.getByLabel('Session title')).toHaveText('Session A');
   await page.evaluate(() => window.sessionFixture.readyNavigation());
-  const before = await page.evaluate(() => window.sessionFixture.requests().filter(request => /^(thread\/(start|resume|fork)$|session\/(detach|switchNode|unload)$|turn\/|inbound\/(queue|edit|remove)$)/.test(request.method)));
+  const before = nativeMutations(await page.evaluate(() => window.sessionFixture.requests()));
   for (const destination of ['session', 'new', 'workspace'] as const) {
     await expand.click();
     await expect(frame).toHaveAttribute('data-sidebar-overlay', 'true');
@@ -379,7 +379,9 @@ test('primary sidebar navigation retires the narrow overlay without changing run
     await composer.fill(`Destination ${destination}`); await expect(composer).toBeFocused();
     expect(await composer.evaluate(el => el.closest('[inert]') === null)).toBe(true);
   }
-  expect(await page.evaluate(() => window.sessionFixture.requests().filter(request => /^(thread\/(start|resume|fork)$|session\/(detach|switchNode|unload)$|turn\/|inbound\/(queue|edit|remove)$)/.test(request.method)))).toEqual(before);
+  const changes = nativeMutations(await page.evaluate(() => window.sessionFixture.requests())).slice(before.length);
+  expect(changes.map(request => request.method).sort()).toEqual(['session/detach', 'session/detach', 'thread/resume']);
+  expect((await page.evaluate(() => window.sessionFixture.navigationFacts())).claims).toEqual([]);
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.locator('button[data-session-id="A"]').click();
   await expect(page.getByLabel('Session title')).toHaveText('Session A');
@@ -417,7 +419,8 @@ test('authoritative narrow navigation commits while a background snapshot is hel
   await expect(page.getByLabel('Session title')).toHaveText('Session A');
   await page.evaluate(() => window.sessionFixture.readyNavigation());
   const before = await page.evaluate(() => window.sessionFixture.navigationFacts());
-  expect(before.views.A.authoritative && before.views.B.authoritative).toBe(true);
+  expect(before.views.A.authoritative).toBe(true);
+  expect(before.claims.map(target => target.session_id)).toEqual(['A']);
   const mutations = nativeMutations(await page.evaluate(() => window.sessionFixture.requests()));
   await page.getByRole('button', { name: 'Home', exact: true }).click();
   await page.evaluate(() => window.sessionFixture.holdBackgroundCheckpoint());
@@ -428,9 +431,12 @@ test('authoritative narrow navigation commits while a background snapshot is hel
   await expect(page.locator('main')).not.toHaveAttribute('inert');
   await page.getByRole('textbox', { name: 'Message', exact: true }).fill('Interactive before snapshot settlement');
   await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeFocused();
-  expect((await page.evaluate(() => window.sessionFixture.requests())).filter(request => request.method === 'session/checkpoint').length).toBe(snapshots);
-  expect(nativeMutations(await page.evaluate(() => window.sessionFixture.requests()))).toEqual(mutations);
-  expect(await page.evaluate(() => window.sessionFixture.navigationFacts())).toEqual(before);
+  const requests = await page.evaluate(() => window.sessionFixture.requests());
+  expect(requests.filter(request => request.method === 'session/checkpoint')).toHaveLength(snapshots + 1);
+  expect(nativeMutations(requests).slice(mutations.length).map(request => request.method).sort()).toEqual(['session/detach', 'thread/resume']);
+  const current = await page.evaluate(() => window.sessionFixture.navigationFacts());
+  expect(current.claims.map(target => target.session_id)).toEqual(['B']);
+  expect(current.views.B.authoritative).toBe(true);
   await page.evaluate(() => window.sessionFixture.settleSnapshot());
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   await expect(page.getByLabel('Session title')).toHaveText('Session B');
@@ -442,7 +448,6 @@ for (const departure of ['drawer', 'User Settings', 'Workspace Settings'] as con
   await page.goto(`${fixtureOrigin}/test/fixtures/shell.html`);
   await expect(page.getByLabel('Session title')).toHaveText('Session A');
   await page.evaluate(() => window.sessionFixture.readyNavigation());
-  const before = await page.evaluate(() => window.sessionFixture.navigationFacts());
   await page.evaluate(() => { window.sessionFixture.holdAttach(); window.sessionFixture.holdInput(); });
   await page.getByRole('button', { name: 'Home', exact: true }).click();
   await page.getByText('Sessions outside registered Workspaces', { exact: true }).click();
@@ -476,11 +481,12 @@ for (const departure of ['drawer', 'User Settings', 'Workspace Settings'] as con
   expect(requests.filter(request => request.method === 'session/submissionIntent')).toHaveLength(1);
   expect(requests.filter(request => request.method === 'thread/resume' && request.params.threadId === 'conversation-C')).toHaveLength(1);
   const after = await page.evaluate(() => window.sessionFixture.navigationFacts());
-  expect(after.views.A).toEqual(before.views.A); expect(after.views.B).toEqual(before.views.B);
+  expect(after.claims.map(target => target.session_id)).toEqual(['C']);
+  expect(after.views.A.target).toBeUndefined();
   await page.evaluate(() => window.sessionFixture.settleInput());
 });
 
-const nativeMutations = (requests: import('../../../protocol/app-server/v107').Request[]) => requests.filter(request => [
+const nativeMutations = (requests: import('../../../protocol/app-server/v108').Request[]) => requests.filter(request => [
   'thread/start', 'thread/resume', 'thread/fork', 'thread/archive', 'thread/unarchive', 'thread/name/set',
   'session/detach', 'session/switchNode', 'session/unload',
   'turn/start', 'turn/steer', 'turn/interrupt', 'inbound/queue', 'inbound/edit', 'inbound/remove',
@@ -543,6 +549,8 @@ for (const outcome of ['escape', 'backdrop', 'toggle', 'newer', 'success', 'fail
     expect(after.views.C.target).toBeUndefined();
     expect(after.claims.some(target => target.session_id === 'C')).toBe(false);
     expect((await page.evaluate(() => window.sessionFixture.requests())).filter(request => request.method === 'thread/resume' && request.params.threadId === 'conversation-C')).toHaveLength(1);
+  } else if (outcome === 'newer') {
+    await expect.poll(() => page.evaluate(() => window.sessionFixture.navigationFacts().claims.map(target => target.session_id))).toEqual(['B']);
   } else {
     await expect.poll(() => page.evaluate(() => window.sessionFixture.navigationFacts().views.C.authoritative)).toBe(true);
     expect((await page.evaluate(() => window.sessionFixture.navigationFacts())).claims.some(target => target.session_id === 'C')).toBe(true);
@@ -556,9 +564,10 @@ for (const outcome of ['escape', 'backdrop', 'toggle', 'newer', 'success', 'fail
   if (outcome === 'success') await expect(frame).toHaveAttribute('data-observed-closures', '1');
   if (outcome !== 'replacement') {
     const after = await page.evaluate(() => window.sessionFixture.navigationFacts());
-    expect(after.views.A).toEqual(before.views.A); expect(after.views.B).toEqual(before.views.B);
+    expect(after.claims.map(target => target.session_id)).toEqual(outcome === 'failed' ? [] : [destination]);
     const added = nativeMutations(await page.evaluate(() => window.sessionFixture.requests())).slice(mutations.length);
-    expect(added.map(request => request.method)).toEqual(['thread/resume']);
+    expect(added.filter(request => request.method !== 'thread/resume' && request.method !== 'session/detach')).toEqual([]);
+    expect(added.filter(request => request.method === 'thread/resume')).toHaveLength(outcome === 'newer' ? 2 : 1);
   }
   if (outcome === 'desktop') await expect(page.getByRole('button', { name: 'Collapse Sidebar', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Stop', exact: true, includeHidden: true })).toHaveCount(0);
@@ -591,7 +600,7 @@ test('a stale retained attachment permits only a local draft before authoritativ
   await expect(page.locator('#session-view')).toHaveAttribute('data-shell-route', 'session');
   const after = await page.evaluate(() => window.sessionFixture.navigationFacts());
   expect(after.views.B.authoritative).toBe(true);
-  expect(after.views.A).toEqual(before.views.A);
+  expect(after.views.A.target).toBeUndefined();
   expect(after.views.B.target).toEqual(before.views.B.target);
   expect((await page.evaluate(() => window.sessionFixture.requests())).filter(request => request.method === 'session/submissionIntent' || request.method.startsWith('turn/'))).toEqual([]);
   await expect(page.locator('[data-harness-frame]')).not.toHaveAttribute('data-sidebar-overlay');
@@ -618,7 +627,6 @@ for (const scenario of ['global', 'workspace', 'global-refusal', 'workspace-refu
   await page.goto(`${fixtureOrigin}/test/fixtures/shell.html`);
   await expect(page.getByLabel('Session title')).toHaveText('Session A');
   await page.evaluate(() => window.sessionFixture.readyNavigation());
-  const before = await page.evaluate(() => window.sessionFixture.navigationFacts());
   const mutations = nativeMutations(await page.evaluate(() => window.sessionFixture.requests()));
   if (!desktop) await page.getByRole('button', { name: 'Home', exact: true }).click();
   await page.getByText('Sessions outside registered Workspaces', { exact: true }).click();
@@ -638,13 +646,12 @@ for (const scenario of ['global', 'workspace', 'global-refusal', 'workspace-refu
   await page.evaluate(success => window.sessionFixture.settleAttach(success), !refused);
   await page.evaluate(() => window.sessionFixture.waitForNavigation());
   const after = await page.evaluate(() => window.sessionFixture.navigationFacts());
-  // Settings retires disposable navigation interest while native settlement
-  // remains lifecycle-owned. A refused obsolete Open has no claim to publish.
-  expect(after.views.C.attachment).toBe(refused ? 'detached' : 'attached');
-  expect(after.views.C.authoritative).toBe(!refused);
-  expect(after.claims.some(target => target.session_id === 'C')).toBe(!refused);
-  expect(after.views.A).toEqual(before.views.A); expect(after.views.B).toEqual(before.views.B);
-  expect(nativeMutations(await page.evaluate(() => window.sessionFixture.requests())).slice(mutations.length).map(request => request.method)).toEqual(['thread/resume']);
+  expect(after.views.C.attachment).toBe(refused || competing ? 'detached' : 'attached');
+  expect(after.views.C.authoritative).toBe(!refused && !competing);
+  expect(after.claims.map(target => target.session_id)).toEqual(competing ? ['B'] : refused ? [] : ['C']);
+  const changed = nativeMutations(await page.evaluate(() => window.sessionFixture.requests())).slice(mutations.length);
+  expect(changed.filter(request => request.method !== 'thread/resume' && request.method !== 'session/detach')).toEqual([]);
+  expect(changed.filter(request => request.method === 'thread/resume')).toHaveLength(competing ? 2 : 1);
   await expect(settings).toBeVisible();
   await expect(workspace
     ? settings.getByRole('button', { name: 'rustX', exact: true })
@@ -680,7 +687,7 @@ for (const width of [390, 1440]) for (const destination of ['A', 'B']) test(`idl
   const before = await page.evaluate(() => window.sessionFixture.navigationFacts());
   const mutations = nativeMutations(await page.evaluate(() => window.sessionFixture.requests()));
   const snapshots = (await page.evaluate(() => window.sessionFixture.requests())).filter(request => request.method === 'session/checkpoint').length;
-  await page.evaluate(() => window.sessionFixture.captureNavigation());
+  await page.evaluate(id => window.sessionFixture.captureNavigation(id), destination);
   for (const workspace of [false, true]) {
     await openFixtureSettings(page, workspace);
     expect(await page.evaluate(() => window.sessionFixture.navigationCurrent())).toBe(true);

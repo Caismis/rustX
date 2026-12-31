@@ -25,7 +25,7 @@ import { Server, snapshot, checkpoint, childConversation, readingWindow } from '
 import { cfg3Source, cfg3Effective } from '../cfg3-data';
 import { traceRecord, traceTool, requestDetail, toolDetail } from '../trace-fixture';
 import { RpcFailure } from '../../src/client/errors';
-import type { CheckpointReadCut, Request, MessageBlock, GoalSnapshot, RuntimeClientTranscriptEntry } from '../../../protocol/app-server/v107';
+import type { ViewSources, Request, MessageBlock, GoalSnapshot, RuntimeClientTranscriptEntry } from '../../../protocol/app-server/v108';
 import '../../src/components/ui/coss.css';
 import '../../src/presentation/theme/base.css';
 import '../../src/presentation/theme/typography.css';
@@ -90,15 +90,16 @@ if (new URL(location.href).searchParams.has('reading-window')) {
   saved.transcript = { entries: entries.slice(-8), next_cursor: entries.at(-8)!.cursor };
   const frontier = String(entries.length);
   const cut = { conversation_id: saved.conversation_id, through: frontier, journal: frontier, transcript: frontier, mutation_revision: '0', ledger_through: frontier, surface_revision: '0', transcript_total: frontier, pending_through: '0', pending_total: '0' };
-  server.handlers.set('session/transcript', request => {
-    if (request.method !== 'session/transcript' || request.params.at.type !== 'older') throw Error('Expected older reading page');
+  server.handlers.set('session/history', request => {
+    if (request.method === 'session/history' && request.params.at.type === 'latest') return { type: 'session_history', conversation_id: saved.conversation_id, window: readingWindow(saved.transcript) };
+    if (request.method !== 'session/history' || request.params.at.type !== 'older') throw Error('Expected older reading page');
     const before = request.params.at.before;
     const rows = entries.filter(entry => BigInt(entry.cursor) < BigInt(before)).slice(-request.params.limit);
-    return { type: 'transcript_window', window: { cut, page: { entries: rows, next_cursor: rows[0]?.cursor === '1' ? null : rows[0]?.cursor } } };
+    return { type: 'session_history', conversation_id: saved.conversation_id, window: { cut, page: { entries: rows, next_cursor: rows[0]?.cursor === '1' ? null : rows[0]?.cursor } } };
   });
   const records = entries.map((_, index) => traceRecord(index + 1, { kind: index % 2 ? 'context' : index % 4 ? 'assistant' : 'user', location: { attempt_id: `reading-turn-${Math.floor(index / 4)}` }, request: null, preview: { text: index % 2 ? 'Goal status model context' : `History message ${index / 2 + 1}`, truncated: false } }));
   saved.trace = { records: records.slice(-8), next_cursor: records.at(-8)!.position };
-  const read = { conversation_id: saved.conversation_id, activation_id: null, revision: '0', through: frontier, domain_revisions: {}, collection_cuts: {}, source_cut: { read: cut, ledger_through: cut.ledger_through, surface_revision: cut.surface_revision, transcript_total: cut.transcript_total, inherited_through: '0' } };
+  const read = { conversation_id: saved.conversation_id, activation_id: null, through: frontier, domain_revisions: {}, collection_cuts: {}, source_cut: { read: cut, ledger_through: cut.ledger_through, surface_revision: cut.surface_revision, transcript_total: cut.transcript_total, inherited_through: '0' } };
   server.handlers.set('session/trace', request => {
     if (request.method !== 'session/trace') throw Error('Expected Trace read');
     const before = request.params.before;
@@ -121,10 +122,11 @@ if (new URL(location.href).searchParams.has('opening-history')) {
   saved.transcript.statistics = agentMetrics.statistics;
   // Match the native eight-row checkpoint after a larger durable preview.
   server.handlers.set('session/checkpoint', () => ({ type: 'checkpoint', checkpoint: checkpoint({ ...saved, transcript: { ...saved.transcript, entries: entries.slice(-8), next_cursor: entries.at(-8)!.cursor } }) }));
-  server.handlers.set('session/transcript', request => {
-    if (request.method !== 'session/transcript' || request.params.at.type !== 'older') throw Error('Expected older history');
+  server.handlers.set('session/history', request => {
+    if (request.method === 'session/history' && request.params.at.type === 'latest') return { type: 'session_history', conversation_id: saved.conversation_id, window: readingWindow(saved.transcript) };
+    if (request.method !== 'session/history' || request.params.at.type !== 'older') throw Error('Expected older history');
     const before = BigInt(request.params.at.before);
-    return { type: 'transcript_window', window: readingWindow({ entries: entries.filter(entry => BigInt(entry.cursor) < before), next_cursor: null }) };
+    return { type: 'session_history', conversation_id: saved.conversation_id, window: readingWindow({ entries: entries.filter(entry => BigInt(entry.cursor) < before), next_cursor: null }) };
   });
 }
 if (new URL(location.href).searchParams.has('history-refresh')) {
@@ -134,14 +136,15 @@ if (new URL(location.href).searchParams.has('history-refresh')) {
   const answer: RuntimeClientTranscriptEntry = { cursor: '3', item: { type: 'message', message: { id: 'repair-answer', role: 'assistant', content: [{ type: 'text', text: 'Your conversation stays available.\n\n' + Array.from({ length: 30 }, (_, n) => `Reading paragraph ${n + 1}: earlier content stays in place during native completion.`).join('\n\n') }] } } };
   saved.messages = [];
   saved.transcript = { entries: [question, tool, answer], next_cursor: null };
-  server.handlers.set('session/transcript', request => {
-    if (request.method !== 'session/transcript' || request.params.at.type !== 'message' || request.params.at.id !== 'repair-call') throw Error('Expected exact old message refresh');
+  server.handlers.set('session/history', request => {
+    if (request.method === 'session/history' && request.params.at.type === 'latest') return { type: 'session_history', conversation_id: saved.conversation_id, window: readingWindow(saved.transcript) };
+    if (request.method !== 'session/history' || request.params.at.type !== 'message' || request.params.at.id !== 'repair-call') throw Error('Expected exact old message refresh');
     const settled = structuredClone(tool); settled.response_pending = false;
     settled.tool_calls![0].state = { type: 'settled', arguments: "{\"command\":\"printf repaired-result\"}", result: { status: { type: 'success' }, duration_ms: '30', content: [{ type: 'text', text: 'repaired-result' }] } };
-    return { type: 'transcript_window', window: { cut: { conversation_id: saved.conversation_id, through: '4', journal: '4', transcript: '4', mutation_revision: '0', ledger_through: '4', surface_revision: '0', transcript_total: '4', pending_through: '0', pending_total: '0' }, page: { entries: [settled] }, target_cursor: '2' } };
+    return { type: 'session_history', conversation_id: saved.conversation_id, window: { cut: { conversation_id: saved.conversation_id, through: '4', journal: '4', transcript: '4', mutation_revision: '0', ledger_through: '4', surface_revision: '0', transcript_total: '4', pending_through: '0', pending_total: '0' }, page: { entries: [settled] }, target_cursor: '2' } };
   });
   advanceHistory = async () => {
-    server.held.add('session/transcript');
+    hold('session/history');
     const next = structuredClone(server.snapshots.get('A')!);
     next.transcript = { entries: [answer, { cursor: '4', item: { type: 'message', message: { id: 'repair-final', role: 'assistant', content: [{ type: 'text', text: 'The native task has finished.' }] } } }], next_cursor: '3' };
     await server.update('A', next);
@@ -179,10 +182,10 @@ if (new URL(location.href).searchParams.has('subagents')) {
     if (request.method !== 'agent/sendMessage') throw Error('Wrong method');
     return { type: 'agent_message', agent_id: request.params.agent_id, activation_id: 'resumed-activation', resumed: true };
   });
-  const childTraceCut = (agent_id: string): CheckpointReadCut => {
+  const childTraceCut = (agent_id: string): ViewSources => {
     const agent = saved.agents!.find(agent => agent.agent_id === agent_id)!;
     const read = { conversation_id: agent.child_conversation_id, through: '70', journal: '70', transcript: '0', mutation_revision: '0', ledger_through: '0', surface_revision: '0', transcript_total: '0', pending_through: '0', pending_total: '0' };
-    return { conversation_id: agent.child_conversation_id, activation_id: agent.activation_id, revision: '0', through: read.journal, domain_revisions: {}, collection_cuts: {}, source_cut: { read, ledger_through: read.ledger_through, surface_revision: read.surface_revision, transcript_total: read.transcript_total, inherited_through: '0' } };
+    return { conversation_id: agent.child_conversation_id, activation_id: agent.activation_id, through: read.journal, domain_revisions: {}, collection_cuts: {}, source_cut: { read, ledger_through: read.ledger_through, surface_revision: read.surface_revision, transcript_total: read.transcript_total, inherited_through: '0' } };
   };
   server.handlers.set('agent/trace', request => {
     if (request.method !== 'agent/trace') throw Error('Wrong method');
@@ -200,7 +203,7 @@ if (new URL(location.href).searchParams.has('subagents')) {
     const result = traceReceipt(((n - 1) % 3 === 0 ? toolDetail : requestDetail)(n, { messages: [{ message_id: `${request.params.agent_id}-evidence`, role: 'assistant', blocks: [{ type: 'text', text: { text: `${request.params.agent_id} independent evidence`, truncated: false } }], truncated: false }] }));
     result.page.domain = `trace.records.${n}.detail`;
     result.page.read_cut = childTraceCut(request.params.agent_id);
-    result.page.cursor = result.page.read_cut.revision;
+    result.page.read_cut.through = result.page.read_cut.through;
     return result;
   });
   server.handlers.set('agent/observe', request => {
@@ -237,6 +240,10 @@ const navigation = createActor(shellNavigationMachine, { input: { client: server
 const render = () => root.render(<AppSurface composerDraft={composerDraft} client={server.client} workspaceHost={server.workspaceHost} workspaceAuthority={workspaceAuthority} connection={connection} navigation={navigation} repairAcknowledgements={repairAcknowledgements} workflows={workflows}/>);
 render();
 const handled = new Set<Request>(server.requests.filter(row => row.request.method === 'initialize' || row.request.method === 'session/list').map(row => row.request));
+function hold(method: Request['method']) {
+  if (!server.held.has(method)) for (const { request } of server.requests) if (request.method === method) handled.add(request);
+  server.held.add(method);
+}
 (window as any).startupFixture = {
   releaseSource,
   releaseChildObservation: () => releaseChildObservation?.(),
@@ -262,7 +269,7 @@ const handled = new Set<Request>(server.requests.filter(row => row.request.metho
   model: (id = 'created') => server.client.getSnapshot().views[id]?.snapshot?.model,
   observation: (id = 'created') => {
     const view = server.client.getSnapshot().views[id];
-    return { target: view?.target, cursor: view?.checkpoint?.cursor, revision: view?.checkpoint?.read_cut.revision, state: view?.observationState };
+    return { target: view?.target, cursor: view?.checkpoint?.cursor, revision: view?.checkpoint?.read_cut.through, state: view?.observationState };
   },
   operation: () => firstSubmissions(server.client).session('created'),
   async release(method: Request['method'], failure?: string) {
@@ -276,11 +283,7 @@ const handled = new Set<Request>(server.requests.filter(row => row.request.metho
     server.held.delete('session/list');
     for (const { request } of server.requests) if (request.method === 'session/list' && !handled.has(request)) { handled.add(request); server.reply(request); }
   },
-  hold(method: Request['method']) {
-    // A new gate owns future requests, not earlier automatically replied ones.
-    if (!server.held.has(method)) for (const { request } of server.requests) if (request.method === method) handled.add(request);
-    server.held.add(method);
-  },
+  hold,
   async lose(method: Request['method']) {
     const request = server.requests.find(row => row.request.method === method && !handled.has(row.request))?.request;
     if (!request) throw Error(`No pending ${method}`);

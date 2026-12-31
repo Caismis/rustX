@@ -38,13 +38,8 @@ pub enum CompactionRetirement {
     Compacted {
         checkpoint_id: CheckpointId,
         base_frontier: u64,
-        /// Active original `MessageId`s explicitly referenced as `CheckpointMessage::Original`
-        /// in the head checkpoint.
-        checkpoint_original_ids: BTreeSet<MessageId>,
         /// Last retired canonical entry per physical conversation, excluding active tails.
         retired_entry_ends: BTreeMap<ConversationId, u64>,
-        /// Ordinals of those checkpoint originals (`<= base_frontier`).
-        checkpoint_original_ordinals: BTreeSet<u64>,
         retired_partition: RetiredPartition,
     },
 }
@@ -97,44 +92,14 @@ impl ConversationHistoryScope {
 
     #[must_use]
     pub fn has_retired_messages(&self) -> bool {
-        if self.readable_end_ordinal == 0 {
-            return false;
-        }
         match &self.retirement {
-            CompactionRetirement::NoCompaction
-            | CompactionRetirement::Compacted {
-                retired_partition: RetiredPartition::Empty,
-                ..
-            } => false,
+            CompactionRetirement::NoCompaction => false,
             CompactionRetirement::Compacted {
-                retired_partition:
-                    RetiredPartition::ContinuousPrefix {
-                        retired_before_ordinal,
-                    },
-                ..
-            } => *retired_before_ordinal > 1,
-            CompactionRetirement::Compacted {
-                retired_partition:
-                    RetiredPartition::NonContiguous {
-                        base_frontier,
-                        active_through_base,
-                    },
-                ..
-            } => {
-                let hi = (*base_frontier).min(self.readable_end_ordinal);
-                if hi == 0 {
-                    return false;
-                }
-                for (expected, &active) in (1_u64..=hi).zip(active_through_base.range(1..=hi)) {
-                    if active != expected {
-                        return true;
-                    }
-                    if expected == hi {
-                        return false;
-                    }
-                }
-                true
-            }
+                retired_partition, ..
+            } => retired_partition
+                .newest_first(self.readable_end_ordinal)
+                .next()
+                .is_some(),
         }
     }
 
@@ -198,38 +163,36 @@ impl ConversationHistoryScope {
     }
 }
 
-/// Classifies retired canonical originals through `base_frontier` from `(ordinal, active)` pairs.
-///
-/// The input must contain every canonical row in the clipped lineage with
-/// `message_ordinal <= base_frontier` in ascending ordinal order.
-#[must_use]
-pub fn classify_retired_partition(
-    base_frontier: u64,
-    rows: impl IntoIterator<Item = (u64, bool)>,
-) -> RetiredPartition {
-    let mut max_retired: Option<u64> = None;
-    let mut min_active: Option<u64> = None;
-    let mut active_through_base = BTreeSet::new();
-    for (ordinal, active) in rows {
-        if active {
-            min_active = Some(min_active.map_or(ordinal, |current| current.min(ordinal)));
-            active_through_base.insert(ordinal);
+impl RetiredPartition {
+    pub(crate) fn from_originals(base_frontier: u64, active: BTreeSet<u64>, last: u64) -> Self {
+        if last == 0 {
+            Self::Empty
+        } else if active.first().is_none_or(|&first| first > last) {
+            Self::ContinuousPrefix {
+                retired_before_ordinal: last + 1,
+            }
         } else {
-            max_retired = Some(max_retired.map_or(ordinal, |current| current.max(ordinal)));
+            Self::NonContiguous {
+                base_frontier,
+                active_through_base: active,
+            }
         }
     }
-    let Some(max_retired) = max_retired else {
-        return RetiredPartition::Empty;
-    };
-    if min_active.is_none_or(|min_active| max_retired < min_active) {
-        RetiredPartition::ContinuousPrefix {
-            retired_before_ordinal: max_retired.saturating_add(1),
-        }
-    } else {
-        RetiredPartition::NonContiguous {
-            base_frontier,
-            active_through_base,
-        }
+
+    pub(crate) fn newest_first(&self, through: u64) -> impl Iterator<Item = u64> + '_ {
+        let (end, active) = match self {
+            Self::Empty => (0, None),
+            Self::ContinuousPrefix {
+                retired_before_ordinal,
+            } => (retired_before_ordinal.saturating_sub(1), None),
+            Self::NonContiguous {
+                base_frontier,
+                active_through_base,
+            } => (*base_frontier, Some(active_through_base)),
+        };
+        (1..=end.min(through))
+            .rev()
+            .filter(move |n| active.is_none_or(|set| !set.contains(n)))
     }
 }
 

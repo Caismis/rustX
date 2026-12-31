@@ -224,7 +224,7 @@ Compaction changes the canonical Surface, not these durable origins/order.
 
 ## Typed native reads
 
-`session/turns {target, offset?, limit}` returns `ObservedTurnPage`: the
+`session/turns {session_id, node_id?, offset?, limit}` returns `ObservedTurnPage`: the
 cut it was captured at, total, offset and at most 64 ordered native turns.
 Omitted offset selects the final page; an explicit offset directly indexes
 history. Each mark carries its origin, ordinal, bounded prompt and response
@@ -233,8 +233,9 @@ exact inline Attempt ID or its original bounded field selector; it never changes
 the canonical Turn ID. Total is an exact decimal-string quantity, while offsets
 and navigation ordinals must satisfy the protocol's safe-integer constraints.
 
-`session/transcript {target, at, limit}` reads one contiguous transcript
-vocabulary and returns `transcript_window { cut, page, newer_cursor, target, target_cursor }`:
+`session/history {session_id, node_id?, at, limit}` returns a conversation ID
+and a contiguous window with its cut, page and optional anchors. The `at`
+selector determines where to read.
 
 - `latest`: the newest finite page;
 - `older {before, cut}`: the finite page strictly before an already-read cursor; a missing cut captures current authority;
@@ -248,34 +249,32 @@ A later outline refresh cannot substitute a newer cut. The server validates the
 source Conversation and cut before resolving the ordinal; a response-only
 identity cannot be used to fabricate a Turn anchor.
 
-All root pages are 1–64 entries; `next_cursor` is present while older history
+Root history pages contain up to 32 entries. `next_cursor` is present while older history
 exists. A distant Turn takes exactly one native window read, independently of its
 distance from the live tail. Native identity and the captured cut select its
 position; the browser never walks the intervening conversation. Agent/internal transcript APIs retain their separate registry and
 read-model ownership.
 
-A read cut C is `(ConversationId, journal, transcript, mutation_revision)`, the
-inclusive upper bounds one read was captured at. `mutation_revision` is the
-native monotonic epoch for mutations to the captured transcript. Pending input
-retains its message identity through adoption; chat order follows the adopted
-input batch and the surrounding execution facts. Projection activation preserves immutable Ledger/Journal
-meaning. Latest reads capture a fresh C. Anchor and continuation reads name C and reject
-foreign, future or mutated cuts; append-only growth remains reconstructible.
+A conversation cut records the conversation, committed entry, journal,
+transcript, ledger and surface frontiers, plus the inbox state observed at
+capture. The store orders adopted input with the surrounding execution
+facts. Later edits, removals and adoptions advance the inbox mutation
+revision. Pending reads require that revision to match. Turn outlines,
+message windows and committed continuations can still read the old prefix.
+They reject foreign owners, future bounds and invalid positions.
 
-Selection happens in one SQLite transaction, bounded to C's `transcript`; Tool
-results are included only if their own canonical transcript position belongs to
-C. Runtime Client folds only the selected native Attempts through C's `journal`
-for response, process, terminal, timing and usage decorations. A final
-compatibility check rejects a semantic mutation that landed during the read,
-while accepting concurrent appends. Reads execute no model/Tool work and create
-no request snapshots or durable writes.
+The store selects entries through the transcript frontier in one SQLite
+transaction. Tool results enter the window at their own committed positions.
+Runtime Client decorates those entries with attempt facts through the
+captured journal position. A concurrent queue edit cannot change those
+facts. Reads execute no model or tool work and create no durable writes.
 
 ## Browser reading and scrolling
 
 Hover and focus use the same single-flight outline pipeline as committed reads,
 but only return disposable preview data. They cannot publish an outline window,
 paging selection, transcript position, follow mode or navigation error. The rail
-retains one preview Turn; pointer leave, explicit navigation, native mutation,
+retains one preview Turn. Pointer leave, explicit navigation,
 attachment replacement and generation replacement revoke its authority. An
 explicit navigation can acquire a matching in-flight read; only that new owner
 may commit its native page. Growth owes one refresh of the committed paging
@@ -339,9 +338,8 @@ historical window.
 
 A new navigation intent retires the previous read's commit authority immediately.
 An older page never joins or broadens a newer jump. Failed reads preserve the last
-valid presentation and expose recovery; pending-body invalidation retires the cut
-and returns to current native authority with an explanation. No retries or timeout
-heuristics determine ordering.
+valid presentation. Retrying a selection resolves its identity again. The
+pending inbox checks the current body independently of transcript navigation.
 
 Committed outline paging is explicitly `latest` or `page(offset)`, independently
 of the native response's offset. Only an authoritative demand's successful
@@ -370,8 +368,8 @@ replacement, cancellation and explicit read failure do not clear that obligation
 A suppressed automatic response also retains its obligation. After explicit work
 settles, one automatic read uses the final committed mode; this is demanded refresh,
 not a failure retry. Authoritative failures preserve page/paging and publish an
-error; obsolete successes and failures publish neither. Native invalidation,
-resync and attachment/connection replacement retire the entire read owner,
+error. Obsolete replies leave the view unchanged. Resync, attachment replacement
+and connection replacement retire the entire read owner,
 including active/pending promises and its queued refresh obligation.
 
 The viewport gesture starts at the click, before outline resolution; only its
@@ -432,14 +430,11 @@ request; ChatViewport preserves the reading anchor through the resulting reflow.
 
 ## Exact fork source message windows
 
-App Server v48 adds the Message window selector over canonical MessageId. The
-store resolves its existing indexed transcript position inside the same read
-transaction, then returns at most 64 entries forward from that exact position.
-It never scans intervening transcript pages or substitutes a nearby Turn. A
-provided cut obeys the same foreign, future and semantic-mutation fences as other
-windows; an absent cut captures current native facts. A message outside the cut
-or no longer readable fails explicitly. The result carries target_cursor while
-target remains absent: a message identity does not invent Turn ownership.
+The Message selector resolves a canonical MessageId in the native index
+and reads up to 32 entries from that position in one transaction. An
+explicit cut bounds visibility. Omitting the cut selects the current prefix.
+An inaccessible message or one outside that prefix fails. The response
+sets `target_cursor` and leaves the Turn identity empty.
 
 The WebUI renders inherited and new fork messages as one continuous stream,
 matching Harness. It adds no fork-source notice or dedicated source-history
@@ -620,9 +615,11 @@ visible `entries.id` and `message_ordinal` in that clipped lineage.
 `CompactionRetirement` records compaction membership from that same snapshot.
 The store reads `CheckpointMessage::Original` references from the head
 checkpoint. When a fork has no local head checkpoint, the store reads the last
-inherited fork projection. It passes every clipped row with
-`message_ordinal <= base_frontier` to `classify_retired_partition`, keeping four
-retirement states distinct.
+inherited fork projection. The store resolves the verified Original IDs to
+ordinals inside the clipped lineage. In each segment it seeks backward from
+the checkpoint frontier to the newest row outside that set. Its physical
+entry is the coverage target for that segment. The greatest such ordinal and
+the earliest retained Original distinguish the four retirement states.
 
 - `CompactionRetirement::NoCompaction` means no compaction checkpoint exists.
 - `RetiredPartition::Empty` means a checkpoint exists and zero canonical
@@ -634,6 +631,22 @@ retirement states distinct.
   `base_frontier` while retiring others, so the store records
   `active_through_base` explicitly.
 
+The SQLite connection can reuse one verified set of Original IDs while the
+checkpoint identity, fingerprint and history epoch agree. It checks the head
+in every snapshot. Local projection edits, a changed database version or a
+schema change invalidate reuse. Inherited Originals belong to the frozen fork
+projection. Each capture resolves ordinals again within its own cut.
+
+A fork connection can also reuse the inherited transcript count, its last
+position and the result of checking the order at each parent cut. The first
+read can scan the frozen transcript and the first order check can visit
+many parent entries for a cut near the middle. A local append leaves that
+prefix intact. An ancestor edit, changed parent, updated turn provenance
+or external commit invalidates the cached bounds. After a change the store
+keeps reading live bounds until the connection returns in autocommit mode.
+This keeps a savepoint rollback from publishing provisional counts or
+validating a parent order that no longer exists.
+
 `read_history_tail` maps those states to `RetiredTailStatus::NoCompaction`,
 `RetiredTailStatus::EmptyRetiredSet`, and `RetiredTailStatus::Available`. Callers
 can tell an uncompacted conversation apart from a compacted conversation with
@@ -643,15 +656,16 @@ All bounded history reads require a `ConversationHistoryScope` owned by the
 queried conversation. Every query filters by each segment's `entry_through` and
 by `readable_end_ordinal`.
 
-- `read_history_items` resolves matching `MessageId` values, expands each match
+- `read_history_items` resolves distinct `MessageId` values in batches, expands each match
   by `around` ordinals within `[1, readable_end_ordinal]`, merges overlapping
   ranges, and returns ascending `CanonicalHistoryRecord` rows.
 - `read_history_range` returns one ascending `CanonicalHistoryPage` bounded by
   `from_ordinal`, `to_ordinal`, `after_ordinal`, and `limit`, along with
-  `next_after_ordinal` and `has_more`.
+  `next_after_ordinal` and `has_more`. It visits at most one extra message to
+  establish continuation before decoding the selected bodies.
 - `read_history_tail` returns the newest `count` eligible retired originals in
-  ascending order. It scans backward for `ContinuousPrefix` and filters out
-  `active_through_base` for `NonContiguous`.
+  ascending order. It visits real ordinals in reverse order, skipping retained
+  Originals and crossing segment boundaries as needed. Gaps consume no slots.
 
 Concurrent appends after capture cannot alter returned items, neighbors, ranges, or retired
 tails.
@@ -742,8 +756,12 @@ query other Sessions.
 Before the first page, `conversation_search` runs bounded `catch_up_lineage`
 with 256 entries (`SEARCH_CATCH_UP_MAX_ENTRIES`), 2 MiB
 (`CATCH_UP_MAX_BYTES`), and 50 ms (`SEARCH_CATCH_UP_MAX_DURATION_MS`). If catch-up
-stops early or `is_lineage_covered` returns false, the response sets `incomplete` to `true`,
-flags partial counts, and suggests `conversation_read` for direct access.
+stops early or the search transaction finds a gap in coverage, the response
+sets `incomplete` to `true`, flags partial counts and suggests `conversation_read`
+for direct access. The read-only index connection waits up to 50 ms per
+SQLite lock conflict, including when opening a file or following a cursor.
+This wait limit does not cut off ranking. A locked index returns a storage
+error. The canonical reader remains available.
 
 The first page defaults to scope `retired` after compaction, `earlier` before
 compaction, or `all_visible` when `include_active` is `true`. The index matches all terms
@@ -757,8 +775,10 @@ from 1 to 20 (default 8).
 
 `SearchCursor` binds `conversation_id`, the trimmed query digest, filters, `limit`,
 `readable_end_ordinal`, `segments_digest`, `excluded_digest`, `scope`,
-`IndexRevision`, `relaxed`, `now_ms`, and `offset`. Continuation pages keep the
-first page's mode, `now_ms`, and `expected_revision`. Stale revisions or
+`IndexRevision`, `relaxed`, `incomplete`, `now_ms` and `offset`. Continuation
+pages keep the first page's mode, `now_ms`, `expected_revision` and any
+warning about partial results. Start a fresh query to check coverage again.
+Stale revisions or
 changed scopes return an explicit error. Both read and search cursors carry a
 keyed BLAKE3 tag. The key lives in the runtime process. After a restart,
 request a new first page.
@@ -806,9 +826,12 @@ commit time.
 ## Automatic recall after compaction (#763)
 
 `src/context/recall.rs` runs automatic read-only prechecks before primary model
-requests. `AgentExecution::refresh_recall_pointers` invokes `evaluate_precheck`
-only for human input (`UserSource::Human`, kind `Message` or
-`QueuedMessage`).
+requests. `AgentExecution::stage_model_turn` gives `recall_pointers` the same
+selected history used to assemble the request. A blocking task captures the
+scope, resolves the input boundary and calls `evaluate_precheck` for human
+input (`UserSource::Human`, kind `Message` or `QueuedMessage`). It reads
+only the inbound bodies and checks active Original IDs against qualified
+candidates. When none qualify, it skips that traversal.
 
 - **Tool access.** Unless both tools share `Direct` or `CodeMode` exposure,
   `history_guidance_for_tools` returns `SourceExposure::Disabled` and the
@@ -837,10 +860,11 @@ only for human input (`UserSource::Human`, kind `Message` or
 `evaluate_precheck` never calls `catch_up_lineage` and never creates
 `index.sqlite`. `SearchIndexStore::precheck_terms` opens a deferred read-only
 snapshot. Each lineage segment must be indexed through its last retired
-original. An unindexed active tail does not block recall. The store aborts
-in-flight SQLite work through `InterruptHandle` on
-cancellation or deadline expiry. Any missing index, error, timeout, or
-cancellation returns `None` so the turn continues without recall pointers.
+original. An unindexed active tail does not block recall. A scoped SQLite
+progress handler checks cancellation and deadline expiry every 128 virtual
+machine instructions. The remaining lookup budget limits the SQLite lock wait.
+A missing or replaced index, error, timeout or cancellation lets the turn
+continue without recall pointers.
 
 The rendered `<conversation-recall-pointers>` block escapes embedded closing
 tags case-insensitively, marks excerpts as quoted historical data that may be
@@ -848,5 +872,6 @@ superseded, and names `conversation_read` and `conversation_search` according to
 `SourceExposure`. `AgentExecution::runtime_feedback` attaches the block as
 request-only `RequestOnlyModelContext::RuntimeFeedback`. The block never
 mutates `effective_system_prompt` and never writes to canonical history.
-`cached_recall_decision` caches the result per `(input_key, checkpoint_id)` so
-retries inside the same turn reuse one decision.
+`cached_recall_decision` binds the result, including an empty lookup, to the
+inbound message IDs, effective checkpoint and tool exposure. Assembly and
+retries reuse it. A new steering input gets its own decision.

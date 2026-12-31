@@ -1,8 +1,8 @@
 use crate::durable::observation::EnvelopeNativeObservation;
-use crate::durable::{ModelTurnBoundary, ModelTurnSettlement};
 use crate::durable::observation::{
     ModelTurnObservationBoundary, NativeObservationBatch, NativeObservationTransition,
 };
+use crate::durable::{ModelTurnBoundary, ModelTurnSettlement};
 
 fn apply_split_model_member(
     projection: &mut RuntimeClientProjection,
@@ -54,7 +54,8 @@ fn model_turn_family_matches_ordered_native_members_and_keeps_assistant_before_l
             .unwrap();
         for projection in [&mut actual, &mut expected] {
             publish_source_fact(projection, |projection| {
-                projection.apply_native_batch(requested.started.observation.native_batch().unwrap());
+                projection
+                    .apply_native_batch(requested.started.observation.native_batch().unwrap());
             });
         }
         let mut pending = None;
@@ -138,7 +139,13 @@ fn model_turn_family_matches_ordered_native_members_and_keeps_assistant_before_l
                 provider: source_tool_event(
                     &store,
                     RuntimeEvent::ModelRequestCompleted {
-                        owner: crate::model::ModelRequestOwner::Agent { identity: crate::model::RequestIdentity { attempt_id: start.attempt_id.clone(), turn: start.turn_id.clone(), retry_number: 0 } },
+                        owner: crate::model::ModelRequestOwner::Agent {
+                            identity: crate::model::RequestIdentity {
+                                attempt_id: start.attempt_id.clone(),
+                                turn: start.turn_id.clone(),
+                                retry_number: 0,
+                            },
+                        },
                         request_id: start.request_id.clone(),
                         finish_reason: crate::model::ModelFinishReason::Stop,
                         usage: None,
@@ -188,8 +195,10 @@ fn model_turn_family_matches_ordered_native_members_and_keeps_assistant_before_l
             apply_split_model_member(projection, family, provider, None);
             apply_split_model_member(projection, family, canonical, Some(assistant.clone()));
             match boundary {
-                Some(ModelTurnObservationBoundary::PendingHooks {turn})=>{apply_split_model_member(projection,family,turn,None);}
-                    Some(ModelTurnObservationBoundary::Completed { turn, attempt }) => {
+                Some(ModelTurnObservationBoundary::PendingHooks { turn }) => {
+                    apply_split_model_member(projection, family, turn, None);
+                }
+                Some(ModelTurnObservationBoundary::Completed { turn, attempt }) => {
                     apply_split_model_member(projection, family, turn, None);
                     apply_split_model_member(projection, family, attempt, None);
                 }
@@ -217,9 +226,9 @@ fn model_turn_family_matches_ordered_native_members_and_keeps_assistant_before_l
             "pending={pending_count}"
         );
         assert_eq!(
-            actual.replay.back().unwrap().1.facts(),
-            expected.replay.back().unwrap().1.facts(),
-            "ordered public facts, pending={pending_count}"
+            actual.checkpoint_candidate().unwrap(),
+            expected.checkpoint_candidate().unwrap(),
+            "pending={pending_count}"
         );
         assert_eq!(
             old.checkpoint_candidate().unwrap(),
@@ -227,7 +236,17 @@ fn model_turn_family_matches_ordered_native_members_and_keeps_assistant_before_l
             "held historical cut remains immutable"
         );
         actual.validate_source_prefix().unwrap();
-        let facts = actual.replay.back().unwrap().1.facts();
-        assert!(facts.iter().any(|fact| matches!(fact, RuntimeClientEvent::MessageCommitted { message: committed, .. } if committed.id() == message.id())), "the original Assistant remains observable even beyond the latest eight adopted headers");
+        let committed = store.load_canonical().unwrap();
+        assert_eq!(
+            committed
+                .iter()
+                .filter(|item| item.id() == message.id())
+                .count(),
+            1
+        );
+        assert_eq!(
+            committed.iter().find(|item| item.id() == message.id()),
+            Some(&message)
+        );
     }
 }

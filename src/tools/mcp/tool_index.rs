@@ -75,17 +75,19 @@ impl ToolIndex {
     pub(super) fn declarations(
         &self,
         cancelled: impl Fn() -> bool,
-    ) -> Result<Vec<CanonicalMcpTool>, McpError> {
+    ) -> Result<(Vec<CanonicalMcpTool>, Vec<usize>), McpError> {
         let mut tools = Vec::with_capacity(self.total);
+        let mut widths = Vec::with_capacity(self.total);
         self.visit(|bytes| {
             if cancelled() {
                 return Err(io::ErrorKind::Interrupted.into());
             }
             tools.push(serde_json::from_slice(bytes)?);
+            widths.push(bytes.len());
             Ok(())
         })
         .map_err(failure)?;
-        Ok(tools)
+        Ok((tools, widths))
     }
     #[cfg(test)]
     pub(super) fn storage_bytes(&self) -> (usize, usize) {

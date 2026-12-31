@@ -135,12 +135,11 @@ pub fn validate_request(
         crate::model::images::validate_request_images(request).map_err(invalid_request)?;
     }
 
-    {
+    let boundary = {
         #[cfg(feature = "issue-387-profile")]
         let _profile = super::profile::phase(super::profile::Phase::Continuation);
-        validate_continuation(request, protocol)?;
-    }
-    let boundary = request.continuation_boundary().map_err(invalid_request)?;
+        validate_continuation(request, protocol)?
+    };
     let correlation =
         super::correlation::request_plan(request, boundary).map_err(invalid_request)?;
     let mut tools = validate_tools(request)?;
@@ -359,9 +358,9 @@ fn translate_prepared<'a>(
 fn validate_continuation(
     request: &ModelRequest,
     protocol: ModelProtocol,
-) -> Result<(), ModelError> {
-    if request.continuation.is_some()
-        && let Some(boundary) = request.continuation_boundary().map_err(invalid_request)?
+) -> Result<Option<usize>, ModelError> {
+    let boundary = request.continuation_boundary().map_err(invalid_request)?;
+    if let Some(boundary) = boundary
         && let crate::model::projected::ModelMessageView::Assistant(content) =
             request.messages[boundary].view()
         && !content.iter().any(|block| {
@@ -376,7 +375,7 @@ fn validate_continuation(
         ));
     }
     match (&request.continuation, protocol) {
-        (None, _) => Ok(()),
+        (None, _) => Ok(boundary),
         (Some(_state), ModelProtocol::OpenAiChatCompletions) => Err(invalid_request(
             "OpenAI Chat Completions has no Responses-style continuation; \
              continuation state must be None"
@@ -384,7 +383,7 @@ fn validate_continuation(
         )),
         (Some(state), ModelProtocol::OpenAiResponses) => {
             if matches!(state, ProviderContinuationState::OpenAiResponses(_)) {
-                Ok(())
+                Ok(boundary)
             } else {
                 Err(invalid_request(
                     "continuation state must be OpenAiResponses for the \
@@ -395,7 +394,7 @@ fn validate_continuation(
         }
         (Some(state), ModelProtocol::AnthropicMessages) => {
             if matches!(state, ProviderContinuationState::Anthropic(_)) {
-                Ok(())
+                Ok(boundary)
             } else {
                 Err(invalid_request(
                     "continuation state must be Anthropic for the \

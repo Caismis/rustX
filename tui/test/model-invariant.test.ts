@@ -1,7 +1,7 @@
 import {sessionView} from './support/fixtures.ts';
 import { checkpoint } from './support/fixtures.ts';
 import { domainReceipt } from './support/fixtures.ts';
-import { contentAdvance } from './support/fixtures.ts';
+
 import { followAttachment, resolveThreadMetadata } from './support/app-server-peer.ts';
 import { fixtures as uploadFixtures } from "../../protocol/app-server/test-support/fixtures.ts";
 const uploadPolicy = uploadFixtures.find(row => "result" in row && row.result?.type === "initialized")!;
@@ -32,9 +32,8 @@ const nativeUploadPolicy = "result" in uploadPolicy && uploadPolicy.result?.type
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { reduce } from "../src/presentation/projection.ts";
 import { replaceFromSnapshot } from "../src/presentation/projection.ts";
-import type { PresentationState } from "../src/presentation/state.ts";
+
 import {
   APP_SERVER_PROTOCOL_VERSION,
   AppServerClient,
@@ -42,17 +41,17 @@ import {
 import { AppServerSession } from "../src/app-server/session.ts";
 import type {
   AttachmentTarget,
-  RuntimeClientEvent,
+
 } from "../src/protocol/app-server.ts";
-import type { ProjectedEvent } from "../src/presentation/projection.ts";
-import { runtimeCursor, transcriptCursor } from "./support/fixtures.ts";
+
+import { runtimeCursor, attemptView } from "./support/fixtures.ts";
 import {
   attemptModel,
   catalogModel,
-  inboundBlock,
+
   sessionModel,
   snapshot,
-  nextCursor,
+
 } from "./support/fixtures.ts";
 import { FakeTransport, paramsOf, tick } from "./support/app-server-peer.ts";
 import { harness, nextRequest } from "./support/app-server-harness.ts";
@@ -62,20 +61,6 @@ import { UncertainOutcomeError } from "../src/app-server/client.ts";
 
 const MODEL_A = "alpha/model-a";
 const MODEL_B = "beta/model-b";
-
-function fold(
-  state: PresentationState,
-  events: RuntimeClientEvent[],
-): PresentationState {
-  let current = state;
-  let cursor = current.cursor;
-  for (const event of events) {
-    cursor = nextCursor(cursor);
-    const protocolEvent: ProjectedEvent = { cursor, event };
-    current = reduce(current, protocolEvent);
-  }
-  return current;
-}
 
 describe("session model A -> B invariant", () => {
   it("same-model profile changes retain the complete frozen invocation across events and reconnect", () => {
@@ -87,7 +72,7 @@ describe("session model A -> B invariant", () => {
     const initial = snapshot({ model: sessionModel(MODEL_A, frozen.primary), attempt: { attempt_id: "profile-attempt", phase: { type: "running" }, turn: 1, model: frozen, execution_settings: null } });
     const low = sessionModel(MODEL_A, { profile: "low", requestParams: { effort: "low", temperature: 0.2 }, maxOutputTokens: 777 });
     low.configured.profile = "low";
-    const changed = fold(replaceFromSnapshot(initial, runtimeCursor(0)), [{ type: "session_model_changed", model_status: { available: true, body_deferred: false }, model: low }]);
+    const changed = replaceFromSnapshot({...initial,model:low},"1",replaceFromSnapshot(initial,"0"));
     assert.deepEqual(changed.attempt?.model, frozen);
     assert.equal(changed.sessionModel?.effective?.profile, "low");
     const rendered = renderModel(changed);
@@ -163,7 +148,7 @@ describe("session model A -> B invariant", () => {
       assert.ok(selected.text.split("\n").length <= 3);
     }
     assert.equal(recovered.session.modelSelectionOutcomeUnknown, true);
-    recovered.transport.emit(recovered.target, runtimeCursor(2), { type: "session_model_changed", model_status: { available: true, body_deferred: false }, model: sessionModel(MODEL_B) });
+    recovered.transport.emit(recovered.target,checkpoint({...initial,model:sessionModel(MODEL_B)},"2"));
     assert.equal(recovered.session.state.sessionModel?.configured.model, MODEL_B);
     assert.deepEqual(recovered.session.state.attempt?.model, frozen);
     assert.equal(recovered.session.modelSelectionOutcomeUnknown, true, "an observation is not a correlated response");
@@ -249,16 +234,13 @@ describe("session model A -> B invariant", () => {
       runtimeCursor(0),
     );
 
-    // The attempt is admitted while the session model is A.
-    state = fold(state, [
-      { type: "attempt_started", execution_settings: null, attempt_id: "a1", model: attemptModel(MODEL_A) },
-    ]);
+    const attempt = attemptView({model:attemptModel(MODEL_A)});
+    state=replaceFromSnapshot(snapshot({attempt,model:sessionModel(MODEL_A)}),"9",state);
     assert.equal(state.attempt?.model!.primary.model, MODEL_A);
     assert.equal(state.sessionModel!.configured.model, MODEL_A);
 
-    state = fold(state, [
-      { type: "session_model_changed", model_status: { available: true, body_deferred: false }, model: sessionModel(MODEL_B) },
-    ]);
+    const model = sessionModel(MODEL_B);
+    state=replaceFromSnapshot(snapshot({attempt,model}),"43",state);
 
     assert.equal(
       state.sessionModel!.configured.model,
@@ -276,19 +258,13 @@ describe("session model A -> B invariant", () => {
       "the running attempt is not restarted by a model change",
     );
 
-    state = fold(state, [
-      {
-        type: "attempt_settled",
-        attempt_id: "a1",
-        outcome: { type: "completed", finish_reason: { type: "stop" } },
-      },
-    ]);
+    state=replaceFromSnapshot(snapshot({model,attempt:{...attempt,phase:{
+      type:"settled",outcome:{type:"completed",finish_reason:{type:"stop"}},
+    }}}),"55",state);
     assert.equal(state.attempt?.model!.primary.model, MODEL_A);
     assert.equal(state.sessionModel!.configured.model, MODEL_B);
 
-    state = fold(state, [
-      { type: "attempt_started", execution_settings: null, attempt_id: "a2", model: attemptModel(MODEL_B) },
-    ]);
+    state=replaceFromSnapshot(snapshot({model,attempt:attemptView({attempt_id:"a2",model:attemptModel(MODEL_B)})}),"110",state);
     assert.equal(state.attempt?.attemptId, "a2");
     assert.equal(
       state.attempt?.model!.primary.model,
@@ -297,43 +273,19 @@ describe("session model A -> B invariant", () => {
     );
   });
 
-  it("never mutates the active attempt model on any interleaved event", () => {
-    let state = replaceFromSnapshot(
-      snapshot({ model: sessionModel(MODEL_A) }),
-      runtimeCursor(0),
-    );
-    state = fold(state, [
-      { type: "attempt_started", execution_settings: null, attempt_id: "a1", model: attemptModel(MODEL_A) },
-    ]);
-
-    const interleaved: RuntimeClientEvent[] = [
-      { type: "assistant_message_started", attempt_id: "a1", message_id: "m1", request_id: "r1" },
-      contentAdvance({attempt_id:"a1",message_id:"m1",block_index:0,kind:'text',delta:"still on A"}, 0, 1),
-      { type: "session_model_changed", model_status: { available: true, body_deferred: false }, model: sessionModel(MODEL_B) },
-      {
-        type: "tool_execution_started",
-        attempt_id: "a1",
-        tool_call_id: "c1",
-        tool_id: "tool-bash",
-      },
-      { type: "capability_updated", capabilities: { configured_tools: [], revision: "9" } },
-      {
-        type: "inbound_enqueued",
-        sequence: "1",
-        message: inboundBlock("m2", "queued"),
-        transcript_cursor: transcriptCursor(1),
-      },
-    ];
-
-    for (const event of interleaved) {
-      state = fold(state, [event]);
-      assert.equal(
-        state.attempt?.model!.primary.model,
-        MODEL_A,
-        `the attempt model survived ${event.type}`,
-      );
-    }
-    assert.equal(state.sessionModel!.configured.model, MODEL_B);
+  it("keeps the active invocation through streaming and capability changes", () => {
+    const frozen=attemptModel(MODEL_A);
+    const attempt=attemptView({model:frozen});
+    const model=sessionModel(MODEL_B);
+    const original=replaceFromSnapshot(snapshot({attempt,model:sessionModel(MODEL_A)}),"1");
+    const streaming=replaceFromSnapshot(snapshot({model,attempt:{...attempt,in_flight:{
+      message_id:"m1",blocks:[{type:"text",block_index:0,text:"still on A"}],
+    }}}),"6",original);
+    const refreshed=replaceFromSnapshot(snapshot({model,attempt,capabilities:{revision:"9"}}),"300",streaming);
+    for (const state of [original,streaming,refreshed]) assert.deepEqual(state.attempt?.model,frozen);
+    assert.equal(original.sessionModel?.configured.model,MODEL_A);
+    assert.equal(refreshed.sessionModel?.configured.model,MODEL_B);
+    assert.equal(refreshed.capabilities.revision,"9");
   });
 
   it("proves the invariant end to end through the App Server client", async () => {
@@ -370,12 +322,9 @@ describe("session model A -> B invariant", () => {
 
     assert.equal(session.state.sessionModel!.configured.model, MODEL_A);
 
-    transport.emit(target, runtimeCursor(1), {
-      type: "attempt_started",
-      execution_settings: null,
-      attempt_id: "a1",
-      model: attemptModel(MODEL_A),
-    });
+    const active=attemptView({model:attemptModel(MODEL_A)});
+    const conversation_id=target.conversation_id;
+    transport.emit(target,checkpoint(snapshot({conversation_id,attempt:active,model:sessionModel(MODEL_A)}),"1"));
     await tick();
     assert.equal(session.state.attempt?.attemptId, "a1");
     assert.equal(session.state.attempt?.model!.primary.model, MODEL_A);
@@ -388,10 +337,8 @@ describe("session model A -> B invariant", () => {
     transport.respond(modelRead.id,domainReceipt('model',[sessionModel(MODEL_B)]));
     await setting;
 
-    transport.emit(target, runtimeCursor(2), {
-      type: "session_model_changed", model_status: { available: true, body_deferred: false },
-      model: sessionModel(MODEL_B),
-    });
+    const model=sessionModel(MODEL_B);
+    transport.emit(target,checkpoint(snapshot({conversation_id,attempt:active,model}),"2"));
     await tick();
     assert.equal(session.state.sessionModel!.configured.model, MODEL_B);
 
@@ -402,17 +349,7 @@ describe("session model A -> B invariant", () => {
     );
     assert.equal(session.state.attempt?.phase.type, "running");
 
-    transport.emit(target, runtimeCursor(3), {
-      type: "attempt_settled",
-      attempt_id: "a1",
-      outcome: { type: "completed", finish_reason: { type: "stop" } },
-    });
-    transport.emit(target, runtimeCursor(4), {
-      type: "attempt_started",
-      execution_settings: null,
-      attempt_id: "a2",
-      model: attemptModel(MODEL_B),
-    });
+    transport.emit(target,checkpoint(snapshot({conversation_id,model,attempt:attemptView({attempt_id:"a2",model:attemptModel(MODEL_B)})}),"4"));
     await tick();
 
     assert.equal(session.state.attempt?.attemptId, "a2");
@@ -491,7 +428,6 @@ describe("session model A -> B invariant", () => {
   });
 });
 
-
 it('T13 T15 finite native catalog selection confirms a receipt without loading a growing model identity', async () => {
   const h=await harness();
   const choosing=h.dispatcher.submit('/model-position 9007199254740993 42 7');
@@ -521,7 +457,6 @@ it('T13 T20 native catalog selection validates safe ordinals and never replays a
   assert.equal(h.transport.transportCount('session/setModel'),0);
 });
 
-
 it('T15 model catalog browsing retains deferred rows and profile evidence without loading their bodies', async () => {
   const h = await harness();
   const reading = h.session.modelCatalog();
@@ -544,7 +479,6 @@ it('T15 model catalog browsing retains deferred rows and profile evidence withou
   assert.equal(h.session.state.cursor, '0');
   h.client.close();
 });
-
 
 it('T05 T11 unavailable checkpoint keeps Applied and exposes an observation failure separately', async () => {
   const h = await harness();

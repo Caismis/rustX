@@ -9,9 +9,8 @@ use crate::runtime::agent_profile::{
 };
 use crate::runtime::identity::ToolId;
 use crate::runtime::permission::{
-    BuiltinToolKind, ClassificationHints, ElevationReason, ExecutionPermissionMode,
-    PermissionDecisionKind, PermissionFacts, ResourcePermissionValue, classify_tool_kind,
-    evaluate_permission, supports_elevation,
+    BuiltinToolKind, ClassificationHints, ExecutionPermissionMode, PermissionDecisionKind,
+    PermissionFacts, ResourcePermissionValue, classify_tool_kind, evaluate_permission,
 };
 use crate::runtime::subagent::AgentCatalog;
 use crate::skills::SkillSnapshot;
@@ -54,7 +53,7 @@ fn profile_with_mode(mode: CodeMode) -> AgentProfile {
 }
 
 #[test]
-fn recall_tools_classify_as_native_read_without_elevation() {
+fn recall_tools_classify_as_native_read_in_every_mode() {
     let defs: Vec<ToolDefinition> =
         crate::tools::native::definitions(NativeToolPolicies::default(), &AgentCatalog::empty())
             .into_iter()
@@ -68,14 +67,12 @@ fn recall_tools_classify_as_native_read_without_elevation() {
     let hints = ClassificationHints {
         workspace_root: None,
         mutation_target: None,
-        bash_command: None,
+        bash: None,
         goal_action: None,
     };
     for def in defs {
-        let (kind, bash) = classify_tool_kind(&def.id, &def.name, &def.origin, &hints);
+        let kind = classify_tool_kind(&def.id, &def.name, &def.origin, &hints);
         assert_eq!(kind, BuiltinToolKind::NativeRead, "{}", def.name);
-        assert!(bash.is_none());
-        assert!(!supports_elevation(&def), "{}", def.name);
         assert!(def.input_schema.get("properties").is_some());
 
         for mode in [
@@ -87,8 +84,6 @@ fn recall_tools_classify_as_native_read_without_elevation() {
                 mode,
                 kind,
                 resource: ResourcePermissionValue::Default,
-                elevation_reason: None,
-                bash: None,
             });
             assert_eq!(
                 allow.kind,
@@ -101,8 +96,6 @@ fn recall_tools_classify_as_native_read_without_elevation() {
                 mode,
                 kind,
                 resource: ResourcePermissionValue::Deny,
-                elevation_reason: ElevationReason::new("attempt override"),
-                bash: None,
             });
             assert_eq!(
                 deny.kind,
@@ -118,7 +111,7 @@ fn recall_tools_classify_as_native_read_without_elevation() {
 fn recall_tools_route_for_root_modes_and_block_one_shot_children() {
     let catalog = native_catalog();
     let availability = CapabilityAvailability::new();
-    let skills = SkillSnapshot::new(Vec::new());
+    let skills = SkillSnapshot::default();
     let workflows = BTreeMap::new();
 
     for (mode, expected_direct, expected_script) in [
@@ -212,14 +205,14 @@ fn inspect_profile_and_select_definitions_expose_recall_tools_by_mode() {
         let resolved = crate::capabilities::inspect_profile(
             &refs,
             &policy,
-            &SkillSnapshot::new(Vec::new()),
+            &SkillSnapshot::default(),
             &CapabilityAvailability::new(),
         )
         .expect("inspect profile");
         let direct = crate::capabilities::select_definitions(
             &refs,
             &policy,
-            &SkillSnapshot::new(Vec::new()),
+            &SkillSnapshot::default(),
             &CapabilityAvailability::new(),
         )
         .expect("select definitions");

@@ -1,4 +1,4 @@
-import type { ForegroundToolExecution, ToolExecutionStatus } from '../../../protocol/app-server/v107';
+import type { ForegroundToolExecution, ToolExecutionStatus } from '../../../protocol/app-server/v108';
 import type { ToolCardView } from '../presentation/agent/ToolCard';
 import { json } from './projection';
 import { bashOutput, launchResult, type BackgroundLaunch } from './jobs';
@@ -39,8 +39,7 @@ export function toolState(tool: CardTool, status: ToolExecutionStatus['type'] | 
 
 export function toolCard(tool: CardTool): ToolCardView & { launch?: BackgroundLaunch } {
   const baseVariant = variants[tool.tool_id ?? ''] ?? (tool.name === 'web_search' || tool.name === 'web_fetch' ? 'web' : 'generic');
-  const envelope = parseModelToolCall(tool.state.arguments);
-  const args = envelope?.arguments ?? {};
+  const args = parseModelToolCall(tool.state.arguments) ?? {};
   const formattedInput = tool.state.arguments;
   const result = tool.state.type === 'settled' ? tool.state.result : undefined;
   const body = tool.committed_result ?? result;

@@ -789,7 +789,7 @@ fn admission_retains_the_physical_spelling_of_an_aliased_user_root() {
 fn previous_wire_revision_cannot_admit_either_lane() {
     use rustx_execution_protocol::process::{OperationId, ProcessOperationKey, ProcessRequest};
 
-    assert_eq!(PROTOCOL_VERSION, 26);
+    assert_eq!(PROTOCOL_VERSION, 28);
     let (binding, credential) = Binding::reserve(reservation()).unwrap();
     let hello = valid_hello(&credential);
     let mut old = hello.clone();
@@ -1451,6 +1451,9 @@ fn a_missing_directory_capability_denies_before_the_wire() {
     for error in [
         connection.entry_metadata(Path::new("file")).unwrap_err(),
         connection
+            .check_resource_revisions_until(vec![("file".into(), None)], Instant::now())
+            .unwrap_err(),
+        connection
             .directory_page(Path::new(""), 0, 16, None)
             .unwrap_err(),
     ] {
@@ -1511,6 +1514,63 @@ fn plugin_scale_repeated_key_across_pages_retires_the_stream() {
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     answer.join().unwrap();
     assert_eq!(binding.status().phase, BindingPhase::Detached);
+}
+
+#[test]
+fn checking_a_prefix_requires_range_reads() {
+    let (binding, hello) = reserved(BTreeSet::from([
+        Capability::Connection,
+        Capability::DirectoryMetadata,
+    ]));
+    let (mut connection, _peer) = live(&binding, &hello);
+    let error = connection
+        .check_resource_revisions_until(vec![("file".into(), None)], Instant::now())
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+}
+
+#[test]
+fn a_partial_resource_revision_reply_retires_the_pair() {
+    let (binding, hello) = reserved(BTreeSet::from([
+        Capability::Connection,
+        Capability::DirectoryMetadata,
+        Capability::ReadRange,
+    ]));
+    let (mut connection, mut peer) = live(&binding, &hello);
+    let answer = thread::spawn(move || {
+        let ClientRequest::CheckResourceRevisions { entries } = read_request(&mut peer).unwrap()
+        else {
+            panic!("expected a revision batch");
+        };
+        assert_eq!(entries.len(), 2);
+        write_record(
+            &mut peer,
+            &ClientReply::ResourceRevisions {
+                matches: vec![true],
+            },
+        )
+        .unwrap();
+    });
+    let error = connection
+        .check_resource_revisions_until(
+            vec![
+                ("pkg/.ignore".into(), None),
+                (
+                    "pkg/SKILL.md".into(),
+                    Some(rustx_execution_protocol::ResourceRevision {
+                        revision: "b".repeat(64),
+                        prefix_bytes: 1,
+                        prefix_sha256: [0; 32],
+                    }),
+                ),
+            ],
+            Instant::now() + Duration::from_secs(5),
+        )
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    answer.join().unwrap();
+    assert_eq!(binding.status().phase, BindingPhase::Detached);
+    assert!(connection.ping().is_err());
 }
 
 #[test]

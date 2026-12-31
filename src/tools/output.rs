@@ -25,12 +25,12 @@ use std::io::Write;
 #[cfg(any(test, feature = "test-support"))]
 use std::path::PathBuf;
 
+#[cfg(any(test, feature = "test-support"))]
 use crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES;
 #[cfg(any(test, feature = "test-support"))]
 use crate::tools::managed_output::{BackgroundOutput, ManagedToolOutput, ResultSpill};
 #[cfg(test)]
 use crate::tools::types::ManagedOutputContinuation;
-use crate::tools::types::TruncationState;
 
 pub(crate) use rustx_types::tools::output::stdout;
 pub(crate) use stdout::BoundedStdoutCapture;
@@ -82,49 +82,14 @@ type AppendWatch = Option<std::convert::Infallible>;
 
 pub(crate) use rustx_process_supervisor::output_text::TextPreviewCapture;
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug)]
 pub(crate) struct CapturedOutput {
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) preview: String,
     pub(crate) truncated: bool,
     pub(crate) total_bytes: u64,
     pub(crate) complete: bool,
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) output_locator: Option<PathBuf>,
-}
-
-pub(crate) struct ToolOutputCapture(TextPreviewCapture);
-
-impl ToolOutputCapture {
-    pub(crate) fn preview_only() -> Self {
-        Self(TextPreviewCapture::new(
-            FOREGROUND_TOOL_RESULT_PREVIEW_BYTES,
-        ))
-    }
-
-    pub(crate) fn total_bytes(&self) -> u64 {
-        self.0.total()
-    }
-
-    pub(crate) fn push(&mut self, text: &str) {
-        self.0.push(text);
-    }
-
-    pub(crate) fn finish(self, complete: bool) -> CapturedOutput {
-        let total_bytes = self.0.total();
-        let (preview, truncated) = self.0.finish();
-        #[cfg(not(any(test, feature = "test-support")))]
-        let _ = preview;
-        CapturedOutput {
-            #[cfg(any(test, feature = "test-support"))]
-            preview,
-            truncated,
-            total_bytes,
-            complete,
-            #[cfg(any(test, feature = "test-support"))]
-            output_locator: None,
-        }
-    }
 }
 
 /// An incremental JSON/text writer backed by the shared Tool Plane capture.
@@ -215,7 +180,6 @@ impl Write for ToolOutputWriter<'_> {
 #[derive(Debug)]
 pub(crate) struct ForegroundOutputCapture {
     preview: TextPreviewCapture,
-    complete_prefix: Option<String>,
     spill: Option<ResultSpill>,
     #[cfg(test)]
     spill_started: Option<tokio::sync::watch::Sender<bool>>,
@@ -230,7 +194,6 @@ impl ForegroundOutputCapture {
     pub(crate) fn with_limit(limit: usize) -> Self {
         Self {
             preview: TextPreviewCapture::new(limit),
-            complete_prefix: Some(String::new()),
             spill: None,
             #[cfg(test)]
             spill_started: None,
@@ -253,22 +216,15 @@ impl ForegroundOutputCapture {
     /// large fragment without first materializing an additional unbounded
     /// complete-result buffer.
     pub(crate) fn push(&mut self, text: &str, store: &ManagedToolOutput) -> Result<(), String> {
-        let crosses = self.spill.is_none()
-            && self.preview.total().saturating_add(text.len() as u64) > self.preview.limit() as u64;
-        self.preview.push(text);
+        let prefix = self.preview.push_with_spill(text);
         if let Some(spill) = &mut self.spill {
             return spill
                 .write_all(text)
                 .map_err(|error| format!("cannot write the foreground result spill: {error}"));
         }
-        if !crosses {
-            self.complete_prefix
-                .as_mut()
-                .expect("the complete prefix is retained before the spill")
-                .push_str(text);
+        let Some(prefix) = prefix else {
             return Ok(());
-        }
-
+        };
         let spill = store
             .open_spill()
             .map_err(|error| format!("cannot allocate the foreground result spill: {error}"))?;
@@ -277,10 +233,6 @@ impl ForegroundOutputCapture {
         if let Some(watch) = &self.spill_started {
             watch.send_replace(true);
         }
-        let prefix = self
-            .complete_prefix
-            .take()
-            .expect("the complete prefix is retained before the spill");
         let spill = self.spill.as_mut().expect("spill retained");
         spill
             .write_all(&prefix)
@@ -385,19 +337,11 @@ pub(crate) fn continuation_for_capture(
     }
 }
 
-pub(crate) fn truncation_for_capture(captured: &CapturedOutput) -> Option<TruncationState> {
-    let truncated = captured.truncated || !captured.complete;
-    truncated.then_some(TruncationState {
-        truncated: true,
-        original_bytes: captured.complete.then_some(captured.total_bytes),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use std::io::Write;
 
-    use super::{ForegroundOutputCapture, TextPreviewCapture, ToolOutputCapture, ToolOutputWriter};
+    use super::{ForegroundOutputCapture, TextPreviewCapture, ToolOutputWriter};
     use crate::runtime::identity::ConversationId;
     use crate::tools::limits::FOREGROUND_TOOL_RESULT_PREVIEW_BYTES;
     use crate::tools::managed_output::ManagedToolOutput;
@@ -466,38 +410,18 @@ mod tests {
     }
 
     #[test]
-    fn preview_only_capture_never_allocates_a_spill_on_overflow() {
-        let directory = tempfile::tempdir().expect("directory");
-        let root = directory.path().join("tool-output");
-        let managed = store(&root);
-        let mut capture = ToolOutputCapture::preview_only();
+    fn preview_only_capture_keeps_a_bounded_marker_on_overflow() {
+        let mut capture = TextPreviewCapture::new(FOREGROUND_TOOL_RESULT_PREVIEW_BYTES);
         capture.push(&"x".repeat(FOREGROUND_TOOL_RESULT_PREVIEW_BYTES + 1));
-        let settled = capture.finish(true);
-        assert!(settled.complete, "input was fully normalized");
-        assert!(settled.truncated);
-        assert!(settled.output_locator.is_none());
-        assert!(
-            settled.preview.contains("truncated"),
-            "bounded marker retained: {}",
-            settled.preview
-        );
-        assert_eq!(
-            std::fs::read_dir(managed.root().unwrap())
-                .expect("results")
-                .filter(|entry| entry
-                    .as_ref()
-                    .is_ok_and(|entry| entry.file_name().to_string_lossy().starts_with("r-")))
-                .count(),
-            0,
-            "preview-only foreground never allocates a result spill"
-        );
+        let (text, truncated) = capture.finish();
+        assert!(truncated);
+        assert!(text.len() <= FOREGROUND_TOOL_RESULT_PREVIEW_BYTES);
+        assert!(text.contains("truncated"));
     }
 
     #[test]
     fn structured_writer_streams_split_utf8_into_the_shared_capture() {
-        let mut capture = ToolOutputCapture(TextPreviewCapture::new(
-            FOREGROUND_TOOL_RESULT_PREVIEW_BYTES,
-        ));
+        let mut capture = TextPreviewCapture::new(FOREGROUND_TOOL_RESULT_PREVIEW_BYTES);
         let mut writer = ToolOutputWriter::over_sink(|text| {
             capture.push(text);
             Ok(())
@@ -509,19 +433,18 @@ mod tests {
             .expect("split UTF-8 suffix");
         writer.write_all(b"\"").expect("JSON close");
         writer.finish().expect("writer finish");
-        let captured = capture.finish(true);
-        assert!(captured.output_locator.is_none());
-        assert!(!captured.truncated);
+        let (preview, truncated) = capture.finish();
+        assert!(!truncated);
         assert_eq!(
-            captured.preview, "\"a\\n\u{1f600}\"",
+            preview, "\"a\\n\u{1f600}\"",
             "split scalars assemble exactly"
         );
-        assert!(serde_json::from_str::<serde_json::Value>(&captured.preview).is_ok());
+        assert!(serde_json::from_str::<serde_json::Value>(&preview).is_ok());
     }
 
     #[test]
     fn a_multi_mib_single_write_never_parks_unbounded_pending_bytes() {
-        let mut capture = ToolOutputCapture::preview_only();
+        let mut capture = TextPreviewCapture::new(FOREGROUND_TOOL_RESULT_PREVIEW_BYTES);
         let mut writer = ToolOutputWriter::over_sink(|text| {
             capture.push(text);
             Ok(())
@@ -540,8 +463,7 @@ mod tests {
             writer.pending.capacity()
         );
         writer.finish().expect("writer finish");
-        let captured = capture.finish(true);
-        assert!(captured.truncated);
-        assert_eq!(captured.total_bytes, 4 * 1024 * 1024);
+        assert_eq!(capture.total(), 4 * 1024 * 1024);
+        assert!(capture.finish().1);
     }
 }

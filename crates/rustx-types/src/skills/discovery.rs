@@ -306,7 +306,7 @@ mod tests {
             &self,
             path: &Path,
             signal: &CancellationSignal,
-            revision: &mut Option<String>,
+            revision: &mut Option<rustx_execution_protocol::ResourceRevision>,
         ) -> io::Result<Vec<u8>> {
             Native.frontmatter(path, signal, revision)
         }

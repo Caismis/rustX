@@ -10,7 +10,7 @@ import { routeWorkspaceHost } from './workspace-host';
 
 test('default foreground Bash promotes the original process after 120 seconds and lets chat continue', async ({ page }) => {
   test.setTimeout(210_000);
-  const fixture = await startDogfood('web_bash_promotion');
+  const fixture = await startDogfood('web_bash_promotion', undefined, { approvalMode: 'automatic' });
   const wire = await wireProbe(page);
   const witnessed: Socket[] = [];
   let identity = '';
@@ -58,7 +58,7 @@ test('default foreground Bash promotes the original process after 120 seconds an
     expect(elapsedMs).toBeLessThan(130_000);
     await expect(page.getByText('The shell is continuing in the background.', { exact: true })).toBeVisible();
     const observed = await fixture.control('requests');
-    const toolReply = observed.requests[1].body.messages.find(
+    const toolReply = observed.requests[2].body.messages.find(
       (message: { role: string; tool_call_id?: string }) => message.role === 'tool' && message.tool_call_id === 'promotion-bash',
     )?.content;
     expect(typeof toolReply).toBe('string');
@@ -130,13 +130,13 @@ test('default foreground Bash promotes the original process after 120 seconds an
     await row.getByRole('button', { name: 'Click again to confirm', exact: true }).click();
     await expect(panel.locator('[data-job-state="cancelled"]')).toHaveCount(1);
     await expect.poll(() => business!.readableEnded).toBe(true);
-    expect((await fixture.control('requests')).requests).toHaveLength(3);
+    expect((await fixture.control('requests')).requests).toHaveLength(4);
     const followUp = 'What happened to the background shell?';
     await send(followUp);
     await expect(page.getByText('The shell has stopped.', { exact: true })).toBeVisible();
     const { requests } = await fixture.control('requests');
-    expect(requests).toHaveLength(4);
-    const delivery = JSON.stringify(requests[3].body.messages);
+    expect(requests).toHaveLength(5);
+    const delivery = JSON.stringify(requests[4].body.messages);
     expect(delivery).toContain(followUp);
     expect(delivery.match(/settled: cancelled/g)).toHaveLength(1);
     const notice = page.locator('[data-inbound-source="job"]');

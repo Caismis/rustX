@@ -1,11 +1,10 @@
 import { useMemo, useRef, useState } from 'react';
 import { useReadSnapshot } from '../useReadSnapshot';
-import { checkpointReadCutKey } from '../../../../protocol/app-server/content-identity';
+import { viewSourcesKey } from '../../../../protocol/app-server/content-identity';
 import { validateCanonicalInspectionPage } from '../../../../protocol/app-server/trace-inspection';
-import { runWithCutRecovery } from '../../client/trace-content';
 import { traceReaderIdentity, traceReaderScope, type TraceCache } from '../../client/trace';
-import { classifyTraceError, isReplacedScopeError, rawTraceErrorDetail, type TraceReadErrorKind } from '../../client/trace-errors';
-import type { TraceRecord } from '../../../../protocol/app-server/v107';
+import { classifyTraceError, rawTraceErrorDetail, type TraceReadErrorKind } from '../../client/trace-errors';
+import type { TraceRecord } from '../../../../protocol/app-server/v108';
 import { workflowCollection, type WorkflowNodes, type WorkflowTraceNode } from './workflow';
 
 type WorkflowStateMap = Record<string, { key: string; epoch: number; value: WorkflowNodes }>;
@@ -52,13 +51,13 @@ export function useWorkflowNodes(cache: TraceCache, roots: readonly TraceRecord[
       const cut = cutOf(root), collection = workflowCollection(root);
       if (!rootReader || !cut || !collection) continue;
       const owns = () => current(root.id, rootReader);
-      const publishNodes = (nodes: WorkflowTraceNode[], loading: boolean, activeCut = cut, activeReader = rootReader, error?: string, errorKind?: TraceReadErrorKind) => {
+      const publishNodes = (nodes: WorkflowTraceNode[], loading: boolean, error?: string, errorKind?: TraceReadErrorKind) => {
         if (owns()) {
-          updateEntry(root.id, { key, epoch: cache.epoch, value: { root, nodes, cut: activeCut, reader: activeReader, loading, error, errorKind } });
+          updateEntry(root.id, { key, epoch: cache.epoch, value: { root, nodes, cut, reader: rootReader, loading, error, errorKind } });
         }
       };
       const retain = (loading: boolean, error?: string, errorKind?: TraceReadErrorKind) => {
-        if (!previous) { publishNodes([], loading, cut, rootReader, error, errorKind); return; }
+        if (!previous) { publishNodes([], loading, error, errorKind); return; }
         // A refresh keeps the complete admitted snapshot and its own sources.
         // An old node's selectors must never be read at the replacement cut.
         if (owns()) {
@@ -66,35 +65,31 @@ export function useWorkflowNodes(cache: TraceCache, roots: readonly TraceRecord[
         }
       };
       retain(collection.total !== '0');
-      void runWithCutRecovery(
-        { cut, reader: rootReader },
-        owns,
-        async ({ cut: activeCut, reader: activeReader }) => {
-          const nodes: WorkflowTraceNode[] = [], ids = new Set<string>();
-          let offset: number | null = collection.total === '0' ? null : 0;
-          while (offset !== null) {
-            const page = await activeReader.page(activeCut, collection.domain, offset, owns);
-            if (!owns()) return nodes;
-            if (page.domain !== collection.domain || checkpointReadCutKey(page.read_cut) !== checkpointReadCutKey(activeCut) || page.total !== collection.total) {
-              throw Error('Original Workflow node page changed.');
-            }
-            validateCanonicalInspectionPage(page, offset, collection.total, true);
-            for (const item of page.items) {
-              const node = item.value as WorkflowTraceNode | null;
-              if (!node || typeof node.id !== 'string' || ids.has(node.id) || !node.instance || typeof node.instance.node !== 'string' || !node.state || !node.timing) {
-                throw Error('Original Workflow node header is unavailable.');
-              }
-              ids.add(node.id); nodes.push(node);
-            }
-            offset = page.next_offset == null ? null : Number(page.next_offset);
+      const load = async () => {
+        const nodes: WorkflowTraceNode[] = [], ids = new Set<string>();
+        let offset: number | null = collection.total === '0' ? null : 0;
+        while (offset !== null) {
+          const page = await rootReader.page(cut, collection.domain, offset, owns);
+          if (!owns()) return nodes;
+          if (page.domain !== collection.domain || viewSourcesKey(page.read_cut) !== viewSourcesKey(cut) || page.total !== collection.total) {
+            throw Error('Original Workflow node page changed.');
           }
-          return nodes;
-        },
-        root.id,
-      ).then(({ result: nodes, state: finalState }) => {
-        publishNodes(nodes, false, finalState.cut, finalState.reader);
+          validateCanonicalInspectionPage(page, offset, collection.total, true);
+          for (const item of page.items) {
+            const node = item.value as WorkflowTraceNode | null;
+            if (!node || typeof node.id !== 'string' || ids.has(node.id) || !node.instance || typeof node.instance.node !== 'string' || !node.state || !node.timing) {
+              throw Error('Original Workflow node header is unavailable.');
+            }
+            ids.add(node.id); nodes.push(node);
+          }
+          offset = page.next_offset == null ? null : Number(page.next_offset);
+        }
+        return nodes;
+      };
+      void load().then(nodes => {
+        publishNodes(nodes, false);
       }).catch(error => {
-        if (owns() && !isReplacedScopeError(error)) {
+        if (owns()) {
           retain(false, rawTraceErrorDetail(error), classifyTraceError(error));
         }
       });

@@ -1,4 +1,4 @@
-import type { RuntimeClientAgent, RuntimeClientSnapshot } from '../../protocol/app-server/v107';
+import type { RuntimeClientAgent, RuntimeClientSnapshot } from '../../protocol/app-server/v108';
 import { workflowRun } from './workflow-data';
 import { Server, snapshot } from './fixture';
 
@@ -24,7 +24,7 @@ export function installWorkflowChildStatus(server: Server) {
   server.handlers.set('agent/status', request => {
     if (request.method !== 'agent/status') throw new Error('Unexpected request');
     const index = Number(request.params.agent_id.split('-').at(-1)), header = workflowChildHeader(index);
-    return { type: 'domain_page', page: { cursor: '1', read_cut: server.client.getSnapshot().views.A.checkpoint!.read_cut,
+    return { type: 'domain_page', page: { read_cut: server.client.getSnapshot().views.A.checkpoint!.read_cut,
       domain: `workflow_children.${header.activation_id}`, total: '1',
       items: [{ offset: '0', identity: header.agent_id, value: header as never, content: [], deferred: false }], next_offset: null } };
   });

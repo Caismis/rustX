@@ -40,37 +40,6 @@ pub(super) fn read_transcript_page(
     })?;
     Ok(page)
 }
-pub(super) fn read_conversation_window(
-    store: &dyn crate::durable::ConversationStore,
-    at: &crate::durable::reading::ConversationWindowAt,
-    limit: usize,
-) -> Result<crate::runtime_client::snapshot::ConversationWindow, RuntimeClientError> {
-    let failed = RuntimeClientError::observation_store_error;
-    let read = store
-        .read_window_headers(
-            at,
-            limit.min(crate::observation::bounded::CHECKPOINT_PAGE_ITEMS),
-        )
-        .map_err(failed)?;
-    let mut page = crate::observation::transcript::transcript_header_view(read.page);
-    super::super::response::decorate_window(store, &mut page, read.cut.read.journal)
-        .map_err(failed)?;
-    if !read
-        .cut
-        .read
-        .reconstructible_from(&store.conversation_read_cut().map_err(failed)?)
-    {
-        return Err(RuntimeClientError::ReadCutExpired);
-    }
-    Ok(crate::runtime_client::snapshot::ConversationWindow {
-        cut: read.cut.read,
-        page,
-        newer_cursor: read.newer_cursor.map(Into::into),
-        target: read.target,
-        target_cursor: read.target_cursor.map(Into::into),
-    })
-}
-
 impl ClientInner {
     pub(crate) async fn trace_live(
         &self,
@@ -276,24 +245,6 @@ impl ClientInner {
         Ok(RuntimeClientResult::TranscriptPage { page })
     }
 
-    pub(crate) fn conversation_turns(
-        &self,
-        offset: Option<usize>,
-        limit: usize,
-    ) -> Result<crate::observation::turn::ObservedTurnPage, RuntimeClientError> {
-        self.store
-            .observation_turns(offset.map(|value| value as u64), limit)
-            .map_err(RuntimeClientError::observation_store_error)
-    }
-
-    pub(crate) fn conversation_window(
-        &self,
-        at: &crate::durable::reading::ConversationWindowAt,
-        limit: usize,
-    ) -> Result<crate::runtime_client::snapshot::ConversationWindow, RuntimeClientError> {
-        read_conversation_window(self.store.as_ref(), at, limit)
-    }
-
     pub(crate) fn user_message_boundaries(
         &self,
         offset: usize,
@@ -330,11 +281,6 @@ impl ClientInner {
             let message=match header.display{Some(crate::message::types::MessageBlock::User(user))=>Some(user),None=>None,_=>return Err(RuntimeClientError::ReadCutExpired)};
             Ok(crate::local_runtime::session::observation::SessionUserMessageBoundaryObservation{surface_revision:boundary.surface_revision,locator,message,block_count:header.block_count,content:header.content,collections:header.collections})
         }).collect::<Result<Vec<_>,RuntimeClientError>>()?;
-        self.state
-            .lock()
-            .expect("native projection lock")
-            .projection
-            .validate_checkpoint_cut(&cut)?;
         Ok((
             page.through,
             boundaries,

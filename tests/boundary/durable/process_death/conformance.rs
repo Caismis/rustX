@@ -284,6 +284,11 @@ fn committed_todo_suppression_survives_process_death() {
     assert_eq!(model_request_start_count(&durable), 10);
     assert_eq!(todo_status_count(&durable), 1);
     assert_eq!(todo_emission_count(&durable), 1);
+    let saved = durable.request_snapshots().pop().unwrap();
+    let request = durable
+        .store()
+        .reconstruct_model_request(&saved.request_id)
+        .unwrap();
     let head_before = durable
         .store()
         .latest_contribution_emission(
@@ -317,6 +322,20 @@ fn committed_todo_suppression_survives_process_death() {
     assert_eq!(model_request_start_count(&durable), 11);
     assert_eq!(todo_status_count(&durable), 1);
     assert_eq!(todo_emission_count(&durable), 1);
+    assert_eq!(
+        durable
+            .store()
+            .load_request_snapshot(&saved.request_id)
+            .unwrap(),
+        saved
+    );
+    assert_eq!(
+        durable
+            .store()
+            .reconstruct_model_request(&saved.request_id)
+            .unwrap(),
+        request
+    );
     let head_after = durable
         .store()
         .latest_contribution_emission(
@@ -500,17 +519,27 @@ fn accepted_inbound_survives_as_pending_only() {
     );
     process.sigkill();
 
-    let durable = lab.durable();
-    assert_eq!(
-        durable.store().load_pending().expect("pending").len(),
-        1,
-        "the accepted message is durably pending"
-    );
-    assert!(durable.canonical().is_empty(), "nothing became canonical");
-    let report = durable.recover();
-    assert_eq!(report.attempt_class(), &AttemptRecoveryClass::NotStarted);
-    assert_eq!(report.pending_inbound(), 1);
-    assert_eq!(report.resume(), ResumeDisposition::PendingInboundOnly);
+    let mut original = None;
+    for _ in 0..2 {
+        let durable = lab.durable();
+        let receipt = durable
+            .store()
+            .lookup_inbound(child::INBOUND_CORRELATION)
+            .unwrap()
+            .unwrap();
+        assert_eq!(&receipt, original.get_or_insert_with(|| receipt.clone()));
+        let pending = durable.store().load_pending().expect("pending");
+        let [item] = pending.as_slice() else {
+            panic!("one pending input")
+        };
+        assert_eq!(item.message_id, receipt.message_id);
+        assert_eq!(item.sequence, receipt.inbound_sequence);
+        assert!(durable.canonical().is_empty(), "nothing became canonical");
+        let report = durable.recover();
+        assert_eq!(report.attempt_class(), &AttemptRecoveryClass::NotStarted);
+        assert_eq!(report.pending_inbound(), 1);
+        assert_eq!(report.resume(), ResumeDisposition::PendingInboundOnly);
+    }
 }
 
 #[test]
@@ -1174,6 +1203,69 @@ fn kill_before_tool_execution_start_authorizes_nothing() {
 }
 
 #[test]
+fn recovery_never_repeats_an_external_append_with_or_without_a_committed_result() {
+    for (gate, effect, outcome) in [
+        ("before:event:tool_execution_started", "", None),
+        ("after:event:tool_execution_started", "", Some(false)),
+        ("before:event:tool_execution_completed", "x", Some(false)),
+        ("after:event:tool_execution_completed", "x", Some(true)),
+    ] {
+        let lab = Lab::new();
+        let counter = lab.workspace().join("effects");
+        std::fs::write(&counter, "").unwrap();
+        let mut initial = lab.spawn(child::TOOL_EFFECT, Some(gate));
+        initial.wait_reached(gate);
+        initial.sigkill();
+        assert_eq!(std::fs::read_to_string(&counter).unwrap(), effect, "{gate}");
+        for restart in 1..=2 {
+            let mut reopened = lab.spawn(child::RESUME_IDLE, None);
+            let resume = reopened.wait_note_prefixed("recovery:");
+            reopened.sigkill();
+            let durable = lab.durable();
+            assert_eq!(
+                std::fs::read_to_string(&counter).unwrap(),
+                effect,
+                "{gate}, restart {restart}"
+            );
+            assert_eq!(
+                durable.count_events(|event| matches!(
+                    event,
+                    RuntimeEvent::ToolExecutionStarted { .. }
+                )),
+                usize::from(outcome.is_some()),
+                "{gate}"
+            );
+            assert_eq!(
+                durable.count_events(|event| matches!(
+                    event,
+                    RuntimeEvent::ToolExecutionCompleted { .. }
+                )),
+                usize::from(outcome == Some(true)),
+                "{gate}"
+            );
+            let results = tool_results(&durable.canonical());
+            match outcome {
+                None => assert_eq!(results, []),
+                Some(known) => {
+                    assert_eq!(results.len(), 1, "{gate}, restart {restart}");
+                    if known {
+                        assert_eq!(results[0].1, ToolExecutionStatus::Success);
+                    } else {
+                        assert!(matches!(
+                            results[0].1,
+                            ToolExecutionStatus::OutcomeUnknown { .. }
+                        ));
+                        if restart == 1 {
+                            assert_eq!(resume, "recovery:BlockedIndeterminate");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn started_tool_with_unknown_outcome_stays_unknown() {
     let lab = Lab::new();
     let mut process = lab.spawn(child::TOOL_TURN, Some("after:event:tool_execution_started"));
@@ -1243,6 +1335,78 @@ fn known_tool_outcome_is_preserved_into_the_canonical_slot() {
         1,
         "recovery never re-executes the tool"
     );
+}
+
+#[test]
+fn native_questionnaire_rejoins_its_occurrence_across_answer_commit_and_delivery() {
+    for (gate, committed) in [
+        ("before:interaction:interaction_settled", false),
+        ("after:interaction:interaction_settled", true),
+        ("before:event:tool_execution_completed", true),
+    ] {
+        let lab = Lab::new();
+        lab.write_runtime_config(true);
+        let mut first = lab.spawn(child::QUESTION_START, Some(gate));
+        first.wait_reached(gate);
+        first.sigkill();
+        let decisions = |store: &Durable| {
+            store.count_events(|event| matches!(event, RuntimeEvent::InteractionSettled { .. }))
+        };
+        assert_eq!(decisions(&lab.durable()), usize::from(committed), "{gate}");
+
+        let mut resumed = lab.spawn(child::QUESTION_RESUME, None);
+        resumed.wait_note("settled");
+        resumed.sigkill();
+        let mut reopened = lab.spawn(child::COMPOSE_ONLY, None);
+        assert_eq!(reopened.wait_note_prefixed("compose:"), "compose:ok");
+        reopened.sigkill();
+
+        let durable = lab.durable();
+        assert_eq!(decisions(&durable), 1, "{gate}");
+        assert_eq!(
+            durable
+                .count_events(|event| matches!(event, RuntimeEvent::InteractionRequested { .. })),
+            1,
+            "{gate}"
+        );
+        assert_eq!(
+            durable
+                .count_events(|event| matches!(event, RuntimeEvent::ToolExecutionCompleted { .. })),
+            1,
+            "{gate}"
+        );
+        assert_eq!(
+            durable.count_events(|event| matches!(event, RuntimeEvent::AttemptCompleted { .. })),
+            1,
+            "{gate}"
+        );
+        let messages = durable.canonical();
+        assert_eq!(
+            messages
+                .iter()
+                .filter(
+                    |m| matches!(m, MessageBlock::User(user) if user.kind == InboundKind::Message)
+                )
+                .count(),
+            1
+        );
+        let results = messages
+            .iter()
+            .filter(|m| matches!(m, MessageBlock::Tool(_)))
+            .collect::<Vec<_>>();
+        assert_eq!(results.len(), 1, "{gate}");
+        let output = serde_json::to_string(results[0]).unwrap();
+        assert_eq!(
+            output.contains("initial-route"),
+            committed,
+            "{gate}: {output}"
+        );
+        assert_eq!(
+            output.contains("replacement-route"),
+            !committed,
+            "{gate}: {output}"
+        );
+    }
 }
 
 #[test]
@@ -1422,6 +1586,43 @@ fn auxiliary_dispatch_crashes_preserve_uncertainty_without_cold_replay() {
     }
 }
 
+fn assert_reopened_history(lab: &Lab, first: Durable, compacted: bool) {
+    let canonical = first.canonical();
+    let scope = first.store().capture_history_scope().unwrap();
+    assert_eq!(scope.is_compacted(), compacted);
+    let checkpoint = first
+        .store()
+        .projection_head()
+        .unwrap()
+        .map(|head| head.candidate.checkpoint_id);
+    assert_eq!(scope.checkpoint_id, checkpoint);
+    drop(first);
+    for _ in 0..2 {
+        let reopened = lab.durable();
+        let store = reopened.store();
+        let current = store.capture_history_scope().unwrap();
+        assert_eq!(current, scope);
+        let page = store
+            .read_history_range(&current, None, None, None, 2)
+            .unwrap();
+        assert!(page.has_more && page.next_after_ordinal == Some(2));
+        let last = store
+            .read_history_range(&current, None, None, page.next_after_ordinal, 2)
+            .unwrap();
+        assert!(!last.has_more && last.next_after_ordinal.is_none());
+        let records: Vec<_> = page.records.into_iter().chain(last.records).collect();
+        assert_eq!(records.len(), canonical.len());
+        for (i, (row, message)) in records.iter().zip(&canonical).enumerate() {
+            assert_eq!(&row.message_id, message.id());
+            assert_eq!(&row.message, message);
+            assert_eq!(row.message_ordinal, u64::try_from(i + 1).unwrap());
+            assert_eq!(row.active, !compacted || i > 0);
+        }
+        let tail = store.read_history_tail(&current, 4).unwrap();
+        assert_eq!(tail.records, records[..usize::from(compacted)]);
+    }
+}
+
 #[test]
 fn compaction_checkpoint_receipt_and_activation_are_atomic() {
     let before = Lab::new();
@@ -1439,6 +1640,7 @@ fn compaction_checkpoint_receipt_and_activation_are_atomic() {
         vec!["user", "context", "context", "assistant"]
     );
     let ledger_before = shapes(&durable.canonical());
+    assert_reopened_history(&before, durable, false);
 
     let after = Lab::new();
     let mut process = after.spawn(child::COMPACTION, Some("after:commit_projection"));
@@ -1478,6 +1680,7 @@ fn compaction_checkpoint_receipt_and_activation_are_atomic() {
             .len(),
         1
     );
+    assert_reopened_history(&after, durable, true);
 }
 
 #[test]
@@ -1501,8 +1704,23 @@ fn compaction_never_refreshes_resource_derived_authority() {
         snapshots.len() >= 2,
         "one request before and one after compaction"
     );
-    let first = system_prompt(&durable, 0);
-    let last = system_prompt(&durable, snapshots.len() - 1);
+    let frozen_prompt = |index: usize, summaries: usize| {
+        let request = durable
+            .store()
+            .reconstruct_model_request(&snapshots[index].request_id)
+            .unwrap();
+        assert_eq!(
+            request
+                .messages
+                .iter()
+                .filter(|item| matches!(item, crate::model::ModelInputMessage::Derived(_)))
+                .count(),
+            summaries
+        );
+        request.effective_system_prompt
+    };
+    let first = frozen_prompt(0, 0);
+    let last = frozen_prompt(snapshots.len() - 1, 1);
     assert!(first.contains("R1 project instructions."));
     assert!(first.contains("R1 alpha summary"));
     assert_eq!(

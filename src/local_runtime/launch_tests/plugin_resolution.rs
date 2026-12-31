@@ -426,8 +426,8 @@ fn plug641_p2_native_and_generated_registration_collision_is_local() {
         );
         assert!(
             captured
-                .skill_discovery
-                .packages
+                .skills
+                .packages()
                 .iter()
                 .any(|package| package.name() == "cad:review")
         );
@@ -484,8 +484,8 @@ Native instructions
         ["cad:review", "docs:review", "review"]
     );
     let package = config
-        .skill_discovery
-        .packages
+        .skills
+        .packages()
         .iter()
         .find(|package| package.name() == "cad:review")
         .expect("the plugin Skill is admitted under its qualified identity");
@@ -502,7 +502,7 @@ Native instructions
         Some("cad")
     );
 
-    let snapshot = crate::skills::SkillSnapshot::from_discovery(config.skill_discovery.clone());
+    let snapshot = &config.skills;
     let entry = snapshot
         .catalog_entries()
         .iter()

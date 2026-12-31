@@ -20,7 +20,7 @@ import type {
   AppServerRequestId,
   RpcError,
   RuntimeClientCursor,
-  RuntimeClientEvent,
+
   UserInputBlock,
 } from "../../src/protocol/app-server.ts";
 
@@ -85,18 +85,18 @@ export class FakeTransport extends BaseTransport {
   readonly log = new RequestLog();
   readonly answered = new Set<AppServerRequestId>();
   readonly results = new Map<AppServerRequestId, MethodResult>();
-  readonly replies: import("../../../protocol/app-server/v107.ts").ClientReply[] = [];
+  readonly replies: import("../../../protocol/app-server/v108.ts").ClientReply[] = [];
   async nextPending(method:MethodName):Promise<ObservedRequest>{
     for(;;){const pending=this.log.matching(method).find(row=>!this.answered.has(row.id));if(pending)return pending;await this.log.awaitMethod(method,this.log.count(method)+1);}
   }
   #disposed = false;
-  #pendingInteractions:import('../../../protocol/app-server/v107.ts').RuntimeClientInteractionHeader[]=[];
-  publishInteraction(thread:string,interaction:import('../../../protocol/app-server/v107.ts').RuntimeClientInteractionHeader) {
+  #pendingInteractions:import('../../../protocol/app-server/v108.ts').RuntimeClientInteractionHeader[]=[];
+  publishInteraction(thread:string,interaction:import('../../../protocol/app-server/v108.ts').RuntimeClientInteractionHeader) {
     this.deliver({jsonrpc:'2.0',id:`callback:${interaction.interaction.conversation_id}:${interaction.interaction.interaction_id}`,method:'item/interaction/request',params:{threadId:thread,interaction}});
   }
   scriptedReply?: (request:ObservedRequest)=>MethodResult|undefined;
-  readonly #threadSnapshots = new Map<string, import('../../../protocol/app-server/v107.ts').Thread>();
-  stageThread(thread: import('../../../protocol/app-server/v107.ts').Thread): void { this.#threadSnapshots.set(thread.id, thread); }
+  readonly #threadSnapshots = new Map<string, import('../../../protocol/app-server/v108.ts').Thread>();
+  stageThread(thread: import('../../../protocol/app-server/v108.ts').Thread): void { this.#threadSnapshots.set(thread.id, thread); }
   #editors=new Map<string,EditorBlocks>();
   editor(session:{id:string,active_node:string},content:EditorBlocks|null|undefined) {
     if(content==null)return null;
@@ -118,12 +118,19 @@ export class FakeTransport extends BaseTransport {
 
   protected override writeMessage(message: unknown): Promise<void> {
     if (message && typeof message === 'object' && !('method' in message) && ('result' in message || 'error' in message)) {
-      this.replies.push(message as import('../../../protocol/app-server/v107.ts').ClientReply); return Promise.resolve();
+      this.replies.push(message as import('../../../protocol/app-server/v108.ts').ClientReply); return Promise.resolve();
     }
     const request=message as ObservedRequest;
     this.log.record(request);
     const reply=this.scriptedReply?.(request);
     if(reply)queueMicrotask(()=>this.respond(request.id,reply));
+    if (!reply && request.method === 'thread/status/read') {
+      const data = request.params.threadIds.map(threadId => {
+        const thread = this.#threadSnapshots.get(threadId);
+        return thread && { threadId, status: thread.status, revision: thread.statusRevision, runtimeIncarnation: thread.runtimeIncarnation };
+      });
+      if (data.every(entry => entry !== undefined)) queueMicrotask(() => this.respond(request.id, { type: 'thread_statuses', data }));
+    }
     if(request.method==='thread/read') {
       const thread=this.#threadSnapshots.get(request.params.threadId);
       if(thread)queueMicrotask(()=>this.respond(request.id,{type:'thread',thread}));
@@ -165,14 +172,10 @@ export class FakeTransport extends BaseTransport {
 
   emit(
     target: AttachmentTarget,
-    cursor: RuntimeClientCursor,
-    event: RuntimeClientEvent,
+    view: import("../../../protocol/app-server/v108.ts").RuntimeClientCheckpoint,
   ): void {
-    this.deliver(notification("session/event", { target, cursor, event }));
-    for(const fact of event.type==='projection_transition'||event.type==='projection_delta'?event.events:[event]) {
-      if(fact.type==='interaction_pending')this.publishInteraction(target.conversation_id,fact.interaction);
-      if(fact.type==='checkpoint_advanced')for(const header of fact.checkpoint.snapshot.pending_interactions??[])this.publishInteraction(target.conversation_id,header);
-    }
+    this.deliver(notification("session/view", {target, view}));
+    for (const header of view.snapshot.pending_interactions ?? []) this.publishInteraction(target.conversation_id, header);
   }
 
   notify(notificationMessage: Notification): void {
@@ -203,11 +206,14 @@ export function paramsOf<M extends MethodName>(
 
 export function notification<M extends Notification["method"]>(
   method: M,
-  params: M extends 'session/event' ? Omit<Extract<Notification,{method:'session/event'}>['params'],'registration_id'> & {registration_id?:string} : M extends 'session/resyncRequired' ? Omit<Extract<Notification,{method:'session/resyncRequired'}>['params'],'registration_id'|'reason'|'checkpoint_required'> & {registration_id?:string,reason?:Extract<Notification,{method:'session/resyncRequired'}>['params']['reason'],checkpoint_required?:boolean} : Extract<Notification,{method:M}>['params'],
+  params: M extends 'session/view' | 'session/observationUnavailable'
+    ? Omit<Extract<Notification, {method: M}>['params'], 'registration_id'> & {registration_id?: string}
+    : Extract<Notification, {method: M}>['params'],
 ): Notification {
-  if(method==='session/event'||method==='session/resyncRequired') {
-    const value=params as Extract<Notification,{method:'session/resyncRequired'}>['params'];
-    return {jsonrpc:'2.0',method,params:{...(method==='session/resyncRequired'?{reason:'replay_unavailable',checkpoint_required:true}:{}),...value,registration_id:value.registration_id??registrations.get(JSON.stringify(value.target))??'unregistered'}} as Notification;
+  if (method === 'session/view' || method === 'session/observationUnavailable') {
+    const value = params as {target: AttachmentTarget; registration_id?: string};
+    const registration_id = value.registration_id ?? registrations.get(JSON.stringify(value.target)) ?? 'unregistered';
+    return {jsonrpc:'2.0', method, params: {...value, registration_id}} as Notification;
   }
   return { jsonrpc: "2.0", method, params } as Notification;
 }
@@ -255,10 +261,9 @@ export class ScriptedAppServer {
 
   emit(
     target: AttachmentTarget,
-    cursor: RuntimeClientCursor,
-    event: RuntimeClientEvent,
+    view: import("../../../protocol/app-server/v108.ts").RuntimeClientCheckpoint,
   ): void {
-    this.writeRecord(notification("session/event", { target, cursor, event }));
+    this.writeRecord(notification("session/view", {target, view}));
   }
 
   writeRecord(record: unknown): void {
@@ -301,7 +306,7 @@ export async function followAttachment(transport:FakeTransport, target:Attachmen
  const readCount=transport.log.count('session/checkpoint')+1;
  const read=(await transport.log.awaitMethod('session/checkpoint',readCount)).at(-1)!;
  const subscriptions=transport.log.count('session/subscribe')+1;
- transport.respond(read.id,{type:'checkpoint',checkpoint:{snapshot:{...initial,conversation_id:target.conversation_id},cursor,read_cut:{conversation_id:target.conversation_id,revision:cursor,through:cursor,domain_revisions:{},collection_cuts:{}},content:[],collections:[]}});
+ transport.respond(read.id,{type:'checkpoint',checkpoint:{snapshot:{...initial,conversation_id:target.conversation_id},cursor,read_cut:{conversation_id:target.conversation_id,through:cursor,domain_revisions:{},collection_cuts:{}},content:[],collections:[]}});
  const subscription=(await transport.log.awaitMethod('session/subscribe',subscriptions)).at(-1)!;
  const configurations=transport.log.count('session/configuration')+1;
  transport.respond(subscription.id,{type:'subscribed',target,after_cursor:cursor});

@@ -1,4 +1,4 @@
-import type { ErrorData } from '../../../protocol/app-server/v107';
+import type { ErrorData } from '../../../protocol/app-server/v108';
 import type { Translate } from '../locale/translation';
 import {
   ConnectionClosedError,
@@ -114,10 +114,6 @@ export function isReadCutExpiredError(error: unknown): boolean {
 
 export function isOfflineTraceError(error: unknown): boolean {
   return classifyTraceError(error) === 'offline';
-}
-
-export function isReplacedScopeError(error: unknown): boolean {
-  return classifyTraceError(error) === 'stale_scope';
 }
 
 export function rawTraceErrorDetail(error: unknown): string | undefined {

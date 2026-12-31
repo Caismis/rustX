@@ -1,12 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
 
+use crate::projection::CheckpointOriginals;
 use rusqlite::types::Value;
 use rusqlite::{Connection, params_from_iter};
-use rustx_types::context::checkpoint::CheckpointMessage;
 use rustx_types::message::types::{AssistantContentBlock, ContentBlockIndex, MessageBlock};
-use rustx_types::runtime::identity::{ConversationId, MessageId, ToolId};
+use rustx_types::runtime::identity::{CheckpointId, ConversationId, MessageId, ToolId};
 use rustx_types::tools::types::CODE_MODE_TOOL_ID;
 
 use super::statements::FixedStatements;
@@ -18,24 +19,10 @@ use crate::ConversationStoreError;
 use crate::history::{
     CanonicalHistoryPage, CanonicalHistoryRecord, CanonicalHistoryTailPage, CompactionRetirement,
     ConversationHistoryScope, LineageSegment, PhysicalConversationLineage, PhysicalMessageRecord,
-    PhysicalMessageScanPage, RetiredPartition, RetiredTailStatus, classify_retired_partition,
+    PhysicalMessageScanPage, RetiredPartition, RetiredTailStatus,
 };
 
 const IN_BATCH_SIZE: usize = 500;
-
-const RESOLVED_HISTORY_MESSAGE_SQL: &str = "CASE
-    WHEN seg.is_local = 0 AND m.context = 2 THEN rustx_inherited_context(m.message_json)
-    WHEN m.tool_result_position IS NULL THEN m.message_json
-    ELSE (
-        SELECT json_set(m.message_json, '$.result', e.event_json->'$.event.result')
-        FROM main.entries e
-        WHERE e.conversation_id = m.conversation_id
-          AND e.id = m.tool_result_position
-          AND e.event_kind = 'tool_execution_completed'
-          AND json_type(e.event_json, '$.event.result') = 'object'
-          AND rustx_content_digest(e.event_json->'$.event.result') = m.record->>'$.tool_result.digest'
-    )
-END";
 
 const RESOLVED_PHYSICAL_MESSAGE_SQL: &str = "CASE
     WHEN m.message_ordinal IS NULL THEN NULL
@@ -91,63 +78,23 @@ fn active_segments(segments: &[LineageSegment]) -> Vec<&LineageSegment> {
 fn segments_cte(
     segments: &[&LineageSegment],
 ) -> Result<(String, Vec<Value>), ConversationStoreError> {
-    let mut values_sql = String::new();
-    let mut params = Vec::with_capacity(segments.len() * 3);
-    for (index, segment) in segments.iter().enumerate() {
-        if index > 0 {
-            values_sql.push_str(", ");
-        }
-        let base = index * 3;
-        let _ = write!(values_sql, "(?{}, ?{}, ?{})", base + 1, base + 2, base + 3);
+    let values_sql = std::iter::repeat_n("(?, ?)", segments.len())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut params = Vec::with_capacity(segments.len() * 2);
+    for segment in segments {
         params.push(Value::Text(segment.conversation_id.as_str().to_owned()));
         params.push(Value::Integer(seq_to_i64(segment.entry_through)?));
-        params.push(Value::Integer(i64::from(segment.is_local)));
     }
     let cte = format!(
-        "WITH v(conv_key, entry_through, is_local) AS (VALUES {values_sql}),
-        seg(conv_id, conv_key, entry_through, is_local) AS (
-            SELECT c.id, c.key, v.entry_through, v.is_local
+        "WITH v(conv_key, entry_through) AS (VALUES {values_sql}),
+        seg(conv_id, conv_key, entry_through) AS (
+            SELECT c.id, c.key, v.entry_through
             FROM v
             JOIN main.conversations c ON c.key = v.conv_key
         )"
     );
     Ok((cte, params))
-}
-
-fn ancestor_segments(tx: &Connection) -> Result<Vec<LineageSegment>, ConversationStoreError> {
-    let mut statement = tx
-        .prepare_cached(
-            "WITH RECURSIVE chain(depth, id, key, through) AS (
-                SELECT 1, p.id, p.key, c.parent_through
-                FROM main.conversations c
-                JOIN main.conversations p ON p.id = c.parent_id
-                WHERE c.id = rustx_conversation_row() AND c.parent_id IS NOT NULL
-                UNION ALL
-                SELECT chain.depth + 1, p.id, p.key, min(chain.through, c.parent_through)
-                FROM chain
-                JOIN main.conversations c ON c.id = chain.id
-                JOIN main.conversations p ON p.id = c.parent_id
-                WHERE c.parent_id IS NOT NULL
-            )
-            SELECT key, through FROM chain ORDER BY depth DESC",
-        )
-        .map_err(|error| sqlite_error(&error, format!("prepare lineage segments: {error}")))?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-        })
-        .map_err(|error| sqlite_error(&error, format!("query lineage segments: {error}")))?;
-    let mut segments = Vec::new();
-    for row in rows {
-        let (key, through) =
-            row.map_err(|error| sqlite_error(&error, format!("read lineage segment: {error}")))?;
-        segments.push(LineageSegment {
-            conversation_id: ConversationId::new(key),
-            entry_through: nonnegative(through, "ancestor entry cutoff")?,
-            is_local: false,
-        });
-    }
-    Ok(segments)
 }
 
 fn physical_frontier(connection: &Connection) -> Result<u64, ConversationStoreError> {
@@ -157,53 +104,121 @@ fn physical_frontier(connection: &Connection) -> Result<u64, ConversationStoreEr
     nonnegative(frontier, "physical entry frontier")
 }
 
-fn readable_bounds(
+pub(super) struct LedgerSegment {
+    pub lineage: LineageSegment,
+    pub row: i64,
+    pub entry: u64,
+    pub ordinal: u64,
+}
+
+pub(super) fn load_ledger_segments(
     tx: &Connection,
-    segments: &[LineageSegment],
-) -> Result<(u64, u64), ConversationStoreError> {
-    let active = active_segments(segments);
-    if active.is_empty() {
-        return Ok((0, 0));
-    }
-    let (cte, params) = segments_cte(&active)?;
-    let sql = format!(
-        "{cte}
-        SELECT COALESCE(MAX(m.id), 0), COALESCE(MAX(m.message_ordinal), 0)
-        FROM seg
-        CROSS JOIN main.entries m INDEXED BY entries_message_ordinal
-          ON m.conversation_id = seg.conv_id
-         AND m.message_ordinal IS NOT NULL
-        WHERE m.id <= seg.entry_through"
-    );
-    let (entry, ordinal): (i64, i64) = tx
-        .query_row(&sql, params_from_iter(params), |row| {
-            Ok((row.get(0)?, row.get(1)?))
+    verified_order: Option<i64>,
+) -> Result<Vec<LedgerSegment>, ConversationStoreError> {
+    let mut statement = tx.prepare_cached(
+        "WITH RECURSIVE chain(depth, id, through) AS (
+            SELECT 0, rustx_conversation_row(), NULL
+            UNION ALL
+            SELECT chain.depth + 1, c.parent_id, min(coalesce(chain.through, c.parent_through), c.parent_through)
+            FROM chain JOIN main.conversations c ON c.id = chain.id
+            WHERE c.parent_id < c.id
+        )
+        SELECT c.key, c.id, chain.depth, coalesce(chain.through, (
+            SELECT coalesce(max(id),0) FROM main.entries INDEXED BY entries_by_conversation
+            WHERE conversation_id=c.id
+        )),
+        CASE WHEN chain.depth=0 AND c.parent_id IS NULL AND m.id IS NOT NULL THEN (
+            SELECT id FROM main.entries INDEXED BY entries_by_conversation
+            WHERE conversation_id=c.id AND id>=m.id AND message_ordinal IS NOT NULL
+            ORDER BY id DESC LIMIT 1
+        ) ELSE coalesce(m.id,0) END, coalesce(m.message_ordinal,0),
+        CASE WHEN c.parent_id>=c.id THEN 0
+             WHEN m.id IS NULL THEN 1
+             WHEN chain.depth = 0 THEN c.parent_id IS NULL OR (
+                 m.id IS (
+                     SELECT id FROM main.entries INDEXED BY entries_by_surface_revision
+                     WHERE conversation_id=c.id AND surface_revision IS NOT NULL
+                     ORDER BY surface_revision DESC LIMIT 1
+                 ) AND (?1 IS rustx_conversation_row() OR NOT EXISTS (
+                     SELECT 1 FROM main.entries INDEXED BY entries_by_conversation
+                     WHERE conversation_id=c.id AND id>m.id AND message_ordinal IS NOT NULL
+                 ))
+             )
+             WHEN ?1 IS rustx_conversation_row() THEN 1
+             WHEN m.message_ordinal <= (
+                 SELECT max(message_ordinal)/2 FROM main.entries INDEXED BY entries_message_ordinal
+                 WHERE conversation_id=c.id AND message_ordinal IS NOT NULL
+             ) THEN NOT EXISTS (
+                 SELECT 1 FROM main.entries INDEXED BY entries_by_conversation
+                 WHERE conversation_id=c.id AND id<=m.id AND message_ordinal>m.message_ordinal
+             )
+             ELSE NOT EXISTS (
+                 SELECT 1 FROM main.entries INDEXED BY entries_message_ordinal
+                 WHERE conversation_id=c.id AND message_ordinal>m.message_ordinal AND id<=m.id
+             ) END,
+        CASE WHEN c.parent_id IS NOT NULL AND m.id IS NOT NULL THEN (
+            SELECT message_ordinal FROM main.entries INDEXED BY entries_message_ordinal
+            WHERE conversation_id=c.id AND message_ordinal IS NOT NULL AND id<=m.id
+            ORDER BY message_ordinal LIMIT 1
+        ) END
+        FROM chain JOIN main.conversations c ON c.id = chain.id
+        LEFT JOIN main.entries m ON m.id = CASE WHEN chain.depth=0 THEN (
+            SELECT id FROM main.entries INDEXED BY entries_message_ordinal
+            WHERE conversation_id=c.id AND message_ordinal IS NOT NULL
+            ORDER BY message_ordinal DESC LIMIT 1
+        ) ELSE (
+            SELECT id FROM main.entries INDEXED BY entries_by_conversation
+            WHERE conversation_id=c.id AND id<=chain.through AND message_ordinal IS NOT NULL
+            ORDER BY id DESC LIMIT 1
+        ) END
+        ORDER BY chain.depth DESC"
+    ).map_err(|error| sqlite_error(&error, "prepare ledger segments"))?;
+    let rows = statement
+        .query_map([verified_order], |row| {
+            let depth: usize = row.get(2)?;
+            let consistent: bool = row.get(6)?;
+            Ok((
+                consistent,
+                row.get::<_, Option<u64>>(7)?,
+                LedgerSegment {
+                    lineage: LineageSegment {
+                        conversation_id: ConversationId::new(row.get::<_, String>(0)?),
+                        is_local: depth == 0,
+                        entry_through: row.get(3)?,
+                    },
+                    row: row.get(1)?,
+                    entry: row.get(4)?,
+                    ordinal: row.get(5)?,
+                },
+            ))
         })
-        .map_err(|error| sqlite_error(&error, format!("read lineage bounds: {error}")))?;
-    Ok((
-        nonnegative(entry, "readable end entry")?,
-        nonnegative(ordinal, "readable end ordinal")?,
-    ))
+        .map_err(|error| sqlite_error(&error, "query ledger segments"))?;
+    let mut segments = Vec::new();
+    let mut previous = 0;
+    for row in rows {
+        let (consistent, first, segment) =
+            row.map_err(|error| sqlite_error(&error, "read ledger segment"))?;
+        if !consistent || first.is_some_and(|ordinal| ordinal <= previous) {
+            return Err(ConversationStoreError::InvalidReference(
+                "message ordinals disagree with the fork frontier".into(),
+            ));
+        }
+        previous = previous.max(segment.ordinal);
+        segments.push(segment);
+    }
+    Ok(segments)
 }
 
 fn effective_head_checkpoint(
     tx: &Connection,
+    owner: &super::history_cache::Owner,
     is_fork: bool,
-) -> Result<Option<crate::projection::ProjectionCheckpoint>, ConversationStoreError> {
-    if let Some(checkpoint) = super::projection::head(tx)? {
-        return Ok(Some(checkpoint));
+) -> Result<Option<Arc<CheckpointOriginals>>, ConversationStoreError> {
+    let local = super::projection::history_originals(tx, None, Some(owner))?;
+    if local.is_some() || !is_fork {
+        return Ok(local);
     }
-    if !is_fork {
-        return Ok(None);
-    }
-    let Some(history) = super::forks::history(tx)? else {
-        return Ok(None);
-    };
-    let mut last = None;
-    for item in history.projections.iter() {
-        last = Some(item?);
-    }
-    Ok(last)
+    Ok(super::forks::history(tx)?.and_then(|parent| parent.projections.originals().cloned()))
 }
 
 fn decode_canonical_row(
@@ -222,7 +237,12 @@ fn decode_canonical_row(
             "canonical message {stored_message_id} at entry {entry_id} failed indirect tool result verification"
         ))
     })?;
-    let message: MessageBlock = decode(&json, "canonical history message")?;
+    let mut message: MessageBlock = decode(&json, "canonical history message")?;
+    if conv_key != scope.conversation_id.as_str()
+        && let Some(reset) = crate::lineage_remap::reset_directory(&message)
+    {
+        message = reset;
+    }
     let actual_id = message.id();
     if actual_id.as_str() != stored_message_id {
         return Err(ConversationStoreError::InvalidReference(format!(
@@ -258,44 +278,50 @@ fn merge_ranges(mut ranges: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
     merged
 }
 
-fn query_records_in_range(
+#[derive(Clone, Copy)]
+enum Selection<'a> {
+    Range(u64, u64),
+    Ordinals(&'a [u64]),
+}
+
+fn query_records(
     tx: &Connection,
     scope: &ConversationHistoryScope,
     active: &[&LineageSegment],
-    lo: u64,
-    hi: u64,
-    order: &str,
-    limit: Option<i64>,
+    selection: Selection<'_>,
 ) -> Result<Vec<CanonicalHistoryRecord>, ConversationStoreError> {
-    if active.is_empty() || lo > hi {
-        return Ok(Vec::new());
-    }
     let (cte, mut params) = segments_cte(active)?;
-    let lo_idx = params.len() + 1;
-    params.push(Value::Integer(seq_to_i64(lo)?));
-    let hi_idx = params.len() + 1;
-    params.push(Value::Integer(seq_to_i64(hi)?));
-    let limit_clause = if let Some(limit) = limit {
-        let limit_idx = params.len() + 1;
-        params.push(Value::Integer(limit));
-        format!(" LIMIT ?{limit_idx}")
-    } else {
-        String::new()
+    let predicate = match selection {
+        Selection::Range(lo, hi) => {
+            params.push(Value::Integer(seq_to_i64(lo)?));
+            params.push(Value::Integer(seq_to_i64(hi)?));
+            "BETWEEN ? AND ?".to_owned()
+        }
+        Selection::Ordinals(ordinals) => {
+            for &ordinal in ordinals {
+                params.push(Value::Integer(seq_to_i64(ordinal)?));
+            }
+            format!(
+                "IN ({})",
+                std::iter::repeat_n("?", ordinals.len())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        }
     };
     let sql = format!(
         "{cte}
-        SELECT seg.conv_key, m.id, m.message_ordinal, m.message_id, m.at, {RESOLVED_HISTORY_MESSAGE_SQL}
+        SELECT seg.conv_key, m.id, m.message_ordinal, m.message_id, m.at, {RESOLVED_PHYSICAL_MESSAGE_SQL}
         FROM seg
         CROSS JOIN main.entries m INDEXED BY entries_message_ordinal
           ON m.conversation_id = seg.conv_id
          AND m.message_ordinal IS NOT NULL
-         AND m.message_ordinal >= ?{lo_idx}
-         AND m.message_ordinal <= ?{hi_idx}
+         AND m.message_ordinal {predicate}
         WHERE m.id <= seg.entry_through
-        ORDER BY m.message_ordinal {order}{limit_clause}"
+        ORDER BY m.message_ordinal ASC"
     );
     let mut statement = tx
-        .prepare(&sql)
+        .prepare_cached(&sql)
         .map_err(|error| sqlite_error(&error, format!("prepare history range read: {error}")))?;
     let rows = statement
         .query_map(params_from_iter(params), |row| {
@@ -322,71 +348,6 @@ fn query_records_in_range(
             at,
             resolved_json,
         )?);
-    }
-    Ok(records)
-}
-
-fn load_records_by_ordinals(
-    tx: &Connection,
-    scope: &ConversationHistoryScope,
-    active: &[&LineageSegment],
-    ordinals: &[u64],
-) -> Result<Vec<CanonicalHistoryRecord>, ConversationStoreError> {
-    if active.is_empty() || ordinals.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut records = Vec::with_capacity(ordinals.len());
-    for chunk in ordinals.chunks(IN_BATCH_SIZE) {
-        let (cte, mut params) = segments_cte(active)?;
-        let mut placeholders = String::new();
-        for (index, ordinal) in chunk.iter().enumerate() {
-            if index > 0 {
-                placeholders.push_str(", ");
-            }
-            let idx = params.len() + 1;
-            params.push(Value::Integer(seq_to_i64(*ordinal)?));
-            let _ = write!(placeholders, "?{idx}");
-        }
-        let sql = format!(
-            "{cte}
-            SELECT seg.conv_key, m.id, m.message_ordinal, m.message_id, m.at, {RESOLVED_HISTORY_MESSAGE_SQL}
-            FROM seg
-            CROSS JOIN main.entries m INDEXED BY entries_message_ordinal
-              ON m.conversation_id = seg.conv_id
-             AND m.message_ordinal IN ({placeholders})
-            WHERE m.id <= seg.entry_through
-            ORDER BY m.message_ordinal ASC"
-        );
-        let mut statement = tx.prepare(&sql).map_err(|error| {
-            sqlite_error(&error, format!("prepare history ordinal read: {error}"))
-        })?;
-        let rows = statement
-            .query_map(params_from_iter(params), |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, i64>(4)?,
-                    row.get::<_, Option<String>>(5)?,
-                ))
-            })
-            .map_err(|error| {
-                sqlite_error(&error, format!("query history ordinal read: {error}"))
-            })?;
-        for row in rows {
-            let (conv_key, entry_id, ordinal, msg_id, at, resolved_json) =
-                row.map_err(|error| sqlite_error(&error, format!("read history row: {error}")))?;
-            records.push(decode_canonical_row(
-                scope,
-                conv_key,
-                entry_id,
-                ordinal,
-                msg_id,
-                at,
-                resolved_json,
-            )?);
-        }
     }
     Ok(records)
 }
@@ -452,97 +413,142 @@ fn programmatic_child_tools(
     Ok(result)
 }
 
+#[derive(Clone, Copy)]
+enum OrdinalPage {
+    Range,
+    Retirement,
+    Tail { last_retired_entry: u64 },
+}
+
+fn visit_page(
+    tx: &Connection,
+    segment: &LineageSegment,
+    lo: u64,
+    hi: u64,
+    page: OrdinalPage,
+    mut visit: impl FnMut(u64, u64) -> bool,
+) -> Result<(), ConversationStoreError> {
+    let (direction, upper) = match page {
+        OrdinalPage::Range if segment.is_local => ("ASC", "?4"),
+        OrdinalPage::Range => (
+            "ASC",
+            "min(?4, (SELECT message_ordinal FROM main.entries INDEXED BY entries_by_conversation
+                      WHERE conversation_id=(SELECT id FROM main.conversations WHERE key=?1)
+                        AND id<=?2 AND message_ordinal IS NOT NULL
+                      ORDER BY id DESC LIMIT 1))",
+        ),
+        OrdinalPage::Retirement => ("DESC", "?4"),
+        OrdinalPage::Tail { .. } => (
+            "DESC",
+            "min(?4, (SELECT message_ordinal FROM main.entries WHERE id=?5))",
+        ),
+    };
+    let sql = format!(
+        "SELECT message_ordinal, id FROM main.entries INDEXED BY entries_message_ordinal
+         WHERE conversation_id=(SELECT id FROM main.conversations WHERE key=?1)
+           AND id<=?2 AND message_ordinal BETWEEN ?3 AND {upper}
+         ORDER BY message_ordinal {direction}"
+    );
+    let mut statement = tx
+        .prepare_cached(&sql)
+        .map_err(|error| sqlite_error(&error, "prepare history ordinal page"))?;
+    let conversation = segment.conversation_id.as_str();
+    let through = segment.entry_through;
+    let bindings: &[&dyn rusqlite::ToSql] = match &page {
+        OrdinalPage::Tail { last_retired_entry } => {
+            &[&conversation, &through, &lo, &hi, last_retired_entry]
+        }
+        _ => &[&conversation, &through, &lo, &hi],
+    };
+    let rows = statement
+        .query_map(bindings, |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(|error| sqlite_error(&error, "query history ordinal page"))?;
+    for row in rows {
+        let (ordinal, entry) =
+            row.map_err(|error| sqlite_error(&error, "read history ordinal page"))?;
+        if !visit(ordinal, entry) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn page_records(
+    tx: &Connection,
+    scope: &ConversationHistoryScope,
+    active: &[&LineageSegment],
+    ordinals: &[u64],
+) -> Result<Vec<CanonicalHistoryRecord>, ConversationStoreError> {
+    let mut records = Vec::with_capacity(ordinals.len());
+    for chunk in ordinals.chunks(IN_BATCH_SIZE) {
+        let lo = chunk[0];
+        let hi = chunk[chunk.len() - 1];
+        let selection = if hi - lo + 1 == chunk.len() as u64 {
+            Selection::Range(lo, hi)
+        } else {
+            Selection::Ordinals(chunk)
+        };
+        records.extend(query_records(tx, scope, active, selection)?);
+    }
+    Ok(records)
+}
+
 fn capture_compaction_retirement(
     tx: &Connection,
-    segments: &[LineageSegment],
+    active: &[&LineageSegment],
+    ends: &[LedgerSegment],
     readable_end_ordinal: u64,
-    checkpoint: crate::projection::ProjectionCheckpoint,
-) -> Result<
-    (
-        Option<rustx_types::runtime::identity::CheckpointId>,
-        CompactionRetirement,
-    ),
-    ConversationStoreError,
-> {
-    let base_frontier = checkpoint.candidate.base_frontier.0;
+    checkpoint: &CheckpointOriginals,
+) -> Result<(Option<CheckpointId>, CompactionRetirement), ConversationStoreError> {
+    let base_frontier = checkpoint.base_frontier;
     if base_frontier > readable_end_ordinal {
         return Err(ConversationStoreError::InvalidReference(
             "checkpoint base exceeds readable canonical frontier".into(),
         ));
     }
-    let mut checkpoint_original_ids = BTreeSet::new();
-    for item in checkpoint.candidate.items.iter() {
-        let item = item?;
-        if let CheckpointMessage::Original(reference) = &item.message {
-            checkpoint_original_ids.insert(reference.message_id.clone());
+    let mut checkpoint_original_ids: BTreeSet<_> =
+        checkpoint.ids.iter().map(MessageId::as_str).collect();
+    let mut originals = BTreeSet::new();
+    let ids: Vec<_> = checkpoint_original_ids.iter().copied().collect();
+    for (id, ordinal) in lookup_ordinals(tx, active, base_frontier, &ids)? {
+        if !checkpoint_original_ids.remove(id.as_str()) || !originals.insert(ordinal) {
+            return Err(ConversationStoreError::InvalidReference(
+                "ambiguous checkpoint Original dependency".into(),
+            ));
         }
     }
-    let mut checkpoint_original_ordinals = BTreeSet::new();
-    let mut membership_rows = Vec::new();
-    let mut retired_entry_ends = BTreeMap::new();
-    let active = active_segments(segments);
-    if base_frontier > 0 && !active.is_empty() {
-        let (cte, mut params) = segments_cte(&active)?;
-        let base_idx = params.len() + 1;
-        params.push(Value::Integer(seq_to_i64(base_frontier)?));
-        let sql = format!(
-            "{cte}
-            SELECT m.message_ordinal, m.message_id, seg.conv_key, m.id
-            FROM seg
-            CROSS JOIN main.entries m INDEXED BY entries_message_ordinal
-              ON m.conversation_id = seg.conv_id
-             AND m.message_ordinal IS NOT NULL
-             AND m.message_ordinal <= ?{base_idx}
-            WHERE m.id <= seg.entry_through
-            ORDER BY m.message_ordinal ASC"
-        );
-        let mut statement = tx.prepare(&sql).map_err(|error| {
-            sqlite_error(
-                &error,
-                format!("prepare compaction membership scan: {error}"),
-            )
-        })?;
-        let rows = statement
-            .query_map(params_from_iter(params), |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, u64>(3)?,
-                ))
-            })
-            .map_err(|error| {
-                sqlite_error(&error, format!("query compaction membership scan: {error}"))
-            })?;
-        for row in rows {
-            let (ordinal, msg_id, key, entry) = row.map_err(|error| {
-                sqlite_error(&error, format!("read compaction membership row: {error}"))
-            })?;
-            let ordinal = nonnegative(ordinal, "compaction membership ordinal")?;
-            let is_active = checkpoint_original_ids.contains(&MessageId::new(msg_id));
-            if is_active {
-                checkpoint_original_ordinals.insert(ordinal);
-            } else {
-                retired_entry_ends.insert(ConversationId::new(key), entry);
-            }
-            membership_rows.push((ordinal, is_active));
-        }
-    }
-    if checkpoint_original_ordinals.len() != checkpoint_original_ids.len() {
+    if !checkpoint_original_ids.is_empty() {
         return Err(ConversationStoreError::InvalidReference(
             "missing checkpoint Original dependency".into(),
         ));
     }
-    let retired_partition = classify_retired_partition(base_frontier, membership_rows);
-    let checkpoint_id = checkpoint.candidate.checkpoint_id;
+    let mut retired_entry_ends = BTreeMap::new();
+    let mut last = 0;
+    for end in ends.iter().filter(|end| end.ordinal > 0) {
+        visit_page(
+            tx,
+            &end.lineage,
+            1,
+            end.ordinal.min(base_frontier),
+            OrdinalPage::Retirement,
+            |ordinal, entry| {
+                if originals.contains(&ordinal) {
+                    return true;
+                }
+                last = last.max(ordinal);
+                retired_entry_ends.insert(end.lineage.conversation_id.clone(), entry);
+                false
+            },
+        )?;
+    }
+    let retired_partition = RetiredPartition::from_originals(base_frontier, originals, last);
+    let checkpoint_id = checkpoint.id.clone();
     Ok((
         Some(checkpoint_id.clone()),
         CompactionRetirement::Compacted {
             checkpoint_id,
             base_frontier,
-            checkpoint_original_ids,
             retired_entry_ends,
-            checkpoint_original_ordinals,
             retired_partition,
         },
     ))
@@ -552,31 +558,34 @@ pub(super) fn capture_history_scope(
     store: &SqliteConversationStore,
 ) -> Result<ConversationHistoryScope, ConversationStoreError> {
     store.read_transaction(|tx| {
-        let is_fork = super::forks::is_fork(tx)?;
-        let mut segments = if is_fork {
-            ancestor_segments(tx)?
-        } else {
-            Vec::new()
-        };
-        let local_frontier = physical_frontier(tx)?;
-        segments.push(LineageSegment {
-            conversation_id: store.conversation_id.clone(),
-            entry_through: local_frontier,
-            is_local: true,
-        });
-        let (readable_end_entry, readable_end_ordinal) = readable_bounds(tx, &segments)?;
-        let (checkpoint_id, retirement) = match effective_head_checkpoint(tx, is_fork)? {
-            None => (None, CompactionRetirement::NoCompaction),
-            Some(checkpoint) => {
-                capture_compaction_retirement(tx, &segments, readable_end_ordinal, checkpoint)?
-            }
-        };
+        let ends = store.conn.history_cache.ledger_segments(tx)?;
+        let is_fork = ends.len() > 1;
+        let readable_end_entry = ends.iter().map(|end| end.entry).max().unwrap_or_default();
+        let readable_end_ordinal = ends.iter().map(|end| end.ordinal).max().unwrap_or_default();
+        let (checkpoint_id, retirement) =
+            match effective_head_checkpoint(tx, &store.conn.history_cache, is_fork)? {
+                None => (None, CompactionRetirement::NoCompaction),
+                Some(checkpoint) => {
+                    let active = ends
+                        .iter()
+                        .map(|end| &end.lineage)
+                        .filter(|segment| segment.entry_through > 0)
+                        .collect::<Vec<_>>();
+                    capture_compaction_retirement(
+                        tx,
+                        &active,
+                        &ends,
+                        readable_end_ordinal,
+                        &checkpoint,
+                    )?
+                }
+            };
         Ok(ConversationHistoryScope {
             conversation_id: store.conversation_id.clone(),
             checkpoint_id,
             readable_end_entry,
             readable_end_ordinal,
-            segments,
+            segments: ends.into_iter().map(|end| end.lineage).collect(),
             retirement,
         })
     })
@@ -593,58 +602,23 @@ pub(super) fn read_history_items(
     if message_ids.is_empty() || scope.readable_end_ordinal == 0 || active.is_empty() {
         return Ok(Vec::new());
     }
-    let unique_ids: BTreeSet<&str> = message_ids.iter().map(MessageId::as_str).collect();
+    let ids = unique_ids(message_ids);
     let around = u64::try_from(around).unwrap_or(u64::MAX);
     store.read_transaction(|tx| {
-        let (cte, base_params) = segments_cte(&active)?;
-        let id_idx = base_params.len() + 1;
-        let end_idx = base_params.len() + 2;
-        let sql = format!(
-            "{cte}
-            SELECT m.message_ordinal
-            FROM seg
-            CROSS JOIN main.entries m INDEXED BY entries_message_id
-              ON m.conversation_id = seg.conv_id
-             AND m.message_id = ?{id_idx}
-            WHERE m.id <= seg.entry_through
-              AND m.message_ordinal IS NOT NULL
-              AND m.message_ordinal <= ?{end_idx}"
-        );
-        let end_value = Value::Integer(seq_to_i64(scope.readable_end_ordinal)?);
-        let mut ranges = Vec::new();
-        let mut lookup = tx.prepare(&sql).map_err(|error| {
-            sqlite_error(&error, format!("prepare history item lookup: {error}"))
-        })?;
-        for id in unique_ids {
-            let mut params = base_params.clone();
-            params.push(Value::Text(id.to_owned()));
-            params.push(end_value.clone());
-            let mut rows = lookup.query(params_from_iter(params)).map_err(|error| {
-                sqlite_error(&error, format!("query history item lookup: {error}"))
-            })?;
-            while let Some(row) = rows.next().map_err(|error| {
-                sqlite_error(&error, format!("read history item ordinal: {error}"))
-            })? {
-                let ordinal = nonnegative(
-                    row.get::<_, i64>(0).map_err(|error| {
-                        sqlite_error(&error, format!("decode history item ordinal: {error}"))
-                    })?,
-                    "history item ordinal",
-                )?;
-                let lo = ordinal.saturating_sub(around).max(1);
-                let hi = ordinal
-                    .saturating_add(around)
-                    .min(scope.readable_end_ordinal);
-                if lo <= hi {
-                    ranges.push((lo, hi));
-                }
-            }
-        }
+        let ranges = lookup_ordinals(tx, &active, scope.readable_end_ordinal, &ids)?
+            .into_iter()
+            .map(|(_, ordinal)| {
+                (
+                    ordinal.saturating_sub(around).max(1),
+                    ordinal
+                        .saturating_add(around)
+                        .min(scope.readable_end_ordinal),
+                )
+            })
+            .collect();
         let mut records = Vec::new();
         for (lo, hi) in merge_ranges(ranges) {
-            records.extend(query_records_in_range(
-                tx, scope, &active, lo, hi, "ASC", None,
-            )?);
+            records.extend(query_records(tx, scope, &active, Selection::Range(lo, hi))?);
         }
         Ok(records)
     })
@@ -681,17 +655,20 @@ pub(super) fn read_history_range(
             has_more: false,
         });
     }
-    let fetch_limit = i64::try_from(limit)
-        .ok()
-        .and_then(|value| value.checked_add(1))
-        .ok_or_else(|| storage("history range limit is not representable"))?;
     store.read_transaction(|tx| {
-        let mut records =
-            query_records_in_range(tx, scope, &active, lo, hi, "ASC", Some(fetch_limit))?;
-        let has_more = records.len() > limit;
-        if has_more {
-            records.truncate(limit);
+        let mut ordinals = Vec::new();
+        for segment in &active {
+            visit_page(tx, segment, lo, hi, OrdinalPage::Range, |ordinal, _| {
+                ordinals.push(ordinal);
+                ordinals.len() <= limit
+            })?;
+            if ordinals.len() > limit {
+                break;
+            }
         }
+        let has_more = ordinals.len() > limit;
+        ordinals.truncate(limit);
+        let records = page_records(tx, scope, &active, &ordinals)?;
         let next_after_ordinal = has_more
             .then(|| records.last().map(|record| record.message_ordinal))
             .flatten();
@@ -703,62 +680,13 @@ pub(super) fn read_history_range(
     })
 }
 
-fn non_contiguous_tail(
-    tx: &Connection,
-    scope: &ConversationHistoryScope,
-    active: &[&LineageSegment],
-    base_frontier: u64,
-    active_through_base: &BTreeSet<u64>,
-    count: usize,
-) -> Result<Vec<CanonicalHistoryRecord>, ConversationStoreError> {
-    let hi = base_frontier.min(scope.readable_end_ordinal);
-    if hi == 0 {
-        return Ok(Vec::new());
-    }
-    let (cte, mut params) = segments_cte(active)?;
-    let hi_idx = params.len() + 1;
-    params.push(Value::Integer(seq_to_i64(hi)?));
-    let sql = format!(
-        "{cte}
-        SELECT m.message_ordinal
-        FROM seg
-        CROSS JOIN main.entries m INDEXED BY entries_message_ordinal
-          ON m.conversation_id = seg.conv_id
-         AND m.message_ordinal IS NOT NULL
-         AND m.message_ordinal >= 1
-         AND m.message_ordinal <= ?{hi_idx}
-        WHERE m.id <= seg.entry_through
-        ORDER BY m.message_ordinal DESC"
-    );
-    let mut statement = tx.prepare(&sql).map_err(|error| {
-        sqlite_error(&error, format!("prepare non-contiguous tail scan: {error}"))
-    })?;
-    let mut rows = statement.query(params_from_iter(params)).map_err(|error| {
-        sqlite_error(&error, format!("query non-contiguous tail scan: {error}"))
-    })?;
-    let mut selected = Vec::new();
-    while selected.len() < count {
-        let Some(row) = rows.next().map_err(|error| {
-            sqlite_error(&error, format!("read non-contiguous tail ordinal: {error}"))
-        })?
-        else {
-            break;
-        };
-        let ordinal = nonnegative(
-            row.get::<_, i64>(0).map_err(|error| {
-                sqlite_error(
-                    &error,
-                    format!("decode non-contiguous tail ordinal: {error}"),
-                )
-            })?,
-            "history tail ordinal",
-        )?;
-        if !active_through_base.contains(&ordinal) {
-            selected.push(ordinal);
-        }
-    }
-    selected.reverse();
-    load_records_by_ordinals(tx, scope, active, &selected)
+fn unique_ids(message_ids: &[MessageId]) -> Vec<&str> {
+    message_ids
+        .iter()
+        .map(MessageId::as_str)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 pub(super) fn resolve_history_ordinals(
@@ -771,30 +699,35 @@ pub(super) fn resolve_history_ordinals(
     if message_ids.is_empty() || scope.readable_end_ordinal == 0 || active.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let unique_ids: Vec<&str> = message_ids
-        .iter()
-        .map(MessageId::as_str)
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
+    let ids = unique_ids(message_ids);
     store.read_transaction(|tx| {
-        let end_value = Value::Integer(seq_to_i64(scope.readable_end_ordinal)?);
-        let mut resolved = BTreeMap::new();
-        for chunk in unique_ids.chunks(IN_BATCH_SIZE) {
-            let (cte, mut params) = segments_cte(&active)?;
-            let mut placeholders = String::new();
-            for (index, id) in chunk.iter().enumerate() {
-                if index > 0 {
-                    placeholders.push_str(", ");
-                }
-                let idx = params.len() + 1;
-                params.push(Value::Text((*id).to_owned()));
-                let _ = write!(placeholders, "?{idx}");
-            }
-            let end_idx = params.len() + 1;
-            params.push(end_value.clone());
-            let sql = format!(
-                "{cte}
+        Ok(
+            lookup_ordinals(tx, &active, scope.readable_end_ordinal, &ids)?
+                .into_iter()
+                .collect(),
+        )
+    })
+}
+
+fn lookup_ordinals(
+    tx: &Connection,
+    active: &[&LineageSegment],
+    end: u64,
+    unique_ids: &[&str],
+) -> Result<Vec<(MessageId, u64)>, ConversationStoreError> {
+    if end == 0 || active.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut resolved = Vec::with_capacity(unique_ids.len());
+    for chunk in unique_ids.chunks(IN_BATCH_SIZE) {
+        let (cte, mut params) = segments_cte(active)?;
+        params.extend(chunk.iter().map(|&id| Value::Text(id.to_owned())));
+        params.push(Value::Integer(seq_to_i64(end)?));
+        let placeholders = std::iter::repeat_n("?", chunk.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "{cte}
                 SELECT m.message_id, m.message_ordinal
                 FROM seg
                 CROSS JOIN main.entries m INDEXED BY entries_message_id
@@ -802,30 +735,29 @@ pub(super) fn resolve_history_ordinals(
                  AND m.message_id IN ({placeholders})
                 WHERE m.id <= seg.entry_through
                   AND m.message_ordinal IS NOT NULL
-                  AND m.message_ordinal <= ?{end_idx}"
-            );
-            let mut statement = tx.prepare(&sql).map_err(|error| {
-                sqlite_error(&error, format!("prepare history ordinal lookup: {error}"))
+                  AND m.message_ordinal <= ?"
+        );
+        let mut statement = tx.prepare_cached(&sql).map_err(|error| {
+            sqlite_error(&error, format!("prepare history ordinal lookup: {error}"))
+        })?;
+        let rows = statement
+            .query_map(params_from_iter(params), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(|error| {
+                sqlite_error(&error, format!("query history ordinal lookup: {error}"))
             })?;
-            let rows = statement
-                .query_map(params_from_iter(params), |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-                })
-                .map_err(|error| {
-                    sqlite_error(&error, format!("query history ordinal lookup: {error}"))
-                })?;
-            for row in rows {
-                let (msg_id, ordinal) = row.map_err(|error| {
-                    sqlite_error(&error, format!("read history ordinal lookup row: {error}"))
-                })?;
-                let ordinal = nonnegative(ordinal, "history lookup ordinal")?;
-                if ordinal >= 1 {
-                    resolved.insert(MessageId::new(msg_id), ordinal);
-                }
+        for row in rows {
+            let (msg_id, ordinal) = row.map_err(|error| {
+                sqlite_error(&error, format!("read history ordinal lookup row: {error}"))
+            })?;
+            let ordinal = nonnegative(ordinal, "history lookup ordinal")?;
+            if ordinal >= 1 {
+                resolved.push((MessageId::new(msg_id), ordinal));
             }
         }
-        Ok(resolved)
-    })
+    }
+    Ok(resolved)
 }
 
 pub(super) fn read_history_tail(
@@ -834,76 +766,52 @@ pub(super) fn read_history_tail(
     count: usize,
 ) -> Result<CanonicalHistoryTailPage, ConversationStoreError> {
     validate_scope_owner(store, scope)?;
-    let retired_partition = match &scope.retirement {
-        CompactionRetirement::NoCompaction => {
-            return Ok(CanonicalHistoryTailPage {
-                status: RetiredTailStatus::NoCompaction,
-                records: Vec::new(),
-            });
-        }
-        CompactionRetirement::Compacted {
-            retired_partition: RetiredPartition::Empty,
-            ..
-        } => {
-            return Ok(CanonicalHistoryTailPage {
-                status: RetiredTailStatus::EmptyRetiredSet,
-                records: Vec::new(),
-            });
-        }
-        CompactionRetirement::Compacted {
-            retired_partition, ..
-        } => retired_partition,
+    let CompactionRetirement::Compacted {
+        base_frontier,
+        retired_entry_ends,
+        ..
+    } = &scope.retirement
+    else {
+        return Ok(CanonicalHistoryTailPage {
+            status: RetiredTailStatus::NoCompaction,
+            records: Vec::new(),
+        });
     };
-    if !scope.has_retired_messages() {
-        return Ok(CanonicalHistoryTailPage {
-            status: RetiredTailStatus::EmptyRetiredSet,
-            records: Vec::new(),
-        });
-    }
     let active = active_segments(&scope.segments);
-    if count == 0 || active.is_empty() {
-        return Ok(CanonicalHistoryTailPage {
-            status: RetiredTailStatus::Available,
-            records: Vec::new(),
-        });
-    }
+    let hi = scope.readable_end_ordinal.min(*base_frontier);
     store.read_transaction(|tx| {
-        let records = match retired_partition {
-            RetiredPartition::Empty => Vec::new(),
-            RetiredPartition::ContinuousPrefix {
-                retired_before_ordinal,
-            } => {
-                let hi = retired_before_ordinal
-                    .saturating_sub(1)
-                    .min(scope.readable_end_ordinal);
-                if hi == 0 {
-                    return Ok(CanonicalHistoryTailPage {
-                        status: RetiredTailStatus::EmptyRetiredSet,
-                        records: Vec::new(),
-                    });
-                }
-                let limit = i64::try_from(count)
-                    .map_err(|_| storage("history tail limit is not representable"))?;
-                let mut descending =
-                    query_records_in_range(tx, scope, &active, 1, hi, "DESC", Some(limit))?;
-                descending.reverse();
-                descending
-            }
-            RetiredPartition::NonContiguous {
-                base_frontier,
-                active_through_base,
-            } => non_contiguous_tail(
+        let mut ordinals = Vec::new();
+        for segment in active.iter().rev() {
+            let Some(&last_retired_entry) = retired_entry_ends.get(&segment.conversation_id) else {
+                continue;
+            };
+            visit_page(
                 tx,
-                scope,
-                &active,
-                *base_frontier,
-                active_through_base,
-                count,
-            )?,
+                segment,
+                1,
+                hi,
+                OrdinalPage::Tail { last_retired_entry },
+                |ordinal, _| {
+                    if scope.is_ordinal_retired(ordinal) {
+                        ordinals.push(ordinal);
+                    }
+                    ordinals.len() < count.max(1)
+                },
+            )?;
+            if ordinals.len() >= count.max(1) {
+                break;
+            }
+        }
+        let status = if ordinals.is_empty() {
+            RetiredTailStatus::EmptyRetiredSet
+        } else {
+            RetiredTailStatus::Available
         };
+        ordinals.truncate(count);
+        ordinals.reverse();
         Ok(CanonicalHistoryTailPage {
-            status: RetiredTailStatus::Available,
-            records,
+            status,
+            records: page_records(tx, scope, &active, &ordinals)?,
         })
     })
 }
@@ -935,7 +843,7 @@ fn scan_physical_batch(
          LIMIT ?3"
     );
     let mut statement = tx
-        .prepare(&sql)
+        .prepare_cached(&sql)
         .map_err(|error| sqlite_error(&error, format!("prepare physical scan: {error}")))?;
     let mut rows = statement
         .query(rusqlite::params![
@@ -1021,9 +929,10 @@ impl SqliteConversationStore {
     pub fn open_physical_reader(
         conversation_id: ConversationId,
         path: &Path,
+        deadline: Option<Instant>,
     ) -> Result<Self, ConversationStoreError> {
         count_conversation_store_open();
-        let connection = super::schema::open_readonly_wal_connection(path)?;
+        let connection = super::schema::open_readonly_wal_connection(path, deadline)?;
         let row = super::schema::conversation_row(&connection, &conversation_id, true)?;
         super::schema::from_bound_connection(conversation_id, connection, row)
     }
@@ -1032,9 +941,10 @@ impl SqliteConversationStore {
     /// using a short-lived read-only SQLite connection.
     pub fn physical_conversation_lineages(
         path: &Path,
+        deadline: Option<Instant>,
     ) -> Result<Vec<PhysicalConversationLineage>, ConversationStoreError> {
         count_conversation_store_open();
-        let connection = super::schema::open_readonly_wal_connection(path)?;
+        let connection = super::schema::open_readonly_wal_connection(path, deadline)?;
         let tx = connection
             .unchecked_transaction()
             .map_err(|error| sqlite_error(&error, error.to_string()))?;

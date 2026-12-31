@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import type { RuntimeClientCheckpoint } from '../../protocol/app-server/v107';
+import type { RuntimeClientCheckpoint } from '../../protocol/app-server/v108';
 import { checkpoint, Server, snapshot } from './fixture';
 
 const servers: Server[] = [];
@@ -17,7 +17,7 @@ const corruptions: [string, (value: RuntimeClientCheckpoint) => void][] = [
   ['snapshot CID', value => { value.snapshot.conversation_id = 'foreign'; }],
   ['cut CID', value => { value.read_cut.conversation_id = 'foreign'; }],
   ['Child activation', value => { value.read_cut.activation_id = 'child-activation'; }],
-  ['cursor revision', value => { value.read_cut.revision = '3'; }],
+  ['malformed cursor', value => { value.cursor = '3.0'; }],
   ['source CID', value => { value.read_cut.source_cut!.read.conversation_id = 'foreign'; }],
   ['source Journal', value => { value.read_cut.source_cut!.read.journal = '3'; }],
   ['source Ledger', value => { value.read_cut.source_cut!.read.ledger_through = '1'; }],
@@ -40,7 +40,7 @@ it.each(corruptions)('T13/T17 Root repair rejects %s before replacing state or A
   expect(s.client.getSnapshot().views.A.cursor).toBe('2'); expect(s.client.getSnapshot().views.A.checkpoint).toEqual(valid);
   expect(subscriptions()).toBe(2);
   s.handlers.set('session/checkpoint', () => ({ type: 'checkpoint', checkpoint: checkpoint(snapshot(), '1') }));
-  await expect(s.client.refresh('A')).rejects.toThrow(/predates.*Applied/);
+  await expect(s.client.refresh('A')).rejects.toThrow(/predates.*applied/i);
   expect(s.client.getSnapshot().views.A.cursor).toBe('2'); expect(s.client.getSnapshot().views.A.checkpoint).toEqual(valid);
   expect(subscriptions()).toBe(2);
 });
@@ -57,40 +57,25 @@ it('T13 Root initial attach rejects a foreign cut before Subscribe', async () =>
   expect(s.requests.filter(row => row.request.method === 'session/subscribe')).toHaveLength(0);
 });
 
-function scopedEvent(value: RuntimeClientCheckpoint): import('../../protocol/app-server/v107').RuntimeClientEvent {
-  return { type: 'projection_transition', events: [], metadata: { read_cut: value.read_cut, content: [], collections: [] } };
-}
-const eventCorruptions: [string, (value: RuntimeClientCheckpoint) => import('../../protocol/app-server/v107').RuntimeClientEvent][] = [
-  ['foreign snapshot', value => { value.snapshot.conversation_id = 'foreign'; return { type: 'checkpoint_advanced', transition: 'scope', checkpoint: value }; }],
-  ['foreign metadata', value => { value.read_cut.conversation_id = 'foreign'; return scopedEvent(value); }],
-  ['Child metadata', value => { value.read_cut.activation_id = 'child-activation'; return scopedEvent(value); }],
-  ['metadata cursor', value => { value.read_cut.revision = '2'; return scopedEvent(value); }],
-  ['checkpoint cursor', value => { value.cursor = '2'; value.read_cut.revision = '2'; return { type: 'checkpoint_advanced', transition: 'scope', checkpoint: value }; }],
-  ['nested checkpoint', value => {
-    const inner = checkpoint({ ...snapshot(), conversation_id: 'foreign' }, '1');
-    return { type: 'projection_transition', events: [{ type: 'checkpoint_advanced', transition: 'scope', checkpoint: inner }], metadata: { read_cut: value.read_cut, content: [], collections: [] } };
-  }],
-];
-it.each(eventCorruptions)('T14/T17 matching Root target cannot apply %s inner event evidence', async (_name, corrupt) => {
+it.each(corruptions)('T14/T17 matching Root target cannot install a view with invalid %s', async (_name, corrupt) => {
   const s = new Server(); servers.push(s); await s.attached('A'); s.held.add('session/checkpoint');
   const before = s.client.getSnapshot().views.A, target = s.target('A');
-  s.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target, cursor: '1', event: corrupt(checkpoint(snapshot(), '1')) } });
+ const invalid = withSource(checkpoint(snapshot(), '1'));
+ corrupt(invalid);
+ s.socket.view(target,invalid);
   const refused = s.client.getSnapshot().views.A;
   expect(refused.snapshot).toBe(before.snapshot); expect(refused.checkpoint).toBe(before.checkpoint); expect(refused.cursor).toBe('0');
-  const read = await s.waitFor('session/checkpoint', 2);
+ expect(refused.observationState).toBe('unavailable');
+ const refresh = s.client.refresh('A');
+ const read = await s.waitFor('session/checkpoint', 2);
   expect(s.requests.filter(row => row.request.method === 'session/subscribe')).toHaveLength(1);
   const repaired = checkpoint(snapshot(), '2');
-  const resumed = new Promise<void>(resolve => {
-    const stop = s.client.subscribe(() => {
-      const view = s.client.getSnapshot().views.A;
-      if (view.cursor === '2' && view.observationState === 'following') { stop(); resolve(); }
-    });
-  });
+
   s.socket.success(read, { type: 'checkpoint', checkpoint: repaired });
-  await resumed; expect(s.client.getSnapshot().views.A.cursor).toBe('2');
+ await refresh; expect(s.client.getSnapshot().views.A.cursor).toBe('2');
   expect(s.requests.filter(row => row.request.method === 'session/subscribe')).toHaveLength(2);
   const next = checkpoint(snapshot(), '3');
-  s.socket.deliver({ jsonrpc: '2.0', method: 'session/event', params: { target, cursor: '3', event: { type: 'checkpoint_advanced', transition: 'valid', checkpoint: next } } });
+ s.socket.view(target,next);
   expect(s.client.getSnapshot().views.A.cursor).toBe('3'); expect(s.client.getSnapshot().views.A.checkpoint).toEqual(next);
 });
 
@@ -107,7 +92,7 @@ it('Source failure keeps the native snapshot and Applied without an automatic re
   expect(failed.observationState).toBe('unavailable');expect(failed.error).toContain('Original source preparation failed');
   expect(s.client.isAttachmentControlCurrent('A',before.attachmentObservation)).toBe(false);
   expect(()=>s.client.target('A')).toThrow();
-  s.socket.deliver({jsonrpc:'2.0',method:'session/event',params:{target,registration_id:registration,cursor:'1',event:{type:'message_committed',attempt_id:'old',transcript_cursor:'1',message:{id:'old',role:'assistant',content:[]}}}});
+ s.socket.view(target,checkpoint({...snapshot(),messages:[{id:'old',role:'assistant',content:[]}]}, '1'),registration);
   await Promise.resolve();
   expect(s.client.getSnapshot().views.A.snapshot).toBe(before.snapshot);expect(s.client.getSnapshot().views.A.cursor).toBe(before.cursor);
   expect(count('session/checkpoint')).toBe(1);expect(count('session/subscribe')).toBe(1);expect(count('turn/start')).toBe(0);expect(count('turn/interrupt')).toBe(0);
@@ -116,18 +101,18 @@ it('Source failure keeps the native snapshot and Applied without an automatic re
   expect(s.client.isAttachmentControlCurrent('A',before.attachmentObservation)).toBe(true);
   unavailable(registration);expect(s.client.getSnapshot().views.A.observationState).toBe('following');
   const current=s.registrations.get(JSON.stringify(target))!;
-  s.socket.deliver({jsonrpc:'2.0',method:'session/event',params:{target,registration_id:current,cursor:'3',event:{type:'message_committed',attempt_id:'current',transcript_cursor:'3',message:{id:'current',role:'assistant',content:[]}}}});
+ s.socket.view(target,checkpoint({...snapshot(),messages:[{id:'current',role:'assistant',content:[]}]}, '3'),current);
   expect(s.client.getSnapshot().views.A.cursor).toBe('3');expect(count('session/checkpoint')).toBe(2);expect(count('session/subscribe')).toBe(2);
 });
 
-it('unavailable queued before the Subscribe receipt continuation remains a source failure without resync',async()=>{
+it('unavailable before the Subscribe receipt continuation remains a source failure without resync',async()=>{
  const s=new Server();servers.push(s);await s.attached('A');const target=s.target('A');
  s.held.add('session/subscribe');s.handlers.set('session/checkpoint',()=>({type:'checkpoint',checkpoint:checkpoint(snapshot(),'2')}));
- const work=s.client.refresh('A'),refused=expect(work).rejects.toThrow(/Subscription recovery required/);
+ const work=s.client.refresh('A'),refused=expect(work).rejects.toThrow(/pending source fault/);
  const subscribing=await s.waitFor('session/subscribe',2),before=s.client.getSnapshot().views.A;
  s.socket.success(subscribing,{type:'subscribed',target,registration_id:'pending-unavailable',after_cursor:'2'});
  s.socket.deliver({jsonrpc:'2.0',method:'session/observationUnavailable',params:{target,registration_id:'pending-unavailable',message:'pending source fault'}});
- expect(s.client.getSnapshot().views.A.observationState).toBe('subscribePending');await refused;
+ expect(s.client.getSnapshot().views.A.observationState).toBe('unavailable');await refused;
  const failed=s.client.getSnapshot().views.A;
  expect(failed.observationState).toBe('unavailable');expect(failed.snapshot).toBe(before.snapshot);expect(failed.checkpoint).toBe(before.checkpoint);expect(failed.cursor).toBe('2');
  expect(s.client.isAttachmentControlCurrent('A',before.attachmentObservation)).toBe(false);
@@ -171,4 +156,58 @@ it('recovers an unavailable first checkpoint without opening a second attachment
   expect(s.client.getSnapshot().views.A.observationState).toBe('following');
   expect(s.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(1);
   expect(s.requests.filter(row => row.request.method === 'session/subscribe')).toHaveLength(1);
+});
+
+it.each(['session/checkpoint', 'session/subscribe'] as const)('repairs a quiet view after %s hits request capacity', async method => {
+  const s = new Server(); servers.push(s); await s.attached('A');
+  vi.useFakeTimers();
+  const target = s.target('A');
+  const registration = s.registrations.get(JSON.stringify(target))!;
+  const count = (name: string) => s.requests.filter(row => row.request.method === name).length;
+  const settingsReads = count('session/settings');
+  s.socket.view(target, checkpoint(snapshot(), '51'), registration);
+  s.held.add(method);
+  s.cursor = 58n;
+  const rejected = expect(s.client.refresh('A')).rejects.toThrow();
+  const pending = await s.waitFor(method, 2);
+  s.socket.deliver({ jsonrpc: '2.0', id: pending.id, error: { code: -32000, message: 'Operation rejected', data: { kind: 'request_capacity' } } });
+  await rejected;
+  s.held.delete(method);
+  s.socket.view(target, checkpoint(snapshot(), '65'), registration);
+  s.cursor = 66n;
+  expect(s.client.getSnapshot().views.A.cursor).toBe(method === 'session/checkpoint' ? '51' : '58');
+  await vi.advanceTimersByTimeAsync(999);
+  expect(count('session/checkpoint')).toBe(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(s.client.getSnapshot().views.A.cursor).toBe('66');
+  expect(s.client.getSnapshot().views.A.observationState).toBe('following');
+  s.socket.view(target, checkpoint(snapshot(), '67'), registration);
+  expect(s.client.getSnapshot().views.A.cursor).toBe('66');
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(count('session/checkpoint')).toBe(3);
+  expect(count('session/subscribe')).toBe(method === 'session/checkpoint' ? 2 : 3);
+  expect(count('session/settings')).toBe(settingsReads);
+  expect(count('thread/resume')).toBe(1);
+  expect(count('turn/start')).toBe(0);
+});
+
+it.each(['session/checkpoint', 'session/subscribe'] as const)('restores missing settings when the initial %s is refused', async method => {
+  const s = new Server(); servers.push(s); await s.connect();
+  vi.useFakeTimers();
+  s.held.add('session/settings');
+  s.held.add(method);
+  const opening = expect(s.client.attach('A')).rejects.toThrow();
+  for (const request of ['session/settings', method] as const) {
+    const first = await s.waitFor(request);
+    s.socket.deliver({ jsonrpc: '2.0', id: first.id, error: { code: -32000, message: 'Operation rejected', data: { kind: 'request_capacity' } } });
+    s.held.delete(request);
+  }
+  await opening;
+  await vi.advanceTimersByTimeAsync(60_000);
+  const view = s.client.getSnapshot().views.A;
+  expect(view.observationState).toBe('following');
+  expect(view.settings?.cwd).toBe('/workspace/A');
+  expect(s.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(1);
+  expect(s.requests.filter(row => row.request.method === 'session/settings')).toHaveLength(2);
+  expect(s.requests.some(row => row.request.method === 'turn/start')).toBe(false);
 });

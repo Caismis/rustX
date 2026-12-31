@@ -5,7 +5,7 @@ import { sameEndpoint } from '../../../shared/workspaces/endpoint';
 import type { AppServerClient } from '../../client/app-server';
 import { sameTarget } from '../../../../protocol/app-server/attachment-identity';
 import type { ProductHostWorkspaces } from '../../../shared/workspaces/host';
-import type { AttachmentTarget } from '../../../../protocol/app-server/v107';
+import type { AttachmentTarget } from '../../../../protocol/app-server/v108';
 import type { FirstSubmitPort } from './first-submit';
 
 export function firstSubmitPort(client: AppServerClient, host: ProductHostWorkspaces, navigationCurrent: () => boolean, preparePublication: () => ((id: string) => (() => boolean) | void), existing = false): FirstSubmitPort {
@@ -38,7 +38,7 @@ export function firstSubmitPort(client: AppServerClient, host: ProductHostWorksp
         (await client.request({ method: 'session/read', params: { session_id: id } }, 'session', undefined, current)).session.active_node;
       const sameNode = () => current() && (client.getSnapshot().views[id]?.nodeId ?? node) === node;
       await client.recordSubmissionIntent(id, node, sameNode);
-      await client.waitForAttachment(id, sameNode);
+      await client.ensureAttached(id, sameNode);
       requireCurrent();
       if (client.getSnapshot().views[id]?.nodeId !== node) throw new Error('Submission node changed. Inspect the Session; do not replay.');
       const attached = client.target(id);
@@ -72,7 +72,7 @@ export function firstSubmitPort(client: AppServerClient, host: ProductHostWorksp
     handoff(session) {
       const state = client.getSnapshot();
       if (!navigation() || state.endpoint !== endpoint || state.authorityRevision !== authorityRevision) throw new Error('Navigation authority changed. No operation was replayed.');
-      client.restoreViews([session.id]);
+      client.rememberSession(session.id);
       publication = session;
     },
     async attach(session) {

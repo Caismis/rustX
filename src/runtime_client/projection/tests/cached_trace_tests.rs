@@ -31,26 +31,10 @@ fn native_terminal_keeps_trace_invalidation_before_its_final_settlement() {
     assert_eq!(after.read_cut.through, terminal.sequence);
     assert_eq!(after.snapshot.trace, before.snapshot.trace);
     assert_eq!(crate::runtime_client::trace::take_page_read_work(), 0);
-    let publications = collect(&mut projection, before.cursor);
-    assert_eq!(publications.len(), 1, "same native publication and cursor");
-    let facts = publications[0].event.facts();
-    assert_eq!(
-        facts
-            .iter()
-            .filter(|fact| matches!(fact, RuntimeClientEvent::TraceChanged))
-            .count(),
-        1
-    );
-    assert_eq!(
-        facts
-            .iter()
-            .filter(|fact| matches!(fact, RuntimeClientEvent::AttemptSettled { .. }))
-            .count(),
-        1
-    );
+    assert_eq!(*latest(&mut projection, before.cursor), after);
     assert!(matches!(
-        facts.last(),
-        Some(RuntimeClientEvent::AttemptSettled { .. })
+        after.snapshot.attempt.as_ref().unwrap().phase,
+        RuntimeClientAttemptPhase::Settled { .. }
     ));
 }
 
@@ -73,24 +57,10 @@ fn native_receipt_invalidates_trace_inside_its_existing_publication() {
     );
     assert_eq!(current.snapshot.trace, initial.snapshot.trace);
     assert_eq!(crate::runtime_client::trace::take_page_read_work(), 0);
-    let events = collect(&mut projection, initial.cursor);
-    assert_eq!(events.len(), 1, "native receipt keeps its one publication");
-    assert!(
-        events[0]
-            .event
-            .facts()
-            .iter()
-            .any(|fact| { matches!(fact, RuntimeClientEvent::AttemptStarted { .. }) })
-    );
+    assert_eq!(*latest(&mut projection, initial.cursor), current);
     assert_eq!(
-        events[0]
-            .event
-            .facts()
-            .iter()
-            .filter(|fact| { matches!(fact, RuntimeClientEvent::TraceChanged) })
-            .count(),
-        1,
-        "already-open Trace readers need invalidation in the native publication"
+        current.snapshot.attempt.as_ref().unwrap().phase,
+        RuntimeClientAttemptPhase::Running
     );
 }
 
@@ -130,20 +100,10 @@ fn native_trace_only_duplicate_and_delayed_receipts_do_not_add_publications() {
         });
         assert_eq!(projection.checkpoint_candidate().unwrap(), current);
     }
-    let publications = collect(&mut projection, initial.cursor);
-    assert_eq!(publications.len(), 2);
-    for (index, event) in publications.iter().enumerate() {
-        assert_eq!(event.cursor.get(), initial.cursor.get() + index as u64 + 1);
-        assert_eq!(
-            event
-                .event
-                .facts()
-                .iter()
-                .filter(|fact| { matches!(fact, RuntimeClientEvent::TraceChanged) })
-                .count(),
-            1
-        );
-    }
+    assert_eq!(
+        latest(&mut projection, initial.cursor).cursor.get(),
+        initial.cursor.get() + 2
+    );
 }
 
 #[test]
@@ -163,18 +123,12 @@ fn canonical_only_cut_invalidates_trace_without_retagging_its_cached_cut() {
     );
     assert_eq!(current.snapshot.trace, initial.snapshot.trace);
     assert_eq!(crate::runtime_client::trace::take_page_read_work(), 0);
-    let publications = collect(&mut projection, initial.cursor);
-    assert_eq!(publications.len(), 1);
-    assert_eq!(
-        publications[0]
-            .event
-            .facts()
-            .iter()
-            .filter(|fact| { matches!(fact, RuntimeClientEvent::TraceChanged) })
-            .count(),
-        1
-    );
-    projection.validate_checkpoint_cut(&issued).unwrap();
+    assert_eq!(*latest(&mut projection, initial.cursor), current);
+    crate::runtime_client::trace_observation::validate_published(
+        &issued,
+        &projection.checkpoint_read_cut(),
+    )
+    .unwrap();
     assert_frozen_tool_result_absent(&store, &issued, &witness.tool_occurrence.unwrap());
 }
 
@@ -213,7 +167,7 @@ fn commit_result_without_terminal_j(
 
 fn assert_frozen_tool_result_absent(
     store: &dyn ConversationStore,
-    cut: &crate::observation::cut::CheckpointReadCut,
+    cut: &crate::observation::cut::ViewSources,
     occurrence: &crate::events::types::ToolObservationOccurrence,
 ) {
     let frozen = super::super::super::trace::TraceProjection::at_cut(
@@ -265,7 +219,11 @@ fn live_domain_refresh_defers_trace_and_keeps_issued_pins_while_checkpoint_reads
         projection.checkpoint_candidate().unwrap().snapshot.trace,
         cached
     );
-    projection.validate_checkpoint_cut(&issued).unwrap();
+    crate::runtime_client::trace_observation::validate_published(
+        &issued,
+        &projection.checkpoint_read_cut(),
+    )
+    .unwrap();
     assert_frozen_tool_result_absent(&store, &issued, &occurrence);
     let cursor = projection.cursor;
     crate::runtime_client::trace::take_page_read_work();
@@ -296,7 +254,11 @@ fn live_domain_refresh_defers_trace_and_keeps_issued_pins_while_checkpoint_reads
         projection.checkpoint_candidate().unwrap().snapshot.trace,
         cached
     );
-    projection.validate_checkpoint_cut(&issued).unwrap();
+    crate::runtime_client::trace_observation::validate_published(
+        &issued,
+        &projection.checkpoint_read_cut(),
+    )
+    .unwrap();
 }
 
 mod scale {
@@ -311,9 +273,15 @@ mod scale {
         let cached = initial.snapshot.trace.clone();
         let issued = cached.read_cut.as_ref().unwrap().clone();
         assert_eq!(issued, initial.read_cut);
-        assert!(projection.replay.back().unwrap().1.facts().iter().any(|event| {
-            matches!(event, RuntimeClientEvent::ReadDomainsUpdated {trace: Some(trace),..} | RuntimeClientEvent::ReadDomainsPatched {trace: Some(trace),..} if trace.as_ref() == &cached)
-        }));
+        assert_eq!(
+            projection
+                .checkpoint_seed()
+                .display()
+                .unwrap()
+                .snapshot
+                .trace,
+            cached
+        );
         let held_fence = projection.read_domain_fence();
         let held_read = held_fence.read(&store).unwrap();
         let occurrence = witness.tool_occurrence.unwrap();
@@ -348,21 +316,27 @@ mod scale {
 
         for _ in 0..4_097 {
             publish_source_fact(&mut projection, |projection| {
-                projection.publish(RuntimeClientEvent::TraceChanged);
+                projection.publish();
             });
         }
-        assert!(projection.earliest_serviceable() > initial.cursor);
-        assert!(!projection.replay_cut_cursors.contains_key(&issued.revision));
+        assert!(projection.cursor().get() >= initial.cursor.get() + 4097);
         assert_eq!(
             projection.checkpoint_candidate().unwrap().snapshot.trace,
             cached
         );
-        projection.validate_checkpoint_cut(&issued).unwrap();
+        crate::runtime_client::trace_observation::validate_published(
+            &issued,
+            &projection.checkpoint_read_cut(),
+        )
+        .unwrap();
         assert_frozen_tool_result_absent(&store, &issued, &occurrence);
         let mut tampered = issued.clone();
         tampered.through += 1;
         assert!(matches!(
-            projection.validate_checkpoint_cut(&tampered),
+            crate::runtime_client::trace_observation::validate_published(
+                &tampered,
+                &projection.checkpoint_read_cut()
+            ),
             Err(RuntimeClientError::ReadCutExpired)
         ));
 
@@ -372,20 +346,15 @@ mod scale {
             refreshed.snapshot.trace.read_cut.as_ref(),
             Some(&refreshed.read_cut)
         );
-        assert!(
-            matches!(
-                projection.validate_checkpoint_cut(&issued),
-                Err(RuntimeClientError::ReadCutExpired)
-            ),
-            "retiring the published cache retires its cut pin"
-        );
+        crate::runtime_client::trace_observation::validate_published(&issued, &refreshed.read_cut)
+            .unwrap();
         assert_durable_detail_survives_eviction_and_mutation(&store, &cached, &issued);
     }
 
     fn assert_durable_detail_survives_eviction_and_mutation(
         store: &dyn ConversationStore,
         cached: &crate::observation::trace::TracePage,
-        issued: &crate::observation::cut::CheckpointReadCut,
+        issued: &crate::observation::cut::ViewSources,
     ) {
         let pending = store
             .accept_inbound(crate::durable::InboundDraft {
@@ -414,7 +383,7 @@ mod scale {
             .iter()
             .find(|record| record.kind == crate::observation::trace::TraceKind::Tool)
             .expect("cached tool row");
-        assert!(issued.revision > 0);
+
         let live_detail =
             crate::runtime_client::trace_observation::history_detail(store, issued, &row.id)
                 .unwrap();
@@ -422,7 +391,7 @@ mod scale {
         assert_eq!(live_detail.total, 1);
 
         let cold_cut = crate::runtime_client::trace_observation::history_cut(store).unwrap();
-        assert_eq!(cold_cut.revision, 0);
+
         let cold_detail =
             crate::runtime_client::trace_observation::history_detail(store, &cold_cut, &row.id)
                 .unwrap();
@@ -444,19 +413,11 @@ fn t08_t14_cached_trace_cut_is_not_retagged_by_todo_or_unchanged_installation() 
         "an identical source installation creates no publication"
     );
     publish_source_fact(&mut projection, |projection| {
-        projection.publish(RuntimeClientEvent::ReadDomainsUpdated {
-            projection_head: projection.snapshot.context.projection_head.clone(),
-            transcript: Box::new(projection.snapshot.transcript.owned()),
-            trace: Some(Box::new(projection.snapshot.trace.owned())),
-            occupancy: projection.snapshot.context.occupancy.clone(),
-            todos: projection.snapshot.todos.owned(),
-        });
+        projection.publish();
     });
     assert_eq!(
         projection.checkpoint_candidate().unwrap().snapshot.trace,
         cached
     );
-    assert!(projection.replay.back().unwrap().1.facts().iter().any(|event| {
-        matches!(event, RuntimeClientEvent::ReadDomainsUpdated {trace: Some(trace),..} | RuntimeClientEvent::ReadDomainsPatched {trace: Some(trace),..} if trace.as_ref() == &cached)
-    }));
+    assert_eq!(latest(&mut projection, cursor).snapshot.trace, cached);
 }

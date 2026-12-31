@@ -1,6 +1,6 @@
 import {cleanup,render,screen} from '@testing-library/react';
 import {afterEach,expect,it,vi} from 'vitest';
-import type {CheckpointPage,TraceInspectionHead,TraceRecord} from '../../protocol/app-server/v107';
+import type {CheckpointPage,TraceInspectionHead,TraceRecord} from '../../protocol/app-server/v108';
 import {TrajectoryInspector,type TrajectoryInspectorProps} from '../src/app/trajectory/TrajectoryInspector';
 import {traceRecord} from './trace-fixture';
 import {localeController} from '../src/locale/controller';
@@ -13,7 +13,7 @@ const original='# First original summary\n\nKeep  exact spacing.\n';
 const record=(sequence:number,text:string,truncated=false)=>traceRecord(sequence,{kind:'compaction',request:null,location:{},native_id:`compaction-${sequence}`,compaction:{mode:'blocking',status:null,outcome:'committed'},preview:{text,truncated},truncated,has_detail:true});
 function inspection(record:TraceRecord):CheckpointPage{
  const read_cut=checkpoint(snapshot()).read_cut,head:TraceInspectionHead={id:record.id,kind:record.kind,record,content:{type:'compaction',page:{domain:`trace.records.${record.id.slice(6)}.detail.calls`,total:'0',items:[],next_offset:null}}};
- return {domain:`trace.records.${record.id.slice(6)}.detail`,cursor:read_cut.revision,read_cut,total:'1',next_offset:null,collections:[],items:[{offset:'0',identity:record.id,key:null,value:JSON.parse(JSON.stringify(head)),deferred:true,body_complete:false,content:[]}]};
+ return {domain:`trace.records.${record.id.slice(6)}.detail`,read_cut,total:'1',next_offset:null,collections:[],items:[{offset:'0',identity:record.id,key:null,value:JSON.parse(JSON.stringify(head)),deferred:true,body_complete:false,content:[]}]};
 }
 function props(record:TraceRecord):TrajectoryInspectorProps{
  return {item:{type:'RecordRow',record,display_key:record.id,owner_record_id:record.id,facet:'overview',label:'Compaction',preview:''},facet:'overview',detailPage:inspection(record),onFacet:vi.fn(),onLoadDetail:vi.fn(),onClose:vi.fn(),records:[record],executions:new Map(),requestNumbers:new Map(),completeHistory:true,onOpen:vi.fn()};

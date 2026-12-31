@@ -408,11 +408,11 @@ struct CandidateGroup {
 /// history recall tools are disabled, and treats every lookup error, timeout,
 /// or cancellation as a clean no-pointer outcome.
 #[allow(clippy::too_many_arguments)]
-pub fn evaluate_precheck(
+pub fn evaluate_precheck<'a>(
     input_text: &str,
     scope: &ConversationHistoryScope,
     exclude_message_ids: &[MessageId],
-    active_message_ids: &BTreeSet<MessageId>,
+    active_message_ids: impl IntoIterator<Item = &'a MessageId>,
     backend: &dyn ConversationSearchBackend,
     history_guidance: SourceExposure,
     budget: Duration,
@@ -450,6 +450,8 @@ pub fn evaluate_precheck(
         deadline: Instant::now().checked_add(budget),
     };
 
+    #[cfg(feature = "test-support")]
+    crate::context::recall::measurement::LOOKUPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let Ok(lookup) = backend.precheck_terms(request, cancel) else {
         return PrecheckOutcome::skipped(PrecheckSkipReason::LookupFailed, true);
     };
@@ -480,12 +482,12 @@ pub fn evaluate_precheck(
     }
 }
 
-fn score_and_rank_candidates(
+fn score_and_rank_candidates<'a>(
     extracted: &ExtractedPrecheckQuery,
     lookup: &crate::runtime::recall::PrecheckTermLookup,
     scope: &ConversationHistoryScope,
     exclude_message_ids: &[MessageId],
-    active_message_ids: &BTreeSet<MessageId>,
+    active_message_ids: impl IntoIterator<Item = &'a MessageId>,
 ) -> Vec<CandidateGroup> {
     let excluded_set: BTreeSet<&MessageId> = exclude_message_ids.iter().collect();
     let mut groups: BTreeMap<MessageId, CandidateGroup> = BTreeMap::new();
@@ -503,8 +505,7 @@ fn score_and_rank_candidates(
         let very_rare_entity =
             term.kind == ExtractedTermKind::Entity && *message_count <= VERY_RARE_MAX_MESSAGES;
         for row in candidates {
-            if active_message_ids.contains(&row.message_id)
-                || excluded_set.contains(&row.message_id)
+            if excluded_set.contains(&row.message_id)
                 || !scope.is_ordinal_retired(row.message_ordinal)
             {
                 continue;
@@ -528,14 +529,20 @@ fn score_and_rank_candidates(
         }
     }
 
-    let mut qualified: Vec<CandidateGroup> = groups
-        .into_values()
-        .filter(|group| {
-            group.matched_terms.len() >= 2
-                || group.has_very_rare_entity
-                || (extracted.has_recall_cue && !group.matched_terms.is_empty())
-        })
-        .collect();
+    groups.retain(|_, group| {
+        group.matched_terms.len() >= 2
+            || group.has_very_rare_entity
+            || (extracted.has_recall_cue && !group.matched_terms.is_empty())
+    });
+    if !groups.is_empty() {
+        for active in active_message_ids {
+            groups.remove(active);
+            if groups.is_empty() {
+                break;
+            }
+        }
+    }
+    let mut qualified: Vec<CandidateGroup> = groups.into_values().collect();
     qualified.sort_by(|left, right| {
         right
             .matched_terms
@@ -1236,3 +1243,45 @@ fn emit_clean_han_subrun(subrun: &[char], out: &mut Vec<String>) {
 #[cfg(test)]
 #[path = "recall_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+pub(crate) fn measure_precheck_stages(
+    input: &str,
+    lookup: &crate::runtime::recall::PrecheckTermLookup,
+    scope: &ConversationHistoryScope,
+    excluded: &[MessageId],
+    active: &BTreeSet<MessageId>,
+) -> (MessageId, [u128; 3]) {
+    let start = Instant::now();
+    let terms = extract_precheck_query(input);
+    let extracted = Instant::now();
+    let qualified = score_and_rank_candidates(&terms, lookup, scope, excluded, active);
+    let ranked = Instant::now();
+    let (mut pointers, rendered) =
+        render_budgeted_pointers(&qualified, SourceExposure::Direct).unwrap();
+    let end = Instant::now();
+    assert_eq!(pointers.len(), 1);
+    assert!(rendered.contains("axiomledger718"));
+    (
+        pointers.pop().unwrap().message_id,
+        [
+            (extracted - start).as_nanos(),
+            (ranked - extracted).as_nanos(),
+            (end - ranked).as_nanos(),
+        ],
+    )
+}
+
+#[cfg(feature = "test-support")]
+pub mod measurement {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    pub(crate) static HISTORIES: AtomicUsize = AtomicUsize::new(0);
+    pub(crate) static SCOPES: AtomicUsize = AtomicUsize::new(0);
+    pub(crate) static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+
+    #[must_use]
+    pub fn take() -> [usize; 3] {
+        [&HISTORIES, &SCOPES, &LOOKUPS].map(|n| n.swap(0, Ordering::Relaxed))
+    }
+}

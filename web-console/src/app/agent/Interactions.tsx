@@ -1,119 +1,123 @@
 import { useTranslation } from '../../locale/react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useState } from 'react';
 import type { AppServerClient } from '../../client/app-server';
 import type { ClientView, SessionView } from '../../client/contracts';
 import { interactionKey } from '../../client/contracts';
-import { validateInteractionBody } from '../../../../protocol/app-server/interaction';
-import type { Fleet, FleetCardResult, InteractionKind, RoutedInteraction, RuntimeClientInteractionHeader, RuntimeClientApprovalSummary } from '../../../../protocol/app-server/v107';
+import type { Fleet, FleetCardResult, InteractionKind, RoutedInteraction, RuntimeClientInteractionHeader, RuntimeClientApprovalSummary } from '../../../../protocol/app-server/v108';
 import { sessionDisplayTitle } from '../../bindings/session-title';
 import { CODE_MODE_TOOL_ID } from '../../../../protocol/app-server/code-mode';
-import { parseJson } from '../../presentation/primitives/json';
 import { json } from '../../bindings/projection';
 import { ApprovalTakeover } from '../../presentation/agent/ApprovalTakeover';
-import { Questionnaire, type QuestionnaireProps } from './Questionnaire';
+import { Questionnaire } from './Questionnaire';
 import { useReadSnapshot } from '../useReadSnapshot';
 import { questionPanelKey, useQuestionPanels } from './QuestionPanels';
 import { Button } from '@/components/ui/button';
-export function Interactions({ client, state, view }: {
-  client: AppServerClient; state: ClientView; view: SessionView;
+type Props = { client: AppServerClient; state: ClientView; view: SessionView };
+
+type Header = RuntimeClientInteractionHeader;
+type ApprovalPage = Awaited<ReturnType<AppServerClient['nextApprovalPage']>>;
+
+function panelKeys(item: Header, body?: RoutedInteraction) {
+  const { conversation_id: conversation, interaction_id: id } = item.interaction;
+  const keys = [questionPanelKey(conversation, 'interaction', id)];
+  const invocation = body?.request.kind.type === 'questionnaire' ? body.request.kind.invocation_id : undefined;
+  if (invocation?.caller === 'agent') keys.push(questionPanelKey(conversation, 'call', invocation.call_id));
+  if (invocation?.caller === 'programmatic') keys.push(questionPanelKey(conversation, 'call',
+    JSON.stringify([invocation.parent.assistant_message_id, invocation.parent.block_index, invocation.child_sequence])));
+  return keys;
+}
+
+function InteractionButton({ client, id, item, index, selected }: {
+  client: AppServerClient; id: string; item: Header; index: number; selected: boolean;
 }) {
-  const tx = useTranslation();
-  const ownership=useRef({live:true,generation:0});
-  const [failure, setFailure] = useState<{ key: string; message: string }>();
-  const [loading,setLoading]=useState(false);
-  const [bodyRetry,setBodyRetry]=useState(0);
-  const pending=client.pendingInteractions(view.id);
-  const selected=pending===view.interactionPage?.rows?view.interactionPage:undefined;
-  const cut=selected?.page.read_cut??view.checkpoint?.read_cut;
-  const identity=JSON.stringify([state.generation,state.authorityRevision,view.id,view.target,view.attachmentObservation,
-    cut?.conversation_id,cut?.activation_id,cut?.domain_revisions.pending_interactions??cut?.revision,
-    cut?.collection_cuts?.pending_primary,cut?.collection_cuts?.pending_children,selected?.offset??0,
-    pending.map(({body,...header})=>header)]);
-  useEffect(()=>{
-    ownership.current={live:true,generation:ownership.current.generation+1};
-    setFailure(undefined);setLoading(false);
-    return()=>{ownership.current.live=false;ownership.current.generation++;};
-  },[identity]);
-  const run = (key: string, action: () => Promise<unknown>) => {
-    const captured=ownership.current.generation;
-    setFailure(undefined);
-    void action().catch(cause=>{if(ownership.current.live&&ownership.current.generation===captured)setFailure({key,message:String(cause).slice(0,512)});});
-  };
-  const frontier=view.checkpoint?.collections.find(value=>value.domain==='pending_interactions');
-  const next=selected?selected.page.next_offset:frontier?.next_offset;
-  const page=(offset:number)=>{
-    const captured=ownership.current.generation;
-    const current=()=>ownership.current.live&&ownership.current.generation===captured;
-    setLoading(true);setFailure(undefined);
-    void client.interactionPage(view.id,offset).catch(error=>{if(current())setFailure({key:'page',message:String(error).slice(0,512)});}).finally(()=>{if(current())setLoading(false);});
-  };
-  const missingBody=pending.findIndex(item=>!client.interactionBody(view.id,item)&&!(item.kind==='approval'&&item.approval));
-  useEffect(()=>{
-    if(missingBody<0)return;
-    let active=true;const current=()=>active&&ownership.current.live;
-    const key=interactionKey(pending[missingBody].interaction);
-    void client.loadInteractionBody(view.id,missingBody,current).catch(error=>{if(current())setFailure({key,message:String(error).slice(0,512)});});
-    return()=>{active=false;};
-  },[client,view.id,identity,missingBody,bodyRetry]);
-  return <>{pending.map((item,index) => {
-    const key = interactionKey(item.interaction);
-    const operation = state.interactionOperations[key]?.status;
-    const disabled = !client.isAttachmentControlCurrent(view.id, view.attachmentObservation) || !!operation;
-    const status = operation === 'uncertain' ? tx('interactions:copy.needs-verification-your-response-may-have-been-received')
-      : operation === 'acknowledged' ? tx('interactions:copy.response-received-updating')
-      : operation === 'in-flight' ? tx('interactions:copy.sending-response') : disabled ? tx('interactions:copy.reconnect-to-respond') : tx('interactions:copy.waiting-for-your-response');
-    const body=client.interactionBody(view.id,item);
-    const approval = body?.request.kind.type === 'approval' ? body.request.kind : item.kind === 'approval' ? item.approval : undefined;
-    if (approval) {
-      const respond = (decision: 'allow' | 'deny') => run(key, () => client.answer(view.id, item.interaction, { type: 'approval',
-        decision: decision === 'allow' ? { type: 'allow' } : { type: 'deny', reason: 'Denied by developer in rustX Web Console.' } }));
-      return <div key={key} className="interaction">
-        {failure?.key === key && <p role="alert">{failure.message}</p>}
-        {item.source.type === 'subagent' && <small className="inset muted">{tx('interactions:interactions.subagent-request')}</small>}
-        <Approval client={client} view={view} index={index} identity={key} header={item}
-          approval={approval} disabled={disabled} status={status} respond={respond}/>
-      </div>;
-    }
-    if(!body)return <section key={key} className="interaction">
-      {failure?.key===key ? <><p role="alert">{failure.message}</p><Button variant="ghost" disabled={disabled} onClick={()=>{setFailure(undefined);setBodyRetry(value=>value+1);}}>{tx('interactions:interactions.retry-details')}</Button></>
-        : <p role="status">{tx('common:activity.loading')}</p>}
-    </section>;
-    const kind = body.request.kind;
-    if (kind.type === 'approval') return null;
-    const panelKeys = [questionPanelKey(item.interaction.conversation_id, 'interaction', item.interaction.interaction_id)];
-    if (kind.type === 'questionnaire') {
-      const invocation = kind.invocation_id;
-      if (invocation.caller === 'agent') panelKeys.push(questionPanelKey(item.interaction.conversation_id, 'call', invocation.call_id));
-      if (invocation.caller === 'programmatic') panelKeys.push(questionPanelKey(item.interaction.conversation_id, 'call',
-        JSON.stringify([invocation.parent.assistant_message_id, invocation.parent.block_index, invocation.child_sequence])));
-    }
-    const response = (answer: Parameters<AppServerClient['answer']>[2]) => run(key, () => client.answer(view.id, item.interaction, answer));
-    return <div key={key} className="interaction">
-      {failure?.key === key && <p role="alert">{failure.message}</p>}
-      {item.source.type === 'subagent' && <small className="inset muted">{tx('interactions:interactions.subagent-request')}</small>}
-      {kind.type === 'questionnaire' ? <PendingQuestionnaire panelKeys={panelKeys} key={key} questions={kind.questionnaire.questions} disabled={disabled}
-          mcpServer={typeof kind.requester.origin === 'object' && 'mcp' in kind.requester.origin ? kind.requester.origin.mcp.server_id : undefined}
-          status={operation || disabled ? status : undefined} submitting={operation === 'in-flight'}
-          onSubmit={value => response({ type: 'questionnaire', response: { type: 'submitted', value } })}
-          onDecline={() => response({ type: 'questionnaire', response: { type: 'declined' } })} />
-          // A Workflow Human Input: its actions are the options; dismissing it cancels.
-          : <PendingQuestionnaire panelKeys={panelKeys} key={key} questions={kind.review.questionnaire.questions} disabled={disabled}
-            form={{ eyebrow: `${kind.review.instance.block.definition.workflow_id} · ${kind.review.instance.node}`, title: tx('interactions:review.title') }}
-            status={operation || disabled ? status : undefined} submitting={operation === 'in-flight'}
-            onSubmit={submission => response({ type: 'review', response: { instance: kind.review.instance, subject_digest: kind.subject_digest, submission } })}
-            onDecline={() => run(key, () => client.answer(view.id, item.interaction))} />}
-    </div>;
-  })}
-  {failure?.key==='page'&&<p role="alert">{failure.message}</p>}
-  {selected&&selected.offset>0&&<Button variant="ghost" disabled={loading} onClick={()=>page(0)}>{tx('common:activity.first-interactions')}</Button>}
-  {next!=null&&<Button variant="ghost" disabled={loading||!client.isAttachmentControlCurrent(view.id,view.attachmentObservation)} onClick={()=>page(Number(next))}>{tx('common:activity.next-interactions')}</Button>}
+  const tx = useTranslation(), register = useQuestionPanels()?.register;
+  const select = useCallback(() => client.selectInteraction(id, item.interaction), [client, id, item]);
+  const bind = useCallback((node: HTMLElement | null) => {
+    if (!node || selected || item.kind === 'approval') return;
+    return register?.(panelKeys(item, client.interactionBody(id, item)), select);
+  }, [client, id, item, register, selected, select]);
+  return <Button ref={bind} variant={selected ? 'outline' : 'ghost'} aria-pressed={selected} onClick={select}>
+    {item.kind === 'approval' ? tx('interactions:approval-takeover.approval')
+      : item.kind === 'review' ? tx('interactions:review.title') : tx('interactions:questionnaire.questionnaire')} {index + 1}
+  </Button>;
+}
+
+export function Interactions(props: Props) {
+  const { client, view } = props;
+  const pending = client.pendingInteractions(view.id);
+  const selected = view.selectedInteraction && interactionKey(view.selectedInteraction);
+  const current = pending.find(row => interactionKey(row.interaction) === selected) ?? pending[0];
+  if (!current) return null;
+  const delivery = view.target && client.callbacks.deliveryId(view.target.conversation_id, current.interaction);
+  return <>
+    {pending.length > 1 && <div className="flex flex-wrap gap-1">
+      {pending.map((item, index) => <InteractionButton key={interactionKey(item.interaction)} client={client}
+        id={view.id} item={item} index={index} selected={item === current}/>)}
+    </div>}
+    <Interaction key={JSON.stringify([interactionKey(current.interaction), delivery])} {...props} item={current}/>
   </>;
 }
-function PendingQuestionnaire({ panelKeys, ...props }: QuestionnaireProps & { panelKeys: string[] }) {
-  const panel = useRef<{ reveal: () => void }>(null), panels = useQuestionPanels();
-  const key = JSON.stringify(panelKeys), register = panels?.register;
-  useEffect(() => register?.(JSON.parse(key), () => panel.current?.reveal()), [register, key]);
-  return <Questionnaire {...props} ref={panel}/>;
+
+function Interaction({ client, state, view, item }: Props & { item: Header }) {
+  const tx = useTranslation();
+  const [retry, setRetry] = useState(0);
+  const [failure, setFailure] = useState<string>();
+  const key = interactionKey(item.interaction);
+  const body = client.interactionBody(view.id, item);
+  const [offset, setOffset] = useState(0);
+  const observed = useReadSnapshot<{ error?: string; page?: ApprovalPage }>((_, publish, previous) => {
+    const read = offset && previous?.page?.next === offset
+      ? client.nextApprovalPage(view.id, item, previous.page)
+      : client.loadInteractionBody(view.id, item);
+    void read.then(result => publish('request' in result ? {} : { page: result }),
+      error => publish({ error: String(error).slice(0, 512) }));
+  }, [client, view.id, view.target, view.attachmentObservation, item, retry],
+  !body && !!view.attachmentObservation && state.connection === 'connected', offset);
+  const reload = () => { setOffset(0); setRetry(value => value + 1); };
+  const register = useQuestionPanels()?.register;
+  const panel = useCallback((handle: { reveal: () => void } | null) => {
+    if (handle) return register?.(panelKeys(item, client.interactionBody(view.id, item)), handle.reveal);
+  }, [client, view.id, item, register]);
+  const run = (answer?: Parameters<AppServerClient['answer']>[2]) => {
+    if (!client.pendingInteractions(view.id).includes(item)) return;
+    setFailure(undefined);
+    void client.answer(view.id, item.interaction, answer).catch(error => setFailure(String(error).slice(0, 512)));
+  };
+  const operation = state.interactionOperations[key]?.status;
+  const disabled = !client.isAttachmentControlCurrent(view.id, view.attachmentObservation) || !!operation || !view.target || !client.callbacks.canAnswer(view.target.conversation_id, item.interaction);
+  const status = operation === 'uncertain' ? tx('interactions:copy.needs-verification-your-response-may-have-been-received')
+    : operation === 'in-flight' ? tx('interactions:copy.sending-response') : disabled ? tx('interactions:copy.reconnect-to-respond') : tx('interactions:copy.waiting-for-your-response');
+  const approval = body?.request.kind.type === 'approval' ? body.request.kind : item.kind === 'approval' ? item.approval : undefined;
+  if (approval) {
+    const respond = (decision: 'allow' | 'deny') => run({ type: 'approval',
+      decision: decision === 'allow' ? { type: 'allow' } : { type: 'deny', reason: 'Denied by developer in rustX Web Console.' } });
+    return <div key={key} className="interaction">
+      {failure && <p role="alert">{failure}</p>}
+      {item.source.type === 'subagent' && <small className="inset muted">{tx('interactions:interactions.subagent-request')}</small>}
+      <Approval client={client} header={item} error={observed?.error} retry={reload} page={observed?.page} offset={offset} selectPage={setOffset}
+        approval={approval} disabled={disabled} status={status} respond={respond}/>
+    </div>;
+  }
+  if(!body)return <section key={key} className="interaction">
+    {observed?.error ? <><p role="alert">{observed.error}</p><Button variant="ghost" disabled={disabled} onClick={reload}>{tx('interactions:interactions.retry-details')}</Button></>
+      : <p role="status">{tx('common:activity.loading')}</p>}
+  </section>;
+  const kind = body.request.kind;
+  if (kind.type === 'approval') return null;
+  return <div key={key} className="interaction">
+    {failure && <p role="alert">{failure}</p>}
+    {item.source.type === 'subagent' && <small className="inset muted">{tx('interactions:interactions.subagent-request')}</small>}
+    {kind.type === 'questionnaire' ? <Questionnaire ref={panel} draftKey={view.questionnaireDraftKeys?.get(key) ?? item.interaction} key={key} questions={kind.questionnaire.questions} disabled={disabled}
+        mcpServer={typeof kind.requester.origin === 'object' && 'mcp' in kind.requester.origin ? kind.requester.origin.mcp.server_id : undefined}
+        status={operation || disabled ? status : undefined} submitting={operation === 'in-flight'}
+        onSubmit={value => run({ type: 'questionnaire', response: { type: 'submitted', value } })}
+        onDecline={() => run({ type: 'questionnaire', response: { type: 'declined' } })} />
+        : <Questionnaire ref={panel} draftKey={item} key={key} questions={kind.review.questionnaire.questions} disabled={disabled}
+          form={{ eyebrow: `${kind.review.instance.block.definition.workflow_id} · ${kind.review.instance.node}`, title: tx('interactions:review.title') }}
+          status={operation || disabled ? status : undefined} submitting={operation === 'in-flight'}
+          onSubmit={submission => run({ type: 'review', response: { instance: kind.review.instance, subject_digest: kind.subject_digest, submission } })}
+          onDecline={() => run()} />}
+  </div>;
 }
 const FLEET_SPAWN_TOOL_ID = 'native.fleet_spawn';
 const FLEET_MANAGE_TOOL_ID = 'native.fleet_manage';
@@ -220,56 +224,38 @@ function FleetSpawnPreview({ client, input }: { client: AppServerClient; input: 
   </div>;
 }
 type ApprovalRequest = Extract<InteractionKind, { type: 'approval' }> | RuntimeClientApprovalSummary;
-function Approval({ client, view, index, identity, header, approval, disabled, status, respond }: {
-  client: AppServerClient; view: SessionView; index: number; identity: string; header: RuntimeClientInteractionHeader; approval: ApprovalRequest;
-  disabled: boolean; status: string; respond: (decision: 'allow' | 'deny') => void;
+function Approval({ client, header, approval, disabled, status, respond, error, retry, page, offset, selectPage }: {
+  page?: ApprovalPage; offset: number; selectPage: (offset: number) => void;
+  client: AppServerClient; header: RuntimeClientInteractionHeader; approval: ApprovalRequest;
+  disabled: boolean; status: string; respond: (decision: 'allow' | 'deny') => void; error?: string; retry: () => void;
 }) {
-  const tx = useTranslation(), [retry, setRetry] = useState(0);
-  const inline = 'arguments' in approval;
-  const owner = JSON.stringify([view.target, view.attachmentObservation, identity, approval.tool_id, approval.approval_mode, approval.mode]);
-  const cut = view.checkpoint?.read_cut;
-  const key = JSON.stringify([owner, cut?.domain_revisions.pending_interactions ?? cut?.revision, view.interactionPage?.offset, index, retry]);
-  const shown = useReadSnapshot<
-    { key: string; request: Extract<InteractionKind, { type: 'approval' }>; error?: never } | { key: string; error: string; request?: never }
-  >((signal, publish) => {
-    const decoder = new TextDecoder('utf-8', { ignoreBOM: true, fatal: true });
-    void (async () => {
-      const parts: string[] = [];
-      let offset: number | undefined = 0, end: number | undefined;
-      do {
-        const chunk = await client.interactionValueChunk(view.id, index, [], offset, () => !signal.aborted);
-        if (signal.aborted) return;
-        if (end !== undefined && end !== chunk.readableEnd) throw Error('Approval input changed.');
-        end = chunk.readableEnd;
-        parts.push(decoder.decode(chunk.bytes, { stream: chunk.next !== undefined }));
-        offset = chunk.next;
-      } while (offset !== undefined);
-      const body = parseJson(parts.join('')) as RoutedInteraction;
-      validateInteractionBody(header, body);
-      const kind = body.request.kind;
-      if (kind.type !== 'approval' || kind.approval_mode !== approval.approval_mode || kind.mode !== approval.mode
-        || (approval.tool_id != null && kind.tool_id !== approval.tool_id)) throw Error('Approval request changed.');
-      publish({ key, request: kind });
-    })().catch(error => publish({ key, error: String(error).slice(0, 512) }));
-  }, [client, owner], !inline, key);
-  const request = inline ? approval : shown?.request;
+  const tx = useTranslation();
+  const request = 'arguments' in approval ? approval : undefined;
   const input = request?.arguments;
   const invocation = request?.invocation_id;
-  const error = !inline && shown?.key === key ? shown.error : undefined;
-  const ready = (inline || shown?.key === key) && input !== undefined && !error;
-  const mode = request?.approval_mode;
+  const ready = (input !== undefined || page?.offset === offset) && !error;
+  const mode = approval.approval_mode;
   const program = request?.tool_id === CODE_MODE_TOOL_ID ? input?.code : request?.tool_id === 'tool-bash' ? input?.command : undefined;
   return <ApprovalTakeover title={request?.tool_name ?? approval.tool_name} description={request?.reason ?? approval.reason} status={status} disabled={disabled}
     allowDisabled={!ready || !mode} onAllow={() => respond('allow')} onDeny={() => respond('deny')} detail={<>
       <div>{tx('interactions:approval-takeover.target')} · {[header.interaction.conversation_id, request?.cwd, request?.tool_id, request?.origin && request.origin !== 'builtin' && json(request.origin)].filter(Boolean).join(' · ')}</div>
       {invocation?.caller === 'programmatic' && <code>{invocation.attempt_id} · {invocation.parent.assistant_message_id} · {invocation.parent.block_index} · #{invocation.child_sequence}</code>}
+      {invocation?.caller === 'workflow' && <code>{invocation.node.block.definition.workflow_id} · {[...invocation.node.block.definition.blocks, invocation.node.node].join('/')}{invocation.node.block.invocations.length > 0 && ` [${invocation.node.block.invocations.join('/')}]`} · {tx('interactions:approval-takeover.visit', {
+        run: invocation.node.block.run.invocation, visit: invocation.node.visit, retry: invocation.retry ?? 0,
+      })}</code>}
       {mode && <div>{tx('interactions:approval-takeover.mode')} · {tx(mode === 'plan' ? 'agent:permission-select.plan' : mode === 'automatic' ? 'agent:permission-select.automatic' : 'agent:permission-select.full-access')}</div>}
-      {request?.elevation_reason && <div className="whitespace-pre-wrap">{tx('interactions:approval-takeover.elevation')} · {request?.elevation_reason}</div>}
       {typeof program === 'string' && <pre>{program}</pre>}
       {ready && request?.tool_id === FLEET_MANAGE_TOOL_ID && <FleetManagePreview client={client} input={input}/>}
       {ready && request?.tool_id === FLEET_SPAWN_TOOL_ID && <FleetSpawnPreview client={client} input={input}/>}
       {input !== undefined && <><div>{tx('interactions:approval-takeover.input')}</div><pre aria-busy={!ready}>{json(input)}</pre></>}
+      {page && <>
+        <div>{tx('interactions:approval-takeover.byte-range', { start: page.offset + 1, end: page.next ?? page.end, total: page.end })}</div>
+        <Button variant="ghost" disabled={disabled || !ready || !page.offset} onClick={() => selectPage(0)}>{tx('interactions:approval-takeover.first-range')}</Button>
+        {page.next !== undefined && <Button variant="ghost" disabled={disabled || !ready}
+          onClick={() => selectPage(page.next!)}>{tx('interactions:approval-takeover.next-range')}</Button>}
+        <pre aria-busy={!ready}>{page.text}</pre>
+      </>}
       {!ready && input === undefined && !error && <p role="status">{tx('common:activity.loading')}</p>}
-      {error && <><p role="alert">{error}</p><Button variant="ghost" onClick={() => setRetry(value => value + 1)}>{tx('interactions:interactions.retry-details')}</Button></>}
+      {error && <><p role="alert">{error}</p><Button variant="ghost" onClick={retry}>{tx('interactions:interactions.retry-details')}</Button></>}
     </>}/>;
 }

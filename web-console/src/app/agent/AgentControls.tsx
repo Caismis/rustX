@@ -3,7 +3,7 @@ import { message } from '../../locale/translation';
 import { useTranslation, useNotice } from '../../locale/react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { sourceObservation } from '../../../../protocol/app-server/source-observation';
-import type { SourceFieldPage, CheckpointPage, ModelCatalogView, SessionModelConfig, SourceSettings } from '../../../../protocol/app-server/v107';
+import type { SourceFieldPage, CheckpointPage, ModelCatalogView, SessionModelConfig, SourceSettings } from '../../../../protocol/app-server/v108';
 import { AppServerClient } from '../../client/app-server';
 import { isOutcomeUncertain } from '../../client/errors';
 import type { SessionView } from '../../client/contracts';
@@ -18,7 +18,7 @@ import { selectSessionModel } from '../model-preference';
 
 /** Catalog reads follow the attachment. While connecting, display client-owned
  * intent; after apply, native confirmation unlocks dependent sends. */
-export function AgentControls({ client, view, draft, coldSource, readingWorkspace, blocked: pending = false, children }: { children?: (toolbar: ReactNode, picker: ModelPickerState) => ReactNode; client: AppServerClient; view?: SessionView; coldSource?: SourceSettings; readingWorkspace?: boolean; blocked?: boolean; draft?: { source?: SourceSettings; intent?: SessionModelConfig; choose: (selection: SessionModelConfig) => void; disabled: boolean } }) {
+export function AgentControls({ client, view, navigationCurrent, draft, coldSource, readingWorkspace, blocked: pending = false, children }: { children?: (toolbar: ReactNode, picker: ModelPickerState, unavailable: boolean) => ReactNode; client: AppServerClient; view?: SessionView; navigationCurrent?: () => boolean; coldSource?: SourceSettings; readingWorkspace?: boolean; blocked?: boolean; draft?: { source?: SourceSettings; intent?: SessionModelConfig; choose: (selection: SessionModelConfig) => void; disabled: boolean } }) {
   const tx = useTranslation();
  const [sourcePage,setSourcePage] = useState<SourceFieldPage>();
  const [sourceCatalog,setSourceCatalog] = useState<ModelCatalogView>();
@@ -35,7 +35,7 @@ export function AgentControls({ client, view, draft, coldSource, readingWorkspac
  const target = view?.target;
  const scope = useMemo(() => ({}), [view?.id, generation, target?.session_id, target?.conversation_id, target?.runtime_incarnation, target?.attachment_id]);
  const currentScope = useRef(scope); currentScope.current = scope;
- const connecting = view?.attachment === 'attaching' && view.attachmentIntent === 'wanted' && !view.deleting && client.getSnapshot().connection === 'connected';
+ const connecting = (view?.attachment === 'attaching' || view?.passiveHistory === 'observing') && view.attachmentIntent === 'wanted' && !view.deleting && client.getSnapshot().connection === 'connected';
  const workspaceModels = coldSource?.session_models?.kind === 'available' ? coldSource.session_models : undefined;
  const coldCatalog = connecting ? workspaceModels : undefined;
  const coldError = connecting && coldSource?.session_models?.kind === 'unavailable' ? coldSource.session_models.diagnostic : undefined;
@@ -49,20 +49,23 @@ export function AgentControls({ client, view, draft, coldSource, readingWorkspac
  };
  const read = async (at: number, previous?: CheckpointPage) => {
    if (!target || !current(at)) return;
-     const result = await client.reads.modelCatalogRead(target,()=>current(at),previous);
+   const selecting = selection.current?.scope === scope;
+   const result = await client.reads.modelCatalogRead(target,()=>current(at),previous);
+   if (!current(at)) return;
+   const latest = client.getSnapshot().views[view!.id];
+   const repair = latest.modelMutation || latest.modelIntent?.phase === 'failed' && latest.snapshot?.model_status?.body_deferred;
+   const repaired = repair && !selecting ? await client.repairAgentModel(view!.id) : undefined;
+   if (!current(at)) return;
+   const observed = client.getSnapshot().views[view!.id];
+   if (observed?.snapshot?.model_status?.body_deferred && !selecting) {
+     const revision = observed.snapshot.model_status.binding_revision;
+     const value = repaired && repaired.revision === revision ? repaired.model : await client.reads.modelRead(target, () => current(at));
      if (!current(at)) return;
-     const mutation = client.getSnapshot().views[view!.id]?.modelMutation;
-     if (mutation && mutation.status !== 'in-flight') await client.repairAgentModel(view!.id);
-     if (!current(at)) return;
-     const observed = client.getSnapshot().views[view!.id];
-     if (observed?.snapshot?.model_status?.body_deferred) {
-       const revision = observed.snapshot.model_status.binding_revision;
-       const value = await client.reads.modelRead(target, () => current(at));
-       if (!current(at)) return;
-       setOriginalModel({scope,revision,value});
-     }
-     if (current(at)) { setCatalog(result.catalog); setCatalogPage(result.page); setProfileOffsets({}); setError(''); }
-   if (current(at)) setBlocked(false);
+     setOriginalModel({scope,revision,value});
+   }
+   setCatalog(result.catalog); setCatalogPage(result.page); setProfileOffsets({});
+   if (!selecting) setError('');
+   setBlocked(false);
  };
  const load = (refresh = false) => {
    if (!attached || guard.current || !refresh && catalog && !blocked) return;
@@ -76,7 +79,7 @@ export function AgentControls({ client, view, draft, coldSource, readingWorkspac
    return () => { ++epoch.current; };
  }, [scope, view?.snapshot?.resources?.revision, view?.snapshot?.model_status?.binding_revision]);
  useEffect(()=>{if(!draft&&view?.observationState==='following'&&blocked)load();},[view?.observationState]);
- const mutate = async (operation: () => Promise<unknown>, requested: SessionModelConfig) => {
+ const mutate = async (requested: SessionModelConfig) => {
    if (pending || guard.current || blocked || busy || !attached || selection.current?.scope === scope) return false;
    const owner = { scope }; selection.current = owner;
    const owns = () => {
@@ -86,12 +89,11 @@ export function AgentControls({ client, view, draft, coldSource, readingWorkspac
    };
    const at = epoch.current; guard.current = true; setBusy(true); setBlocked(true); setError(''); setSelectionError('');
    try {
-     await operation(); if (current(at)) await read(at);
+     await selectSessionModel(client, view!.id, requested);
      if (!owns()) return false;
-     if (client.getSnapshot().views[view!.id]?.modelMutation) await client.repairAgentModel(view!.id);
-     if (!owns()) return false;
-     const confirmed = await client.confirmAgentModel(view!.id, requested, owns);
+     const confirmed = await client.repairAgentModel(view!.id);
      if (!owns() || !confirmed) return false;
+     if (current(at)) setBlocked(false);
      const status = client.getSnapshot().views[view!.id].snapshot?.model_status;
      if (status?.body_deferred && status.binding_revision === confirmed.revision) setOriginalModel({ scope, revision: confirmed.revision, value: confirmed.model });
      return true;
@@ -149,12 +151,25 @@ export function AgentControls({ client, view, draft, coldSource, readingWorkspac
    const selection = nextModelSelection(selected, intent);
    if (draft) { draft.choose(selection); return true; }
    if (connecting) {
-     void selectSessionModel(client, view!.id, selection).catch(() => {});
+     if (view?.passiveHistory === 'observing') {
+       if (!navigationCurrent?.()) return false;
+       try {
+         await Promise.all([client.ensureAttached(view.id, navigationCurrent), selectSessionModel(client, view.id, selection)]);
+       } catch (cause) {
+         if (navigationCurrent()) setSelectionError(actionError(cause));
+         return false;
+       }
+     } else void selectSessionModel(client, view!.id, selection).catch(() => {});
      return true;
    }
-   return !!await mutate(() => selectSessionModel(client, view!.id, selection), selection);
+   return !!await mutate(selection);
  };
  const sourceTotal = source && sourceObservation(source)?.collections.find(row=>row.field==='session_models')?.total;
+ const removed = view?.passiveHistory === 'observing' && !!view.settings && !view.settings.session_config
+   && (coldSource?.session_models?.kind === 'unavailable' || !!currentModel && !!coldCatalog
+     && Number(sourceTotal ?? 0) <= (coldCatalog.catalog.models?.length ?? 0)
+     && !catalogAdmits(coldCatalog.catalog, currentModel, currentProfile));
+ const unavailable = modelStatus?.available === false || removed;
  const sourceOffset = sourcePage?.next_offset ?? (sourcePage ? undefined : sourceTotal != null && Number(sourceTotal)>32 ? 32 : undefined);
  useEffect(()=>{++sourceEpoch.current;setSourcePage(undefined);setSourceCatalog(undefined);return()=>{++sourceEpoch.current;};},[source]);
  const nextSourcePage = source && sourceOffset != null ? async () => {
@@ -174,7 +189,7 @@ export function AgentControls({ client, view, draft, coldSource, readingWorkspac
  const toolbar = <div ref={root} className="agent-control"><ModelSelect binding={JSON.stringify([generation, view?.id, target, draft?.source?.target])} choices={picker.choices}
    current={picker.current} profile={picker.profile} effectiveProfile={displayProfile} resolving={resolving} disabled={draft ? draft.disabled || !choices : disabled} loading={draft ? !draft.source : connecting ? !coldSource : blocked} error={picker.error} load={load}
    choose={choose} nextPage={picker.nextPage}/>
-   {!draft && modelStatus?.available === false && <p role="status">{tx('common:activity.model-unavailable')}</p>}
+   {!draft && unavailable && <p role="status">{tx('common:activity.model-unavailable')}</p>}
  </div>;
- return <>{children ? children(toolbar, picker) : toolbar}{draftError && <p role="alert">{draftError}</p>}{selectionError && <Toast key={toastSequence} text={selectionError} holdMs={6000} icon={<IconWarningOutline16 />} anchor={root.current?.closest<HTMLElement>('[data-composer-card]') ?? null} onDone={() => setSelectionError('')}/>}</>;
+ return <>{children ? children(toolbar, picker, unavailable) : toolbar}{draftError && <p role="alert">{draftError}</p>}{selectionError && <Toast key={toastSequence} text={selectionError} holdMs={6000} icon={<IconWarningOutline16 />} anchor={root.current?.closest<HTMLElement>('[data-composer-card]') ?? null} onDone={() => setSelectionError('')}/>}</>;
 }

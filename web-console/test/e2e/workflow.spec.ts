@@ -1,5 +1,5 @@
 import { connectRemote } from './shell-actions';
-import { createBoundSession, openExistingSession, returnHome, openResourceModule, openWorkspaceSettings } from './shell-actions';
+import { createBoundSession, expectSettled, openExistingSession, returnHome, openResourceModule, openWorkspaceSettings } from './shell-actions';
 import { expect, test } from '@playwright/test';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -12,7 +12,6 @@ test('native Workflow Agent child composes with Chat, Trace, reload and resource
   test.setTimeout(180_000);
   const fixture = await startDogfood('web_workflow_observation'); let passed = false;
   const wire = await wireProbe(page);
-  let session: string | undefined;
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message));
   const workflowPath = join(fixture.workspaceA, '.agents/workflows/review_pr.yaml');
   const agentPath = join(fixture.workspaceA, '.agents/agents/reviewer.md');
@@ -24,13 +23,11 @@ test('native Workflow Agent child composes with Chat, Trace, reload and resource
   const connect = async () => {
     await connectRemote(page, fixture.endpoint, fixture.token);
     await expect(page.getByLabel('Access token')).toBeHidden();
-    if (session) await wire.attachedTarget(session);
   };
   try {
-    const initialSession = await createBoundSession(fixture);
+    const session = await createBoundSession(fixture);
     await routeWorkspaceHost(page, fixture); await page.goto('/'); await connect();
-    await openExistingSession(page, initialSession);
-    session = initialSession;
+    await openExistingSession(page, session, 30_000);
     await page.getByLabel('Message', { exact: true }).fill('workflow conformance request');
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     await fixture.gate('workflow-child-admitted');
@@ -95,7 +92,9 @@ test('native Workflow Agent child composes with Chat, Trace, reload and resource
     await expect(catalog).toHaveText('1 subagents');
     await expect(run.getByRole('button', { name: 'View review', exact: true })).toBeVisible();
     await page.screenshot({ path: test.info().outputPath('native-workflow-subagent.png') });
+    const activeStart = wire.responses.length;
     await page.reload(); await connect();
+    await expect.poll(() => wire.responses.slice(activeStart).some(row => row.method === 'session/subscribe' && row.result?.target?.conversation_id === attached.conversation_id)).toBe(true);
     await expect(child).toHaveAttribute('data-workflow-activation-id', childId!);
     await expect(run).toHaveAttribute('data-workflow-run-id', runId!);
     await page.getByRole('tab', { name: 'Trajectory', exact: true }).click();
@@ -147,9 +146,16 @@ test('native Workflow Agent child composes with Chat, Trace, reload and resource
     await openCompletedChild();
     await expect(childView).toContainText('One-shot subagent record');
     await page.getByRole('button', { name: parentTitle, exact: true }).click();
+    await expectSettled(page, wire);
+    const idleStart = wire.requests.length;
     await page.reload(); await connect();
+    await expect(run).toHaveAttribute('data-workflow-run-id', runId!);
+    const resumes = () => wire.requests.slice(idleStart).filter(row => row.method === 'thread/resume');
     await openCompletedChild();
+    expect(resumes().map(row => row.params.threadId)).toEqual([attached.conversation_id]);
+    expect(wire.requests.slice(idleStart).filter(row => ['turn/start', 'session/submissionIntent'].includes(row.method))).toEqual([]);
     await expect(childView).toContainText('One-shot subagent record');
+    await expect(childView.getByRole('textbox')).toHaveCount(0);
     await page.getByRole('button', { name: parentTitle, exact: true }).click();
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
         await returnHome(page);

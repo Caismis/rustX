@@ -95,6 +95,13 @@ pub fn take_prefix_work() -> (usize, usize) {
     PREFIX_WORK.with(|work| work.replace((0, 0)))
 }
 #[cfg(any(test, feature = "test-fixtures"))]
+fn record_prefix_node() {
+    PREFIX_WORK.with(|work| {
+        let (nodes, leaves) = work.get();
+        work.set((nodes + 1, leaves));
+    });
+}
+#[cfg(any(test, feature = "test-fixtures"))]
 impl SelectedModelInput {
     /// Test seam: expose the shared manifest for work-bound assertions.
     #[must_use]
@@ -130,7 +137,6 @@ pub struct InputNode {
     skew: bool,
     pub frozen_count: usize,
     metrics: OnceLock<InputMetrics>,
-    pub digest: OnceLock<[u8; 32]>,
 }
 #[derive(Debug, Clone)]
 pub enum InputNodeKind {
@@ -157,7 +163,6 @@ impl Clone for InputNode {
             skew: self.skew,
             frozen_count: self.frozen_count,
             metrics: OnceLock::new(),
-            digest: OnceLock::new(),
         }
     }
 }
@@ -310,20 +315,22 @@ fn prefix_equal(
     let (Some(current), Some(measured)) = (current, measured) else {
         return false;
     };
+    if Arc::ptr_eq(current, measured) {
+        #[cfg(any(test, feature = "test-fixtures"))]
+        record_prefix_node();
+        return count <= current.count;
+    }
     let mut a = vec![current.as_ref()];
     let mut b = vec![measured.as_ref()];
     let mut remaining = count;
     while remaining > 0 {
         #[cfg(any(test, feature = "test-fixtures"))]
-        PREFIX_WORK.with(|work| {
-            let (nodes, leaves) = work.get();
-            work.set((nodes + 1, leaves));
-        });
+        record_prefix_node();
         let (Some(x), Some(y)) = (a.pop(), b.pop()) else {
             return false;
         };
-        if std::ptr::eq(x, y) && x.count <= remaining {
-            remaining -= x.count;
+        if std::ptr::eq(x, y) {
+            remaining = remaining.saturating_sub(x.count);
             continue;
         }
         if x.count == 1 && y.count == 1 {
@@ -430,7 +437,6 @@ impl InputNode {
             skew: true,
             frozen_count: 0,
             metrics: OnceLock::new(),
-            digest: OnceLock::new(),
         })
     }
     fn leaf(value: FrozenModelInput, actual: Option<Arc<ModelInputMessage>>) -> Arc<Self> {
@@ -449,7 +455,6 @@ impl InputNode {
             skew: true,
             frozen_count: 1,
             metrics: OnceLock::new(),
-            digest: OnceLock::new(),
         })
     }
     fn branch(left: Arc<Self>, right: Arc<Self>) -> Arc<Self> {
@@ -466,7 +471,6 @@ impl InputNode {
             kind: InputNodeKind::Branch { left, right },
             actual: None,
             stored: None,
-            digest: OnceLock::new(),
         })
     }
     fn append(root: Arc<Self>, leaf: Arc<Self>) -> Arc<Self> {
@@ -606,7 +610,6 @@ impl InputNode {
     }
     fn get_mut(node: &mut Arc<Self>, index: usize) -> &mut FrozenModelInput {
         let node = Arc::make_mut(node);
-        node.digest.take();
         node.metrics.take();
         node.actual = None;
         node.stored = None;
@@ -627,15 +630,9 @@ impl InputNode {
 
 #[derive(Debug)]
 pub struct SelectionOrigin {
-    pub owner: u64,
-    pub epoch: u64,
-    pub cut: crate::context::resources::RequestHistoryCut,
-    pub baseline: Option<Arc<InputNode>>,
+    count: usize,
 }
-#[derive(Debug, Clone)]
-pub enum SelectionEdit {
-    Append { index: usize, node: Arc<InputNode> },
-}
+
 /// Exact ordered frozen input with constant-allocation append and persistent edits.
 /// Serialization retains the original logical flat-array representation.
 #[derive(Debug, Clone, Default)]
@@ -644,7 +641,6 @@ pub struct SelectedInputManifest {
     semantic: Option<Sha256>,
     history: HistoryStorage,
     pub origin: Option<Arc<SelectionOrigin>>,
-    pub edits: imbl::Vector<SelectionEdit>,
 }
 impl PartialEq for SelectedInputManifest {
     fn eq(&self, other: &Self) -> bool {
@@ -666,7 +662,6 @@ impl SelectedInputManifest {
             semantic: Some(Sha256::new()),
             history: HistoryStorage::default(),
             origin: None,
-            edits: imbl::Vector::new(),
         };
         for message in messages {
             selected = selected.append(scope, message);
@@ -731,15 +726,10 @@ impl SelectedInputManifest {
         self.history.resident_bytes
     }
     fn append_leaf(&mut self, leaf: Arc<InputNode>) {
-        let index = self.len();
-        self.root = Some(self.root.take().map_or_else(
-            || leaf.clone(),
-            |root| InputNode::append(root, leaf.clone()),
-        ));
-        if self.origin.is_some() {
-            self.edits
-                .push_back(SelectionEdit::Append { index, node: leaf });
-        }
+        self.root = Some(match self.root.take() {
+            Some(root) => InputNode::append(root, leaf),
+            None => leaf,
+        });
     }
     /// Replaces one actual occurrence; semantic SHA is recomputed at final freeze.
     #[must_use]
@@ -760,7 +750,6 @@ impl SelectedInputManifest {
         selected.root = Some(InputNode::replace(self.root.as_ref().unwrap(), index, leaf));
         selected.semantic = None;
         selected.origin = None;
-        selected.edits.clear();
         selected
     }
     /// Inserts one actual occurrence at the producer's explicit insertion point.
@@ -792,7 +781,6 @@ impl SelectedInputManifest {
             Arc::new(message.clone()),
         );
         selected.origin = None;
-        selected.edits.clear();
         selected.semantic = None;
         selected
     }
@@ -823,14 +811,9 @@ impl SelectedInputManifest {
     }
     /// Appends a frozen occurrence without a producer semantic certificate.
     pub fn push(&mut self, item: FrozenModelInput) {
-        let leaf = InputNode::leaf(item, None);
-        self.root = Some(self.root.take().map_or_else(
-            || leaf.clone(),
-            |root| InputNode::append(root, leaf.clone()),
-        ));
+        self.append_leaf(InputNode::leaf(item, None));
         self.semantic = None;
         self.origin = None;
-        self.edits.clear();
     }
     /// Clears all occurrences and certificates.
     pub fn clear(&mut self) {
@@ -863,7 +846,6 @@ impl IndexMut<usize> for SelectedInputManifest {
         assert!(index < self.len(), "native input index");
         self.semantic = None;
         self.origin = None;
-        self.edits.clear();
         InputNode::get_mut(self.root.as_mut().unwrap(), index)
     }
 }
@@ -953,12 +935,37 @@ struct ContinuationIndex {
     prefix: crate::model::adapter::correlation::Prefix,
     positions: imbl::HashMap<crate::runtime::identity::MessageId, imbl::Vector<usize>>,
 }
+impl ContinuationIndex {
+    fn record(&mut self, index: usize, message: &ModelInputMessage) {
+        use crate::message::types::AssistantContentBlock;
+        let super::projected::ModelMessageView::Assistant(content) = message.view() else {
+            return;
+        };
+        if !content.iter().any(|block| matches!(
+            block, AssistantContentBlock::Reasoning(reasoning) if reasoning.provider_state.is_some()
+        )) {
+            return;
+        }
+        if let Some(canonical) = message.canonical_id() {
+            self.positions
+                .entry(canonical.clone())
+                .or_default()
+                .push_back(index);
+        } else if let ModelInputMessage::Derived(derived) = message
+            && !derived.sources.is_empty()
+        {
+            self.derived.push_back(index);
+        }
+    }
+}
+
 /// Incremental SHA-256 of the semantic encoding, carried forward across
 /// appends instead of rehashing the covered prefix.
 #[derive(Default)]
 struct SemanticPrefix {
     prefix: crate::model::adapter::correlation::Prefix,
     sha: Sha256,
+    previous: Option<(usize, Sha256)>,
 }
 /// Provider-independent incremental state carried by a selected input's
 /// lineage (`range`, `messages_with_preparation`): the continuation candidate
@@ -1018,20 +1025,7 @@ impl SelectedModelInput {
             .shared_iter()
             .enumerate()
         {
-            let index = index + cache.prefix.len();
-            let message = message.as_ref();
-            if let Some(canonical) = message.canonical_id() {
-                cache
-                    .positions
-                    .entry(canonical.clone())
-                    .or_default()
-                    .push_back(index);
-            }
-            if let ModelInputMessage::Derived(derived) = message
-                && !derived.sources.is_empty()
-            {
-                cache.derived.push_back(index);
-            }
+            cache.record(index + cache.prefix.len(), &message);
         }
         cache.prefix = crate::model::adapter::correlation::Prefix::capture(self);
         let mut candidates = cache.positions.get(id).cloned().unwrap_or_default();
@@ -1042,16 +1036,41 @@ impl SelectedModelInput {
     /// SHA-256 of the semantic encoding of the first `count` items.
     #[must_use]
     pub(crate) fn prefix_semantic_fingerprint(&self, count: usize) -> String {
-        let prefix = self.range(0..count);
         let mut preparation = self.1.lock().expect("input preparation cache");
-        let cache = &mut preparation.semantic;
-        if !cache.prefix.matches(&prefix) {
+        let InputPreparation {
+            semantic: cache,
+            continuation,
+            ..
+        } = &mut *preparation;
+        if !cache.prefix.matches(self) {
+            *cache = SemanticPrefix::default();
+        } else if count < cache.prefix.len() {
+            if let Some((covered, sha)) = &cache.previous
+                && *covered == count
+            {
+                return format!("{:x}", sha.clone().finalize());
+            }
             *cache = SemanticPrefix::default();
         }
-        for message in prefix.range(cache.prefix.len()..prefix.len()).shared_iter() {
-            crate::model::types::append_semantic_message(&mut cache.sha, &message);
+        let start = cache.prefix.len();
+        if start < count {
+            cache.previous = (start != 0).then(|| (start, cache.sha.clone()));
+            let index = continuation.prefix.len() == start && continuation.prefix.matches(self);
+            for (offset, message) in self.range(start..count).shared_iter().enumerate() {
+                if index {
+                    continuation.record(start + offset, &message);
+                }
+                crate::model::types::append_semantic_message(&mut cache.sha, &message);
+            }
+            cache.prefix = if count == self.len() {
+                crate::model::adapter::correlation::Prefix::capture(self)
+            } else {
+                crate::model::adapter::correlation::Prefix::capture(&self.range(0..count))
+            };
+            if index {
+                continuation.prefix.clone_from(&cache.prefix);
+            }
         }
-        cache.prefix = crate::model::adapter::correlation::Prefix::capture(&prefix);
         format!("{:x}", cache.sha.clone().finalize())
     }
 
@@ -1159,20 +1178,16 @@ impl SelectedModelInput {
         let (Some(selected), Some(baseline)) = (&self.0.origin, &history.origin) else {
             return false;
         };
-        if !Arc::ptr_eq(selected, baseline) || !history.edits.is_empty() {
-            return false;
-        }
-        let mut expected = history.len();
-        for edit in &self.0.edits {
-            let SelectionEdit::Append { index, node } = edit;
-            if *index != expected
-                || !matches!(node.actual.as_deref(),Some(ModelInputMessage::Canonical(crate::message::types::MessageBlock::User(user))) if matches!(user.kind,crate::message::types::InboundKind::Context(_)))
-            {
-                return false;
-            }
-            expected += 1;
-        }
-        expected == self.len()
+        Arc::ptr_eq(selected, baseline)
+            && baseline.count == history.len()
+            && self.shares_prefix(history.root.as_ref())
+            && (history.len()..self.len()).all(|index| {
+                let Some(ModelInputMessage::Canonical(MessageBlock::User(user))) = self.get(index)
+                else {
+                    return false;
+                };
+                matches!(user.kind, crate::message::types::InboundKind::Context(_))
+            })
     }
     /// Adds genuine scoped immutable evidence to a cold actual-only input.
     #[must_use]
@@ -1196,7 +1211,6 @@ impl SelectedModelInput {
             history: self.0.history.clone(),
             semantic: None,
             origin: None,
-            edits: imbl::Vector::new(),
         }
     }
     /// Borrows ordered values, pinning spilled bodies in this view. Use
@@ -1250,7 +1264,6 @@ impl SelectedModelInput {
         self.2 = BorrowedBodies::default();
         self.0.semantic = None;
         self.0.origin = None;
-        self.0.edits.clear();
         let remaining = self.len();
         ModelManifestIterMut {
             remaining,
@@ -1278,7 +1291,6 @@ impl SelectedModelInput {
         ));
         self.0.semantic = None;
         self.0.origin = None;
-        self.0.edits.clear();
     }
     pub fn clear(&mut self) {
         *self = Self::default();
@@ -1296,7 +1308,6 @@ impl SelectedModelInput {
         ));
         self.0.semantic = None;
         self.0.origin = None;
-        self.0.edits.clear();
     }
     #[must_use]
     pub fn first(&self) -> Option<&ModelInputMessage> {
@@ -1323,7 +1334,6 @@ impl SelectedModelInput {
         ));
         self.0.semantic = None;
         self.0.origin = None;
-        self.0.edits.clear();
     }
     /// Exact established flat semantic SHA; immutable native prefixes retain its state.
     #[must_use]
@@ -1375,7 +1385,6 @@ impl SelectedModelInput {
                 history: self.0.history.clone(),
                 semantic: None,
                 origin: None,
-                edits: imbl::Vector::new(),
             },
             self.1.clone(),
             BorrowedBodies::default(),
@@ -1469,7 +1478,6 @@ impl IndexMut<usize> for SelectedModelInput {
         assert!(index < self.len(), "model input index");
         self.0.semantic = None;
         self.0.origin = None;
-        self.0.edits.clear();
         self.2 = BorrowedBodies::default();
         actual_mut(self.0.root.as_mut().unwrap(), index)
     }
@@ -1477,7 +1485,6 @@ impl IndexMut<usize> for SelectedModelInput {
 fn actual_mut(node: &mut Arc<InputNode>, index: usize) -> &mut ModelInputMessage {
     let node = Arc::make_mut(node);
     node.metrics.take();
-    node.digest.take();
     if matches!(node.kind, InputNodeKind::Leaf(_)) {
         if node.stored.is_some() {
             node.restore_mut();
@@ -1606,7 +1613,6 @@ impl<'a> Iterator for ModelManifestIterMut<'a> {
         loop {
             let node = self.pending.pop()?;
             node.metrics.take();
-            node.digest.take();
             node.frozen_count = 0;
             if node.stored.is_some() {
                 node.restore_mut();
@@ -1700,19 +1706,8 @@ pub fn node_at(node: &Arc<InputNode>, index: usize) -> &Arc<InputNode> {
     }
 }
 impl SelectedInputManifest {
-    pub fn certify_selection(
-        &mut self,
-        owner: u64,
-        epoch: u64,
-        cut: crate::context::resources::RequestHistoryCut,
-    ) {
-        self.origin = Some(Arc::new(SelectionOrigin {
-            owner,
-            epoch,
-            cut,
-            baseline: self.root.clone(),
-        }));
-        self.edits.clear();
+    pub fn certify_selection(&mut self) {
+        self.origin = Some(Arc::new(SelectionOrigin { count: self.len() }));
     }
 }
 
@@ -1800,6 +1795,30 @@ mod selected_input_tests {
                 text: format!("body {id}"),
             })],
         })
+    }
+
+    #[test]
+    fn alternating_continuation_and_request_hashes_reuse_the_covered_input() {
+        let mut input: SelectedModelInput = (0..200)
+            .map(|i| ModelInputMessage::from(original(&format!("history-{i}"))))
+            .collect::<Vec<_>>()
+            .into();
+        let covered = input.len();
+        let before = input.prefix_semantic_fingerprint(covered);
+        input.push(original("accepted").into());
+        input.push(original("follow-up").into());
+        let after = input.prefix_semantic_fingerprint(input.len());
+        take_hash_work();
+        for _ in 0..3 {
+            assert_eq!(input.prefix_semantic_fingerprint(covered), before);
+            assert_eq!(input.prefix_semantic_fingerprint(input.len()), after);
+        }
+        assert_eq!(take_hash_work(), (0, 0));
+        let mut edited = input.clone();
+        edited.replace(0, original("edited").into());
+        assert_ne!(edited.prefix_semantic_fingerprint(covered), before);
+        assert_ne!(edited.prefix_semantic_fingerprint(edited.len()), after);
+        assert_eq!(input.prefix_semantic_fingerprint(covered), before);
     }
 
     #[test]
