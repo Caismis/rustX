@@ -1363,7 +1363,7 @@ pub fn canonical_observation_batch(
     if items.is_empty() {
         return Ok(Vec::new());
     }
-    let mut read_cut = observation::store_cut(connection, store)?;
+    let mut read_cut = observation::cut(connection, &store.conversation_id)?;
     let through = read_cut.read.journal;
     let mut stamped = false;
     let mut source_unavailable = false;
@@ -1390,7 +1390,7 @@ pub fn canonical_observation_batch(
     let first_position = *positions.first().expect("nonempty canonical batch");
     let last_position = *positions.last().expect("nonempty canonical batch");
     if stamped {
-        read_cut = observation::store_cut(connection, store)?;
+        read_cut = observation::cut(connection, &store.conversation_id)?;
     }
     let head = match observation::receipt_headers(connection, &read_cut) {
         Ok(headers) if !source_unavailable => headers,
@@ -1841,7 +1841,7 @@ impl SqliteConversationStore {
         ledger_through: u64,
     ) -> Result<crate::observation::ObservationReadCut, ConversationStoreError> {
         let connection = self.lock()?;
-        let actual = observation::store_cut(&connection, self)?;
+        let actual = observation::cut(&connection, &self.conversation_id)?;
         if ledger_through > actual.ledger_through {
             return Err(storage("lineage prefix beyond native Ledger"));
         }
@@ -1858,7 +1858,7 @@ impl SqliteConversationStore {
         journal_through: u64,
     ) -> Result<crate::observation::ObservationReadCut, ConversationStoreError> {
         let connection = self.lock()?;
-        let actual = observation::store_cut(&connection, self)?;
+        let actual = observation::cut(&connection, &self.conversation_id)?;
         if ledger_through > actual.ledger_through || journal_through > actual.read.journal {
             return Err(storage("fork cut beyond native history"));
         }
@@ -1927,27 +1927,49 @@ pub(super) fn historical_prefix_journal(
     Ok(journal)
 }
 
+const WHOLE_LEDGER_PREFIX_SQL: &str = "
+    WITH boundary AS MATERIALIZED (
+        SELECT id, conversation_id, message_ordinal, header_journal, record->>'$.inherited_adoption' AS inherited
+        FROM ledger_entries WHERE message_ordinal BETWEEN ?1 AND ?1+1
+    )
+    SELECT coalesce(
+        (SELECT inherited FROM boundary WHERE message_ordinal=?1+1),
+        (SELECT min(m.message_ordinal)
+         FROM boundary l CROSS JOIN boundary r
+         CROSS JOIN entries a ON a.conversation_id=l.conversation_id AND a.wire_sequence=l.header_journal
+         CROSS JOIN json_each(a.event_json,'$.event.message_ids') member
+         CROSS JOIN entries m INDEXED BY entries_message_id ON m.conversation_id=l.conversation_id
+              AND m.message_id=member.value AND m.id<=max(l.id,r.id)
+         WHERE l.message_ordinal=?1 AND r.message_ordinal=?1+1 AND r.conversation_id=l.conversation_id
+           AND r.header_journal=l.header_journal AND a.event_kind='inbound_turn_adopted'))";
+
 pub(super) fn whole_ledger_prefix(
     connection: &Connection,
     through: u64,
 ) -> Result<u64, ConversationStoreError> {
     let first: Option<u64> = connection
-        .query_row_cached(
-            "SELECT coalesce(
-                (SELECT record->>'$.inherited_adoption' FROM ledger_entries WHERE message_ordinal=?1+1),
-                (SELECT min(m.message_ordinal)
-                 FROM ledger_entries l
-                 JOIN ledger_entries r ON r.message_ordinal=?1+1 AND r.conversation_id=l.conversation_id AND r.header_journal=l.header_journal
-                 JOIN entries a ON a.conversation_id=l.conversation_id AND a.wire_sequence=l.header_journal AND a.event_kind='inbound_turn_adopted'
-                 JOIN json_each(a.event_json,'$.event.message_ids') AS member
-                 JOIN ledger_entries m ON m.conversation_id=l.conversation_id AND m.message_id=member.value
-                 WHERE l.message_ordinal=?1))",
-            [seq_to_i64(through)?],
-            |row| row.get(0),
-        )
+        .query_row_cached(WHOLE_LEDGER_PREFIX_SQL, [seq_to_i64(through)?], |row| {
+            row.get(0)
+        })
         .map_err(|error| super::sqlite_error(&error, "read adoption boundary"))?;
     Ok(first.map_or(through, |first| first - 1))
 }
+
+const PREFIX_TRANSCRIPT_SQL: &str = "
+    WITH RECURSIVE chain(id, ordinal, through) AS (
+        SELECT rustx_conversation_row(), ?1, 9223372036854775807
+        UNION ALL
+        SELECT c.parent_id, min(chain.ordinal, c.record->>'$.parent_ledger'),
+               min(chain.through, c.parent_through)
+        FROM chain JOIN conversations c ON c.id=chain.id
+        WHERE c.parent_id<c.id
+    )
+    SELECT m.id FROM chain CROSS JOIN entries m ON m.id=(
+        SELECT e.id FROM entries e INDEXED BY entries_transcript_position_idx
+        WHERE e.conversation_id=chain.id AND e.transcript_kind='message'
+          AND e.message_ordinal<=chain.ordinal AND e.id<=chain.through
+        ORDER BY e.message_ordinal DESC LIMIT 1
+    ) ORDER BY m.message_ordinal DESC LIMIT 1";
 
 fn prefix_cut(
     connection: &Connection,
@@ -1957,10 +1979,11 @@ fn prefix_cut(
 ) -> Result<crate::observation::ObservationReadCut, ConversationStoreError> {
     let transcript: Option<i64> = connection
         .query_row_cached(
-            "SELECT position FROM ledger_entries WHERE message_ordinal<=?1 AND transcript_kind='message' ORDER BY message_ordinal DESC LIMIT 1",
+            PREFIX_TRANSCRIPT_SQL,
             [seq_to_i64(ledger_through)?],
             |row| row.get(0),
-        ).optional()
+        )
+        .optional()
         .map_err(|error| {
             super::sqlite_error(&error, format!("lineage prefix transcript: {error}"))
         })?;
@@ -1968,16 +1991,7 @@ fn prefix_cut(
         .map(|value| nonnegative(value, "lineage prefix transcript"))
         .transpose()?
         .unwrap_or(0);
-    let transcript_total: i64 = connection
-        .query_row_cached(
-            "SELECT coalesce((SELECT transcript_rank FROM visible_transcript WHERE position<=?1 ORDER BY position DESC LIMIT 1),0)",
-            [seq_to_i64(transcript)?],
-            |row| row.get(0),
-        )
-        .map_err(|error| {
-            super::sqlite_error(&error, format!("lineage prefix transcript count: {error}"))
-        })?;
-    let transcript_total = nonnegative(transcript_total, "lineage prefix transcript count")?;
+    let transcript_total = super::forks::transcript_rank(connection, transcript)?;
     let through: u64 = connection
         .query_row_cached(
             "SELECT max(

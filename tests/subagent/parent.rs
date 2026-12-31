@@ -199,7 +199,7 @@ impl Parent {
             matches!(initialized, Ok(MethodResult::Initialized { .. })),
             "{initialized:?}"
         );
-        let Ok(MethodResult::Session { session }) = self
+        let Ok(MethodResult::Session { session, .. }) = self
             .call(Method::SessionRead {
                 session_id: self.session_id.clone(),
             })

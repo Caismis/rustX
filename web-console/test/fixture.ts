@@ -177,6 +177,7 @@ export class Server {
   private inputAcceptances=new Map<string,{message_id:string;inbound_sequence:string}>();
   private reservations = new WeakMap<FakeSocket, Set<string>>();
   loaded = new Set<string>();
+  idleHistory = new Set<string>();
   residentConversations = new Map<string, string>();
   coldLoads = new Map<string, number>();
   maxClaims = 0;
@@ -367,7 +368,7 @@ export class Server {
       case 'schedule/list': result = { type: 'schedules', schedules: [], next_offset: null }; break;
       case 'session/searchMessages': result = { type: 'session_search_messages', hits: [], next_cursor: null, indexing: false }; break;
       case 'session/list': if (request.params.limit > 32) throw new Error('Native Session page limit is 32'); result = { type: 'sessions', sessions: [...this.snapshots.keys()].map(id => this.summary(id)).sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).filter(row => !request.params.query || [row.id, row.name, row.preview].some(text => text?.toLowerCase().includes(request.params.query!.toLowerCase()))).slice(request.params.offset, request.params.offset + request.params.limit) }; break;
-      case 'session/read': result = { type: 'session', session: { id, name: this.summary(id).name, active_node: this.summary(id).active_node, active_conversation_id: (this.nodeSnapshots.get(this.summary(id).active_node) ?? this.snapshots.get(id)!).conversation_id, node_count: 1, created_at: '0', updated_at: '0' } }; break;
+      case 'session/read': result = { type: 'session', idle_history: this.idleHistory.has(id), session: { id, name: this.summary(id).name, active_node: this.summary(id).active_node, active_conversation_id: (this.nodeSnapshots.get(this.summary(id).active_node) ?? this.snapshots.get(id)!).conversation_id, node_count: 1, created_at: '0', updated_at: '0' } }; break;
       case 'session/name': {
         const summary = this.summary(id);
         this.summaries.set(id, { ...summary, name: request.params.name });

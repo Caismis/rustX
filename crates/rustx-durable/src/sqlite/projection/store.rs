@@ -21,11 +21,7 @@ impl ProjectionStore for SqliteConversationStore {
         &self,
     ) -> Result<rustx_types::context::resources::ResourceReadCut, ConversationStoreError> {
         self.read_transaction(|transaction| {
-            compaction_resources::cut(
-                transaction,
-                &self.conversation_id,
-                Some(&self.conn.history_cache),
-            )
+            compaction_resources::cut(transaction, &self.conversation_id)
         })
     }
     fn compaction_message_page(
@@ -54,7 +50,7 @@ impl ProjectionStore for SqliteConversationStore {
         limits: crate::context_resources::ResourceLimits,
     ) -> Result<rustx_types::context::checkpoint::CanonicalDependency, ConversationStoreError> {
         self.read_transaction(|transaction| {
-            compaction_resources::validate(transaction, &self.conversation_id, cut, limits, None)?
+            compaction_resources::validate(transaction, &self.conversation_id, cut, limits)?
                 .dependency(source, body_required)
         })
     }
@@ -235,7 +231,7 @@ impl ProjectionStore for SqliteConversationStore {
             ));
         }
         self.read_transaction(|transaction| {
-            compaction_resources::validate(transaction, &self.conversation_id, cut, limits, Some(&self.conn.history_cache))?;
+            compaction_resources::validate(transaction, &self.conversation_id, cut, limits)?;
             let sizes: Option<(usize, usize, usize, u64)> = transaction.query_row(
                 "SELECT c.control_bytes, octet_length(a.activation_json), c.candidate_bytes, a.activation
                  FROM checkpoint_documents c JOIN checkpoint_heads a

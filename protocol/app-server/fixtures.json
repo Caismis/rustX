@@ -662,7 +662,8 @@
         "active_node": "node_00000000-0000-7000-8000-000000000001",
         "active_conversation_id": "conv_00000000-0000-7000-8000-000000000001",
         "node_count": 1
-      }
+      },
+      "idle_history": true
     }
   },
   {
@@ -847,6 +848,26 @@
         "runtime_incarnation": "9007199254740993",
         "attachment_id": "attachment-fixture"
       },
+      "locator": {
+        "occurrence": {
+          "locator": {
+            "type": "by_message_id",
+            "message_id": "assistant-fixture"
+          },
+          "block_index": 2
+        },
+        "call_id": "call-fixture",
+        "tool_id": "tool-bash"
+      }
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "id": "exact-u64",
+    "method": "session/traceHistoryLocateTool",
+    "params": {
+      "session_id": "ses_00000000-0000-7000-8000-000000000001",
+      "node_id": "node_01942a9d-1800-7000-8000-000000000002",
       "locator": {
         "occurrence": {
           "locator": {

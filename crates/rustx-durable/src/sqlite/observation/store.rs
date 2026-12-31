@@ -53,7 +53,7 @@ impl SqliteConversationStore {
         requested: &crate::reading::EntryReadCut,
         upper: Option<&crate::observation::ObservationReadCut>,
     ) -> Result<crate::observation::ObservationReadCut, ConversationStoreError> {
-        let actual = observation::store_cut(connection, self)?;
+        let actual = observation::cut(connection, &self.conversation_id)?;
         let read = reading::at_entry(connection, &actual.read, requested)?;
         if upper.is_some_and(|bound| {
             !read.committed_within(&bound.read)
@@ -696,7 +696,15 @@ impl ObservationStore for SqliteConversationStore {
     ) -> Result<crate::observation::ObservationValueChunk, ConversationStoreError> {
         let connection = self.lock()?;
         observation::validate(&connection, &self.conversation_id, cut)?;
-        let text = response_identity_text(&connection, cut, source, path)?
+        let field = IDENTITY_PATHS
+            .iter()
+            .position(|key| *key == path)
+            .ok_or_else(|| {
+                ConversationStoreError::InvalidReference(
+                    "unknown response identity source field".into(),
+                )
+            })?;
+        let text = response_identity_text(&connection, cut, source, field)?
             .ok_or_else(|| storage("response identity unavailable"))?;
         content::value_chunk(text.as_bytes(), offset, max_bytes)
     }
@@ -1416,7 +1424,7 @@ impl ObservationStore for SqliteConversationStore {
         let transaction = connection
             .transaction()
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-        let result = observation::store_cut(&transaction, self)?;
+        let result = observation::cut(&transaction, &self.conversation_id)?;
         transaction
             .commit()
             .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
@@ -1487,7 +1495,7 @@ impl ObservationStore for SqliteConversationStore {
     fn conversation_read_cut(
         &self,
     ) -> Result<crate::reading::ConversationReadCut, ConversationStoreError> {
-        self.read_transaction(|transaction| reading::store_cut(transaction, self))
+        self.read_transaction(|transaction| reading::cut(transaction, &self.conversation_id))
     }
     fn observation_turns(
         &self,
@@ -1709,22 +1717,18 @@ impl ObservationStore for SqliteConversationStore {
     }
 }
 
+const IDENTITY_PATHS: [&[&str]; 3] = [
+    &["closing_message_id"],
+    &["retry_message_id"],
+    &["origin", "closing_message_id"],
+];
+
 fn response_identity_text(
     connection: &Connection,
     cut: &crate::observation::ObservationReadCut,
     source: &crate::observation::ResponseIdentitySource,
-    path: &[String],
+    field: usize,
 ) -> Result<Option<String>, ConversationStoreError> {
-    let field = match path {
-        [field] if field == "closing_message_id" => 0,
-        [field] if field == "retry_message_id" => 1,
-        [origin, field] if origin == "origin" && field == "closing_message_id" => 2,
-        _ => {
-            return Err(ConversationStoreError::InvalidReference(
-                "unknown response identity source field".into(),
-            ));
-        }
-    };
     match source {
         crate::observation::ResponseIdentitySource::Attempt { sequence } => {
             if *sequence > cut.read.journal {
@@ -1801,18 +1805,25 @@ pub fn response_identity_fields(
     cut: &crate::observation::ObservationReadCut,
     source: &crate::observation::ResponseIdentitySource,
 ) -> Vec<crate::observation::ResponseIdentityField> {
-    let mut fields = Vec::new();
-    for path in [
-        vec!["closing_message_id".into()],
-        vec!["retry_message_id".into()],
-        vec!["origin".into(), "closing_message_id".into()],
-    ] {
-        if let Ok(Some(text)) = response_identity_text(connection, cut, source, &path) {
-            fields.push(crate::observation::ResponseIdentityField {
-                path,
-                readable_end: text.len() as u64,
-            });
-        }
-    }
-    fields
+    identity_fields_from_lengths(|field| {
+        response_identity_text(connection, cut, source, field)
+            .ok()
+            .flatten()
+            .map(|text| text.len() as u64)
+    })
+}
+
+pub(in crate::sqlite) fn identity_fields_from_lengths(
+    length: impl Fn(usize) -> Option<u64>,
+) -> Vec<crate::observation::ResponseIdentityField> {
+    IDENTITY_PATHS
+        .into_iter()
+        .enumerate()
+        .filter_map(|(field, path)| {
+            length(field).map(|readable_end| crate::observation::ResponseIdentityField {
+                path: path.iter().map(|s| (*s).to_owned()).collect(),
+                readable_end,
+            })
+        })
+        .collect()
 }

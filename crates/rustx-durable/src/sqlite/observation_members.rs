@@ -358,7 +358,7 @@ pub(super) fn inherited_turn_members(
     Ok(counts)
 }
 
-fn attempt_for_message(
+pub(super) fn attempt_for_message(
     connection: &Connection,
     message: &str,
     through: u64,

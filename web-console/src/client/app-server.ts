@@ -52,6 +52,10 @@ function retryableObservation(error: unknown) {
   return kind === 'observation_unavailable' || kind === 'request_capacity';
 }
 
+function requiresAttachment(entry?: ThreadStatusEntry | null) {
+  return entry?.status.type === 'active' || entry?.status.type === 'systemError';
+}
+
 type SessionAdmission = (id: string, current: () => boolean) => Promise<false | OperationAdmission>;
 interface SessionAdmissionOwner { readonly admit: SessionAdmission }
 /** One native rustX connection. All retained snapshots are replaceable read caches.
@@ -128,23 +132,26 @@ export class AppServerClient {
 
   private rememberHistory(id: string, view: SessionView): SessionView['readingBookmark'] {
     this.recentHistory.delete(id);
-    if (view.closed || !view.snapshot) return;
-    const { conversation_id, transcript } = view.snapshot;
-    const window = view.history?.window;
+    const conversation_id = view.snapshot?.conversation_id ?? view.preview?.conversationId;
+    if (view.closed || !conversation_id) return;
+    const window = (view.history ?? view.preview?.history)?.window;
     const anchor = window?.page.entries?.find(entry => entry.cursor === window.target_cursor)
       ?? window?.page.entries?.find(entry => entry.item.type === 'message');
     const pending = view.readingBookmark?.conversationId === conversation_id ? view.readingBookmark : undefined;
     const message = anchor?.item.type === 'message' ? anchor.item.message.id : pending?.message;
-    const trace = view.trace?.selection?.id ?? view.trace?.pendingSelection;
+    const ledger = view.trace ?? view.tracePreview?.cache;
+    const trace = ledger?.selection?.id ?? ledger?.pendingSelection;
     const bookmark = message || trace ? { conversationId: conversation_id, message, trace } : undefined;
+    const transcript = view.snapshot?.transcript;
+    let history = transcript ? view.history ?? replaceTranscript(transcript) : view.preview?.history;
+    if (!history || !transcript && (history.error || history.loading)) return bookmark;
     const budget = 1024 * 1024;
     const encoder = new TextEncoder();
     const size = (history: NonNullable<SessionView['history']>) => encoder.encode(
       JSON.stringify({ page: history.page, window: history.window && { ...history.window, page: undefined } })
     ).length;
-    let history = view.history ?? replaceTranscript(transcript);
     let bytes = size(history);
-    if (bytes > budget) {
+    if (bytes > budget && transcript) {
       history = replaceTranscript(transcript);
       bytes = size(history);
     }
@@ -265,15 +272,26 @@ export class AppServerClient {
     const facts = context.facts;
     const changedNode=previous&&facts.nodeId!==undefined&&previous.facts.nodeId!==undefined&&facts.nodeId!==previous.facts.nodeId;
     const opening = facts.attachment === 'attaching' && previous?.epoch !== context.epoch;
+    const readingSelection = context.active?.command.observe && context.selection === previous?.selection && !facts.target;
+    const browsing = facts.passiveHistory === 'observing' && previous?.facts.passiveHistory !== 'observing';
     const revoked = !!previous?.facts.attachmentObservation && facts.attachmentObservation !== previous.facts.attachmentObservation;
     const released = facts.attachmentIntent === 'released' && !facts.deleting
       && (context.active?.command.kind === 'release' || context.queue.some(op => op.command.kind === 'release'));
-    const readingBookmark = released && revoked ? this.rememberHistory(id, view) : view.readingBookmark;
+    const leavingHistory = (released || opening) && previous?.facts.passiveHistory;
+    const readingBookmark = leavingHistory || released && revoked ? this.rememberHistory(id, view) : view.readingBookmark;
     if (revoked) this.retireObservationWork(id);
     const recent = opening ? this.recentHistory.get(id)?.preview : undefined;
-    const preview = recent && recent.conversationId === facts.nodeConversationId ? recent
+    const display = readingSelection && recent && recent.conversationId === (view.summary?.thread_id ?? facts.nodeConversationId)
+      && (!view.nodeId || !view.summary || view.nodeId === view.summary.active_node)
+      ? { ...recent, history: { ...recent.history, loading: true, initialLoading: true, page: { ...recent.history.page, source_cut: undefined } } }
+      : undefined;
+    const preview = readingSelection ? display : opening && previous?.facts.passiveHistory && view.preview?.conversationId === facts.nodeConversationId && !view.preview?.history.loading ? view.preview
+      : recent && recent.conversationId === facts.nodeConversationId ? recent
       : view.snapshot && view.snapshot.conversation_id === facts.nodeConversationId && view.history?.window
         ? { conversationId: view.snapshot.conversation_id, history: view.history } : undefined;
+    const tracePreview = opening && readingSelection && !changedNode && view.tracePreview
+      ? { ...view.tracePreview, cache: { ...detachTraceTransport(view.tracePreview.cache), epoch: view.tracePreview.cache.epoch + 1 } }
+      : undefined;
     const retiredClaim = !!previous?.facts.target && !facts.target;
     const attached = context.attachmentResult && context.attachmentResult !== previous?.attachmentResult && facts.attachmentObservation;
     const result = context.attachmentResult;
@@ -296,7 +314,9 @@ export class AppServerClient {
         turnOutline: undefined, turnNavigation: undefined,
       } : {}),
       ...(changedNode ? { readingBookmark: undefined, selectedInteraction: undefined, questionnaireDraftKeys: undefined, threadStatus: undefined, snapshot: undefined, checkpoint: undefined, jobPreview: undefined, cursor: undefined, history: undefined, trace: undefined, preview: undefined, statisticsPreview: undefined, tracePreview: undefined } : {}),
-      ...(opening ? { closed: undefined, modelIntent: undefined, cancellation: undefined, preview, statisticsPreview: undefined, tracePreview: undefined } : {}),
+      ...(browsing ? { closed: undefined, statisticsPreview: undefined } : {}),
+      ...(facts.nodeConversationId && view.preview && facts.nodeConversationId !== view.preview.conversationId ? { preview: undefined } : {}),
+      ...(opening ? { readingBookmark: changedNode ? undefined : readingBookmark, closed: undefined, modelIntent: undefined, cancellation: undefined, preview, statisticsPreview: undefined, tracePreview } : {}),
       ...(facts.attachmentIntent === 'released' ? { modelMutation: undefined, modelIntent: undefined, cancellation: undefined } : {}),
       ...(attached && result ? { threadStatus: undefined, snapshot: undefined, checkpoint: undefined, jobPreview: undefined, cursor: undefined, observationState: 'attached' as const,
         preview: view.preview?.conversationId === result.target.conversation_id ? view.preview : undefined, tracePreview: undefined,
@@ -314,12 +334,13 @@ export class AppServerClient {
     }
     this.publish({ views: { ...this.state.views, [id]: projection } });
     const coldIdentityEstablished = !!facts.nodeId && !!facts.nodeConversationId
-      && (opening || facts.nodeId !== previous?.facts.nodeId || facts.nodeConversationId !== previous?.facts.nodeConversationId);
-    if (coldIdentityEstablished && isDurableColdRead(projection)) {
-      if (!projection.readingBookmark?.message) void this.cold.readHistoryPreview(id, () => true);
+      && !readingSelection && (opening || context.active?.command.observe && context.selection !== previous?.selection || facts.nodeId !== previous?.facts.nodeId || facts.nodeConversationId !== previous?.facts.nodeConversationId);
+    if (browsing || facts.passiveHistory && !previous?.facts.passiveHistory && projection.readingBookmark?.message) {
+      void this.cold.readHistoryPreview(id, undefined, this.recentHistory.get(id)?.preview.history.page.source_cut?.read.journal);
+    } else if (coldIdentityEstablished && isDurableColdRead(projection)) {
+      if (!projection.readingBookmark?.message) void this.cold.readHistoryPreview(id, context.active?.command.work);
       void this.cold.readMetadata(id, () => true);
     }
-    if (facts.passiveHistory && !previous?.facts.passiveHistory) void this.cold.readPassiveHistory(id);
     if (attached && result) {
       const status = this.state.views[id]?.threadStatus;
       if (status?.threadId !== result.target.conversation_id || status.runtimeIncarnation !== result.target.runtime_incarnation) {
@@ -342,10 +363,12 @@ export class AppServerClient {
       return this.request(operation, expected, undefined, admission);
     };
     return {
-      resolveNode: async current => {
-        const result = await this.request({ method: 'session/read', params: { session_id: id } }, 'session', undefined, current);
+      resolveNode: async (current, admission) => {
+        const result = await this.request({ method: 'session/read', params: { session_id: id } }, 'session', undefined, admission ?? current);
         if (result.session.id !== id) throw new Error('Mismatched Session identity.');
-        return { node: result.session.active_node, conversation: result.session.active_conversation_id };
+        const conversation = result.session.active_conversation_id;
+        const status = this.statusNotifications.latest(conversation) ?? this.state.sessions.find(row => row.thread_id === conversation)?.thread_status;
+        return { node: result.session.active_node, conversation, observable: result.idle_history === true && !requiresAttachment(status) };
       },
       conversation: async (node, current) => {
         const { node: found } = await this.request({ method: 'session/node', params: { session_id: id, node_id: node } }, 'node', undefined, current);
@@ -561,6 +584,14 @@ export class AppServerClient {
       if (!this.current(generation)) return;
       this.publish({ connection: 'connected', ...(statusEpoch === this.statusRepairEpoch ? { threadStatusSynchronized: true } : {}) });
       this.lifecycles.reconnect();
+      for (const view of Object.values(this.state.views)) {
+        if (view.attachmentIntent !== 'wanted') continue;
+        if (view.passiveHistory === 'observing') {
+          void this.browseHistory(view.id, () => this.current(generation)).catch(() => {});
+        } else if (view.passiveHistory === 'capacity' && !view.preview) {
+          void this.cold.readHistoryPreview(view.id);
+        }
+      }
     } catch (error) {
       if (!this.current(generation)) return;
       const incompatible = (error instanceof RpcFailure && error.error.data?.kind === 'unsupported_version') || String(error).includes('Incompatible');
@@ -929,13 +960,24 @@ export class AppServerClient {
   previewTurns(id: string, offset: number, current: () => boolean) { return this.reading.previewTurns(id, offset, current); }
   navigateTurn(id: string, selection: TurnSelection, userCurrent?: () => boolean) { return this.reading.navigateTurn(id, selection, userCurrent); }
   navigateMessage(id: string, messageId: string, userCurrent?: () => boolean) { return this.reading.navigateMessage(id, messageId, userCurrent); }
-  returnToLatest(id: string) { this.reading.returnToLatest(id); }
+  returnToLatest(id: string) {
+    const view = this.state.views[id];
+    if (!view?.passiveHistory) return this.reading.returnToLatest(id);
+    const preview = view.preview;
+    if (!preview?.history.window || preview.history.loading) return;
+    this.setSession(id, {
+      readingBookmark: undefined,
+      preview: { ...preview, history: { ...preview.history, loading: true, initialLoading: true } },
+    });
+    void this.cold.readHistoryPreview(id);
+  }
   loadLater(id: string) { return this.reading.loadLater(id); }
   loadEarlier(id: string) { return this.reading.loadEarlier(id); }
   loadInitialHistory(id: string) { return this.reading.loadInitialHistory(id); }
   searchDestination(...args: Parameters<ColdReads['searchDestination']>) { return this.cold.searchDestination(...args); }
   loadLaterPreview(id: string) { return this.cold.loadLaterPreview(id); }
   loadEarlierPreview(id: string) { return this.cold.loadEarlierPreview(id); }
+  loadHistoryStatistics(id: string) { return this.cold.loadStatistics(id); }
   private readonly catalog = new SessionCatalog({
     request: async (...args) => {
       const epoch=this.statusRepairEpoch,cut=this.statusNotifications.checkpoint();
@@ -948,7 +990,7 @@ export class AppServerClient {
     state: () => this.state,
     current: generation => this.current(generation),
     epoch: id => this.lifecycles.epoch(id),
-    publish: patch => this.publish(patch),
+    publish: patch => this.publishThreadStatuses(patch),
   });
   searchMessages(params: Extract<Request1, { method: 'session/searchMessages' }>['params'], signal?: AbortSignal) {
     return this.request({ method: 'session/searchMessages', params }, 'session_search_messages', undefined, undefined, signal);
@@ -986,7 +1028,17 @@ export class AppServerClient {
       changed = true;
       return [id, { ...view, summary: row, threadStatus }];
     }));
-    if (changed) this.publish({ sessions, views });
+    if (changed) this.publishThreadStatuses({ sessions, views });
+  }
+  private publishThreadStatuses(patch: Pick<ClientView, 'sessions' | 'views'>) {
+    const previous = this.state.views;
+    this.publish(patch);
+    if (this.state.connection !== 'connected') return;
+    for (const view of Object.values(this.state.views)) {
+      if (view.passiveHistory === 'observing' && view.threadStatus !== previous[view.id]?.threadStatus && requiresAttachment(view.threadStatus)) {
+        void this.ensureAttached(view.id, () => true).catch(() => {});
+      }
+    }
   }
   private statusInterests() {
     const ids = new Set<string>();
@@ -1081,6 +1133,34 @@ export class AppServerClient {
     const admission = await this.admitSessionOperation(id, current);
     if (!admission || !current()) throw new RequestNotDispatched('Workspace authority changed before initialization retry.');
     await this.request({ method: 'session/retryInitialization', params: { session_id: id, node_id: null } }, 'submission_intent_accepted', undefined, admission);
+  }
+  async browseHistory(id: string, current: () => boolean, attached?: (target: AttachmentTarget) => void): Promise<boolean> {
+    if (!current()) return false;
+    await this.lifecycles.command(id, { kind: 'open', observe: true, current, attached });
+    return current() && this.state.views[id]?.passiveHistory === 'observing';
+  }
+  async ensureAttached(id: string, current: () => boolean): Promise<void> {
+    const generation = this.state.generation, owner = this.sessionAdmission;
+    const initial = this.state.views[id];
+    let epoch = this.lifecycles.epoch(id);
+    if (!initial || epoch === undefined || !owner) throw new RequestNotDispatched('Session selection changed.');
+    const scope = () => {
+      const view = this.state.views[id];
+      return current() && this.current(generation) && this.sessionAdmission === owner && this.lifecycles.epoch(id) === epoch
+        && view?.attachmentIntent === 'wanted' && !view.deleting && view.attachmentIntentRevision === initial.attachmentIntentRevision
+        && (!initial.nodeId || view.nodeId === initial.nodeId)
+        && (!initial.nodeConversationId || view.nodeConversationId === initial.nodeConversationId);
+    };
+    if (!scope()) throw new RequestNotDispatched('Session selection changed.');
+    if (this.isAttachmentPreparing(id)) await this.lifecycles.waitForOpen(id);
+    if (!scope()) throw new RequestNotDispatched('Session selection changed.');
+    const view = this.state.views[id];
+    if (view.passiveHistory === 'observing' && view.nodeId && view.nodeConversationId) {
+      const opening = this.attach(id, view.nodeId, scope);
+      epoch = this.lifecycles.epoch(id) ?? epoch;
+      await opening;
+    }
+    await this.waitForAttachment(id, scope);
   }
   async attach(id: string, nodeId?: string, navigationCurrent: () => boolean = () => true, attached?: (target: AttachmentTarget) => void): Promise<void> {
     if (!navigationCurrent()) return;

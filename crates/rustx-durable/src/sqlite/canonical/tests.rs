@@ -1179,3 +1179,40 @@ fn lineage_retains_interrupted_proposal_bytes_without_relaxing_settled_arguments
             .is_err()
     );
 }
+
+#[test]
+fn fork_trace_prefix_seeks_each_branch_at_its_own_boundary() {
+    use rusqlite::StatementStatus;
+    for size in [16, 256] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fork.sqlite");
+        let root = SqliteConversationStore::open(ConversationId::generate(), &path).unwrap();
+        let seed: Vec<_> = (0..size)
+            .map(|i| user_message(&format!("question-{i}"), "seed"))
+            .collect();
+        root.initialize(&seed).unwrap();
+        let cut = root
+            .read_lineage_cut(rustx_conversation::SurfaceRevision::new(size))
+            .unwrap();
+        let child_id = ConversationId::generate();
+        SqliteConversationStore::create_fork(&path, &child_id, &cut, size / 2).unwrap();
+        let child = SqliteConversationStore::open(child_id, &path).unwrap();
+        let inherited = child.observation_fork_cut(size / 2, 0).unwrap();
+        assert_eq!(inherited.transcript_total, size / 2);
+        let conn = child.lock().unwrap();
+        let mut query = conn.prepare(super::PREFIX_TRANSCRIPT_SQL).unwrap();
+        let last: u64 = query.query_row([size / 2], |row| row.get(0)).unwrap();
+        assert_eq!(last, inherited.read.transcript);
+        assert!(query.get_status(StatementStatus::VmStep) < 300);
+        drop(query);
+        drop(conn);
+        child.accept_inbound(draft("one")).unwrap();
+        let second = child.accept_inbound(draft("two")).unwrap();
+        child.adopt_pending_batch(second.sequence, None).unwrap();
+        let conn = child.lock().unwrap();
+        let mut query = conn.prepare(super::WHOLE_LEDGER_PREFIX_SQL).unwrap();
+        let first: u64 = query.query_row([size / 2 + 1], |row| row.get(0)).unwrap();
+        assert_eq!(first, size / 2 + 1);
+        assert!(query.get_status(StatementStatus::VmStep) < 700);
+    }
+}

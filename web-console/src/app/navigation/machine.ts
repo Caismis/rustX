@@ -86,6 +86,7 @@ export type ShellNavigationEvent =
   | { type: 'SIDEBAR.DISMISS' | 'DISMISS.ERROR' }
   | { type: 'CANCEL'; pending?: Pending }
   | { type: 'SESSION.RESUME'; intent: Pending; generation: number; authority: number | undefined }
+  | { type: 'SESSION.BRANCH'; sessionId: string; conversation: string }
   | { type: 'AUTHORITY'; generation: number; authority: number | undefined };
 
 function selectedSessionDraft(context: ShellNavigationContext) {
@@ -163,7 +164,7 @@ async function prepare(input: { client: AppServerClient; host: ProductHostWorksp
       const latest = client.getSnapshot().views[sessionId];
       if (!observation.current() || !location.authorized || !latest || latest.deleting || latest.deletionRecovery) return empty;
       if (resumeBackground(latest)) {
-        try { await client.attach(sessionId, latest.nodeId, current); }
+        try { await client.browseHistory(sessionId, current); }
         catch { return { pending, route: { kind: 'session-draft', sessionId } }; }
       }
       const proof = client.getSnapshot().views[sessionId]?.attachmentObservation;
@@ -205,19 +206,31 @@ async function prepare(input: { client: AppServerClient; host: ProductHostWorksp
         const scope = new CommandSession(client, sessionId, current);
         if (!await scope.openNode(requestedNode, requestedConversation)) throw new RetiredPreparation();
       }
-      if (pending.recovery) {
-        await client.waitForAttachment(sessionId, current);
+      if (destination.command && !requestedNode && !requestedConversation && client.getSnapshot().views[sessionId]?.passiveHistory === 'observing') {
+        await client.ensureAttached(sessionId, current);
+      } else if (pending.recovery) {
+        try { await client.waitForAttachment(sessionId, current); }
+        catch (error) {
+          if (current() && client.getSnapshot().views[sessionId]?.passiveHistory === 'observing') return { pending, route: { kind: 'session-draft', sessionId } };
+          throw error;
+        }
       } else if (destination.kind === 'restore-session' && firstSubmissions(client).session(sessionId) && !['admitted', 'discarded'].includes(firstSubmissions(client).session(sessionId)!.phase)) {
         if (firstSubmissions(client).session(sessionId)!.phase === 'attaching') await client.waitForAttachment(sessionId, current);
         if (!client.isAttachmentControlCurrent(sessionId, client.getSnapshot().views[sessionId]?.attachmentObservation)) return { pending, route: { kind: 'session-draft', sessionId } };
       } else if (!client.isAttachmentControlCurrent(sessionId, client.getSnapshot().views[sessionId]?.attachmentObservation)) {
-        await new Promise<void>((resolve, reject) => {
-          void client.attach(sessionId, requestedNode, current, () => {
+        const observing = await new Promise<boolean>((resolve, reject) => {
+          const attached = () => {
             const proof = client.getSnapshot().views[sessionId]?.attachmentObservation;
             if (client.isAttachmentControlCurrent(sessionId, proof)) readyObservation = proof;
-            resolve();
-          }).then(resolve, reject);
+            resolve(false);
+          };
+          if (requestedNode || requestedConversation || destination.command || client.getSnapshot().views[sessionId]?.passiveHistory === 'capacity') {
+            void client.attach(sessionId, requestedNode, current, attached).then(() => resolve(false), reject);
+          } else {
+            void client.browseHistory(sessionId, current, attached).then(resolve, reject);
+          }
         });
+        if (observing) return { pending, route: { kind: 'session-draft', sessionId } };
       }
       if (requestedConversation && current() && client.getSnapshot().views[sessionId]?.target?.conversation_id !== requestedConversation) throw new RetiredPreparation();
     } catch (error) {
@@ -239,6 +252,8 @@ async function prepare(input: { client: AppServerClient; host: ProductHostWorksp
     if (!child) throw new RetiredPreparation();
     return { pending, warning: child.warning, route: pending.route, observation: pending.route.kind === 'session' ? client.getSnapshot().views[pending.route.sessionId]?.attachmentObservation : undefined };
   } else {
+    await client.ensureAttached(sessionId, current);
+    if (!current()) throw new RetiredPreparation();
     const scope = new CommandSession(client, sessionId, current);
     if (destination.kind === 'node') {
       if (!await scope.openNode(destination.nodeId, destination.conversationId)) throw new Error('Node navigation retired.');
@@ -269,8 +284,19 @@ async function prepare(input: { client: AppServerClient; host: ProductHostWorksp
 export const shellNavigationMachine = setup({
   types: { context: {} as ShellNavigationContext, input: {} as Input, events: {} as ShellNavigationEvent },
   actors: { authority: fromCallback<ShellNavigationEvent, { client: AppServerClient; parent: { getSnapshot(): { context: Pick<ShellNavigationContext, 'generation' | 'authority' | 'retry' | 'route' | 'draftSession' | 'pending'> }; subscribe(listener: () => void): { unsubscribe(): void } } }>(({ input, sendBack }) => {
+    let branch: { sessionId: string; conversation: string } | undefined;
     const observe = () => {
       const native = input.client.getSnapshot(), owner = input.parent.getSnapshot().context;
+      if (owner.route.kind !== 'session-draft') branch = undefined;
+      else {
+        const { sessionId } = owner.route;
+        const conversation = native.views[sessionId]?.nodeConversationId;
+        if (conversation && conversation !== branch?.conversation) {
+          const previous = branch;
+          branch = { sessionId, conversation };
+          if (previous?.sessionId === sessionId) sendBack({ type: 'SESSION.BRANCH', sessionId, conversation });
+        }
+      }
       if (native.generation !== owner.generation || native.authorityRevision !== owner.authority) sendBack({ type: 'AUTHORITY', generation: native.generation, authority: native.authorityRevision });
       else if (native.connection === 'connected' && owner.route.kind === 'session-draft' && owner.draftSession
         && !owner.pending
@@ -414,10 +440,11 @@ export const shellNavigationMachine = setup({
       // Returning or promoting the same logical editor cannot retire an
       // admitted submission. Native proof still gates executable controls.
       const control = preserveDraft ? context.control : {};
-      const restoringCommitted = returning && context.home.kind === 'session'
+      const observing = output.route.kind === 'session-draft' && context.client.getSnapshot().views[output.route.sessionId]?.passiveHistory === 'observing';
+      const restoringCommitted = observing || returning && context.home.kind === 'session'
         && 'sessionId' in output.route && context.home.sessionId === output.route.sessionId;
       const draftSession = output.route.kind === 'session-draft'
-        ? context.draftSession?.sessionId === output.route.sessionId ? context.draftSession
+        ? !observing && context.draftSession?.sessionId === output.route.sessionId ? context.draftSession
           : { sessionId: output.route.sessionId, intentRevision: context.intentRevision, wasAdmitted: restoringCommitted, intent: { recovery: true as const, destination: { kind: restoringCommitted ? 'restore-session' as const : 'session' as const, sessionId: output.route.sessionId, sidebar: false }, route: output.route, generation: output.pending.generation, authority: output.pending.authority } }
         : undefined;
       return { dismissedSidebar: undefined, retry: context.retry && output.replay ? { ...context.retry, replay: output.replay } : undefined, draftSession, binding: preserveDraft ? context.binding : context.binding + 1, control, route: output.route, pending: undefined, error: undefined,
@@ -490,6 +517,11 @@ export const shellNavigationMachine = setup({
     'SIDEBAR.DISMISS': [{ guard: 'selectedSessionDraft', actions: 'dismissSidebar' }, { guard: 'sidebar', target: '.idle', actions: 'retire' }],
     CANCEL: { guard: 'cancelling', target: '.idle', actions: 'retire' },
     AUTHORITY: { guard: 'changedAuthority', target: '.idle', actions: ['retireSettings', 'authority'] },
+    'SESSION.BRANCH': {
+      guard: ({ context, event }) => context.route.kind === 'session-draft' && context.route.sessionId === event.sessionId
+        && context.client.getSnapshot().views[event.sessionId]?.nodeConversationId === event.conversation,
+      actions: assign(({ context }) => ({ binding: context.binding + 1, control: {}, restored: undefined })),
+    },
     'SESSION.RESUME': { guard: 'resumingSession', target: '.preparing', reenter: true, actions: 'resumeSession' },
     'DISMISS.ERROR': { actions: 'dismissError' },
   },

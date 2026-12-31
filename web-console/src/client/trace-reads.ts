@@ -19,6 +19,7 @@ import {
   TRACE_WINDOW_PAGES,
   refreshTrace,
   replaceTrace,
+  restoreTraceSelection,
   selectTrace,
   traceInterestBatches,
   type TraceCache,
@@ -100,15 +101,16 @@ export class TraceReads {
     if (!previous || previous.cache.loading || previous.cache.page.next_cursor == null) return;
     const scope = this.port.coldScope(id);
     if (!scope?.current() || previous.conversationId !== scope.conversation) return;
-    const { node, conversation, current } = scope;
+    const { node, conversation } = scope;
     const { cache } = previous;
+    const current = () => scope.current() && this.port.state().views[id]?.tracePreview?.cache.epoch === cache.epoch;
     const limit = TRACE_PAGE_SIZE;
     this.port.setSession(id, { tracePreview: { ...previous, cache: { ...cache, loading: true, error: undefined, errorKind: undefined } } });
     try {
       const admission = await this.port.admit(id, current);
       if (!admission) return;
       const result = await this.port.request({ method: 'session/traceHistory', params: { session_id: id, node_id: node, before: cache.page.next_cursor, limit } }, 'session_trace_history', undefined, admission);
-      if (!current()) return;
+      if (!admission.current() || !current()) return;
       if (result.conversation_id !== conversation) throw new Error('Trace conversation changed.');
       standaloneTraceCut(result.page, conversation);
       if (result.page.next_cursor != null && result.page.next_cursor === cache.page.next_cursor) throw new Error('Historical Trace history did not advance.');
@@ -116,7 +118,7 @@ export class TraceReads {
       if (!live || live.conversationId !== conversation || live.cache.epoch !== cache.epoch) return;
       const nextCache: TraceCache = {
         ...prependTrace(live.cache, result.page, 'oldest'),
-        fields: this.durableFields(id, node, conversation, current),
+        fields: this.durableFields(id, node, conversation, scope.current),
         contentCache: this.contentCache,
       };
       this.port.setSession(id, { tracePreview: { conversationId: result.conversation_id, cache: nextCache } });
@@ -153,18 +155,18 @@ export class TraceReads {
     if (existing?.current()) return existing.work;
     const scope = this.port.coldScope(id);
     if (!scope?.current()) return;
-    const { node, conversation, current } = scope;
+    const { node, conversation } = scope;
     const initial = this.port.state().views[id]?.tracePreview;
     if (initial?.conversationId === conversation) {
       if (initial.cache.loading || initial.cache.error) return;
-      if (initial.cache.page.next_cursor == null || traceWindowReady(initial.cache.page.records)) {
+      if (initial.cache.located || initial.cache.page.next_cursor == null || traceWindowReady(initial.cache.page.records)) {
         if (!initial.cache.fields || this.durableFieldGenerations.get(initial.cache.fields) !== this.port.state().generation) {
           this.port.setSession(id, {
             tracePreview: {
               ...initial,
               cache: {
                 ...initial.cache,
-                fields: this.durableFields(id, node, conversation, current),
+                fields: this.durableFields(id, node, conversation, scope.current),
                 contentCache: this.contentCache,
               },
             },
@@ -174,17 +176,19 @@ export class TraceReads {
         return;
       }
     }
+    const load = { current: scope.current, work: Promise.resolve() };
+    const current = () => load.current() && this.previewLoads.get(id) === load;
     let admission: false | OperationAdmission = false;
     const allowed = () => !!admission && admission.current() && current();
     const publish = (cache: TraceCache) => {
       if (allowed()) this.port.setSession(id, { tracePreview: { conversationId: conversation, cache: { ...cache, contentCache: this.contentCache } } });
     };
-    const load = { current, work: Promise.resolve() };
+    this.previewLoads.set(id, load);
     load.work = (async () => {
       try {
         admission = await this.port.admit(id, current);
         if (!admission || !allowed()) return;
-        const fields = this.durableFields(id, node, conversation, current);
+        const fields = this.durableFields(id, node, conversation, scope.current);
         const latestPreview = this.port.state().views[id]?.tracePreview;
         let cache: TraceCache | undefined = latestPreview?.conversationId === conversation ? latestPreview.cache : undefined;
         if (!cache) {
@@ -193,6 +197,8 @@ export class TraceReads {
           if (result.conversation_id !== conversation) throw new Error('Trace conversation changed.');
           standaloneTraceCut(result.page, conversation);
           cache = { ...replaceTrace(result.page), fields, contentCache: this.contentCache, loading: result.page.next_cursor != null && !traceWindowReady(result.page.records) };
+          const bookmark = this.port.state().views[id]?.readingBookmark;
+          if (bookmark?.conversationId === conversation && bookmark.trace) cache = restoreTraceSelection(cache, bookmark.trace);
           publish(cache);
         } else {
           if (cache.loading || cache.error) return;
@@ -238,14 +244,13 @@ export class TraceReads {
           },
         });
       } finally {
-        if (this.previewLoads.get(id) === load) this.previewLoads.delete(id);
         const latest = this.port.state().views[id]?.tracePreview;
         if (current() && latest?.conversationId === conversation && latest.cache.loading) {
           this.port.setSession(id, { tracePreview: { ...latest, cache: { ...latest.cache, loading: false } } });
         }
+        if (this.previewLoads.get(id) === load) this.previewLoads.delete(id);
       }
     })();
-    this.previewLoads.set(id, load);
     return load.work;
   }
 
@@ -277,8 +282,13 @@ export class TraceReads {
   }
 
   private traceAuthorities = new Map<string, number>();
+  private nextAuthority(id: string) {
+    const authority = (this.traceAuthorities.get(id) ?? 0) + 1;
+    this.traceAuthorities.set(id, authority);
+    return authority;
+  }
   supersede(id: string, trace: TraceCache): TraceCache {
-    this.traceAuthorities.set(id, (this.traceAuthorities.get(id) ?? 0) + 1);
+    this.nextAuthority(id);
     this.lineageLoads.delete(id);
     return {
       ...trace,
@@ -442,8 +452,44 @@ export class TraceReads {
     }
   }
 
+  private async navigatePreview(id: string, locator?: TraceToolLocator): Promise<boolean> {
+    const scope = this.port.coldScope(id);
+    if (!scope?.current()) return false;
+    const { node, conversation } = scope;
+    const authority = this.nextAuthority(id);
+    const current = () => scope.current() && this.traceAuthorities.get(id) === authority;
+    const admission = await this.port.admit(id, current);
+    if (!admission || !current()) return false;
+    const result = locator
+      ? await this.port.request({ method: 'session/traceHistoryLocateTool', params: { session_id: id, node_id: node, locator } }, 'trace_tool_location', undefined, admission)
+      : await this.port.request({ method: 'session/traceHistory', params: { session_id: id, node_id: node, before: null, limit: TRACE_PAGE_SIZE } }, 'session_trace_history', undefined, admission);
+    if (!admission.current() || !current()) return false;
+    const location = result.type === 'trace_tool_location' ? result.location : undefined;
+    const page = result.type === 'session_trace_history' ? result.page : location?.page;
+    if (!page) throw new Error('This tool occurrence has no native execution record.');
+    if (result.type === 'session_trace_history' && result.conversation_id !== conversation) throw new Error('Trace conversation changed.');
+    standaloneTraceCut(page, conversation);
+    const previous = this.port.state().views[id]?.tracePreview?.cache;
+    let cache: TraceCache = {
+      ...replaceTrace(page, previous),
+      fields: this.durableFields(id, node, conversation, scope.current),
+      contentCache: this.contentCache,
+    };
+    if (location) {
+      cache = selectTrace({ ...cache, located: true }, location.record_id);
+      const owner = page.record_cuts?.[location.record_id];
+      if (!cache.selection?.tool || isComposedTraceId(location.record_id) && (!owner || owner.conversation_id !== conversation || owner.activation_id != null)) {
+        throw new Error('Missing original Tool record.');
+      }
+    }
+    this.previewLoads.delete(id);
+    this.port.setSession(id, { tracePreview: { conversationId: conversation, cache } });
+    return true;
+  }
+
   /** Locate the canonical Tool occurrence across the native Journal, never the loaded browser window. */
   async locateToolTrace(id: string, locator: TraceToolLocator): Promise<boolean> {
+    if (isDurableColdRead(this.port.state().views[id])) return this.navigatePreview(id, locator);
     const observation = this.port.observe(id);
     if (!observation) return false;
     const previous = this.port.state().views[id]?.trace;
@@ -460,6 +506,16 @@ export class TraceReads {
   }
 
   async returnToLatestTrace(id: string) {
+    if (isDurableColdRead(this.port.state().views[id])) {
+      const preview = this.port.state().views[id]?.tracePreview;
+      try { await this.navigatePreview(id); }
+      catch (cause) {
+        if (preview && this.port.state().views[id]?.tracePreview === preview) {
+          this.port.setSession(id, { tracePreview: { ...preview, cache: { ...preview.cache, error: rawTraceErrorDetail(cause), errorKind: classifyTraceError(cause) } } });
+        }
+      }
+      return;
+    }
     const trace = this.port.state().views[id]?.trace, observation = this.port.observe(id);
     if (!trace || !observation) return;
     this.port.setSession(id, { trace: this.supersede(id, replaceTrace({ records: [], next_cursor: null }, trace)) });
@@ -571,7 +627,7 @@ export class TraceReads {
         undefined,
         dispatchCurrent,
       );
-      if (!current()) return;
+      if (!current() || typeof dispatchCurrent === 'object' && !dispatchCurrent.current()) return;
       const cut = result.page.read_cut;
       if (result.conversation_id !== conversation || cut.conversation_id !== conversation || cut.activation_id != null) {
         throw new Error(preview ? 'Historical Trace detail source changed.' : 'Trace detail source changed.');

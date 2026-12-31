@@ -11949,6 +11949,9 @@
             "session": {
               "$ref": "#/$defs/SessionSnapshot"
             },
+            "idle_history": {
+              "type": "boolean"
+            },
             "type": {
               "type": "string",
               "const": "session"
@@ -40447,6 +40450,40 @@
               "required": [
                 "session_id",
                 "limit"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
+          "description": "Locate one executed Tool occurrence within the selected node's retained lineage.",
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "session/traceHistoryLocateTool"
+            },
+            "params": {
+              "type": "object",
+              "properties": {
+                "session_id": {
+                  "$ref": "#/$defs/SessionId"
+                },
+                "node_id": {
+                  "$ref": "#/$defs/SessionNodeId"
+                },
+                "locator": {
+                  "$ref": "#/$defs/TraceToolLocator"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "session_id",
+                "node_id",
+                "locator"
               ]
             }
           },

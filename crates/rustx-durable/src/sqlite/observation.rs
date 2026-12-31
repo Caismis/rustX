@@ -29,26 +29,7 @@ pub fn cut(
     connection: &Connection,
     conversation: &ConversationId,
 ) -> Result<ObservationReadCut, ConversationStoreError> {
-    read_cut(connection, conversation, None)
-}
-
-pub(super) fn store_cut(
-    connection: &Connection,
-    store: &super::SqliteConversationStore,
-) -> Result<ObservationReadCut, ConversationStoreError> {
-    read_cut(
-        connection,
-        &store.conversation_id,
-        Some(&store.conn.history_cache),
-    )
-}
-
-pub(super) fn read_cut(
-    connection: &Connection,
-    conversation: &ConversationId,
-    cache: Option<&super::history_cache::Owner>,
-) -> Result<ObservationReadCut, ConversationStoreError> {
-    let (read, inherited_through) = super::reading::read_cut(connection, conversation, cache)?;
+    let (read, inherited_through) = super::reading::read_cut(connection, conversation)?;
     Ok(ObservationReadCut {
         ledger_through: read.ledger_through,
         transcript_total: read.transcript_total,
@@ -386,33 +367,28 @@ fn transcript_at(
     let limit = limit(requested)?;
     let head = at.read.transcript.saturating_add(1);
     let before = before.map_or(head, crate::TranscriptCursor::get);
-    let mut statement=connection.prepare_cached("SELECT t.position,t.native_reference_kind,CASE WHEN t.native_reference_kind='message' THEN COALESCE(json_extract(t.header_json,'$.identity'),'ledger:'||t.ledger_position) ELSE COALESCE(json_extract(t.header_json,'$.reference_id'),'transcript:'||t.position) END,t.header_json,t.ledger_position,t.journal_position FROM visible_transcript t WHERE t.position<?1 AND t.position<=?2 ORDER BY t.position DESC LIMIT ?3").map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    let rows = statement
-        .query_map(
-            params![
-                seq_to_i64(before)?,
-                seq_to_i64(at.read.transcript)?,
-                limit + 1,
-            ],
-            |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                    row.get::<_, Option<Vec<u8>>>(3)?,
-                    row.get::<_, Option<u64>>(4)?,
-                    row.get::<_, Option<u64>>(5)?,
-                ))
-            },
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
+    let rows = canonical::transcript::window::rows(
+        connection,
+        canonical::transcript::window::HEADERS,
+        1..=seq_to_i64(before.min(head))? - 1,
+        limit + 1,
+        true,
+        |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<Vec<u8>>>(3)?,
+                row.get::<_, Option<u64>>(4)?,
+                row.get::<_, Option<u64>>(5)?,
+            ))
+        },
+    )?;
     let mut headers = Vec::new();
     let mut recovery_sources = Vec::new();
     let mut retained_proof_bytes = 0;
     let mut more = false;
-    for row in rows {
-        let (position, kind, id, bytes, ledger, journal) =
-            row.map_err(|error| storage(error.to_string()))?;
+    for (position, kind, id, bytes, ledger, journal) in rows {
         if headers.len() == limit {
             more = true;
             break;
@@ -1174,10 +1150,9 @@ pub fn window(
         page.next_cursor = Some(first.cursor);
     }
     let newer_cursor = super::reading::newer_cursor(
-        connection,
         &captured.read,
         page.headers.last().map(|header| header.cursor),
-    )?;
+    );
     Ok(crate::observation::ObservationWindow {
         cut: captured,
         page,
@@ -1570,6 +1545,7 @@ impl TranscriptRowProof {
 #[path = "observation_source_read_tests.rs"]
 mod source_read_tests;
 
+pub(super) use store::identity_fields_from_lengths;
 pub use store::response_identity_fields;
 
 #[cfg(any(test, feature = "test-hooks"))]

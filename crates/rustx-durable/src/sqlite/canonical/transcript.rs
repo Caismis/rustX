@@ -1,13 +1,15 @@
 //! Bounded reads of the derived transcript ordering spine and Surface boundaries.
 
+pub(in crate::sqlite) mod window;
+
 use crate::sqlite::canonical::ledger::validate_surface_revision;
 use crate::sqlite::{decode, nonnegative, provenance, seq_to_i64, storage};
 use crate::{
     ConversationStoreError, SurfaceUserMessageBoundary, SurfaceUserMessageBoundaryPage,
     TRANSCRIPT_PAGE_LIMIT_MAX, TranscriptCursor, TranscriptEntry, TranscriptItem, TranscriptPage,
 };
+use rusqlite::Connection;
 use rusqlite::OptionalExtension;
-use rusqlite::{Connection, params};
 use rustx_conversation::SurfaceRevision;
 use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::message::types::{InboundKind, MessageBlock};
@@ -151,34 +153,20 @@ pub fn load_transcript_page(
         .map(|cursor| seq_to_i64(cursor.get()))
         .transpose()?
         .unwrap_or(i64::MAX);
-    let fetch_limit = i64::try_from(limit + 1)
-        .map_err(|_| storage("transcript page limit is not representable"))?;
-    let mut statement = connection
-        .prepare(
-            "SELECT position,native_reference_kind,native_reference_id
-             FROM visible_transcript
-             WHERE position < ?1
-             ORDER BY position DESC
-             LIMIT ?2",
-        )
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("transcript page: {error}"))
-        })?;
-    let rows = statement
-        .query_map(params![before, fetch_limit], |row| {
+    let mut references = window::rows(
+        connection,
+        "t.position,t.native_reference_kind,t.native_reference_id",
+        1..=before - 1,
+        limit + 1,
+        true,
+        |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
             ))
-        })
-        .map_err(|error| {
-            crate::sqlite::sqlite_error(&error, format!("transcript page query: {error}"))
-        })?;
-    let mut references = rows
-        .map(|row| row.map_err(|error| storage(format!("transcript page row: {error}"))))
-        .collect::<Result<Vec<_>, _>>()?;
-    drop(statement);
+        },
+    )?;
 
     let has_more = references.len() > limit;
     references.truncate(limit);
@@ -230,7 +218,7 @@ pub fn inherited_transcript_through(
     connection: &Connection,
 ) -> Result<TranscriptCursor, ConversationStoreError> {
     if super::super::forks::is_fork(connection)? {
-        let (position, _) = super::super::forks::transcript_bounds(connection)?;
+        let (position, _) = super::super::forks::transcript_bounds(connection, i64::MAX)?;
         return nonnegative(position, "inherited transcript boundary").map(TranscriptCursor::new);
     }
     let position: i64 = connection

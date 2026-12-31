@@ -401,7 +401,9 @@ async fn explicit_node_switch_commits_aba_ownership_and_coalesces_exact_retireme
             b.ownership_generation
         );
         let target_b = attach(&connection, &f, 0).await;
-        let MethodResult::Session { session: selected } = call(
+        let MethodResult::Session {
+            session: selected, ..
+        } = call(
             &connection,
             8002,
             Method::SessionSwitchNode {
@@ -574,7 +576,7 @@ async fn switch_residency_settlement_survives_failure_and_lost_acknowledgement()
             let Response::Success(receipt) = response else {
                 panic!("native switch selection receipt: {response:?}");
             };
-            let MethodResult::Session { session } = receipt.result else {
+            let MethodResult::Session { session, .. } = receipt.result else {
                 panic!("native switch selection result");
             };
             assert_eq!(session.active_node, branch.active_node);
@@ -599,7 +601,7 @@ async fn switch_residency_settlement_survives_failure_and_lost_acknowledgement()
             assert_eq!(f.host.diagnostics().external_attachments, 0);
             let inspector = AppServerConnection::new(f.host.clone());
             initialize(&inspector).await;
-            let MethodResult::Session { session } = call(
+            let MethodResult::Session { session, .. } = call(
                 &inspector,
                 8101,
                 Method::SessionRead {

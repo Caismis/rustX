@@ -268,12 +268,11 @@ fn terminal_owner(
     match &event.event {
         E::HookRunSettled { run, .. } => {
             let started = format!("hook:{}:hook_run_started", run.run_id);
-            Ok(find(
-                connection,
-                "SELECT wire_sequence FROM conversation_entries WHERE event_id=?1 AND wire_sequence<?2",
-                params![started, before],
-            )?
-            .or(Some(before)))
+            Ok(
+                super::super::journal::find_event_sequence(connection, &started)?
+                    .filter(|sequence| *sequence < before)
+                    .or(Some(before)),
+            )
         }
         E::ToolExecutionStarted { .. } => {
             Ok(tool_request_owner(connection, event)?.or(Some(before)))

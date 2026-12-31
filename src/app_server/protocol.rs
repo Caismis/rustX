@@ -960,6 +960,13 @@ pub enum Method {
         before: Option<crate::observation::trace::TraceCursor>,
         limit: usize,
     },
+    /// Locate one executed Tool occurrence within the selected node's retained lineage.
+    #[serde(rename = "session/traceHistoryLocateTool")]
+    SessionTraceHistoryLocateTool {
+        session_id: SessionId,
+        node_id: SessionNodeId,
+        locator: crate::runtime_client::trace::TraceToolLocator,
+    },
     #[serde(rename = "session/traceSearch")]
     SessionTraceSearch {
         session_id: SessionId,
@@ -1714,6 +1721,7 @@ impl Method {
             | Self::SessionHistory { .. }
             | Self::SessionTraceHistory { .. }
             | Self::SessionTraceSearch { .. }
+            | Self::SessionTraceHistoryLocateTool { .. }
             | Self::SessionTraceHistoryDetail { .. }
             | Self::SessionTracePage { .. }
             | Self::SessionTraceValueRead { .. }
@@ -2355,6 +2363,8 @@ pub enum MethodResult {
     },
     Session {
         session: crate::local_runtime::session::SessionSnapshot,
+        #[serde(default,skip_serializing_if="std::ops::Not::not")]
+        idle_history: bool,
     },
     EditorPage {
         page: super::editor_read::EditorPage,

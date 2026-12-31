@@ -790,10 +790,11 @@
         "../../presentation/primitives/StatDialog",
         "../../presentation/primitives/icons",
         "../conversation-preferences",
-        "./token-format"
+        "./token-format",
+        "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "a372f2ea51f838de99cf0ba2dc801349ade5b7e955fd17233fbfb5dcced4dbc4"
+      "local_sha256": "d33af184f28f1ea27d37988190f7f03afb50e9a1f9a1af8f25207fd446042340"
     },
     {
       "commit": "687f282e8625c6b8d11ff58211a90524be2e4317",
@@ -2021,7 +2022,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "1d1b8f8eb2443096787ccb97adde4857f6666f78559e3fae2c3c5f92c1ca71b7",
+      "local_sha256": "dd53986f07a95b9bccba9969c4c44a04eb42abdef179af03dc113fc6e30cd6a1",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-workspace/src/client/WorkspacePicker.tsx",

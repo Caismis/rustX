@@ -180,5 +180,34 @@ pub fn authenticated(connection: &Connection) -> Result<RecoveryFrontier, Conver
     Ok(frontier)
 }
 
+impl super::SqliteConversationStore {
+    pub fn has_idle_history(&self) -> Result<bool, ConversationStoreError> {
+        self.read_transaction(|tx| {
+            let frontier = authenticated(tx)?;
+            if !frontier.attempts.is_empty() || !frontier.repairs.is_empty()
+                || !frontier.background.is_empty() || !frontier.subagents.is_empty()
+                || frontier.stop_boundary.is_some() || frontier.unanswered_adopted_turn.is_some()
+                || frontier.unadopted_goal_round.is_some() || frontier.continuation_task.is_some()
+                || super::observation_state::latest_compaction_operations(tx, frontier.through())?
+                    .iter().any(|status| !status.phase.is_terminal())
+            {
+                return Ok(false);
+            }
+            tx.query_row_cached(
+                "SELECT record->>'$.initialized'=1 AND record->>'$.event_seq'=?1
+                    AND (record->>'$.transcript'>0 OR coalesce(parent_through,0)>0)
+                    AND record->>'$.pending_count'=0 AND record->>'$.open_tools'=0
+                    AND NOT EXISTS(SELECT 1 FROM tasks INDEXED BY tasks_open
+                        WHERE conversation_id=rustx_conversation_row() AND status<>'terminal')
+                    AND NOT EXISTS(SELECT 1 FROM document_revisions INDEXED BY live_document_unsettled_idx
+                        WHERE scope=rustx_conversation_row() AND kind='live' AND seq=1
+                          AND json_extract(content,'$.settlement') IS NULL)
+                 FROM conversations WHERE id=rustx_conversation_row()",
+                [frontier.through()], |row|row.get(0),
+            ).map_err(|error| sqlite_error(&error,"check for idle history"))
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests;

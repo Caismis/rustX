@@ -977,7 +977,6 @@ pub fn validate_dependencies(
         scope,
         &value.read_cut,
         ResourceLimits::default(),
-        None,
     )?;
     let observed = activation_at_journal_cut(connection, value.read_cut.journal.0)?;
     if observed
@@ -1133,14 +1132,8 @@ pub fn commit(
         if !same_content || input.occupancy != existing.occupancy || input.prefix_proof.is_some() {
             return Err(invalid("reactivation changes immutable checkpoint content"));
         }
-        let cut = super::compaction_resources::cut(transaction, scope, None)?;
-        super::compaction_resources::validate(
-            transaction,
-            scope,
-            &cut,
-            ResourceLimits::default(),
-            None,
-        )?;
+        let cut = super::compaction_resources::cut(transaction, scope)?;
+        super::compaction_resources::validate(transaction, scope, &cut, ResourceLimits::default())?;
         compile_history(transaction, scope, cut.ledger, Some(existing))?;
     } else {
         if actual.as_ref().is_some_and(|p| {
@@ -1388,7 +1381,7 @@ fn native_history(
     owner: &super::history_cache::Owner,
     auxiliary: bool,
 ) -> Result<(HistoricalModelInput, ResourceReadCut), ConversationStoreError> {
-    let mut cut = super::compaction_resources::cut(connection, scope, Some(owner))?;
+    let mut cut = super::compaction_resources::cut(connection, scope)?;
     let current = current_publication(connection, &cut)?;
     let epoch = owner.capture(connection)?;
     let mut slot = owner
@@ -1620,7 +1613,7 @@ fn history_at(
     scope: &ConversationId,
     expected: &crate::projection::RequestHistoryCut,
 ) -> Result<(HistoricalModelInput, FrozenHistory), ConversationStoreError> {
-    let mut cut = super::compaction_resources::cut(connection, scope, None)?;
+    let mut cut = super::compaction_resources::cut(connection, scope)?;
     if expected.ledger > cut.ledger || expected.activation != cut.projection_activation {
         return Err(invalid(
             "request history cut disagrees with projection authority",
@@ -1809,7 +1802,7 @@ pub fn install_lineage(
                 "inherited checkpoints cannot install source-native coverage authority",
             ));
         }
-        let actual_cut = super::compaction_resources::cut(transaction, scope, None)?;
+        let actual_cut = super::compaction_resources::cut(transaction, scope)?;
         let first = first_activation(transaction, &candidate.checkpoint_id)?;
         if checkpoint.activation.checkpoint_id != candidate.checkpoint_id
             || checkpoint.activation.activation.0

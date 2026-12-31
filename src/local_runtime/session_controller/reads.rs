@@ -199,6 +199,7 @@ impl SessionController {
         reader: crate::durable::sqlite::TraceReader,
         id: &SessionId,
         node: Option<&SessionNodeId>,
+        needs_predecessor: bool,
         read: impl FnOnce(
             &crate::durable::SqliteConversationStore,
         ) -> Result<T, crate::runtime_client::RuntimeClientError>
@@ -216,11 +217,11 @@ impl SessionController {
             let (selected, access) = catalog.acquire_node_read(id, node)?;
             (
                 access,
-                selected.parent.as_ref().map(|_| selected.id.clone()),
+                (needs_predecessor && selected.parent.is_some()).then(|| selected.id.clone()),
             )
         };
         let lineage_request = match inherited {
-            Some(node) => self.lineage_request(id, &node).await,
+            Some(node) => self.lineage_predecessor(id, &node, false).await,
             None => None,
         };
         #[cfg(test)]

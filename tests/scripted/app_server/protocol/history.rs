@@ -532,7 +532,9 @@ async fn durable_session_operations_never_compose_a_runtime() {
         assert_eq!(f.manager.diagnostics(), residency_before);
         assert_eq!(connection.attachment_counts(), (0, 0));
         assert_eq!(f.provider.request_bodies(), [] as [std::string::String; 0]);
-        let MethodResult::Session { session: unchanged } = call(
+        let MethodResult::Session {
+            session: unchanged, ..
+        } = call(
             &connection,
             112,
             Method::SessionRead {
@@ -561,7 +563,7 @@ async fn durable_session_operations_never_compose_a_runtime() {
             error: RpcError { data: Some(ErrorData::UnknownSession { session_id }), .. }, ..
         }) if session_id == missing));
         assert_eq!(f.manager.diagnostics(), residency_before);
-        let MethodResult::Session { session } = call(
+        let MethodResult::Session { session, .. } = call(
             &connection,
             101,
             Method::SessionName {
@@ -2315,6 +2317,16 @@ async fn durable_trace_reads_succeed_across_unloaded_loading_loaded_and_reloaded
         )
         .await;
         f.gates[0].wait_entered().await;
+        let read = || Method::SessionRead {
+            session_id: session_id.clone(),
+        };
+        assert!(matches!(
+            call(&initial_conn, 6399, read()).await,
+            MethodResult::Session {
+                idle_history: false,
+                ..
+            }
+        ));
         f.gates[0].release();
         let mut poll = 0;
         let (request_id, live_cut) = loop {
@@ -2487,6 +2499,13 @@ async fn durable_trace_reads_succeed_across_unloaded_loading_loaded_and_reloaded
                 }
             };
 
+        assert!(matches!(
+            call(&connection, 6499, read()).await,
+            MethodResult::Session {
+                idle_history: true,
+                ..
+            }
+        ));
         verify_all_reads("unloaded/cold", connection.clone(), cold_cut.clone()).await;
         verify_all_reads("unloaded/live", connection.clone(), live_cut.clone()).await;
         assert_eq!(
@@ -2502,6 +2521,13 @@ async fn durable_trace_reads_succeed_across_unloaded_loading_loaded_and_reloaded
         let attaching =
             tokio::spawn(async move { attach_session(&worker, &loading_session).await });
         probe.before_compose.entered().await;
+        assert!(matches!(
+            call(&connection, 6498, read()).await,
+            MethodResult::Session {
+                idle_history: false,
+                ..
+            }
+        ));
         verify_all_reads("loading/cold", connection.clone(), cold_cut.clone()).await;
         verify_all_reads("loading/live", connection.clone(), live_cut.clone()).await;
         assert!(!attaching.is_finished());
@@ -3097,6 +3123,108 @@ async fn forked_lineage_ancestor_and_local_suffix_remain_readable_after_turns_on
         drop(source_store);
         connection.close();
         f.close().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cold_tool_location_resolves_only_the_selected_fork_prefix() {
+    bounded(async {
+        use crate::durable::SqliteConversationStore;
+        use crate::local_runtime::session::LineageSide;
+        use crate::runtime_client::trace::TraceToolLocator;
+        let fixture = Fixture::with_session_count(None, 1).await;
+        let source = &fixture.sessions[0];
+        let controller = fixture.manager.session_controller();
+        let access = controller.acquire_session(&source.id, None).await.unwrap();
+        let store = SqliteConversationStore::open(
+            source.active_conversation_id.clone(),
+            &access.database_path,
+        )
+        .unwrap();
+        crate::durable::sqlite::append_completed_turns(&store, 0, 2, true);
+        let messages = store.load_canonical().unwrap();
+        let closing = messages[3].id().clone();
+        let revision = store.message_append_revision(&closing).unwrap().unwrap();
+        drop((access, store));
+
+        let connection = AppServerConnection::new(fixture.host.clone());
+        initialize(&connection).await;
+        let locator = |index: usize| TraceToolLocator {
+            occurrence: crate::observation::tool::RuntimeClientToolOccurrence {
+                locator: CanonicalContentLocator::ByMessageId {
+                    message_id: messages[index].id().clone(),
+                },
+                block_index: crate::message::types::ContentBlockIndex::new(0),
+            },
+            call_id: None,
+            tool_id: None,
+        };
+        let MethodResult::TraceToolLocation {
+            location: Some(local),
+        } = call(
+            &connection,
+            712,
+            Method::SessionTraceHistoryLocateTool {
+                session_id: source.id.clone(),
+                node_id: source.active_node.clone(),
+                locator: locator(1),
+            },
+        )
+        .await
+        else {
+            panic!("local execution")
+        };
+        assert_eq!(local.page.records.last().unwrap().id, local.record_id);
+
+        let MethodResult::SessionTransition { session, .. } = call(
+            &connection,
+            713,
+            Method::SessionFork {
+                session_id: source.id.clone(),
+                node_id: Some(source.active_node.clone()),
+                surface_revision: revision,
+                boundary: CanonicalContentLocator::ByMessageId {
+                    message_id: closing,
+                },
+                side: LineageSide::After,
+            },
+        )
+        .await
+        else {
+            panic!("fork")
+        };
+        let locate = |locator| Method::SessionTraceHistoryLocateTool {
+            session_id: session.id.clone(),
+            node_id: session.active_node.clone(),
+            locator,
+        };
+        let MethodResult::TraceToolLocation {
+            location: Some(inherited),
+        } = call(&connection, 714, locate(locator(1))).await
+        else {
+            panic!("inherited execution")
+        };
+        assert_ne!(inherited.record_id, local.record_id);
+        let row = inherited.page.records.last().unwrap();
+        assert_eq!(row.id, inherited.record_id);
+        assert_eq!(row.tool, local.page.records.last().unwrap().tool);
+        let cut = &inherited.page.record_cuts[&row.id];
+        assert_eq!(cut.conversation_id, session.active_conversation_id);
+        assert_eq!(
+            cut.source_cut.as_ref().unwrap().read.conversation_id,
+            source.active_conversation_id
+        );
+        let mut wrong = locator(1);
+        wrong.call_id = Some(crate::runtime::identity::ToolCallId::new("foreign-call"));
+        for (id, invalid) in [(715, locator(5)), (716, wrong)] {
+            assert!(matches!(
+                call(&connection, id, locate(invalid)).await,
+                MethodResult::TraceToolLocation { location: None }
+            ));
+        }
+        connection.close();
+        fixture.close().await;
     })
     .await;
 }

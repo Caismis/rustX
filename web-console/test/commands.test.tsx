@@ -18,7 +18,7 @@ import { CommandPanel } from '../src/app/commands/CommandPanel';
 import { App } from '../src/app/App';
 import { OutcomeUncertain, RpcFailure } from '../src/client/errors';
 import type { MethodResult, Request, SessionNodeObservation, SessionUserMessageBoundaryObservation, UserInputBlock } from '../../protocol/app-server/v108';
-import { Server, snapshot } from './fixture';
+import { readCut, Server, snapshot } from './fixture';
 
 let server: Server;
 beforeEach(() => {
@@ -990,4 +990,45 @@ it('Retry retires queued input before dispatch without replaying the committed B
   server.held.delete('resources/read'); for(const row of server.requests.filter(row => row.request.method === 'resources/read')) server.reply(row.request); await Promise.all(reads); await refused;
   expect(methods()).not.toContain('turn/start'); expect(methods().filter(method=>method==='session/branch')).toHaveLength(1); expect(methods().filter(method=>method==='session/switchNode')).toHaveLength(1);
   expect(server.client.getSnapshot().views.A.inboundRequests).toBe(0); expect(server.client.target('A').conversation_id).toBe('conversation-branch-A');
+});
+
+it.each(['0', '1'] as const)('edits an observed message with %s inherited entries and submits only the replacement on Retry', async inherited => {
+  const { original, boundary } = nativeFixture();
+  original.transcript.source_cut = { read: readCut(), ledger_through: '1', transcript_total: '1', surface_revision: '0', inherited_through: inherited };
+  original.transcript.entries!.unshift({ cursor: '0', item: { type: 'message', message: {
+    role: 'user', source: 'human', kind: 'message', id: 'user-cut', content: [{ type: 'text', text: 'Try this' }],
+  } } });
+  server.idleHistory.add('A');
+  server.handlers.set('session/historyPage', request => {
+    if (request.method !== 'session/historyPage' || request.params.domain !== 'projections') throw Error('Unexpected history page');
+    return { type: 'checkpoint_page', page: { domain: request.params.domain, total: '0', next_offset: null, items: [], collections: [],
+      read_cut: { ...request.params.cut, source_cut: original.transcript.source_cut, domain_revisions: {}, collection_cuts: {} } } };
+  });
+  server.handlers.set('session/messageBoundary', () => ({ type: 'session_message_boundary', boundary: {
+    node_id: 'node-A', conversation_id: 'conversation-A', surface_revision: boundary.surface_revision,
+    boundary: { type: 'by_message_id', message_id: 'user-cut' },
+  } }));
+  await server.connect();
+  localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint: server.client.getSnapshot().endpoint, openViews: ['A'], route: { kind: 'session', sessionId: 'A' } }));
+  await act(async () => render(<App client={server.client} workspaceHost={server.workspaceHost} />));
+  const edit = await screen.findByRole('button', { name: 'Edit message' });
+  if (inherited === '1') {
+    expect(methods()).not.toContain('session/statistics');
+    await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'Session statistics' })));
+  }
+  await server.waitFor('session/statistics', 1);
+  await act(async () => fireEvent.click(edit));
+  const input = await screen.findByRole('textbox', { name: 'Edit your message' });
+  fireEvent.change(input, { target: { value: 'Only the replacement' } });
+  expect(methods()).not.toContain('thread/resume');
+  expect(methods()).not.toContain('session/branch');
+  const retry = screen.getByRole('button', { name: 'Retry' });
+  await act(async () => { fireEvent.click(retry); fireEvent.click(retry); });
+  await waitFor(() => expect(methods()).toContain('turn/start'));
+  const sent = await server.waitFor('turn/start', 1);
+  expect(sent.params).toMatchObject({ target: { session_id: 'A', conversation_id: 'conversation-branch-A' },
+    content: [{ type: 'text', text: 'Only the replacement' }, { type: 'upload', name: 'note.txt' }] });
+  expect(methods().filter(method => ['thread/resume', 'session/messageBoundary', 'session/branch', 'session/switchNode', 'turn/start'].includes(method)))
+    .toEqual(['thread/resume', 'session/messageBoundary', 'session/branch', 'session/switchNode', 'thread/resume', 'turn/start']);
+  expect(original.transcript.entries![0]).toMatchObject({ item: { message: { content: [{ text: 'Try this' }] } } });
 });

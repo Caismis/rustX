@@ -1003,6 +1003,7 @@ impl AppServerConnection {
                 | Method::SessionStatistics { .. }
                 | Method::SessionTraceHistory { .. }
                 | Method::SessionTraceSearch { .. }
+                | Method::SessionTraceHistoryLocateTool { .. }
                 | Method::SessionTraceHistoryDetail { .. }
                 | Method::SessionTracePage { .. }
                 | Method::SessionTraceValueRead { .. }

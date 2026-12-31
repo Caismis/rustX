@@ -353,7 +353,7 @@ url = "http://{address}/mcp"
         let thread = if matches!(scenario, Scenario::Hosted) {
             contracts::host_session(&mut peer, workspace.clone()).await
         } else {
-            let MethodResult::Session { session } = peer
+            let MethodResult::Session { session, .. } = peer
                 .rpc(Method::SessionRead {
                     session_id: fixture.sessions[0].clone(),
                 })

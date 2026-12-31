@@ -32,6 +32,7 @@ function churning(overrides?: { connection?: string }) {
     recordSubmissionIntent(...args: Parameters<AppServerClient['recordSubmissionIntent']>) {
       return AppServerClient.prototype.recordSubmissionIntent.apply(this, args);
     },
+    ensureAttached(id: string, current: () => boolean) { return this.waitForAttachment(id, current); },
     waitForAttachment: vi.fn(async (_id: string, fence: () => boolean) => {
       ops.push('waitForAttachment');
       if (!fence()) throw new Error('Conversation connection changed. Your input was not sent.');

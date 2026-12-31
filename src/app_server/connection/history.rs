@@ -9,6 +9,7 @@ use crate::app_server::rpc_error::{client_error, domain, manager_error, session_
 use crate::durable::observation::ObservationReadCut;
 use crate::durable::{ConversationStore, ObservationStore, SqliteConversationStore};
 use crate::local_runtime::session::{SessionId, SessionNodeId};
+use crate::local_runtime::session_controller::TraceFilter;
 use crate::observation::cut::ViewSources;
 use crate::runtime_client::history_observation;
 use crate::runtime_client::types::RuntimeClientError;
@@ -20,7 +21,7 @@ impl AppServerConnection {
             if query.len() > 1024 || query.trim().is_empty() {
                 return Err(domain(ErrorData::InvalidParams));
             }
-            Some(query.clone())
+            Some(TraceFilter::Search(query.clone()))
         } else {
             None
         };
@@ -140,6 +141,34 @@ impl AppServerConnection {
                     page,
                 })
             }
+            Method::SessionTraceHistoryLocateTool {
+                session_id,
+                node_id,
+                locator,
+            } => {
+                let (_, page) = self
+                    .sessions
+                    .read_lineage_trace(
+                        &session_id,
+                        Some(&node_id),
+                        None,
+                        crate::runtime_client::trace::TRACE_PAGE_LIMIT,
+                        Some(TraceFilter::Tool(locator)),
+                    )
+                    .await
+                    .map_err(session_error)?;
+                let location =
+                    page.records
+                        .last()
+                        .map(|record| record.id.clone())
+                        .map(
+                            |record_id| crate::runtime_client::trace::TraceToolLocation {
+                                record_id,
+                                page,
+                            },
+                        );
+                Ok(MethodResult::TraceToolLocation { location })
+            }
             Method::SessionTraceHistoryDetail {
                 session_id,
                 node_id,
@@ -165,6 +194,7 @@ impl AppServerConnection {
                         self.trace_reader.clone(),
                         &session_id,
                         node_id.as_ref(),
+                        true,
                         move |store| {
                             let cut = crate::runtime_client::trace_observation::history_cut(store)?;
                             crate::runtime_client::trace_observation::history_detail(
@@ -195,6 +225,7 @@ impl AppServerConnection {
                         &session_id,
                         node_id.as_ref(),
                         &cut,
+                        crate::runtime_client::trace_observation::needs_predecessor(&collection),
                         move |store, store_cut| {
                             crate::runtime_client::trace_observation::history_page(
                                 store,
@@ -232,6 +263,7 @@ impl AppServerConnection {
                         &session_id,
                         node_id.as_ref(),
                         &cut,
+                        crate::runtime_client::trace_observation::needs_predecessor(&collection),
                         move |store, store_cut| {
                             crate::runtime_client::trace_observation::history_value_read(
                                 store,
@@ -257,15 +289,21 @@ impl AppServerConnection {
             } => {
                 validate_content_read(&content_ref, offset, max_bytes)?;
                 let chunk = self
-                    .read_history_field(&session_id, node_id.as_ref(), &cut, move |store, cut| {
-                        let source = cut
-                            .source_cut
-                            .as_ref()
-                            .ok_or(RuntimeClientError::ReadCutExpired)?;
-                        store
-                            .content_read_at(&content_ref, source, offset, max_bytes)
-                            .map_err(RuntimeClientError::content_read_error)
-                    })
+                    .read_history_field(
+                        &session_id,
+                        node_id.as_ref(),
+                        &cut,
+                        false,
+                        move |store, cut| {
+                            let source = cut
+                                .source_cut
+                                .as_ref()
+                                .ok_or(RuntimeClientError::ReadCutExpired)?;
+                            store
+                                .content_read_at(&content_ref, source, offset, max_bytes)
+                                .map_err(RuntimeClientError::content_read_error)
+                        },
+                    )
                     .await?;
                 Ok(MethodResult::ContentChunk { chunk })
             }
@@ -293,6 +331,7 @@ impl AppServerConnection {
                         &session_id,
                         node_id.as_ref(),
                         &cut,
+                        false,
                         move |store, store_cut| {
                             crate::runtime_client::trace_observation::history_workflow_node(
                                 store, store_cut, &instance,
@@ -494,6 +533,7 @@ impl AppServerConnection {
                 self.trace_reader.clone(),
                 session,
                 Some(&node),
+                false,
                 move |store| read(store, upper.as_ref()),
             )
             .await
@@ -506,6 +546,7 @@ impl AppServerConnection {
         session: &SessionId,
         node: Option<&SessionNodeId>,
         cut: &ViewSources,
+        needs_predecessor: bool,
         read: impl FnOnce(&dyn ConversationStore, &ViewSources) -> Result<T, RuntimeClientError>
         + Send
         + 'static,
@@ -517,6 +558,7 @@ impl AppServerConnection {
                 self.trace_reader.clone(),
                 &session,
                 Some(&node),
+                needs_predecessor,
                 move |store| read(store, &store_cut),
             )
             .await
@@ -598,7 +640,7 @@ impl AppServerConnection {
     > {
         let header_run = run_id.clone();
         let Some(db_header) = self
-            .read_history_field(session_id, node_id, &cut, move |store, store_cut| {
+            .read_history_field(session_id, node_id, &cut, false, move |store, store_cut| {
                 crate::runtime_client::trace_observation::history_workflow_run_snapshot_header(
                     store,
                     store_cut,
@@ -616,7 +658,7 @@ impl AppServerConnection {
             return Ok(Some(hit));
         }
         let Some((header, document)) = self
-            .read_history_field(session_id, node_id, &cut, move |store, store_cut| {
+            .read_history_field(session_id, node_id, &cut, false, move |store, store_cut| {
                 crate::runtime_client::trace_observation::history_workflow_run_snapshot_document(
                     store, store_cut, &run_id,
                 )

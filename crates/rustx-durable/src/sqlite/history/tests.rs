@@ -1698,18 +1698,18 @@ fn inherited_transcript_bounds_follow_the_read_snapshot() {
         let tx = connection.transaction().unwrap();
         tx.execute_batch("SAVEPOINT transient").unwrap();
         tx.execute(hide, []).unwrap();
-        let changed = crate::sqlite::observation::store_cut(&tx, &fork).unwrap();
+        let changed = crate::sqlite::observation::cut(&tx, &fork.conversation_id).unwrap();
         assert_eq!(changed.transcript_total, 1);
         assert!(changed.inherited_through < before.inherited_through);
         tx.execute_batch("ROLLBACK TO transient; RELEASE transient")
             .unwrap();
         assert_eq!(
-            crate::sqlite::observation::store_cut(&tx, &fork).unwrap(),
+            crate::sqlite::observation::cut(&tx, &fork.conversation_id).unwrap(),
             before
         );
         tx.execute(hide, []).unwrap();
         assert_eq!(
-            crate::sqlite::observation::store_cut(&tx, &fork).unwrap(),
+            crate::sqlite::observation::cut(&tx, &fork.conversation_id).unwrap(),
             changed
         );
         tx.rollback().unwrap();

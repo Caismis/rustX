@@ -285,3 +285,49 @@ Session isolation and throwing dispatch observers. Upload carrier and Turn
 outline/navigation freshness also recheck the original actor proof after caller
 callbacks; they cannot publish or begin transfer under a revoked scope. Existing transmitted-response,
 synchronous transport failure and diagnostic-isolation tests remain unchanged.
+
+## Opening a saved Session
+
+The same Open transaction resolves `session/read` under Host admission.
+Native can report `idle_history` for an initialized, nonempty Conversation
+with an authenticated, current recovery frontier. It also checks for
+unsettled work and the manager's current activity. Unknown, active or
+interrupted work follows ordinary attachment and recovery.
+
+When the Session is quiet, the actor publishes the selected Node and
+Conversation without a runtime claim. The editor stays on its current
+binding. The client requests a bounded history window, then reads older
+pages or Trace on demand. Connection generation, actor epoch, intent
+revision, Node and Conversation fence the results. A reconnect reads the
+active Node again, even if the connection failed during preparation for
+a command. If the Conversation changed, the editor switches to that
+branch's own text and local files. A refreshed history cut invalidates
+an older Trace head. The same cut can keep a selected record and its
+loaded details with fresh read authority.
+
+When returning to a known branch, the editor can show its last window
+from the existing 1 MiB history budget while the two reads finish. That
+copy carries no read cut. A different Node or Conversation discards it.
+The first confirmed page also starts a statistics read for local history.
+For inherited history, the Session statistics button requests the exact
+totals on demand. Both paths work without an attachment.
+
+The first active status, including a request for approval, can come from
+a list, summary, notification or resync. These sources share one check
+for joining execution. A capacity refusal still permits browsing, with
+an explicit retry after capacity becomes available.
+
+An execution gesture joins the current Open or asks the actor to attach.
+Before sending, Native records the submission intent for that Node.
+The client resolves the active Node again, verifies the Conversation,
+and waits for the exact attachment, checkpoint and subscription. A
+changed selection retires the gesture. A transition first resolves the
+original message boundary and requires the new branch's own attachment
+before submitting replacement content. Uncertain replies never authorize
+a repeated operation.
+
+[Navigation tests](test/history-observation.test.ts) exercise reentry,
+ownership changes and approval notifications. The [composer](test/cold-session-navigation.test.tsx)
+and [command tests](test/commands.test.tsx) drive the actual controls
+and count native calls. The [capacity tests](test/passive-history-capacity.test.tsx)
+cover refusal, paging and Trace.

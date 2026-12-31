@@ -76,7 +76,6 @@ fn captured_history(
         scope,
         cut,
         ResourceLimits::default(),
-        None,
     )?;
     let previous = at_journal_cut(connection, cut.journal.0)?;
     if previous
@@ -167,7 +166,6 @@ fn validate_current_suffix(
         scope,
         &candidate.read_cut,
         ResourceLimits::default(),
-        None,
     )?;
     let current_history = compile_history(connection, scope, candidate.read_cut.ledger, current)?;
     complete_boundary(&current_history, offset)?;

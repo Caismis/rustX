@@ -17,9 +17,8 @@ use rustx_types::runtime::identity::{ConversationId, MessageId};
 pub(super) fn cut(
     connection: &Connection,
     conversation: &ConversationId,
-    cache: Option<&super::history_cache::Owner>,
 ) -> Result<ResourceReadCut, ConversationStoreError> {
-    let (reading, _) = super::reading::read_cut(connection, conversation, cache)?;
+    let (reading, _) = super::reading::read_cut(connection, conversation)?;
     let activation = super::projection::latest_activation(connection)?;
     Ok(ResourceReadCut {
         projection_activation: rustx_types::context::checkpoint::ProjectionActivationId(activation),
@@ -40,10 +39,9 @@ pub(super) fn validate<'a>(
     conversation: &ConversationId,
     expected: &'a ResourceReadCut,
     limits: ResourceLimits,
-    cache: Option<&super::history_cache::Owner>,
 ) -> Result<ValidatedCut<'a>, ConversationStoreError> {
     limits.validate()?;
-    let actual = cut(connection, conversation, cache)?;
+    let actual = cut(connection, conversation)?;
     if expected.conversation_id != actual.conversation_id
         || expected.ledger > actual.ledger
         || expected.journal > actual.journal
@@ -130,7 +128,7 @@ pub fn messages(
     ids: Option<&[MessageId]>,
     limits: ResourceLimits,
 ) -> Result<ResourcePage<MessageBlock>, ConversationStoreError> {
-    validate(connection, conversation, cut, limits, None)?;
+    validate(connection, conversation, cut, limits)?;
     let mut page = ResourcePage {
         rows: Vec::new(),
         bytes: 0,
@@ -212,7 +210,7 @@ pub fn events(
     after: JournalFrontier,
     limits: ResourceLimits,
 ) -> Result<ResourcePage<RuntimeEventEnvelope>, ConversationStoreError> {
-    validate(connection, conversation, cut, limits, None)?;
+    validate(connection, conversation, cut, limits)?;
     let mut query = connection.prepare_cached("SELECT wire_sequence,CASE WHEN octet_length(event_json)<=?3 THEN event_json END,octet_length(event_json),event_id,wire_conversation_id,attempt_id,turn_id FROM conversation_entries WHERE wire_sequence>?1 AND wire_sequence<=?2 ORDER BY wire_sequence LIMIT ?4")
         .map_err(|e| storage(e.to_string()))?;
     let mut rows = query
@@ -389,13 +387,7 @@ pub(super) fn dependencies<'a>(
     move |source, required| {
         let bound = match &checked {
             Some(bound) => bound,
-            None => checked.insert(validate(
-                connection,
-                scope,
-                cut,
-                ResourceLimits::default(),
-                None,
-            )?),
+            None => checked.insert(validate(connection, scope, cut, ResourceLimits::default())?),
         };
         bound.dependency(source, required)
     }

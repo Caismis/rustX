@@ -1,5 +1,6 @@
 /* Copyright (c) 2026 DeepSeek. MIT. Source-derived; see PROVENANCE.md. */
 import type { RuntimeClientContextOccupancy, ConversationStatistics, ModelUsage } from '../../../../protocol/app-server/v108';
+import { useTransition } from 'react';
 import type { Translate } from '../../locale/translation';
 import { useTranslation } from '../../locale/react';
 import { IconDatabaseOutline16, IconGaugeOutline16 } from '../../presentation/primitives/icons';
@@ -139,12 +140,16 @@ function ContextMeter({ occupancy }: { occupancy: RuntimeClientContextOccupancy 
 }
 
 /** The composer dock: native whole-conversation totals and current context reading. */
-export function ConversationStats({ statistics, occupancy }: { statistics?: ConversationStatistics | null; occupancy?: RuntimeClientContextOccupancy | null }) {
+export function ConversationStats({ statistics, occupancy, load }: { statistics?: ConversationStatistics | null; occupancy?: RuntimeClientContextOccupancy | null; load?: () => Promise<void> }) {
   const tx = useTranslation();
+  const [pending, start] = useTransition();
   const [{ performanceUsage }] = useConversationPreferences();
   const compact = performanceUsage === 'compact';
-  const empty = !statistics && !occupancy;
+  const empty = !statistics && !occupancy && !load;
   return <div className={dockClass} aria-hidden={empty || undefined} aria-label={empty ? undefined : tx('agent:usage.session-title')} data-composer-dock="">
+    {load && !statistics && <button type="button" className={pillClass} disabled={pending} onClick={() => start(load)}>
+      <IconGaugeOutline16/>{tx('agent:usage.session-title')}
+    </button>}
     {statistics && <ActivityPill statistics={statistics} compact={compact}/>}
     {statistics && <UsagePill statistics={statistics} compact={compact}/>}
     {occupancy && <ContextMeter occupancy={occupancy}/>}

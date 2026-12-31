@@ -213,7 +213,10 @@ impl AppServerConnection {
                             .set_current_node(&target.session_id, &node_id)
                             .await
                             .map_err(session_error)?;
-                        Ok(MethodResult::Session { session })
+                        Ok(MethodResult::Session {
+                            session,
+                            idle_history: false,
+                        })
                     }
                     .await;
                     release_route(&host, &routes, &route);
@@ -422,13 +425,41 @@ impl AppServerConnection {
                 .expect("one Session summary");
                 Ok(MethodResult::SessionSummary { summary })
             }
-            Method::SessionRead { session_id } => Ok(MethodResult::Session {
-                session: self
+            Method::SessionRead { session_id } => {
+                use crate::local_runtime::session_runtime_manager::status::ThreadRuntimeStatus;
+                let session = self
                     .sessions
                     .read_session(&session_id)
                     .await
-                    .map_err(session_error)?,
-            }),
+                    .map_err(session_error)?;
+                let idle_history = self
+                    .sessions
+                    .read_history(
+                        &session_id,
+                        &session.active_node,
+                        crate::durable::SqliteConversationStore::has_idle_history,
+                    )
+                    .await
+                    .is_ok_and(|(id, idle)| idle && id == session.active_conversation_id)
+                    && self
+                        .host
+                        .manager()
+                        .thread_status(
+                            session.active_conversation_id.clone(),
+                            StatusRead::Immediate,
+                        )
+                        .await
+                        .is_ok_and(|entry| {
+                            matches!(
+                                entry.status,
+                                ThreadRuntimeStatus::NotLoaded | ThreadRuntimeStatus::Idle
+                            )
+                        });
+                Ok(MethodResult::Session {
+                    session,
+                    idle_history,
+                })
+            }
             Method::SessionCreate {
                 mut settings,
                 input_references,
@@ -458,6 +489,7 @@ impl AppServerConnection {
                 transition(result, &self.sessions, self.host.manager()).await
             }
             Method::SessionName { session_id, name } => Ok(MethodResult::Session {
+                idle_history: false,
                 session: self
                     .sessions
                     .rename_session(&session_id, &name)

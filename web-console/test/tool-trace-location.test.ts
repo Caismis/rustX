@@ -140,3 +140,92 @@ it('lifecycle-only interest pages cannot resume or extend a historical landing',
   expect(next.page.records.map(row => row.id)).toEqual(['trace:7']);
   expect(next.selection?.state).toBe('completed'); expect(next.located).toBe(true);
 });
+
+async function browse() {
+  server = new Server();
+  await server.connect();
+  server.idleHistory.add('A');
+  expect(await server.client.browseHistory('A', () => true)).toBe(true);
+  const cut = checkpoint(server.snapshots.get('A')!).read_cut;
+  const preview = () => server.client.getSnapshot().views.A.tracePreview?.cache;
+  return { cut, preview };
+}
+
+it('locates an inherited Tool with its original cut, pages back and returns to latest without attachment', async () => {
+  const { cut, preview } = await browse();
+  const id = 'trace:18446744073709551623';
+  const source = { ...cut, through: '7' };
+  server.handlers.set('session/traceHistoryLocateTool', request => {
+    expect(request.params).toEqual({ session_id: 'A', node_id: 'node-A', locator });
+    return { type: 'trace_tool_location', location: { record_id: id, page: {
+      read_cut: cut, records: [traceTool(7, { id, position: id })], record_cuts: { [id]: source }, next_cursor: id,
+    } } };
+  });
+  server.handlers.set('session/traceHistory', request => {
+    if (request.method !== 'session/traceHistory') throw Error('history');
+    const older = request.params.before === id;
+    return { type: 'session_trace_history', conversation_id: 'conversation-A',
+      page: { read_cut: cut, records: [traceTool(older ? 6 : 999)], next_cursor: null } };
+  });
+  expect(await server.client.locateToolTrace('A', locator)).toBe(true);
+  await server.client.loadInitialTrace('A');
+  expect(preview()?.selection?.id).toBe(id);
+  expect(preview()?.readCuts?.[id]).toEqual(source);
+  expect(preview()?.fields).toBeTruthy();
+  expect(server.requests.filter(r => r.request.method === 'session/traceHistory')).toHaveLength(0);
+  await server.client.loadEarlierTrace('A');
+  expect(preview()?.page.records.map(row => row.id)).toEqual(['trace:6', id]);
+  expect(preview()?.selection?.id).toBe(id);
+  server.held.add('session/traceHistory');
+  const latest = server.client.returnToLatestTrace('A');
+  const request = await server.waitFor('session/traceHistory', 2);
+  expect(preview()?.selection?.id).toBe(id);
+  server.reply(request);
+  await latest;
+  expect(preview()?.located).toBeUndefined();
+  expect(preview()?.page.records.map(row => row.id)).toEqual(['trace:999']);
+  expect(server.requests.filter(r => ['thread/resume', 'session/trace', 'session/traceLocateTool'].includes(r.request.method))).toHaveLength(0);
+});
+
+it('rejects a cold Tool location with foreign evidence and drops a revoked reply', async () => {
+  const { cut, preview } = await browse();
+  await server.client.loadInitialTrace('A');
+  const before = preview();
+  server.handlers.set('session/traceHistoryLocateTool', () => ({ type: 'trace_tool_location', location: {
+    record_id: 'trace:7', page: { read_cut: { ...cut, conversation_id: 'foreign' }, records: [traceTool(7)] },
+  } }));
+  await expect(server.client.locateToolTrace('A', locator)).rejects.toThrow('cut');
+  expect(preview()).toBe(before);
+  let authorized = true;
+  server.client.setSessionAdmission(async (_id, current) => ({ current: () => authorized && current(), validate: async () => authorized }));
+  server.held.add('session/traceHistoryLocateTool');
+  const pending = server.client.locateToolTrace('A', locator);
+  const request = await server.waitFor('session/traceHistoryLocateTool', 2);
+  authorized = false;
+  server.reply(request);
+  expect(await pending).toBe(false);
+  expect(preview()).toBe(before);
+});
+
+it('fences a delayed cold Trace head and older Tool lookup after a newer landing', async () => {
+  const { cut, preview } = await browse();
+  server.held.add('session/traceHistory');
+  server.held.add('session/traceHistoryLocateTool');
+  const head = server.client.loadInitialTrace('A');
+  const oldHead = await server.waitFor('session/traceHistory', 1);
+  const first = server.client.locateToolTrace('A', locator);
+  const oldTool = await server.waitFor('session/traceHistoryLocateTool', 1);
+  const second = server.client.locateToolTrace('A', { ...locator, call_id: 'second' });
+  const freshTool = await server.waitFor('session/traceHistoryLocateTool', 2);
+  server.handlers.set('session/traceHistoryLocateTool', () => ({ type: 'trace_tool_location', location: {
+    record_id: 'trace:8', page: { read_cut: cut, records: [traceTool(8)] },
+  } }));
+  server.reply(freshTool);
+  expect(await second).toBe(true);
+  server.reply(oldTool);
+  expect(await first).toBe(false);
+  server.reply(oldHead);
+  await head;
+  expect(preview()?.selection?.id).toBe('trace:8');
+  expect(preview()?.located).toBe(true);
+});

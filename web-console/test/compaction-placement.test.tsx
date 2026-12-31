@@ -132,3 +132,50 @@ it('clears a projection history error and blocks navigation and duplicate retrie
     expect(ui.result.current.earlier).toBeTypeOf('function');
   } finally { server.client.disconnect(); }
 });
+
+it('pages byte-limited summaries at the idle history cut, retains the active checkpoint and never resumes execution', async () => {
+  const server = new Server();
+  await server.connect();
+  try {
+    server.idleHistory.add('A');
+    const read = readingWindow({ entries: [] }).cut;
+    const source_cut = { read, ledger_through: read.ledger_through, transcript_total: read.transcript_total, surface_revision: read.surface_revision, inherited_through: '0' };
+    const read_cut = { source_cut, conversation_id: read.conversation_id, through: read.journal, domain_revisions: {}, collection_cuts: {} };
+    server.handlers.set('session/history', () => ({ type: 'session_history', conversation_id: read.conversation_id,
+      window: readingWindow({ source_cut, entries: [entry('19', 'Latest answer')] }) }));
+    const heads = Array.from({ length: 19 }, (_, i) => marker(String(19 - i), String(19 - i)).head);
+    const offsets: number[] = [];
+    server.handlers.set('session/historyPage', request => {
+      if (request.method !== 'session/historyPage') throw Error('method');
+      const { domain, offset, limit, cut } = request.params;
+      expect(cut).toEqual({ conversation_id: read.conversation_id, through: read.through });
+      expect(domain).toEqual('projections');
+      offsets.push(offset);
+      const items = heads.slice(offset, offset + Math.min(5, limit)).map((value, i) => ({
+        value, identity: value.activation_id, offset: String(offset + i), content: [], deferred: false,
+      }));
+      const next = offset + items.length;
+      return { type: 'checkpoint_page', page: { read_cut, domain, total: String(heads.length), items, next_offset: next < heads.length ? String(next) : null } };
+    });
+    await server.client.browseHistory('A', () => true);
+    const ui = renderHook(() => useCompactionHistory(server.client, 'A', true));
+    await waitFor(() => expect(ui.result.current.markers.map(item => item.head)).toEqual(heads.slice(0, 16).reverse()));
+    const card = render(<CompactionCheckpoint head={ui.result.current.markers.at(-1)!.head}/>);
+    fireEvent.click(card.getByRole('button', { name: 'Context compacted · View compaction summary' }));
+    expect(card.getByText('Summary 19')).toBeTruthy();
+    ui.rerender();
+    expect(offsets).toEqual([0, 5, 10, 15]);
+    await act(async () => ui.result.current.earlier!());
+    await waitFor(() => expect(ui.result.current.markers.map(item => item.head)).toEqual([...heads.slice(16).reverse(), heads[0]!]));
+    expect(ui.result.current.earlier).toBeUndefined();
+    await act(async () => ui.result.current.later!());
+    await waitFor(() => expect(ui.result.current.markers.map(item => item.head)).toEqual(heads.slice(0, 16).reverse()));
+    expect(offsets).toEqual([0, 5, 10, 15, 16, 0, 5, 10, 15]);
+    server.held.add('session/historyPage');
+    await act(async () => ui.result.current.earlier!());
+    const pending = await server.waitFor('session/historyPage', offsets.length + 1);
+    await act(async () => { await server.client.release('A'); server.reply(pending); });
+    expect(ui.result.current.markers).toEqual([]);
+    expect(server.requests.filter(({ request }) => ['thread/resume', 'session/projections'].includes(request.method))).toEqual([]);
+  } finally { server.client.disconnect(); }
+});

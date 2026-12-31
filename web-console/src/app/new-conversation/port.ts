@@ -38,7 +38,7 @@ export function firstSubmitPort(client: AppServerClient, host: ProductHostWorksp
         (await client.request({ method: 'session/read', params: { session_id: id } }, 'session', undefined, current)).session.active_node;
       const sameNode = () => current() && (client.getSnapshot().views[id]?.nodeId ?? node) === node;
       await client.recordSubmissionIntent(id, node, sameNode);
-      await client.waitForAttachment(id, sameNode);
+      await client.ensureAttached(id, sameNode);
       requireCurrent();
       if (client.getSnapshot().views[id]?.nodeId !== node) throw new Error('Submission node changed. Inspect the Session; do not replay.');
       const attached = client.target(id);

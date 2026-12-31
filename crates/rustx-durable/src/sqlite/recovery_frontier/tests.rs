@@ -369,3 +369,83 @@ fn reopened_store_keeps_settled_request_and_exact_adoption_task() {
     });
     rejected(&store, "adoption task pointer");
 }
+
+#[test]
+fn idle_history_requires_an_existing_quiet_and_authenticated_conversation() {
+    use crate::InboxStore;
+    let store = store();
+    store.initialize(&[]).unwrap();
+    assert!(!store.has_idle_history().unwrap());
+    super::super::append_completed_turns(&store, 0, 1, true);
+    assert!(store.has_idle_history().unwrap());
+    let request = store.accept_inbound(draft("next")).unwrap();
+    assert!(!store.has_idle_history().unwrap());
+    store.adopt_pending_batch(request.sequence, None).unwrap();
+    assert!(!store.has_idle_history().unwrap());
+    let attempt = response_start(&store, "interrupt");
+    assert!(!store.has_idle_history().unwrap());
+    response_message(&store, &attempt, "answer");
+    response_complete(&store, &attempt);
+    assert!(store.has_idle_history().unwrap());
+    replace_frontier(&store, |frontier| {
+        frontier["event"] = serde_json::json!("wrong");
+    });
+    assert!(store.has_idle_history().is_err());
+}
+
+#[test]
+fn idle_history_requires_settled_seed_tool_calls_even_without_an_attempt() {
+    let store = store();
+    let (proposal, _) = derived_enrichment_proposal();
+    store.initialize(&[proposal]).unwrap();
+    assert_eq!(store.unsettled_canonical_tool_calls(None).unwrap().len(), 1);
+    assert!(!store.has_idle_history().unwrap());
+}
+
+#[test]
+fn idle_history_waits_for_independent_compaction_settlement() {
+    use crate::JournalStore;
+    use rustx_types::context::operation::{
+        CompactionMode, CompactionOperationPhase, CompactionOperationStatus,
+    };
+    use rustx_types::runtime::identity::CompactionOperationId;
+    let store = store();
+    store.initialize(&[user_message("prompt", "seed")]).unwrap();
+    assert!(store.has_idle_history().unwrap());
+    let operation_id = CompactionOperationId::new("idle-proactive");
+    let update = |phase| {
+        envelope(
+            store.conversation_id(),
+            "",
+            None,
+            RuntimeEvent::CompactionOperationUpdated {
+                status: CompactionOperationStatus {
+                    operation_id: operation_id.clone(),
+                    admission_generation: 1,
+                    triggering_attempt_id: None,
+                    waiting_attempt_id: None,
+                    phase,
+                    accepted_fragments: 0,
+                    diagnostic: None,
+                },
+            },
+        )
+    };
+    let started = envelope(
+        store.conversation_id(),
+        "",
+        None,
+        RuntimeEvent::CompactionStarted {
+            operation_id: operation_id.clone(),
+            mode: CompactionMode::Proactive,
+        },
+    );
+    store
+        .append_compaction_admission(started, update(CompactionOperationPhase::Generating))
+        .unwrap();
+    assert!(!store.has_idle_history().unwrap());
+    store
+        .append_event(update(CompactionOperationPhase::NoEffect))
+        .unwrap();
+    assert!(store.has_idle_history().unwrap());
+}

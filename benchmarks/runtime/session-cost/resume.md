@@ -36,17 +36,94 @@ tool call, compaction or edit. The stored selection identifies the messages
 the provider saw. A new projection of today's history may differ. We use
 that selection for both targeted reads and complete reconstruction.
 
+## What opens without a runtime
+
+Pi Durable exposes [entries and watch](https://github.com/earendil-works/pi/blob/d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb/packages/durable/src/harness/harness.ts#L166-L191)
+separately from [task resumption](https://github.com/earendil-works/pi/blob/d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb/packages/durable/src/harness/harness.ts#L329-L337).
+In rustX, [opening a saved session](../../../web-console/SESSION-LIFECYCLE.md#opening-a-saved-session)
+resolves the authorized branch. A status of `notLoaded` alone tells us
+nothing about outstanding work. The [store](../../../crates/rustx-durable/src/sqlite/recovery_frontier.rs)
+checks the journal anchor and pending work in one read transaction.
+Unanswered inputs, tool calls awaiting a result, live documents, open
+tasks and unfinished compaction can all require recovery. The
+[App Server](../../../src/app_server/connection/catalog.rs) also checks
+the active conversation and current runtime status. An inconclusive
+check takes the ordinary attachment path.
+
+For quiet history, the browser reads 32 entries per page. It may fill a
+sparse window with up to 16 pages. Opening Trace uses its own cursor.
+The display needs no runtime, checkpoint subscription, model call or
+complete request reconstruction. This is a snapshot. An active status
+moves the view to a live subscription. Reconnecting renews the read.
+The [summary reader](../../../src/runtime_client/history_observation.rs)
+pages compression markers at the transcript cut. An exact tool jump
+can cross more ancestors than one list page. It stops at the retained
+execution and uses that record's original cut.
+[Native tests](../../../tests/scripted/app_server/protocol/history.rs)
+hold execution loading and check which reads succeed with zero claims.
+
+The [statistics reader](../../../crates/rustx-durable/src/sqlite/observation_statistics.rs)
+uses a checkpoint every 64 journal entries plus the remaining local
+events. Before the first checkpoint it folds the inherited turns.
+[Occupancy](../../../crates/rustx-durable/src/sqlite/observation_occupancy.rs)
+also consults the parent when there is no local reading. To avoid
+expanding a parent just to display a window, the browser asks for
+inherited totals only on a click on Session statistics. The ordinary
+local case updates the meter after the first page. Returning to a
+recent branch reuses the existing display budget while checking its
+identity again. No cached text authorizes paging or execution.
+
+### Cold window cost
+
+The [page reader](../../../crates/rustx-durable/src/sqlite/canonical/transcript/window.rs)
+seeks the local ordered index and walks only the required branch segments.
+Each ancestor has a frozen physical cutoff, ledger ordinal and journal
+boundary. A later parent write cannot expand the child's range.
+The [branch queries](../../../crates/rustx-durable/src/sqlite/forks.rs)
+seek the first excluded message by ordinal. Its journal bound is useful
+only when the adjacent wire entry confirms the ordering. A visible
+terminal can still follow the last retained message. The reader checks
+its predecessor and membership against the frozen branch.
+
+The ordinary work consists of index seeks, walking the branch chain and
+reading the window. Sorting the chain costs at most `O(d log d)` for
+depth `d`. A selected response can require a further walk of that chain
+and the facts of its own attempt. The [page owner](../../../crates/rustx-durable/src/sqlite/forks/page.rs)
+checks the selected identity, tool call, block and occurrence. Browsing
+does not certify every unrelated body. Complete audits retain those checks.
+
+The [SQLite work tests](../../../crates/rustx-durable/src/sqlite/reading/tests.rs)
+measure the engine with fresh readers, including the extra pagination row.
+These are VM steps, separate from browser timing.
+
+| Fixed request | Small history | Larger history |
+| --- | ---: | ---: |
+| First eight entries at the root, 32 then 320 messages | 1,387 | 1,387 |
+| Same request after five forks | 6,529 | 6,529 |
+| Two visible rows with 4 then 160 excluded parent attempts | 1,522 | 1,522 |
+| Same window with those attempts appended after the fork | 1,468 | 1,468 |
+| Three terminal rows from 8 then 80 attempts, page query alone | 557 | 557 |
+
+The last row excludes the exact total. The total starts from local
+transcript ranks, subtracts noninherited events and adds eligible
+terminals. The indexes still examine those special events in the
+retained range. A dense gap of hidden control events also costs more
+to cross. The worst case for mixed history therefore grows with the
+number of those events. We removed the separate transcript count cache.
+A proposed shortcut saved the last terminal, a rank sum and a count on
+the child. In a SQLite probe, changing an interior terminal into a
+configuration event preserved all three hints. The shortcut reported six
+visible entries where the read transaction saw five. We kept the exact
+query and added no durable hints.
+
 ## What must finish before the first send
 
-[Opening a conversation](../../../web-console/src/client/app-server.ts)
-attaches to a runtime. The [manager](../../../src/local_runtime/session_runtime_manager/lifecycle.rs)
+The [manager](../../../src/local_runtime/session_runtime_manager/lifecycle.rs)
 returns a resident runtime or joins a load in progress. On a cold attach,
 [bootstrap](../../../src/runtime/conversation_runtime/bootstrap.rs) verifies
 the seed, claims the runtime, reconciles interruptions and checks the last
-permission reminder against the active projection. An idle session can
-have a pending interaction or a tool result waiting for settlement.
-Showing a page alone cannot authorize another execution. The user can
-read older pages and trace details without repeating that startup sequence.
+permission reminder against the active projection. The command must have
+the correct authority, target and subscription before dispatch.
 
 The session composer used to read the bootstrap messages, then supply
 them to initialization for verification. SQLite now owns that read and
@@ -88,7 +165,7 @@ unchanged.
 | Owner | Reusable data | Limits |
 | --- | --- | --- |
 | [Session manager](../../../src/local_runtime/session_runtime_manager/lifecycle.rs) | One resident runtime or loading operation per bound conversation | Binding and retirement govern attachment. An old incarnation cannot authorize commands. |
-| [History owner](../../../crates/rustx-durable/src/sqlite/history_cache.rs) | Ordered branch segments, transcript bounds, verified originals and a projected prefix in the same store | The epoch follows local history mutations, rollback and SQLite data or schema version changes. Proofs learned during a dirty lease cannot be published as stable. A projection also has to match its origin and frontier. |
+| [History owner](../../../crates/rustx-durable/src/sqlite/history_cache.rs) | Ordered branch segments, verified originals and a projected prefix in the same store | The epoch follows local history mutations, rollback and SQLite data or schema version changes. Proofs learned during a dirty lease cannot be published as stable. A projection also has to match its origin and frontier. |
 | [Frozen parent reader](../../../crates/rustx-durable/src/sqlite/forks.rs) | Up to 16 file identities and immutable parent cuts, including the parent, ledger, physical, journal and projection bounds | Concurrent misses share the in-flight result. Failed loads are evicted. Later appends outside the cut leave the inherited history unchanged. A new file or changed cut has a different key. This relies on immutability of committed parent facts. |
 | [Trace reader](../../../crates/rustx-durable/src/sqlite/schema.rs) | One read-only handle per App Server connection | Conversation, file identity, access and external version must match. Authorization and lifecycle checks still run for each call. |
 | [Request inspector](../../../crates/rustx-durable/src/sqlite/observation_request/frozen_read.rs) | A complete detail, a message window and a field-only read, each bound to its start. A covered window can serve smaller requests. | The pinned SQLite version and local change count invalidate all three and the prefix proof together. The full detail survives paging or looking up the preceding prompt. The current cut still limits the result. |
@@ -179,3 +256,21 @@ remote provider.
 - [TraceReader](../../../crates/rustx-durable/src/sqlite/schema.rs) owns file reuse. The same tests check overlapping ranges share one complete reconstruction, a write forces another reconstruction, and catalog damage fails the read. They also cover file replacement at the same cut and compare warm and fresh access after a permission change.
 - The same suite crosses an installed checkpoint and its suffix on a cold read. It also checks a skipped aborted answer and reads a tool field by ordinal before and after full inspection. The value, collections and truncation flag must agree.
 - The [initialization tests](../../../crates/rustx-durable/src/sqlite/canonical/tests/initialization_state.rs) exercise complete and partial ancestor seeds, duplicate positions and a missing final ordinal outside the requested page. An index count alone would miss the last case.
+
+
+### What the browser tests establish
+
+[SessionLifecycle](../../../.agents/skills/verify-session-lifecycle/model)
+models catalog visibility, frozen export and deletion. The Lean proof
+conserves the frozen workset across cleanup. [WebProjection](../../../.agents/skills/verify-request-input/model/WebProjection.lean)
+proves queue, paging and receipt properties under its adoption model.
+Neither model simulates the WebSocket or the browser's Open transaction.
+[Real lifecycle actors](../../../web-console/test/history-observation.test.ts)
+exercise delayed replies, selection changes, reconnect and approval
+status arriving in either order. [Draft tests](../../../web-console/test/cold-session-navigation.test.tsx)
+switch branches during reconnect and check unsent text and local files.
+The [editor test](../../../web-console/test/commands.test.tsx)
+counts branch and send calls and inspects the content sent to the child.
+The [store tests](../../../crates/rustx-durable/src/sqlite/recovery_frontier/tests.rs)
+cover independent compaction, pending input, missing tool results and a
+damaged journal anchor. These are implementation checks.

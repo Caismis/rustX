@@ -133,6 +133,7 @@ async fn cold_statistics_read_model(
                 reader.clone(),
                 &session.id,
                 Some(&session.active_node),
+                crate::runtime_client::trace_observation::needs_predecessor(domain),
                 move |store| {
                     crate::runtime_client::trace_observation::history_value_read(
                         store,

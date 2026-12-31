@@ -290,6 +290,102 @@ pub fn header(
     Ok(value)
 }
 
+fn anchors(
+    connection: &Connection,
+    cut: &ObservationReadCut,
+    query: &TraceFactQuery,
+) -> Result<Vec<TraceFactHeader>, ConversationStoreError> {
+    let order = if query.ascending { "ASC" } else { "DESC" };
+    let sql = format!(
+        "SELECT wire_sequence FROM entries INDEXED BY entries_journal_trace_anchors_idx
+         WHERE conversation_id=rustx_conversation_row() AND trace_anchor_total IS NOT NULL
+           AND wire_sequence>?1 AND wire_sequence<=?2
+           AND (event_kind_key NOT IN ('hook_run_started','hook_run_settled')
+                OR coalesce(event_json->>'$.event.run.ledger_position',0)<=?3)
+         ORDER BY wire_sequence {order}"
+    );
+    let through = query.before.map_or(cut.read.journal, |before| {
+        cut.read.journal.min(before.saturating_sub(1))
+    });
+    let mut statement = connection
+        .prepare_cached(&sql)
+        .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+    let rows = statement
+        .query_map(params![query.after, through, cut.ledger_through], |row| {
+            row.get(0)
+        })
+        .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+    let mut page = Vec::with_capacity(query.limit);
+    for sequence in rows {
+        let sequence = sequence.map_err(|error| super::sqlite_error(&error, error.to_string()))?;
+        let fact = header(connection, sequence, through)?;
+        if !fact.kind.is_anchor() {
+            return Err(storage("Trace anchor index disagrees with Journal fact"));
+        }
+        if fact.owner_anchor == Some(sequence) {
+            page.push(fact);
+            if page.len() == query.limit {
+                break;
+            }
+        }
+    }
+    Ok(page)
+}
+
+fn owner_index(kind: TraceFactKind) -> Option<(&'static str, String)> {
+    use TraceFactKind as K;
+    let same = |columns: &str| {
+        format!(
+            " AND ({columns})=(SELECT {columns} FROM conversation_entries WHERE wire_sequence=?6)"
+        )
+    };
+    Some(match kind {
+        K::AttemptCompleted
+        | K::AttemptFailed
+        | K::AttemptCancelled
+        | K::AttemptTimedOut
+        | K::AttemptLimitExceeded => ("entries_journal_attempt_kind_idx", same("attempt_key")),
+        K::TurnCompleted => ("entries_journal_step_kind_idx", same("attempt_key,turn_key")),
+        K::ToolExecutionStarted | K::ToolExecutionCompleted | K::ToolExecutionFailed => (
+            "entries_journal_observation_tool_idx",
+            " AND event_tool_call_id IS NOT NULL AND (event_tool_call_id,attempt_key) IS
+                   (SELECT event_tool_call_id,attempt_key FROM conversation_entries WHERE wire_sequence=?6)".into(),
+        ),
+        K::ToolMessageCommitted => ("entries_journal_message_id_kind_idx", " AND event_message_id=(
+                    SELECT result.message_id FROM conversation_entries anchor
+                    CROSS JOIN conversation_entries assistant ON assistant.message_ordinal=anchor.observation_tool_ledger
+                    CROSS JOIN entries result INDEXED BY entries_tool_result_idx ON result.conversation_id=anchor.conversation_id
+                    WHERE anchor.wire_sequence=?6 AND anchor.observation_tool_phase=1
+                      AND CASE WHEN json_valid(result.message_json) THEN json_extract(result.message_json,'$.role') END='tool'
+                      AND json_extract(result.message_json,'$.occurrence.assistant_message_id')=assistant.message_id
+                      AND json_extract(result.message_json,'$.occurrence.block_index')=anchor.observation_tool_block
+                )".into()),
+        K::ModelRequestCompleted | K::ModelRequestFailed => {
+            ("entries_journal_request_id_kind_idx", same("event_request_id"))
+        }
+        K::CompactionCompleted
+        | K::CompactionFailed
+        | K::CompactionCancelled
+        | K::CompactionSkipped
+        | K::CompactionOperationUpdated => (
+            "entries_journal_compaction_operation_kind_idx",
+            same("event_operation_id"),
+        ),
+        K::BackgroundTerminalPublished => (
+            "entries_journal_execution_id_kind_idx",
+            same("event_execution_id"),
+        ),
+        K::SubagentTerminalPublished | K::SubagentTerminalSettled => {
+            ("entries_journal_subagent_id_kind_idx", same("event_subagent_id"))
+        }
+        K::InteractionSettled => (
+            "entries_journal_interaction_id_kind_idx",
+            same("event_interaction_id"),
+        ),
+        _ => return None,
+    })
+}
+
 #[allow(clippy::too_many_lines)]
 pub fn facts(
     connection: &Connection,
@@ -304,6 +400,9 @@ pub fn facts(
         return Err(ConversationStoreError::InvalidReference(
             "invalid bounded Trace fact query".into(),
         ));
+    }
+    if matches!(query.scope, TraceFactScope::All) && query.kinds == TraceFactKind::anchors() {
+        return anchors(connection, cut, query);
     }
     let through = cut.read.journal;
     let owner = match query.scope {
@@ -342,20 +441,25 @@ pub fn facts(
             && query.kinds.iter().all(|kind| kind.is_anchor());
         let execution_start = owner.is_none() && *kind == TraceFactKind::ToolExecutionStarted;
         let check_owner = owner.is_some() || standalone_hook || execution_start;
-        let sql = format!(
-            "SELECT wire_sequence FROM entries INDEXED BY {index} WHERE conversation_id=rustx_conversation_row() AND {column}=?1
-             AND wire_sequence<?2 AND wire_sequence>?3 AND wire_sequence<=?4 {filter}
-             ORDER BY wire_sequence {order} LIMIT ?5",
-            index = if request {
+        let (index, scope) = owner.and_then(|_| owner_index(*kind)).unwrap_or_else(|| {
+            let index = if request {
                 "entries_journal_primary_request_kind_idx"
             } else {
                 "entries_journal_kind_idx"
-            },
-            column = if request {
-                "event_kind"
-            } else {
-                "event_kind_key"
-            },
+            };
+            (index, String::new())
+        });
+        let encoded = matches!(
+            index,
+            "entries_journal_kind_idx"
+                | "entries_journal_attempt_kind_idx"
+                | "entries_journal_observation_tool_idx"
+        );
+        let sql = format!(
+            "SELECT wire_sequence FROM entries INDEXED BY {index} WHERE conversation_id=rustx_conversation_row() AND {column}=?1
+             AND wire_sequence<?2 AND wire_sequence>?3 AND wire_sequence<=?4 {filter}{scope}
+             ORDER BY wire_sequence {order} LIMIT ?5",
+            column = if encoded { "event_kind_key" } else { "event_kind" },
             filter = if request {
                 "AND event_owner_kind='agent'"
             } else if is_hook {
@@ -365,10 +469,10 @@ pub fn facts(
             },
             order = if query.ascending { "ASC" } else { "DESC" },
         );
-        let kind_value = if request {
-            rusqlite::types::Value::Text(kind.as_str().into())
-        } else {
+        let kind_value = if encoded {
             super::event_kind_key::parameter(kind.as_str())
+        } else {
+            rusqlite::types::Value::Text(kind.as_str().into())
         };
         let limit = if check_owner {
             -1
@@ -381,15 +485,20 @@ pub fn facts(
             &query.after.max(owner.unwrap_or(1) - 1),
             &through,
             &limit,
-            &cut.ledger_through,
+            &if is_hook {
+                cut.ledger_through
+            } else {
+                owner.unwrap_or_default()
+            },
         ];
         let mut statement = connection
             .prepare_cached(&sql)
             .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
         let rows = statement
-            .query_map(&bindings[..if is_hook { 6 } else { 5 }], |row| {
-                row.get::<_, u64>(0)
-            })
+            .query_map(
+                &bindings[..if is_hook || !scope.is_empty() { 6 } else { 5 }],
+                |row| row.get::<_, u64>(0),
+            )
             .map_err(|error| super::sqlite_error(&error, error.to_string()))?;
         let mut accepted = 0;
         for sequence in rows {

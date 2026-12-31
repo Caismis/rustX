@@ -115,7 +115,7 @@ pub fn prepared(
     if !guard.can_prepare(transaction)? {
         return Ok(None);
     }
-    let row = match prepare(transaction, &guard.history, event, entry, previous_members) {
+    let row = match prepare(transaction, event, entry, previous_members) {
         Ok(row) => row,
         Err(
             error @ (ConversationStoreError::OperationCancelled
@@ -156,15 +156,7 @@ pub fn prepared(
         let (ok, isolated) = work.get();
         work.set((ok + 1, isolated));
     });
-    finish(
-        transaction,
-        &guard.history,
-        event,
-        row,
-        prepare_observation,
-        entry,
-    )
-    .map(Some)
+    finish(transaction, event, row, prepare_observation, entry).map(Some)
 }
 
 pub(super) fn transcript_kind(event: &RuntimeEvent) -> Option<&'static str> {
@@ -184,7 +176,6 @@ pub(super) fn transcript_kind(event: &RuntimeEvent) -> Option<&'static str> {
 
 fn prepare(
     transaction: &Transaction<'_>,
-    history: &super::history_cache::Owner,
     event: &mut RuntimeEventEnvelope,
     entry: &Entry<'_>,
     previous_members: Option<&observation_members::Captured>,
@@ -237,7 +228,6 @@ fn prepare(
         let header =
             super::optional_display_value(observation::index::prepare_native_event_header(
                 transaction,
-                history,
                 kind,
                 event,
                 cursor,
@@ -339,7 +329,6 @@ fn insert(
 
 fn finish(
     transaction: &Transaction<'_>,
-    history: &super::history_cache::Owner,
     event: &mut RuntimeEventEnvelope,
     row: Row,
     prepare_observation: bool,
@@ -363,7 +352,7 @@ fn finish(
         .then(|| {
             observation_receipt::single_inserted(
                 transaction,
-                observation::read_cut(transaction, &event.conversation_id, Some(history)).ok()?,
+                observation::cut(transaction, &event.conversation_id).ok()?,
                 witness.as_ref()?,
                 !row.available,
                 execution.as_ref(),

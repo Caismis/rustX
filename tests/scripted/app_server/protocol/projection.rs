@@ -142,7 +142,7 @@ async fn a_projection_published_underneath_a_name_survives_over_the_wire() {
         let f = Fixture::with_session_count(None, 1).await;
         let connection = AppServerConnection::new(f.host.clone());
         initialize(&connection).await;
-        let MethodResult::Session { session } = call(
+        let MethodResult::Session { session, .. } = call(
             &connection,
             60,
             Method::SessionName {

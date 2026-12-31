@@ -944,6 +944,14 @@ export type Request1 =
       };
     }
   | {
+      method: 'session/traceHistoryLocateTool';
+      params: {
+        session_id: SessionId;
+        node_id: SessionNodeId;
+        locator: TraceToolLocator;
+      };
+    }
+  | {
       method: 'session/traceSearch';
       params: {
         session_id: SessionId;
@@ -3834,6 +3842,7 @@ export type MethodResult =
     }
   | {
       session: SessionSnapshot;
+      idle_history?: boolean;
       type: 'session';
     }
   | {

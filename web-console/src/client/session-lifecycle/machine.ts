@@ -5,6 +5,7 @@ import { emptyFacts, sameClaim, type Admission, type Attached, type LifecycleFac
 type Kind = 'open' | 'release' | 'switch' | 'delete' | 'recover' | 'inspect';
 export interface Command {
   kind: Kind;
+  observe?: boolean;
   work?: Promise<RuntimeClientSessionDeletionResult | undefined>;
   node?: string;
   conversation?: string;
@@ -39,7 +40,7 @@ type Settled = { type: 'SETTLED'; token: number; outcome: { ok: true; value?: Ru
 export type LifecycleEvent = Intent | Settled
   | { type: 'ADVANCE' }
   | { type: 'SENT' | 'SUBMIT'; token: number }
-  | { type: 'SELECTION'; token: number; node: string; conversation: string }
+  | { type: 'SELECTION'; token: number; node: string; conversation: string; observing?: boolean }
   | { type: 'NODE'; token: number; node: string; conversation?: string }
   | { type: 'ATTACH_ACK'; token: number; result: Attached }
   | { type: 'TRANSPORT'; generation: number; connected: boolean }
@@ -101,10 +102,23 @@ async function execute(self: { getSnapshot(): { context: LifecycleContext }; sen
     let value: RuntimeClientSessionDeletionResult | { node: string; conversation: string } | undefined;
     if (op.command.kind === 'open') {
       if (!current()) { self.send({ type: 'SETTLED', token: op.token, outcome: { ok: true } }); return; }
-      const selected = op.node === undefined ? await port.resolveNode(current) : undefined;
-      const node = op.node ?? selected!.node;
+      const browse = op.command.observe && !context().facts.target && !context().unresolved;
+      const verify = !browse && op.previous?.passiveHistory === 'observing' && op.node === op.previous.nodeId;
+      const authorized = browse || verify ? await port.admit(current) : undefined;
+      if (authorized === false) throw new Error('History admission retired.');
+      const selected = authorized || op.node === undefined ? await port.resolveNode(current, authorized) : undefined;
+      const node = selected?.node ?? op.node!;
       if (!current()) { self.send({ type: 'SETTLED', token: op.token, outcome: { ok: true } }); return; }
-      if (selected) self.send({ type: 'SELECTION', token: op.token, ...selected });
+      if (authorized && !authorized.current()) throw new Error('History admission retired.');
+      if (verify && (node !== op.node || selected?.conversation !== op.previous?.nodeConversationId)) throw new Error('Conversation changed. Reopen the Session before continuing.');
+      if (selected) {
+        const observing = !!browse && !!selected.observable;
+        self.send({ type: 'SELECTION', token: op.token, ...selected, observing });
+        if (observing) {
+          self.send({ type: 'SETTLED', token: op.token, outcome: { ok: true } });
+          return;
+        }
+      }
       self.send({ type: 'NODE', token: op.token, node, conversation: selected?.conversation });
       const f = context().facts;
       if (f.target) {
@@ -116,7 +130,7 @@ async function execute(self: { getSnapshot(): { context: LifecycleContext }; sen
         if (!controlCurrent(context(), f.attachmentObservation)) await port.refresh(f.target);
         if (current() && controlCurrent(context(), f.attachmentObservation)) op.command.attached?.(f.target);
       } else {
-        const admission = await port.admit(current);
+        const admission = authorized ?? await port.admit(current);
         const admitted = () => !!admission && admission.current() && current();
         if (admission && admitted()) {
           // session/read already carries the active Node's immutable
@@ -186,6 +200,7 @@ export const sessionLifecycleMachine = setup({
       if (cmd.kind === 'switch' || cmd.kind === 'delete') f = revoke(f);
       if (cmd.kind === 'delete') f = { ...f, attachmentIntent: 'released', deleting: true, error: undefined };
       if (cmd.kind === 'recover') f = { ...f, recoveringDeletion: true, error: undefined };
+      if (cmd.kind === 'open' && cmd.observe && f.attachment !== 'attaching' && !f.target && !c.unresolved) f = revoke(f);
       if (cmd.kind === 'open') f = { ...f, attachmentIntent: 'wanted', nodeId: cmd.node ?? f.nodeId,
         nodeConversationId: cmd.node && cmd.node !== f.nodeId ? cmd.conversation : f.nodeConversationId };
       const op: Operation = { token: c.budget.identity(), generation: c.generation, revision: f.attachmentIntentRevision,
@@ -202,7 +217,11 @@ export const sessionLifecycleMachine = setup({
     execute: ({ context, self }) => { const op = context.active!; queueMicrotask(() => { void execute(self, op); }); },
     sent: assign(({ context, event }) => (event.type === 'SENT' || event.type === 'SUBMIT') && context.active ? { active: { ...context.active, stage: event.type === 'SENT' ? 'sent' as const : 'request' as const },
       ...(event.type === 'SENT' && ['switch', 'delete', 'recover'].includes(context.active.command.kind) ? { residency: undefined, selection: undefined } : {}) } : {}),
-    selection: assign(({ context, event }) => event.type === 'SELECTION' && context.active?.generation === context.generation ? { selection: { node: event.node, conversation: event.conversation } } : {}),
+    selection: assign(({ context, event }) => event.type === 'SELECTION' && context.active && intentCurrent(context, context.active) ? {
+      selection: { node: event.node, conversation: event.conversation },
+      facts: { ...context.facts, nodeId: event.node, nodeConversationId: event.conversation,
+        ...(event.observing ? { attachment: 'detached' as const, passiveHistory: 'observing' as const } : {}) },
+    } : {}),
     node: assign(({ context: c, event }) => event.type === 'NODE' && c.active && intentCurrent(c, c.active)
       ? { active: { ...c.active, node: event.node, conversation: event.conversation ?? c.active.conversation }, facts: { ...c.facts, nodeId: event.node, ...(event.conversation ? { nodeConversationId: event.conversation } : {}) } } : {}),
     attached: assign(({ context: c, event }) => {
@@ -231,7 +250,7 @@ export const sessionLifecycleMachine = setup({
         if (kind === 'open') {
           if (classification === 'capacity' && !event.outcome.obsolete && intentCurrent(c, op)
             && !f.target && f.nodeId === op.node && f.nodeConversationId === op.conversation) {
-            return { facts: { ...f, passiveHistory: true, attachment: 'detached', error: undefined } };
+            return { facts: { ...f, passiveHistory: 'capacity', attachment: 'detached', error: undefined } };
           }
           const absent = !f.target && (classification === 'unsent' || classification === 'refused' || op.stage === 'preparing');
           if (absent && (event.outcome.obsolete || !intentCurrent(c, op))) return { facts: { ...f, attachment: c.unresolved ? 'stale' : 'detached', error: undefined } };
@@ -265,6 +284,8 @@ export const sessionLifecycleMachine = setup({
       return { generation: event.generation, connected: false, queue: [], residency: undefined, ...(unsent ? { active: undefined } : {}),
         facts: { ...revoke(c.facts), target: undefined, recoveringDeletion: false, ...(unsentDelete ? { deleting: false } : {}),
           ...(c.facts.recoveringDeletion ? { deletionRecovery: undefined } : {}),
+          ...(unsent && c.active?.command.kind === 'open' && (c.active.command.observe || c.active.previous?.passiveHistory === 'observing')
+            && !c.facts.target && c.facts.attachmentIntent === 'wanted' ? { passiveHistory: 'observing' as const } : {}),
           ...(switching ? { attachmentIntent: 'released', nodeId: undefined, nodeConversationId: undefined } : {}),
           attachment: c.facts.target || c.active ? 'stale' : c.facts.attachment } };
     }),

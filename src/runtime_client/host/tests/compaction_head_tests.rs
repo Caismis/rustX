@@ -302,6 +302,34 @@ async fn committed_compaction_head_is_atomic_with_context_while_domain_reads_are
             .observation_projection_head(native.read.journal)
             .unwrap()
     );
+    let projections = |native, offset| {
+        let cut = crate::observation::cut::ViewSources::history(native);
+        let page = crate::runtime_client::history_observation::page(
+            store.as_ref(),
+            &cut,
+            "projections",
+            offset,
+            1,
+        )
+        .unwrap();
+        assert_eq!(page.read_cut, cut);
+        assert_eq!(page.domain, "projections");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].offset, offset);
+        page
+    };
+    let latest = projections(native.clone(), 0);
+    assert_eq!((latest.total, latest.next_offset), (2, Some(1)));
+    assert_eq!(
+        latest.items[0].value.as_ref().unwrap()["activation_id"],
+        "2"
+    );
+    let older = projections(native.clone(), 1);
+    assert_eq!((older.total, older.next_offset), (2, None));
+    let prior = projections(before.read_cut.source_cut.clone().unwrap(), 0);
+    assert_eq!((prior.total, prior.next_offset), (1, None));
+    assert_eq!(prior.items[0].value, older.items[0].value);
+    assert_eq!(prior.items[0].value.as_ref().unwrap()["activation_id"], "1");
     assert_compacted_view(&subscription, before.cursor, &after, &second).await;
     let original = store.read_events(None, 128).unwrap().events;
     let completions: Vec<_> = original

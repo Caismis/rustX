@@ -6,10 +6,16 @@ use crate::observation::cut::ViewSources;
 use crate::observation::trace::{TraceCursor, TracePage};
 use crate::runtime::identity::ConversationId;
 use crate::runtime_client::RuntimeClientError;
-use crate::runtime_client::trace::TraceProjection;
+use crate::runtime_client::trace::{TraceProjection, TraceToolLocator};
 use std::sync::Arc;
 
-const LINKS_PER_PAGE: usize = 256;
+const LINKS_PER_PAGE: u64 = 256;
+
+#[derive(Clone)]
+pub(crate) enum TraceFilter {
+    Search(String),
+    Tool(TraceToolLocator),
+}
 
 fn composed(ordinal: u64, sequence: u64) -> TraceCursor {
     TraceCursor(format!(
@@ -185,8 +191,9 @@ impl SessionController {
     async fn preceding_request(
         &self,
         mut earlier: Option<Ancestor>,
+        inherit_permissions: bool,
     ) -> Result<Option<Arc<LineageRequest>>, SessionError> {
-        let mut continuous = true;
+        let mut continuous = inherit_permissions;
         while let Some(edge) = earlier {
             let Some(link) = self
                 .trace_link(&edge.session, &edge.node, Some(&edge))
@@ -209,12 +216,14 @@ impl SessionController {
                         .projection_activation(Some(journal))
                         .map_err(SessionError::Store)
                 };
-                let active = activation_at(through)?;
                 let Some(header) = store
                     .lineage_previous_request(through)
                     .map_err(SessionError::Store)?
                 else {
-                    return Ok((None, continuous && active == activation_at(0)?));
+                    return Ok((
+                        None,
+                        continuous && activation_at(through)? == activation_at(0)?,
+                    ));
                 };
                 let permission_mode = if let Some(id) = &header.request_id
                     && continuous
@@ -222,7 +231,8 @@ impl SessionController {
                     let state = store
                         .load_request_permission_state(id)
                         .map_err(SessionError::Store)?;
-                    (state.projection_activation == active).then_some(state.permission_mode)
+                    (state.projection_activation == activation_at(through)?)
+                        .then_some(state.permission_mode)
                 } else {
                     None
                 };
@@ -250,9 +260,19 @@ impl SessionController {
         id: &SessionId,
         node: &SessionNodeId,
     ) -> Option<Arc<LineageRequest>> {
+        self.lineage_predecessor(id, node, true).await
+    }
+
+    pub(super) async fn lineage_predecessor(
+        &self,
+        id: &SessionId,
+        node: &SessionNodeId,
+        inherit_permissions: bool,
+    ) -> Option<Arc<LineageRequest>> {
         let request = async {
             let selected = self.selected_link(id, node).await?;
-            self.preceding_request(selected.earlier).await
+            self.preceding_request(selected.earlier, inherit_permissions)
+                .await
         };
         request.await.unwrap_or_else(|error| {
             tracing::warn!(session = %id, node = %node, %error, "Lineage request unavailable");
@@ -287,7 +307,7 @@ impl SessionController {
         node: Option<&SessionNodeId>,
         before: Option<TraceCursor>,
         limit: usize,
-        query: Option<String>,
+        query: Option<TraceFilter>,
     ) -> Result<(ConversationId, TracePage), SessionError> {
         let node = self
             .catalog
@@ -298,9 +318,15 @@ impl SessionController {
             .id
             .clone();
         let selected = self.selected_link(id, &node).await?;
+        let links = if matches!(query, Some(TraceFilter::Tool(_))) {
+            selected.ordinal
+        } else {
+            LINKS_PER_PAGE
+        };
         let read =
             move |projection: &TraceProjection<'_>, before: Option<&TraceCursor>| match &query {
-                Some(query) => projection.search(query, before, limit),
+                Some(TraceFilter::Search(query)) => projection.search(query, before, limit),
+                Some(TraceFilter::Tool(locator)) => projection.history_tool_page(locator),
                 None => projection.page(before, limit),
             };
         let Some(first) = selected.earlier else {
@@ -324,7 +350,7 @@ impl SessionController {
             before
         };
         let previous = if read_selected {
-            self.preceding_request(Some(first.clone())).await?
+            self.preceding_request(Some(first.clone()), false).await?
         } else {
             None
         };
@@ -374,7 +400,7 @@ impl SessionController {
             read_cut: Some(cut.clone()),
             ..TracePage::default()
         };
-        for _ in 0..LINKS_PER_PAGE {
+        for _ in 0..links {
             let Some(edge) = earlier else { break };
             let Some(link) = self
                 .trace_link(&edge.session, &edge.node, Some(&edge))
@@ -390,7 +416,7 @@ impl SessionController {
             let Some(segment) = edge.segment(self, link.retained).await? else {
                 continue;
             };
-            let previous = self.preceding_request(earlier.clone()).await?;
+            let previous = self.preceding_request(earlier.clone(), false).await?;
             let read = read.clone();
             let (mut page, mut owner) = blocking(move || {
                 let store = open_store(&segment.access)?.with_lineage_request(previous);
@@ -465,7 +491,7 @@ impl SessionController {
             .segment(self, link.retained)
             .await?
             .ok_or_else(invalid_cursor)?;
-        let previous = self.preceding_request(link.earlier).await?;
+        let previous = self.preceding_request(link.earlier, false).await?;
         let self_conversation = selected.conversation;
         let page = blocking(move || {
             let store = open_store(&segment.access)?.with_lineage_request(previous);

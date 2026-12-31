@@ -406,6 +406,89 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn exact_tool_location_crosses_more_than_one_page_of_empty_forks() {
+        use crate::durable::{CanonicalStore, SqliteConversationStore};
+        use crate::local_runtime::session_controller::{SessionController, TraceFilter};
+        use crate::runtime_client::trace::{TRACE_PAGE_LIMIT, TraceToolLocator};
+
+        let (root, catalog, _) = super::super::tests::open_catalog();
+        let id = catalog.document.sessions.keys().next().unwrap().clone();
+        let (source, _) = catalog.lineage(&id, None).unwrap();
+        drop(catalog);
+        let controller = SessionController::open(root.path()).unwrap();
+        let access = controller.acquire_session(&id, None).await.unwrap();
+        let store =
+            SqliteConversationStore::open(source.conversation_id.clone(), &access.database_path)
+                .unwrap();
+        crate::durable::sqlite::append_completed_turns(&store, 0, 2, true);
+        let messages = store.load_canonical().unwrap();
+        let revision = store.load_head().unwrap().revision;
+        drop((store, access));
+        let selected = controller
+            .fork_session(&id, None, revision, messages[4].id())
+            .await
+            .unwrap()
+            .session;
+        let mut catalog = controller.catalog.lock().await;
+        let session = catalog.document.sessions.get_mut(&selected.id).unwrap();
+        let child = session.nodes[&selected.active_node].clone();
+        let mut parent = source.id.clone();
+        for ordinal in 2..=258 {
+            let mut node = child.clone();
+            if ordinal < 258 {
+                node.id = SessionNodeId::generate();
+                node.conversation_id = ConversationId::generate();
+            }
+            node.ordinal = ordinal;
+            if ordinal > 2 {
+                node.parent = Some(parent.clone());
+                let SessionNodeOrigin::Fork {
+                    source_session,
+                    source_node,
+                    source_journal_through,
+                    ..
+                } = &mut node.origin
+                else {
+                    unreachable!()
+                };
+                source_session.clone_from(&selected.id);
+                *source_node = parent;
+                *source_journal_through = 0;
+            }
+            parent = node.id.clone();
+            session.nodes.insert(node.id.clone(), node);
+        }
+        drop(catalog);
+
+        let locator = TraceToolLocator {
+            occurrence: crate::observation::tool::RuntimeClientToolOccurrence {
+                locator: CanonicalContentLocator::ByLedgerPosition { position: 2 },
+                block_index: crate::message::types::ContentBlockIndex::new(0),
+            },
+            call_id: None,
+            tool_id: None,
+        };
+        let (_, page) = controller
+            .read_lineage_trace(
+                &selected.id,
+                None,
+                None,
+                TRACE_PAGE_LIMIT,
+                Some(TraceFilter::Tool(locator)),
+            )
+            .await
+            .unwrap();
+        let tool = page.records.last().expect("original execution");
+        assert!(tool.tool.is_some());
+        let cut = &page.record_cuts[&tool.id];
+        assert_eq!(cut.conversation_id, selected.active_conversation_id);
+        assert_eq!(
+            cut.source_cut.as_ref().unwrap().read.conversation_id,
+            source.conversation_id
+        );
+    }
+
     #[test]
     fn t13_t15_catalog_node_headers_and_immutable_range_reads_are_bounded() {
         let (root, mut catalog, _) = super::super::tests::open_catalog();

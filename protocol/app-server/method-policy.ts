@@ -76,6 +76,7 @@ export const METHOD_POLICY: Readonly<Record<MethodName, MethodPolicy>> = Object.
   'session/historyValueRead': { effect: 'read' },
   'session/statistics': { effect: 'read' },
   'session/traceHistory': { effect: 'read' },
+  'session/traceHistoryLocateTool': { effect: 'read' },
   'session/traceSearch': { effect: 'read' },
   'session/traceHistoryDetail': { effect: 'read' },
   'session/tracePage': { effect: 'read' },

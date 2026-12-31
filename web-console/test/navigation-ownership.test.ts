@@ -255,8 +255,8 @@ it.each(['Settings', 'newer Session', 'newer cold Session'] as const)('first Sen
 it('a native attachment ready proof publishes its route across a later same-claim resync', async () => {
   const f = await fixture();
   f.actor.send({ type: 'DRAFT', workspaceId: 'workspace-a' });
-  const attach = f.server.client.attach.bind(f.server.client);
-  const intercept = vi.spyOn(f.server.client, 'attach').mockImplementation((id, node, current, attached) => attach(id, node, current, target => {
+  const browse = f.server.client.browseHistory.bind(f.server.client);
+  const intercept = vi.spyOn(f.server.client, 'browseHistory').mockImplementation((id, current, attached) => browse(id, current, target => {
     attached?.(target);
     f.server.held.add('session/checkpoint');
     void f.server.client.refresh(id).catch(() => {});
@@ -363,4 +363,24 @@ it.each(['subagents', 'mcp', 'skills', 'hooks'] as const)('a cold selection stay
   await f.server.client.waitForAttachment('C', () => true); await idle(f.actor);
   expect(f.actor.getSnapshot().context.route).toEqual({ kind: 'session', sessionId: 'C' });
   expect(saveRoute(f.actor.getSnapshot().context, ['A', 'B', 'C'])).toEqual({ kind: 'session', sessionId: 'C' });
+});
+
+it('reselecting a restoring Session keeps the pending attachment and publishes to the sidebar once', async () => {
+  const f = await fixture();
+  f.server.held.add('thread/resume');
+  f.actor.send({ type: 'OPEN', destination: { kind: 'restore-session', sessionId: 'C', sidebar: false } });
+  const attached = await f.server.waitFor('thread/resume', 3);
+  const binding = f.actor.getSnapshot().context.binding;
+  f.actor.send({ type: 'OPEN', destination: { kind: 'session', sessionId: 'C', sidebar: true } });
+  f.server.reply(attached);
+  await idle(f.actor);
+  const { route, error, publication } = f.actor.getSnapshot().context;
+  expect(error).toBeUndefined();
+  expect(route).toEqual({ kind: 'session', sessionId: 'C' });
+  expect(publication?.sidebar).toBe(true);
+  expect(f.actor.getSnapshot().context.binding).toBe(binding);
+  const view = f.server.client.getSnapshot().views.C;
+  expect(f.server.client.isAttachmentControlCurrent('C', view.attachmentObservation)).toBe(true);
+  expect(f.server.requests.filter(({ request }) => request.method === 'session/read' && request.params.session_id === 'C')).toHaveLength(1);
+  expect(mutations(f.server).map(row => row.method)).toEqual(['thread/resume', 'thread/resume', 'thread/resume']);
 });

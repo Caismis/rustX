@@ -1600,7 +1600,7 @@ pub(crate) async fn client_sigkill_keeps_other_sessions_and_history_available() 
     );
 
     let sibling = &fixture.sessions[1].id;
-    let MethodResult::Session { session } = call(
+    let MethodResult::Session { session, .. } = call(
         &connection,
         2,
         Method::SessionRead {
@@ -1614,7 +1614,7 @@ pub(crate) async fn client_sigkill_keeps_other_sessions_and_history_available() 
     assert_eq!(&session.id, sibling);
     let cold_session = &fixture.sessions[2].id;
     assert!(fixture.manager.execution_endpoint(cold_session).is_err());
-    let MethodResult::Session { session } = call(
+    let MethodResult::Session { session, .. } = call(
         &connection,
         3,
         Method::SessionRead {

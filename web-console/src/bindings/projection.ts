@@ -20,4 +20,9 @@ export function lineageSwitchSafe(view?: SessionView): boolean {
   return view?.attachment === 'attached' && view.attachmentIntent === 'wanted'
     && executionIdle(view) && !view.inboundRequests && !view.modelMutation;
 }
+export function canActivateHistory(view?: SessionView): boolean {
+  return view?.passiveHistory === 'observing' && view.attachmentIntent === 'wanted'
+    && !!view.nodeId && !!view.nodeConversationId && !view.deleting && !view.error
+    && !view.submissions?.length && !view.inboundRequests && !view.modelMutation;
+}
 export const json = (value: unknown) => JSON.stringify(value, null, 2) ?? 'undefined';

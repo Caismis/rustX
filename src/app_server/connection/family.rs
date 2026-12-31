@@ -169,6 +169,7 @@ impl Family<'_> {
             | Method::SessionNodeOriginHistory { .. }
             | Method::SessionTraceHistory { .. }
             | Method::SessionTraceSearch { .. }
+            | Method::SessionTraceHistoryLocateTool { .. }
             | Method::SessionTraceHistoryDetail { .. }
             | Method::SessionTracePage { .. }
             | Method::SessionTraceValueRead { .. }

@@ -127,7 +127,7 @@ impl SqliteConversationStore {
         let projection_head =
             crate::sqlite::projection::current_checkpoint_id(&conn).map_err(error)?;
         let read_cut =
-            super::compaction_resources::cut(&conn, &self.conversation_id, None).map_err(error)?;
+            super::compaction_resources::cut(&conn, &self.conversation_id).map_err(error)?;
         Ok((
             ConversationArchiveFrontiers {
                 journal: max("conversation_entries", "wire_sequence")?,

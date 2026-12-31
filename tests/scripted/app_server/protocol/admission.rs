@@ -438,7 +438,7 @@ async fn metadata_reads_bypass_full_ordinary_and_observation_lanes_without_borro
         let metadata = connection.reply(request(300, read())).await;
         let other_metadata = connection.reply(request(301, settings())).await;
         assert!(matches!(metadata.produced(), Response::Success(success)
-            if matches!(&success.result, MethodResult::Session { session } if session.id == f.sessions[0].id)));
+            if matches!(&success.result, MethodResult::Session { session, .. } if session.id == f.sessions[0].id)));
         assert!(matches!(other_metadata.produced(), Response::Success(success)
             if matches!(&success.result, MethodResult::Settings { projection } if projection.cwd == f.workspaces[0].canonicalize().unwrap())));
         assert_eq!(rejected(&connection, read()).await, ErrorData::RequestCapacity);

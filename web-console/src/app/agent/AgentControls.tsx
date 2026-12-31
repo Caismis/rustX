@@ -18,7 +18,7 @@ import { selectSessionModel } from '../model-preference';
 
 /** Catalog reads follow the attachment. While connecting, display client-owned
  * intent; after apply, native confirmation unlocks dependent sends. */
-export function AgentControls({ client, view, draft, coldSource, readingWorkspace, blocked: pending = false, children }: { children?: (toolbar: ReactNode, picker: ModelPickerState) => ReactNode; client: AppServerClient; view?: SessionView; coldSource?: SourceSettings; readingWorkspace?: boolean; blocked?: boolean; draft?: { source?: SourceSettings; intent?: SessionModelConfig; choose: (selection: SessionModelConfig) => void; disabled: boolean } }) {
+export function AgentControls({ client, view, navigationCurrent, draft, coldSource, readingWorkspace, blocked: pending = false, children }: { children?: (toolbar: ReactNode, picker: ModelPickerState) => ReactNode; client: AppServerClient; view?: SessionView; navigationCurrent?: () => boolean; coldSource?: SourceSettings; readingWorkspace?: boolean; blocked?: boolean; draft?: { source?: SourceSettings; intent?: SessionModelConfig; choose: (selection: SessionModelConfig) => void; disabled: boolean } }) {
   const tx = useTranslation();
  const [sourcePage,setSourcePage] = useState<SourceFieldPage>();
  const [sourceCatalog,setSourceCatalog] = useState<ModelCatalogView>();
@@ -35,7 +35,7 @@ export function AgentControls({ client, view, draft, coldSource, readingWorkspac
  const target = view?.target;
  const scope = useMemo(() => ({}), [view?.id, generation, target?.session_id, target?.conversation_id, target?.runtime_incarnation, target?.attachment_id]);
  const currentScope = useRef(scope); currentScope.current = scope;
- const connecting = view?.attachment === 'attaching' && view.attachmentIntent === 'wanted' && !view.deleting && client.getSnapshot().connection === 'connected';
+ const connecting = (view?.attachment === 'attaching' || view?.passiveHistory === 'observing') && view.attachmentIntent === 'wanted' && !view.deleting && client.getSnapshot().connection === 'connected';
  const workspaceModels = coldSource?.session_models?.kind === 'available' ? coldSource.session_models : undefined;
  const coldCatalog = connecting ? workspaceModels : undefined;
  const coldError = connecting && coldSource?.session_models?.kind === 'unavailable' ? coldSource.session_models.diagnostic : undefined;
@@ -150,7 +150,17 @@ export function AgentControls({ client, view, draft, coldSource, readingWorkspac
    const selection = nextModelSelection(selected, intent);
    if (draft) { draft.choose(selection); return true; }
    if (connecting) {
-     void selectSessionModel(client, view!.id, selection).catch(() => {});
+     if (view?.passiveHistory === 'observing') {
+       if (!navigationCurrent) return false;
+       try {
+         await client.ensureAttached(view.id, navigationCurrent);
+         if (!navigationCurrent()) return false;
+         await selectSessionModel(client, view.id, selection);
+       } catch (cause) {
+         if (navigationCurrent()) setSelectionError(String(cause));
+         return false;
+       }
+     } else void selectSessionModel(client, view!.id, selection).catch(() => {});
      return true;
    }
    return !!await mutate(selection);

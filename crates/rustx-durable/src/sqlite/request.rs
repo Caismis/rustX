@@ -206,7 +206,7 @@ impl RequestStore for SqliteConversationStore {
                 let watermark = batch.watermark();
                 let mut current = super::inbox::load_pending_until(transaction, watermark)?;
                 crate::inbox::select_lane(&mut current, start.is_none());
-                let cut = super::compaction_resources::cut(transaction, &store.conversation_id, Some(&store.conn.history_cache))?;
+                let cut = super::compaction_resources::cut(transaction, &store.conversation_id)?;
                 if batch.conversation_id() != &store.conversation_id
                     || cut.ledger.0.checked_add(batch.items().len() as u64)
                         != Some(snapshot.history_cut.ledger.0)
@@ -328,7 +328,7 @@ impl RequestStore for SqliteConversationStore {
                 )?
                 .event,
             );
-            let cut = super::reading::store_cut(transaction, &owner)?;
+            let cut = super::reading::cut(transaction, &owner.conversation_id)?;
             Ok((events, cut))
         })?;
         for event in &events {

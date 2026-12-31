@@ -16,6 +16,8 @@ import {startDogfood} from '../../web-console/test/e2e/dogfood-server.ts';
 const [seed, count, output, left, right, seedBuild = left] = process.argv.slice(2);
 assert.ok(['1000', '10000', '100000'].includes(count) && existsSync(seed));
 assert.ok(!existsSync(output));
+const browseSide = process.env.RUSTX_MEASURE_BROWSE;
+assert.ok(browseSide === undefined || browseSide === '0' || browseSide === '1');
 const scratch = mkdtempSync(join(tmpdir(), 'history-reads-'));
 const executable = join(scratch, 'app');
 const profile = join(scratch, 'profile');
@@ -247,7 +249,8 @@ function observer(host: Host, side: number) {
   const requests: {method: string; start: number; ms: number; conversation?: string; error?: string}[] = [];
   const pending = new Set<object>();
   const time = async <T,>(phase: string, operation: () => Promise<T>,
-      describe?: (result: T) => Evidence | {firstVisibleMs: number; interactiveMs: number}) => {
+      describe?: (result: T, ms: number) => Evidence | {firstVisibleMs: number; interactiveMs: number}
+        | Promise<{providerMs: number; replyMs: number; actionMs: number; providerRequests: number}>) => {
     const before = await counters(host);
     const from = requests.length;
     const start = performance.now();
@@ -273,14 +276,18 @@ function observer(host: Host, side: number) {
     const settledMs = millis(performance.now() - start);
     const after = await counters(host);
     const countersDelta = work(before, after);
-    const evidence = describe?.(result);
+    const evidence = await describe?.(result, ms);
     if (evidence && 'digest' in evidence) check(side, phase, evidence.digest);
-    const rpc = requests.slice(from).map(({start: sent, ...request}) => ({
+    const rpc = requests.slice(from).filter(request => request.start >= start).map(({start: sent, ...request}) => ({
       ...request, sentMs: millis(sent - start), receivedMs: millis(sent - start + request.ms),
     }));
     const resumeMs = rpc.filter(r => r.method === 'thread/resume').map(r => r.ms);
     note(side, phase, ms, countersDelta.frozen_inputs, countersDelta.reconstructions, countersDelta.parent_reads);
-    record({side, phase, ms, settledMs, ...countersDelta, ...evidence, rpc, resumeMs});
+    record({side, phase, ms, settledMs, ...countersDelta, ...evidence, rpc, resumeMs,
+      resumeCount: resumeMs.length, resumeTotalMs: millis(resumeMs.reduce((sum, value) => sum + value, 0)),
+      subscribeCount: rpc.filter(r => r.method === 'session/subscribe').length,
+      checkpointCount: rpc.filter(r => r.method === 'session/checkpoint').length,
+      turnStartCount: rpc.filter(r => r.method === 'turn/start').length});
     return result;
   };
   return {time, requests, inFlight: pending};
@@ -412,7 +419,7 @@ const webRequire = createRequire(new URL('../../web-console/package.json', impor
 const {chromium, expect} = webRequire('@playwright/test') as typeof import('@playwright/test');
 
 async function webOpen(browser: import('@playwright/test').Browser, url: string, scope: Scope,
-    side: number, host: Host, phase: string, action?: 'trace' | 'edit' | 'fork' | 'send') {
+    side: number, host: Host, phase: string, action?: 'trace' | 'edit' | 'fork' | 'send' | 'browse') {
   const {time, requests, inFlight} = observer(host, side);
   const source = phase.slice('web/'.length).split('-')[0];
   const context = await browser.newContext({viewport: {width: 1440, height: 1000}, locale: 'en-US'});
@@ -420,7 +427,11 @@ async function webOpen(browser: import('@playwright/test').Browser, url: string,
   const page = await context.newPage();
   page.setDefaultTimeout(deadline);
   const errors: string[] = [];
-  let resumed: string | undefined;
+  const conversation = conversations.get(scope.node_id);
+  assert.ok(conversation);
+  let idleHistory: boolean | undefined;
+  const resumes: string[] = [];
+  const originalRequests = (method: string) => requests.filter(r => r.method === method && r.conversation === conversation && !r.error);
   let child: {id: string; sessionId: string} | undefined;
   const starts: string[] = [];
   const transitions: string[] = [];
@@ -433,6 +444,9 @@ async function webOpen(browser: import('@playwright/test').Browser, url: string,
       const rpc = JSON.parse(payload.toString());
       if (rpc.method && rpc.id != null) {
         const sent = {method: rpc.method, start: performance.now()};
+        if (rpc.method === 'thread/resume') resumes.push(rpc.params.threadId);
+        if (['turn/steer', 'inbound/queue', 'turn/interrupt', 'thread/start'].includes(rpc.method))
+          errors.push('Unexpected execution RPC: ' + rpc.method);
         if (rpc.method === 'turn/start') starts.push(rpc.params.target.conversation_id);
         if (rpc.method === 'session/branch' || rpc.method === 'thread/fork') transitions.push(rpc.params.node_id);
         pending.set(rpc.id, sent);
@@ -446,12 +460,12 @@ async function webOpen(browser: import('@playwright/test').Browser, url: string,
       pending.delete(id);
       inFlight.delete(req);
       const conversation = result?.target?.conversation_id ?? result?.conversation_id
-        ?? result?.checkpoint?.snapshot.conversation_id ?? result?.session?.active_conversation_id;
+        ?? result?.checkpoint?.snapshot.conversation_id ?? result?.session?.active_conversation_id ?? result?.page?.read_cut?.conversation_id;
       requests.push({...req, conversation, ms: millis(performance.now() - req.start), error: error?.data?.kind});
       if (error && !(req.method === 'session/history' && error.data?.kind === 'stale_runtime')) {
         errors.push(req.method + ' ' + JSON.stringify(error).slice(0, 200));
       }
-      if (req.method === 'thread/resume') resumed = result?.target.conversation_id;
+      if (req.method === 'session/read' && idleHistory === undefined) idleHistory = result?.idle_history === true;
       if (req.method === 'thread/fork') child = result?.thread;
       if (req.method === 'session/branch') branch = result?.thread;
     });
@@ -490,6 +504,25 @@ async function webOpen(browser: import('@playwright/test').Browser, url: string,
     }
     throw new Error('No visible answer in ' + session + ': ' + answer);
   }, {answer, session, deadline});
+  const submissionAction = async (label: string, click: () => Promise<void>, reply: () => Promise<void>) => {
+    const gate = source + '-' + label + '-' + side;
+    const phase = 'web/' + source + '-' + label;
+    const before = (await fixture.control('state')).requestCount;
+    await time(phase, async () => {
+      const start = performance.now();
+      await click();
+      await fixture.gate(gate, deadline);
+      const release = performance.now();
+      await fixture.release(gate);
+      await reply();
+      const visible = performance.now();
+      return {providerMs: millis(release - start), replyMs: millis(visible - release), actionMs: millis(visible - start)};
+    }, async timing => {
+      const providerRequests = (await fixture.control('state')).requestCount - before;
+      assert.equal(providerRequests, 1, phase);
+      return {...timing, providerRequests};
+    });
+  };
   const article = page.getByRole('article', {name: 'Your message'}).filter({hasText: beforeCompaction ? uncompressed : original});
   try {
     await routeWorkspaceHost(page, fixture);
@@ -499,7 +532,24 @@ async function webOpen(browser: import('@playwright/test').Browser, url: string,
     const row = page.locator('button[data-session-id="' + scope.session_id + '"]');
     await row.waitFor();
     assert.equal(await page.locator('[data-assistant-message]').filter({hasText: answer}).count(), 0);
-    assert.equal(resumed, undefined);
+    assert.deepEqual(resumes, []);
+    const observed = () => (browseSide === undefined ? idleHistory === true : side === Number(browseSide)) && (source !== 'recovery' || phase === 'web/recovery-warm' && idleHistory === true);
+    const checkOpen = () => {
+      const attached = !observed();
+      assert.deepEqual(resumes, attached ? [conversation] : [], phase);
+      assert.deepEqual(starts, []);
+      assert.deepEqual(transitions, []);
+      for (const method of ['session/checkpoint', 'session/subscribe', 'thread/resume']) {
+        const matches = requests.filter(r => r.method === method);
+        if (attached) assert.ok(matches.length, phase + ' missing ' + method);
+        else assert.equal(matches.length, 0, phase + ' unexpected ' + method);
+      }
+      for (const rpc of requests) {
+        if (!rpc.error && ['session/read', 'session/history', 'session/checkpoint', 'session/subscribe', 'thread/resume',
+            'session/traceHistory', 'session/trace'].includes(rpc.method)) assert.equal(rpc.conversation, conversation, rpc.method);
+      }
+      assert.deepEqual(errors, []);
+    };
     await time(phase, async () => {
       const start = performance.now();
       await row.click();
@@ -510,40 +560,55 @@ async function webOpen(browser: import('@playwright/test').Browser, url: string,
       await expect(message).toBeEditable({timeout: deadline});
       await expect(article.getByRole('button', {name: 'Edit message'})).toBeEnabled({timeout: deadline});
       const controlsMs = millis(performance.now() - start);
-      const conversation = conversations.get(scope.node_id);
-      assert.ok(conversation);
-      const subscribed = () => requests.find(r => r.method === 'session/subscribe' && r.conversation === conversation);
-      while (!subscribed()) {
-        assert.ok(performance.now() - start < deadline, 'missing subscription');
-        await delay(10);
+      assert.notEqual(idleHistory, undefined, 'missing session/read');
+      if (browseSide !== undefined && source !== 'recovery') assert.equal(idleHistory, side === Number(browseSide), phase);
+      if (!observed()) {
+        while (!originalRequests('session/subscribe').length) {
+          assert.ok(performance.now() - start < deadline, 'missing subscription');
+          await delay(10);
+        }
       }
-      return {firstVisibleMs, controlsMs, interactiveMs: millis(performance.now() - start)};
+      return {firstVisibleMs, controlsMs, interactiveMs: millis(performance.now() - start), idleHistory, observing: observed()};
     }, result => result);
-    assert.ok(resumed);
-    assert.equal(resumed, conversations.get(scope.node_id), phase);
-    for (const rpc of requests) {
-      if (!rpc.error && ['session/read', 'session/history', 'session/checkpoint', 'thread/resume'].includes(rpc.method))
-        assert.equal(rpc.conversation, resumed, rpc.method);
+    checkOpen();
+    if (action === 'browse') {
+      const chat = page.getByLabel('Canonical conversation', {exact: true});
+      const prefix = phase.replace(/-cold$/, '');
+      await expect(button('Load earlier')).toBeEnabled({timeout: deadline});
+      await expect(chat).toContainText(original);
+      const earliest = () => chat.evaluate(el => {
+        const first = /Log record number (\d+), common compiler diagnostic\./.exec(el.innerText);
+        return first ? Number(first[1]) : Number.MAX_SAFE_INTEGER;
+      });
+      const first = await earliest();
+      assert.ok(first < Number(count), 'missing seeded history');
+      const boundary = requests.length;
+      await time(prefix + '-older', async () => {
+        await chat.evaluate(el => { el.closest<HTMLElement>('[data-conversation-scroll]')!.scrollTop = 0; });
+        await expect.poll(earliest, {timeout: deadline}).toBeLessThan(first);
+      });
+      assert.ok(requests.slice(boundary).some(r => r.method === 'session/history'));
+      await time(prefix + '-timeline', async () => {
+        await tab('Trajectory').click();
+        const ledger = page.getByRole('table', {name: 'Trace ledger', exact: true});
+        await ledger.locator('[data-request-owner]').last().waitFor();
+        await ledger.locator('[data-kind="tool"]').filter({hasText: 'observation.txt'}).first().waitFor();
+      });
+      assert.ok(originalRequests(observed() ? 'session/traceHistory' : 'session/trace').length, phase + ' missing timeline read');
+      checkOpen();
     }
     if (action === 'send') {
-      const gate = source + '-send-' + side;
-      const before = (await fixture.control('state')).requestCount;
       await message.fill(submission);
       const send = button('Send');
       await expect(send).toBeEnabled({timeout: deadline});
-      await time('web/' + source + '-send', async () => {
-        await send.click();
-        await fixture.gate(gate, deadline);
-      });
-      await time('web/' + source + '-send-reply', async () => {
-        await fixture.release(gate);
-        await painted(submittedAnswer);
-      });
+      await submissionAction('send', () => send.click(), () => painted(submittedAnswer));
       await visible(submission);
       await visible(submittedAnswer);
       await expect(message).toBeEditable({timeout: deadline});
-      assert.equal((await fixture.control('state')).requestCount, before + 1);
-      assert.deepEqual(starts, [conversations.get(scope.node_id)]);
+      assert.deepEqual(starts, [conversation]);
+      assert.deepEqual(resumes, [conversation]);
+      assert.equal(originalRequests('session/subscribe').length, 1);
+      assert.deepEqual(transitions, []);
       assert.equal(branch, undefined);
       assert.equal(child, undefined);
     }
@@ -569,8 +634,10 @@ async function webOpen(browser: import('@playwright/test').Browser, url: string,
         await inspector.getByRole('tab', {name: 'Result', exact: true}).click();
         await expect(inspector.getByRole('tabpanel')).toContainText(observation, {timeout: deadline});
       });
+      checkOpen();
     }
     if (action === 'fork') {
+      const before = (await fixture.control('state')).requestCount;
       await time('web/fork', async () => {
         await button('Branch into a new Session').last().click();
         await page.locator('button[data-session-id][aria-current="page"]:not([data-session-id="' + scope.session_id + '"])').waitFor();
@@ -579,8 +646,9 @@ async function webOpen(browser: import('@playwright/test').Browser, url: string,
         await visible('Saved observation verified.');
         await expect(message).toBeEditable({timeout: deadline});
       });
+      assert.equal((await fixture.control('state')).requestCount, before);
       assert.deepEqual(transitions, [scope.node_id]);
-      assert.equal(resumed, child?.id);
+      assert.deepEqual(resumes, [conversation, child?.id]);
       assert.deepEqual(starts, []);
     }
     if (action === 'edit') {
@@ -596,21 +664,13 @@ async function webOpen(browser: import('@playwright/test').Browser, url: string,
         ['edit', 'Revised version ready.'],
         ['retry', 'Regenerated version ready.'],
       ] as const) {
-        const gate = source + '-' + label + '-' + side;
         const parent = branch?.nodeId ?? scope.node_id;
         const control = label === 'edit' ? page.locator('article form').getByRole('button', {name: 'Retry', exact: true}) : regenerate();
         await expect(control).toBeEnabled({timeout: deadline});
-        await time('web/' + source + '-' + label, async () => {
-          await control.click();
-          await fixture.gate(gate, deadline);
-        });
-        await time('web/' + source + '-' + label + '-reply', async () => {
-          await fixture.release(gate);
-          await painted(reply);
-          await expect(regenerate()).toBeEnabled({timeout: deadline});
-        });
+        await submissionAction(label, () => control.click(), () => painted(reply));
+        await expect(regenerate()).toBeEnabled({timeout: deadline});
         assert.ok(branch && branch.nodeId !== parent && branch.nodeId !== scope.node_id);
-        assert.equal(resumed, branch.id);
+        assert.deepEqual(resumes, [conversation, ...starts]);
         assert.equal(transitions.at(-1), parent);
         assert.equal(starts.at(-1), branch.id);
         assert.equal(starts.length, label === 'edit' ? 1 : 2);
@@ -656,7 +716,7 @@ async function exercise(root: Scope) {
     const {leaf, originalId} = await branches(root);
     await save('leaf');
     await crash(await reset('root', seedBuild), root);
-    record({count: Number(count), browser: browser.version(), archive,
+    record({count: Number(count), browser: browser.version(), archive, browseSide,
       builds: [left, right, seedBuild].map(directory => readFileSync(join(directory, 'revision'), 'utf8').trim())});
     for (const [side, binary] of [left, right].entries()) {
       const before = (await fixture.control('state')).requestCount;
@@ -693,6 +753,17 @@ async function exercise(root: Scope) {
         const beforeSend = (await fixture.control('state')).requestCount;
         await webOpen(browser, url, image === 'leaf' ? leaf : root, side, host, 'web/' + source + '-before-send', 'send');
         assert.equal((await fixture.control('state')).requestCount, beforeSend + 1);
+        await host.shutdown();
+      }
+    }
+    if (browseSide !== undefined) for (const [side, binary] of [left, right].entries()) {
+      const host = await reset('leaf', binary);
+      const before = (await fixture.control('state')).requestCount;
+      try {
+        await webOpen(browser, url, leaf, side, host, 'web/browse-leaf-cold', 'browse');
+        await webOpen(browser, url, leaf, side, host, 'web/browse-leaf-warm', 'browse');
+        assert.equal((await fixture.control('state')).requestCount, before);
+      } finally {
         await host.shutdown();
       }
     }

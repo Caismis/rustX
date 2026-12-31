@@ -273,7 +273,7 @@ pub fn attempt_first_turn(
     .into_iter();
     batch(
         connection,
-        super::observation::store_cut(connection, store).ok()?,
+        super::observation::cut(connection, &store.conversation_id).ok()?,
         Some((attempt.0.sequence, turn.0.sequence)),
         None,
         NativeObservationTransition::AttemptFirstTurn {
@@ -353,7 +353,7 @@ pub fn model_turn_settlement(
     };
     let mut receipt = batch_with_summary(
         connection,
-        super::observation::store_cut(connection, store).ok()?,
+        super::observation::cut(connection, &store.conversation_id).ok()?,
         Some((first, last)),
         Some(canonical_batch),
         NativeObservationTransition::ModelTurnSettlement {
@@ -414,7 +414,7 @@ pub fn request_start(
         connection,
         match &canonical {
             Some(batch) => batch.read_cut.clone(),
-            None => super::observation::store_cut(connection, store).ok()?,
+            None => super::observation::cut(connection, &store.conversation_id).ok()?,
         },
         Some((
             started.sequence,
@@ -570,7 +570,7 @@ pub fn workflow_terminal(
 ) -> Option<Arc<NativeObservationBatch>> {
     batch(
         connection,
-        super::observation::store_cut(connection, store).ok()?,
+        super::observation::cut(connection, &store.conversation_id).ok()?,
         Some((terminal.sequence, output.sequence)),
         None,
         NativeObservationTransition::WorkflowTerminal {

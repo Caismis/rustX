@@ -1796,7 +1796,7 @@ pub(crate) async fn delivery_cancellation_capacity_scenario() {
                 panic!("metadata reads remain independent of runtime admission");
             };
             match (&response.id, response.result) {
-                (RequestId::Integer(80), MethodResult::Session { session }) => assert_eq!(session.id, own.session_id),
+                (RequestId::Integer(80), MethodResult::Session { session, .. }) => assert_eq!(session.id, own.session_id),
                 (RequestId::Integer(81), MethodResult::Settings { .. }) => {},
                 other => panic!("exact metadata outcome: {other:?}"),
             }

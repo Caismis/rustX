@@ -352,6 +352,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
             jsonrpc: JsonRpcVersion::V2,
             id: RequestId::String("read".into()),
             result: MethodResult::Session {
+                idle_history: true,
                 session: crate::local_runtime::session::SessionSnapshot {
                     id: crate::local_runtime::session::SessionId::new(
                         "ses_00000000-0000-7000-8000-000000000001",
@@ -403,6 +404,16 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         full_output_path: None,
         detail: None,
     };
+    let tool_locator = crate::runtime_client::trace::TraceToolLocator {
+        occurrence: crate::observation::tool::RuntimeClientToolOccurrence {
+            locator: crate::observation::content::CanonicalContentLocator::ByMessageId {
+                message_id: crate::runtime::identity::MessageId::new("assistant-fixture"),
+            },
+            block_index: crate::message::types::ContentBlockIndex::new(2),
+        },
+        call_id: Some(crate::runtime::identity::ToolCallId::new("call-fixture")),
+        tool_id: Some(crate::runtime::identity::ToolId::new("tool-bash")),
+    };
     for call in vec![
         Method::ArtifactRead {
             continuation: None,
@@ -451,30 +462,19 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         },
         Method::TraceLocateTool {
             target: target.clone(),
-            locator: crate::runtime_client::trace::TraceToolLocator {
-                occurrence: crate::observation::tool::RuntimeClientToolOccurrence {
-                    locator: crate::observation::content::CanonicalContentLocator::ByMessageId {
-                        message_id: crate::runtime::identity::MessageId::new("assistant-fixture"),
-                    },
-                    block_index: crate::message::types::ContentBlockIndex::new(2),
-                },
-                call_id: Some(crate::runtime::identity::ToolCallId::new("call-fixture")),
-                tool_id: Some(crate::runtime::identity::ToolId::new("tool-bash")),
-            },
+            locator: tool_locator.clone(),
+        },
+        Method::SessionTraceHistoryLocateTool {
+            session_id: target.session_id.clone(),
+            node_id: crate::runtime::identity::SessionNodeId::new(
+                "node_01942a9d-1800-7000-8000-000000000002",
+            ),
+            locator: tool_locator.clone(),
         },
         Method::AgentTraceLocateTool {
             target: target.clone(),
             agent_id: crate::runtime::identity::AgentId::new("agent-fixture"),
-            locator: crate::runtime_client::trace::TraceToolLocator {
-                occurrence: crate::observation::tool::RuntimeClientToolOccurrence {
-                    locator: crate::observation::content::CanonicalContentLocator::ByMessageId {
-                        message_id: crate::runtime::identity::MessageId::new("assistant-fixture"),
-                    },
-                    block_index: crate::message::types::ContentBlockIndex::new(2),
-                },
-                call_id: Some(crate::runtime::identity::ToolCallId::new("call-fixture")),
-                tool_id: Some(crate::runtime::identity::ToolId::new("tool-bash")),
-            },
+            locator: tool_locator,
         },
         Method::SessionHistory {
             session_id: target.session_id.clone(),

@@ -262,22 +262,10 @@
         "hash": "3e59ab5bb8af"
       }
     ],
-    "src/app/agent/message-version-reading.ts": [
-      {
-        "owner": "useMessageVersions",
-        "hash": "85effa57093d"
-      }
-    ],
     "src/app/agent/session-panel-state.ts": [
       {
         "owner": "SessionPanelProvider",
         "hash": "a19c9549dfc4"
-      }
-    ],
-    "src/app/agent/useCompactionHistory.ts": [
-      {
-        "owner": "useCompactionHistory",
-        "hash": "b24da7a47ac6"
       }
     ],
     "src/app/agent/useComposerContent.ts": [

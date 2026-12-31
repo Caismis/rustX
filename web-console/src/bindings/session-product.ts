@@ -54,6 +54,7 @@ export function deriveSessionProductState(tx: Translate, state: Pick<ClientView,
   if (view?.snapshot?.durability_failure) return { status: 'failure', label: tx('common:session-product.changes-may-not-be-saved'), severity: 'error', recovery,
     detail: tx('common:copy.storage-reported-a-failure-resolve-the-storage-problem-before-continuing-inspect-the-recor') };
   if (view?.passiveHistory && !view.target && !view.error && state.connection === 'connected') {
+    if (view.passiveHistory === 'observing') return { status: 'idle', severity: 'quiet' };
     return { status: 'idle', severity: 'quiet', label: tx('common:session-product.history-only'),
       recovery: { action: 'open', label: tx('common:session-product.resume-chat') } };
   }

@@ -529,7 +529,7 @@ impl InboxStore for SqliteConversationStore {
                 if let Some(native) = &mut persisted.event.observation
                     && let Some(batch) = native.make_mut::<NativeObservationBatch>()
                 {
-                    batch.read_cut = super::observation::store_cut(transaction, &owner)?;
+                    batch.read_cut = super::observation::cut(transaction, &owner.conversation_id)?;
                     batch.pending = observation_receipt::pending(
                         transaction,
                         &batch.read_cut.read,
@@ -617,7 +617,7 @@ impl InboxStore for SqliteConversationStore {
             if let Some(native) = &mut persisted.event.observation
                 && let Some(batch) = native.make_mut::<NativeObservationBatch>()
             {
-                batch.read_cut = super::observation::store_cut(transaction, &store)?;
+                batch.read_cut = super::observation::cut(transaction, &store.conversation_id)?;
                 batch.pending.clone_from(&accepted.pending_observation);
             }
             Ok((accepted, persisted.event))
@@ -832,7 +832,7 @@ pub fn refresh_pending_receipt(
     store: &SqliteConversationStore,
     accepted: &mut AcceptedInbound,
 ) -> Result<(), ConversationStoreError> {
-    accepted.read_cut = reading::store_cut(connection, store)?;
+    accepted.read_cut = reading::cut(connection, &store.conversation_id)?;
     if accepted.pending_observation.is_some() {
         accepted.pending_observation = observation_receipt::pending(
             connection,
@@ -1084,7 +1084,7 @@ pub(super) fn insert_inbound_tx(
         } else {
             load_transcript_reference(transaction, "message", message_id.as_str())?
         };
-        let read_cut = reading::store_cut(transaction, store)?;
+        let read_cut = reading::cut(transaction, &store.conversation_id)?;
         return Ok(AcceptedInbound {
             goal_observation: None,
             pending_observation: observation_receipt::pending(
@@ -1193,7 +1193,7 @@ fn insert_new_inbound(
             params![next, resume],
         )
         .map_err(|error| crate::sqlite::sqlite_error(&error,format!("update inbound sequence: {error}")))?;
-    let read_cut = reading::store_cut(transaction, store)?;
+    let read_cut = reading::cut(transaction, &store.conversation_id)?;
     Ok(AcceptedInbound {
         goal_observation: None,
         pending_observation: observation_receipt::pending(
@@ -1526,7 +1526,7 @@ impl SqliteConversationStore {
             }
             transaction.execute("UPDATE conversations SET record=json_set(record,'$.mutation',(record->>'$.mutation')+1) WHERE rowid=rustx_conversation_row()", [])
                 .map_err(|error| crate::sqlite::sqlite_error(&error,format!("reading mutation: {error}")))?;
-            let read_cut=reading::store_cut(transaction,&store)?;
+            let read_cut=reading::cut(transaction, &store.conversation_id)?;
             let pending_observation = observation_receipt::pending(
                 transaction,
                 &read_cut,
@@ -1585,7 +1585,7 @@ impl SqliteConversationStore {
                         )
                     })?;
             }
-            let read_cut=reading::store_cut(transaction,&store)?;
+            let read_cut=reading::cut(transaction, &store.conversation_id)?;
             let pending_observation =
                 observation_receipt::pending(transaction, &read_cut, None, None, None);
             Ok(Outcome::Applied {

@@ -48,7 +48,7 @@ import type { CompletedResponseView, SourceTarget } from '../../../protocol/app-
 import { CommandPanel, type CommandRequest } from './commands/CommandPanel';
 import { type ResponseAction } from './commands/native';
 import { available, commands } from './commands/registry';
-import { activeAttempt, lineageSwitchSafe, json } from '../bindings/projection';
+import { activeAttempt, canActivateHistory, lineageSwitchSafe, json } from '../bindings/projection';
 import { goalDock } from '../bindings/composer-context';
 
 import { PreviewContext } from './components/ArtifactPreview';
@@ -272,22 +272,35 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
   const attached = home && center.kind === 'session' && !view?.deleting && connected && view?.attachmentIntent === 'wanted' && view.attachment === 'attached';
   const commandOpen = !!command && command.route.kind === 'session' && command.route.sessionId === selected && commandCurrent();
   const commandable = () => {
-    if (!home || center.kind !== 'session') return;
-    const currentState = client.getSnapshot();
-    const view = selected ? currentState.views[selected] : undefined;
-    if (view && firstSubmissions(client).session(view.id) && !['admitted', 'discarded'].includes(firstSubmissions(client).session(view.id)!.phase)) return;
-    if (!view || currentState.connection !== 'connected' || view.attachment !== 'attached' || view.attachmentIntent !== 'wanted' || view.modelMutation || view.snapshot?.shutting_down || view.snapshot?.durability_failure) return;
+    if (!home || !selected) return;
+    const state = client.getSnapshot(), view = state.views[selected];
+    const pending = firstSubmissions(client).session(selected);
+    if (!view || state.connection !== 'connected' || pending && !['admitted', 'discarded'].includes(pending.phase)) return;
+    if (center.kind === 'session-draft' && canActivateHistory(view)) return view;
+    if (center.kind !== 'session' || view.attachment !== 'attached' || view.attachmentIntent !== 'wanted'
+      || view.modelMutation || view.snapshot?.shutting_down || view.snapshot?.durability_failure) return;
     return view;
   };
   const invokeCommand = (request: CommandRequest | { id: 'new' } | { id: 'compact' }) => {
     const view = commandable();
     if (!view) return;
+    const observing = canActivateHistory(view);
     const definition = commands.find(item => item.id === request.id);
-    if (definition && !available(definition, activeAttempt(view.snapshot), !!view.snapshot?.goal, lineageSwitchSafe(view))) return;
+    if (definition && !available(definition, activeAttempt(view.snapshot), !!view.snapshot?.goal, observing || lineageSwitchSafe(view))) return;
     if (request.id === 'new') { createInWorkspace(workspace); return; }
     if (request.id === 'compact') {
-      client.compact(view.id, () => setConsumed(previous => ({ id: 'compact', sequence: (previous?.sequence ?? 0) + 1 })));
+      const compact = () => client.compact(view.id, () => setConsumed(previous => ({ id: 'compact', sequence: (previous?.sequence ?? 0) + 1 })));
+      if (observing) runGlobal(async () => {
+        await client.ensureAttached(view.id, startupCurrent);
+        const live = client.getSnapshot().views[view.id];
+        if (startupCurrent() && !activeAttempt(live?.snapshot) && client.isAttachmentControlCurrent(view.id, live?.attachmentObservation)) compact();
+      }, startupCurrent);
+      else compact();
       if (command && commandCurrent()) shell.send({ type: 'COMMAND.CLOSE', command });
+      return;
+    }
+    if (observing) {
+      shell.send({ type: 'OPEN', destination: { kind: 'session', sessionId: view.id, sidebar: false, command: request } });
       return;
     }
     if (request.id === 'goal' && goalDock(view.snapshot)) {
@@ -499,11 +512,11 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
         messageVersionFocus={messageVersionFocus}
         onRetryMessage={(locator, replacementText) => {
           const view = commandable();
-          if (view && lineageSwitchSafe(view)) shell.send({ type: 'OPEN', destination: { kind: 'retry-message', sessionId: view.id, locator, replacementText } });
+          if (view && (canActivateHistory(view) || lineageSwitchSafe(view))) shell.send({ type: 'OPEN', destination: { kind: 'retry-message', sessionId: view.id, locator, replacementText } });
         }}
         onSwitchMessageVersion={version => {
           const view = commandable();
-          if (view && lineageSwitchSafe(view)) shell.send({ type: 'OPEN', destination: { kind: 'node', sessionId: view.id,
+          if (view && (canActivateHistory(view) || lineageSwitchSafe(view))) shell.send({ type: 'OPEN', destination: { kind: 'node', sessionId: view.id,
             nodeId: version.node_id, conversationId: version.conversation_id, messageId: version.message_id ?? undefined } });
         }}/></SearchDestination>
       </AppDraft>

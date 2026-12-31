@@ -2837,14 +2837,21 @@ rejected; no compatibility decoder or client-side ownership inference is added.
 
 ### Quiet opening and durable history (v52)
 
+The `session/read` result can include `idle_history: true` for an initialized
+Conversation with saved entries. The server checks its current recovery
+frontier, outstanding work and runtime status. This hint lets the Web console
+open a saved Session without a runtime claim. It grants no read or execution
+authority. An absent or false hint uses ordinary attachment. An active status
+can trigger attachment while the user is reading. A command must still verify
+the current Node and acquire the execution target before dispatch.
+
 `session/history { session_id, node_id?, at, limit }` returns `session_history`
 with the native `conversation_id` and a decorated durable transcript `window`.
 The page limit is 1..=64. The read retains allocation access through its bounded
 SQLite read, validates the read cut, and neither composes a runtime nor acquires
 control. Unknown/deleting identities and invalid nodes fail through the existing
-Session errors. Connection preparation may run concurrently. Clients display this
-as read-only history until attachment, and ignore late reads after attachment or
-navigation replacement. Only a submitted local prompt displays connecting feedback.
+Session errors. Connection preparation may run concurrently. Clients discard
+late reads after attachment, a change of selection or a connection replacement.
 
 `session/traceHistory { session_id, node_id?, before?, limit }` and
 `session/traceHistoryDetail { session_id, node_id?, record_id }` provide the same
@@ -2854,6 +2861,15 @@ cold-read path for trajectory pages and inspection details. They return
 use `session/tracePage` and `session/traceValueRead` with the captured cut. Pages are bounded to
 1..=32 records; detail identities to 256 bytes. Both retain allocation access and
 reuse the native durable TraceProjection without loading configuration or tools.
+`session/traceHistoryLocateTool { session_id, node_id, locator }` returns
+`trace_tool_location` for the selected occurrence. The last record on a
+matching page is the selected execution. Inherited records keep their
+original source cuts. An excluded occurrence has no location.
+
+The `projections` domain of `session/historyPage` counts from the most recent
+activation at the supplied cut. Use the returned `next_offset` even when a
+byte limit splits a page. The identity of each item is its activation ID.
+
 For `session/historyPage`, `session/historyContentRead` and `session/historyValueRead`,
 pass `{ conversation_id, through }` from the returned `source_cut.read`. Each
 request selects the session node and resolves this position in its visible

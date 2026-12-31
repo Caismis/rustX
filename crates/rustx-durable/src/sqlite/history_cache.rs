@@ -10,7 +10,6 @@ pub struct Owner {
     released_epoch: AtomicU64,
     pub(super) fork: Option<i64>,
     verified_order: AtomicU64,
-    inherited_transcript: Mutex<Option<(u64, (i64, i64))>>,
     pub(super) originals: Mutex<Option<super::projection::VerifiedOriginals>>,
     pub(super) history: Mutex<Option<super::projection::CachedHistory>>,
 }
@@ -25,7 +24,6 @@ impl Owner {
             released_epoch: AtomicU64::new(0),
             fork,
             verified_order: AtomicU64::new(u64::MAX),
-            inherited_transcript: Mutex::new(None),
             originals: Mutex::new(None),
             history: Mutex::new(None),
         })
@@ -67,26 +65,6 @@ impl Owner {
             self.verified_order.store(epoch, Ordering::Release);
         }
         Ok(segments)
-    }
-    pub(super) fn inherited_transcript(
-        &self,
-        connection: &Connection,
-    ) -> Result<(i64, i64), ConversationStoreError> {
-        let Some(epoch) = self.stable_epoch(connection)? else {
-            return super::forks::transcript_bounds(connection);
-        };
-        let mut memo = self
-            .inherited_transcript
-            .lock()
-            .map_err(|_| storage("inherited transcript owner"))?;
-        if let Some((seen, bounds)) = *memo
-            && seen == epoch
-        {
-            return Ok(bounds);
-        }
-        let bounds = super::forks::transcript_bounds(connection)?;
-        *memo = Some((epoch, bounds));
-        Ok(bounds)
     }
     pub fn capture(&self, connection: &Connection) -> Result<u64, ConversationStoreError> {
         // The caller's native read/write transaction must own its SQLite snapshot

@@ -385,3 +385,87 @@ it.each(['same target', 'newer Session'] as const)('Refresh observation restores
   expect(server.requests.filter(row => row.request.method === 'session/uploadPrepare')).toHaveLength(1);
   expect(server.requests.filter(row => ['session/submissionIntent', 'turn/start', 'inbound/queue', 'turn/steer', 'turn/interrupt', 'session/switchNode'].includes(row.request.method))).toEqual([]);
 });
+
+it('opens settled history for editing and starts only one turn on explicit Send', async () => {
+  const f = await fixture();
+  server.idleHistory.add('B');
+  const history = snapshot('B');
+  history.transcript.entries = [{ cursor: '4', item: { type: 'message', message: { role: 'user', source: 'human', kind: 'message', id: 'prior', content: [{ type: 'text', text: 'Past question' }] } } }];
+  server.snapshots.set('B', history);
+  const before = server.requests.length;
+  const calls = () => server.requests.slice(before).map(row => row.request.method);
+  server.held.add('thread/resume');
+  await act(async () => fireEvent.click(f.ui.getByRole('button', { name: 'Open Session B' })));
+  expect(await f.ui.findByText('Past question')).toBeTruthy();
+  expect(f.ui.queryByText('Resume chat')).toBeNull();
+  expect(f.ui.getByRole('button', { name: 'Edit message' }).hasAttribute('disabled')).toBe(false);
+  expect(f.editor().disabled).toBe(false);
+  expect(calls().filter(method => ['thread/resume', 'session/checkpoint', 'session/subscribe', 'session/submissionIntent', 'turn/start'].includes(method))).toEqual([]);
+  fireEvent.change(f.editor(), { target: { value: 'Continue here' } });
+  const send = f.ui.getByRole('button', { name: 'Send' });
+  await act(async () => { fireEvent.click(send); fireEvent.click(send); });
+  const open = await server.waitFor('thread/resume', 2);
+  expect(calls()).not.toContain('turn/start');
+  await act(async () => server.reply(open));
+  await waitFor(() => expect(calls()).toContain('turn/start'));
+  expect(calls().filter(method => ['session/submissionIntent', 'thread/resume', 'turn/start'].includes(method))).toEqual(['session/submissionIntent', 'thread/resume', 'turn/start']);
+  const turn = await server.waitFor('turn/start', 1);
+  expect(turn.params).toMatchObject({ target: { session_id: 'B', conversation_id: history.conversation_id } });
+  expect(JSON.stringify(turn.params)).toContain('Continue here');
+});
+
+it.each(['leave', 'disconnect', 'branch change'] as const)('retires a Send from observed history during activation on %s', async interruption => {
+  const f = await fixture();
+  server.idleHistory.add('B');
+  await act(async () => fireEvent.click(f.ui.getByRole('button', { name: 'Open Session B' })));
+  await waitFor(() => expect(server.client.getSnapshot().views.B.passiveHistory).toBe('observing'));
+  const count = (method: string) => server.requests.filter(row => row.request.method === method).length;
+  const previous = count('session/read');
+  server.held.add('session/read');
+  fireEvent.change(f.editor(), { target: { value: 'Never replay my draft' } });
+  await act(async () => fireEvent.click(f.ui.getByRole('button', { name: 'Send' })));
+  const metadata = await server.waitFor('session/read', previous + 1);
+  expect(count('session/submissionIntent')).toBe(1);
+  server.held.delete('session/read');
+  if (interruption === 'disconnect') {
+    const old = server.socket;
+    const late = server.commit(metadata, old);
+    await act(async () => { old.close(); await server.connect(); old.deliver(late); });
+  } else {
+    if (interruption === 'leave') {
+      await act(async () => fireEvent.click(f.ui.getByRole('button', { name: 'Open Session A' })));
+    } else server.summaries.set('B', { active_node: 'unexpected' });
+    await act(async () => server.reply(metadata));
+  }
+  await waitFor(() => expect(firstSubmissions(server.client).session('B')?.phase).not.toBe('attaching'));
+  expect(count('session/submissionIntent')).toBe(1);
+  expect(server.requests.filter(row => ['turn/start', 'inbound/queue', 'turn/steer', 'session/uploadPrepare', 'session/branch'].includes(row.request.method))).toEqual([]);
+});
+
+it('keeps an observed draft on its original branch across reconnects', async () => {
+  const f = await fixture();
+  server.idleHistory.add('B');
+  await act(async () => fireEvent.click(f.ui.getByRole('button', { name: 'Open Session B' })));
+  await waitFor(() => expect(server.client.getSnapshot().views.B.passiveHistory).toBe('observing'));
+  fireEvent.change(f.editor(), { target: { value: 'Only for the original branch' } });
+  await act(async () => fireEvent.change(f.ui.getByLabelText('Attach files'), { target: { files: [new File(['B'], 'branch-file.txt')] } }));
+  expect(f.ui.getByText('branch-file.txt')).toBeTruthy();
+  server.nodeSnapshots.set('changed', { ...server.snapshots.get('B')!, conversation_id: 'changed-conversation' });
+  async function reconnect(node: string) {
+    await act(async () => {
+      server.socket.close();
+      server.summaries.set('B', { active_node: node });
+      await server.connect();
+    });
+    await waitFor(() => expect(server.client.getSnapshot().views.B.nodeId).toBe(node));
+  }
+  await reconnect('changed');
+  expect(f.editor().value).toBe('');
+  expect(f.ui.queryByText('branch-file.txt')).toBeNull();
+  fireEvent.change(f.editor(), { target: { value: 'Only for the second branch' } });
+  await reconnect('node-B');
+  expect(f.editor().value).toBe('Only for the original branch');
+  expect(f.ui.getByText('branch-file.txt')).toBeTruthy();
+  expect(server.requests.filter(row => row.request.method === 'session/uploadPrepare')).toHaveLength(0);
+  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
+});

@@ -3,7 +3,7 @@ import {readFileSync, writeFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {setTimeout as measureInterval} from 'node:timers/promises';
 import {AppServerHost} from '../../tui/src/app-server/host.ts';
-import {connectRemote} from '../../web-console/test/e2e/shell-actions.ts';
+import {connectRemote, sessionTree} from '../../web-console/test/e2e/shell-actions.ts';
 
 const [manifest, proof, output, count = '50', repetitions = '2', retirement] = process.argv.slice(2);
 const size = Number(count), passes = Number(repetitions);
@@ -79,7 +79,12 @@ try {
         active: snapshot.active_roots, deliveryFailures: snapshot.transport.delivery_failures});
       save();
       if (retirement && visited > 0) {
-        assert.equal(snapshot.external_attachments, 1);
+        const observing = phase === 'draft' || phase === 'retired' || phase === 'reopen';
+        assert.equal(snapshot.external_attachments, observing ? 1 : 0);
+        assert.equal(requests['thread/resume'] ?? 0, phase === 'reopen' ? 3 : observing ? 2 : 0);
+        assert.equal(requests['turn/start'] ?? 0, 0);
+        assert.ok(requests['session/history'] > 0);
+        if (phase === 'idle') assert.deepEqual(quiet, {});
         assert.equal(snapshot.active_roots, 0);
         assert.equal(Number(snapshot.transport.delivery_failures), 0);
         const expected = phase === 'first' ? sessions.slice(-visited)
@@ -168,12 +173,21 @@ try {
           );
         }).toBe(true);
       };
+      const activate = async (target: string) => {
+        await select(target);
+        const resumes = requests['thread/resume'] ?? 0;
+        await sessionTree(page);
+        const tree = page.getByRole('dialog', {name: 'Session tree', exact: true});
+        await tree.getByRole('option').first().waitFor();
+        await page.keyboard.press('Escape');
+        await expect(tree).toBeHidden();
+        assert.equal(requests['thread/resume'], resumes + 1);
+        await attached(target);
+      };
       phase = 'draft';
-      await select(id);
-      await attached(id);
+      await activate(id);
       await composer.fill(draft);
-      await select(seed.sessionId);
-      await attached(seed.sessionId);
+      await activate(seed.sessionId);
       await expect(composer).toHaveValue('');
       const before = await snapshot(size);
       const prior = before.sessions.find(entry => entry.session_id === id);
@@ -204,8 +218,7 @@ try {
 
       phase = 'reopen';
       const began = performance.now();
-      await select(id);
-      await attached(id);
+      await activate(id);
       await expect(composer).toHaveValue(draft);
       const resumed = await snapshot(size, {elapsedMs: performance.now() - began});
       const current = resumed.sessions.find(entry => entry.session_id === id);

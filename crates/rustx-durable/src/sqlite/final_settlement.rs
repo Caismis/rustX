@@ -368,7 +368,7 @@ impl SqliteConversationStore {
         )?;
         let read_cut = match canonical_receipts.first() {
             Some(receipt) => receipt.observation.read_cut.read.clone(),
-            None => reading::store_cut(transaction, self)?,
+            None => reading::cut(transaction, &self.conversation_id)?,
         };
         let pending_observation = observation_receipt::pending(
             transaction,

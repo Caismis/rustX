@@ -213,6 +213,7 @@ mod settings;
 #[cfg(test)]
 mod tests;
 mod trace_lineage;
+pub(crate) use trace_lineage::TraceFilter;
 mod uploads;
 
 pub(crate) enum SessionCreationId {

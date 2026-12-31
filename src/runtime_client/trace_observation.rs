@@ -84,6 +84,19 @@ fn selection(domain: &str) -> Option<(u64, Vec<String>)> {
         .collect();
     Some((sequence, path))
 }
+pub(crate) fn needs_predecessor(domain: &str) -> bool {
+    if domain.len() > 256 {
+        return false;
+    }
+    domain == "trace.records"
+        || selection(domain).is_some_and(|(_, path)| {
+            matches!(
+                path.first().map(String::as_str),
+                None | Some("predecessor" | "previous_system_prompt" | "previous_tools")
+            )
+        })
+}
+
 fn preceding_source<'a>(
     store: &'a dyn ConversationStore,
     local: Option<&crate::durable::observation::TraceRequestPredecessorHeader>,
@@ -788,6 +801,25 @@ mod tests {
     use crate::message::TextBlock;
     use crate::message::types::{InboundKind, UserContentBlock, UserSource};
     use crate::runtime::identity::{ConversationId, MessageId};
+
+    #[test]
+    fn trace_comparisons_alone_join_the_previous_request_on_field_reads() {
+        let detail = detail_domain("trace:1").unwrap();
+        assert!(needs_predecessor("trace.records"));
+        assert!(needs_predecessor(&detail));
+        for field in ["predecessor", "previous_system_prompt", "previous_tools.0"] {
+            assert!(needs_predecessor(&format!("{detail}.request.{field}")));
+        }
+        for field in [
+            "messages",
+            "messages.0",
+            "effective_system_prompt",
+            "tools",
+            "usage",
+        ] {
+            assert!(!needs_predecessor(&format!("{detail}.request.{field}")));
+        }
+    }
 
     fn seeded_store_with_request() -> (SqliteConversationStore, ViewSources, String) {
         let conversation_id = ConversationId::new("conv_01900000-0000-7000-8000-000000006680");

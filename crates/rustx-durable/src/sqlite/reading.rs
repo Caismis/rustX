@@ -51,25 +51,12 @@ pub fn cut(
     connection: &Connection,
     conversation: &ConversationId,
 ) -> Result<ConversationReadCut, ConversationStoreError> {
-    read_cut(connection, conversation, None).map(|(cut, _)| cut)
-}
-
-pub(super) fn store_cut(
-    connection: &Connection,
-    store: &super::SqliteConversationStore,
-) -> Result<ConversationReadCut, ConversationStoreError> {
-    read_cut(
-        connection,
-        &store.conversation_id,
-        Some(&store.conn.history_cache),
-    )
-    .map(|(cut, _)| cut)
+    read_cut(connection, conversation).map(|(cut, _)| cut)
 }
 
 pub(super) fn read_cut(
     connection: &Connection,
     conversation: &ConversationId,
-    cache: Option<&super::history_cache::Owner>,
 ) -> Result<(ConversationReadCut, u64), ConversationStoreError> {
     let (coordinates, through): (String, Option<i64>) = connection
         .query_row_cached(CUT_SQL, [], |row| Ok((row.get(0)?, row.get(1)?)))
@@ -87,10 +74,7 @@ pub(super) fn read_cut(
         seed,
     } = super::decode(&coordinates, "conversation coordinates")?;
     let inherited_through = if parent_position.is_some() {
-        let (last, count) = match cache {
-            Some(cache) => cache.inherited_transcript(connection)?,
-            None => super::forks::transcript_bounds(connection)?,
-        };
+        let (last, count) = super::forks::transcript_bounds(connection, i64::MAX)?;
         transcript = transcript.max(last);
         transcript_total += count;
         u64::try_from(last).map_err(|error| storage(error.to_string()))?
@@ -154,8 +138,7 @@ const FORK_ENTRY_CUT_SQL: &str = "WITH segments(id, through) AS (
         SELECT max((SELECT e.id FROM main.entries e INDEXED BY entries_by_conversation
                     WHERE e.conversation_id=s.id AND e.id<=s.through AND e.message_ordinal IS NOT NULL
                     ORDER BY e.id DESC LIMIT 1)) FROM segments s)),0),
-    coalesce(max(position),0), coalesce(max(transcript_rank),0)
-    FROM (SELECT position,transcript_rank FROM visible_transcript WHERE position<=?1 ORDER BY position DESC LIMIT 1)";
+    0,0";
 
 pub(super) fn at_entry(
     connection: &Connection,
@@ -194,6 +177,24 @@ pub(super) fn at_entry(
     if !exists {
         return Err(expired);
     }
+    let (transcript, total) = if fork {
+        let position = super::canonical::transcript::window::rows(
+            connection,
+            "t.position",
+            1..=through,
+            1,
+            true,
+            |row| row.get::<_, u64>(0),
+        )?
+        .pop()
+        .unwrap_or(0);
+        (
+            position,
+            super::forks::transcript_rank(connection, position)?,
+        )
+    } else {
+        (transcript, total)
+    };
     let (placed, shared): (bool, bool) = connection
         .query_row_cached(
             "SELECT l.header_journal<=?2, r.header_journal IS l.header_journal
@@ -257,7 +258,7 @@ pub(super) fn committed_prefix(
     conversation: &ConversationId,
     expected: Option<&ConversationReadCut>,
 ) -> Result<(ConversationReadCut, u64), ConversationStoreError> {
-    let (actual, inherited) = read_cut(connection, conversation, None)?;
+    let (actual, inherited) = read_cut(connection, conversation)?;
     if let Some(expected) = expected
         && (!expected.reconstructible_immutable_from(&actual)
             || !matches_entry(connection, &actual, expected)?)
@@ -767,14 +768,28 @@ pub fn forward_window_before(
     cut: &ConversationReadCut,
     limit: usize,
 ) -> Result<crate::TranscriptCursor, ConversationStoreError> {
-    let last: i64 = connection.query_row(
-        "SELECT MAX(position) FROM (SELECT position FROM visible_transcript WHERE position>=?1 AND position<=?3 ORDER BY position LIMIT ?2)",
-        params![seq_to_i64(cursor)?,limit,seq_to_i64(cut.transcript)?], |row| row.get(0),
-    ).map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
-    Ok(crate::TranscriptCursor::new(
-        nonnegative(last, "target window")? + 1,
-    ))
+    let last = forward_last(connection, cursor, cut, limit)?
+        .ok_or_else(|| storage("missing target window"))?;
+    Ok(crate::TranscriptCursor::new(last + 1))
 }
+
+fn forward_last(
+    connection: &Connection,
+    cursor: u64,
+    cut: &ConversationReadCut,
+    limit: usize,
+) -> Result<Option<u64>, ConversationStoreError> {
+    let mut positions = super::canonical::transcript::window::rows(
+        connection,
+        "t.position",
+        seq_to_i64(cursor)?..=seq_to_i64(cut.transcript)?,
+        limit,
+        false,
+        |row| row.get(0),
+    )?;
+    Ok(positions.pop())
+}
+
 fn require_message_target(
     page: &crate::TranscriptPage,
     id: &MessageId,
@@ -832,14 +847,9 @@ pub fn select_window(
             Some(forward_window_before(connection, cursor, &cut, limit)?)
         }
         ConversationWindowAt::Newer { after, .. } => {
-            let last: Option<i64> = connection.query_row(
-                "SELECT MAX(position) FROM (SELECT position FROM visible_transcript WHERE position>?1 AND position<=?3 ORDER BY position LIMIT ?2)",
-                params![seq_to_i64(after.get())?,limit,seq_to_i64(cut.transcript)?], |row| row.get(0),
-            ).map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?;
+            let last = forward_last(connection, after.get().saturating_add(1), &cut, limit)?;
             Some(crate::TranscriptCursor::new(
-                last.map_or(after.get(), |last| {
-                    u64::try_from(last).expect("nonnegative transcript")
-                }) + 1,
+                last.unwrap_or(after.get()) + 1,
             ))
         }
         ConversationWindowAt::Turn { id, .. } => {
@@ -927,11 +937,7 @@ pub fn window(
     {
         page.next_cursor = Some(first.cursor);
     }
-    let newer_cursor = newer_cursor(
-        connection,
-        &cut,
-        page.entries.last().map(|entry| entry.cursor),
-    )?;
+    let newer_cursor = newer_cursor(&cut, page.entries.last().map(|entry| entry.cursor));
     Ok(DurableConversationWindow {
         cut,
         page,
@@ -942,21 +948,10 @@ pub fn window(
 }
 
 pub(super) fn newer_cursor(
-    connection: &Connection,
     cut: &ConversationReadCut,
     last: Option<crate::TranscriptCursor>,
-) -> Result<Option<crate::TranscriptCursor>, ConversationStoreError> {
-    let Some(cursor) = last.filter(|cursor| cursor.get() < cut.transcript) else {
-        return Ok(None);
-    };
-    let newer: bool = connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM visible_transcript WHERE position>?1 AND position<=?2)",
-            params![seq_to_i64(cursor.get())?, seq_to_i64(cut.transcript)?],
-            |row| row.get(0),
-        )
-        .map_err(|error| crate::sqlite::sqlite_error(&error, error.to_string()))?;
-    Ok(newer.then_some(cursor))
+) -> Option<crate::TranscriptCursor> {
+    last.filter(|cursor| cursor.get() < cut.transcript)
 }
 
 fn bound_tool_results(
