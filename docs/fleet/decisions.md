@@ -181,6 +181,45 @@ Use Context Engineering to give the recipient the objective, relevant inputs, co
 
 For example, ask a Member to check the units in a specific table and return the affected rows. Changing the request to correct those rows changes the instructions and expected result. Both use the same Task operations. Fleet needs no activity enum, special status, tool or mandatory sequence for either request.
 
+## ADR 016 · Consequences across the nine Fleet design dimensions
+
+**Accepted · 2026-12-31 · Derived from ADRs 001–015**
+
+These constraints follow from the decisions cited in each row. They describe the target behavior. The last column identifies choices that still need a decision. No new role, Task type, workflow stage or tool follows from this record.
+
+| Dimension | Consequence and example | Still open |
+| --- | --- | --- |
+| Organization (004, 007, 009, 015) | Creating a Fleet from an existing Root leaves that Root distinct from the new Coordinator. If the creator participates, it is a Member. Its departure alone cannot sever communication between remaining peers in an active Run. | Whether the creator joins automatically, management authority and succession. |
+| Communication (003, 005, 009, 012) | Preserve the sender's intent even when the recipient list is empty. An unaddressed user work request goes to the Coordinator. A silent Board note stays silent. Addressing a Board post to one person still leaves it public. A DM cannot be pinned in place because a pin targets a Board post. | How clients express intent and when a DM wakes its recipient. |
+| Context Engineering (004, 005, 007, 011, 012) | Visibility alone cannot select model input. A pin does not replay history to a new Member. A watch or summary cannot import another pair's DM into the Coordinator's context. | How much public context to include on a later request and how to handle oversized inputs. |
+| Work management (004, 010, 015) | Addressing two Members for advice establishes no Task ownership. A named recipient can answer without accepting tracked work. Describing a check in a Task changes neither role nor permissions. | Who can assign, decline, reassign or cancel a Task. |
+| Result management (010, 012, 014) | A Member can return a result without a Task. A completed Task alone proves neither that the requester received a particular artifact nor that anyone accepted it. A public reference alone cannot establish which version was read. | When a versioned reference, retained copy or receipt is needed. |
+| Synchronization and stages (011, 014, 015) | A watch concerns its requester's condition. The requester can end its model turn while the watch is pending. Waiting for A and B creates no Fleet-wide barrier for C. If the condition is receipt of both reports, a negative finding still counts as a report. | Supported conditions, correlation, timeouts and treatment of cancellations. |
+| Change management (008, 012, 014) | Replacing pinned guidance from R1 with R2 cannot establish that a Member saw R2, used it or repeated a check. An existing finding about R1 remains evidence about R1. | How to find affected work, notify owners and decide what to repeat. |
+| Governance (004, 007, 008, 013, 015) | Maintaining a public decision gives the Coordinator no implicit power to change the requirement. Member spending must leave the protected coordination allowance available even when several Members run concurrently. The reserve stays inside the total. | Approval rights, reserve size, spending policy and wake accounting. |
+| Lifecycle (001, 002, 007, 009, 011) | Starting another Run in the same Fleet reuses its Coordinator unless a separate replacement occurs. A requester's model turn may end while a watch is active, so ending that turn alone cannot disband the Fleet. If the same Session leaves and rejoins, its new membership cannot receive an old membership's pending delivery, even if the name and Conversation match. | How to recover watches and handle an unavailable Coordinator. |
+
+**Observability (006, 011, 014).** Apply the same distinctions to the tenth dimension. A communication line can show an observed exchange. It cannot certify that a recipient used the information, accepted responsibility or approved an outcome. The visibility of DM metadata remains open.
+
+### Example · An interface correction during a wait
+
+A asks B for a check on R1. While A waits, the Coordinator pins guidance for R2. B returns a finding about R1. If A was waiting for that reply, A can resume. The reply still says nothing about R2. A can ask B to check the new input directly. No review stage or Coordinator relay is required.
+
+```mermaid
+sequenceDiagram
+    participant A as Member A
+    participant B as Member B
+    participant C as Coordinator
+    participant P as Board
+    A->>B: Check R1
+    Note over A: Watch for the reply
+    C->>P: Pin guidance for R2
+    Note over B,P: No evidence that B used R2
+    B-->>A: Finding for R1
+    A->>P: Read current guidance
+    A->>B: Check R2 if needed
+```
+
 ## Research · Topology and direct contact
 
 **Background for ADRs 003–006 · 2026-12-30**
