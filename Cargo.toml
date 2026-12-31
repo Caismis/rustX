@@ -20,7 +20,7 @@ repository = "https://github.com/Caismis/rustX"
 publish = false
 
 [workspace.lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(rustx_loom)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(rustx_loom)', 'cfg(rustx_nightly)'] }
 # The runtime process-supervision capability and the per-invocation Bash
 # supervisor perform a small bounded set of explicitly allowed OS shims:
 # the runtime layer's one-time prctl(PR_SET_CHILD_SUBREAPER) activation,

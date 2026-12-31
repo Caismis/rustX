@@ -375,6 +375,7 @@ mod tests {
         }
     }
 
+    #[cfg(rustx_nightly)]
     #[derive(Clone, Copy, Debug)]
     enum GoalStep {
         Retry,
@@ -384,6 +385,7 @@ mod tests {
         Reopen,
     }
 
+    #[cfg(rustx_nightly)]
     proptest::proptest! {
         #![proptest_config(proptest::test_runner::Config {
             failure_persistence: None,

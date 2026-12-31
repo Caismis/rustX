@@ -59,9 +59,11 @@ The entries follow the [approved matrix](https://github.com/Caismis/rustX/blob/8
 | Design and dependencies | Existing presentation and dependency rules plus Cargo graph exclusion of proof, concurrency, generator and fuzz dependencies in default builds. |
 | CI and verification scripts | Historical gate replay, missing and stale evidence, selected jobs, member results, shard identities and skipped cases. |
 
-## Reproduce the checks
+## Reproduce the archived checks
 
-Run from the repository root on Linux. Use the tool versions and checksums in [CI](../../.github/workflows/ci.yml). Set `LEAN_BIN` to Lean 4.19.0 and `TLC_JAR` to the verified TLA+ 1.8.0 jar. For the optional last command, put the [pinned Verus distribution](../../.github/workflows/verus.yml) on `PATH` and install Rust 1.100.1 alongside the workspace toolchain.
+Use a checkout of `29a02ed89` for this section. Current [test instructions](../../tests/README.md#generated-cases) cover the daily profiles and nightly replay.
+
+Run from the repository root on Linux. Use the tool versions and checksums in [CI](https://github.com/Caismis/rustX/blob/29a02ed89c19291c2fb6ace1846ca9c338c0f6f2/.github/workflows/ci.yml). Set `LEAN_BIN` to Lean 4.19.0 and `TLC_JAR` to the verified TLA+ 1.8.0 jar. For the optional last command, put the [pinned Verus distribution](https://github.com/Caismis/rustX/blob/29a02ed89c19291c2fb6ace1846ca9c338c0f6f2/.github/workflows/verus.yml) on `PATH` and install Rust 1.100.1 alongside the workspace toolchain.
 
 ```sh
 export PROPTEST_RNG_SEED=757 RUSTX_FC_SEED=757
@@ -75,7 +77,7 @@ python3 test-support/verify_loom.py
 bash test-support/verify_verus.sh
 ```
 
-The runner checks 27 paired models and their mutation controls. Fleet adds two standalone models. FULL requires 141 root witnesses in the runnable inventories and three passing member tests. The [trace selection](../../test-support/trace_cases.py) retains the original eight native histories and adds both approval orders from the independent-tool test. All ten matched their models. Each altered history failed at the expected prefix.
+The runner checks 27 paired models and their mutation controls. Fleet adds two standalone models. FULL requires 141 root witnesses in the runnable inventories and three passing member tests. The [trace selection](https://github.com/Caismis/rustX/blob/29a02ed89c19291c2fb6ace1846ca9c338c0f6f2/test-support/trace_cases.py) retains the original eight native histories and adds both approval orders from the independent-tool test. All ten matched their models. Each altered history failed at the expected prefix.
 
 The execution server records reservations, pair commits, disconnects, successful sends and revocation at the binding and connection boundaries. Background jobs report ownership and publication from committed events. The registry reports abandonment after the failure callback returns. Goal replay checks that the second journal extends the one reloaded after process death, then compares both snapshots with their journal facts. The two approval traces use the runtime event histories from the cases where both tools were allowed. Denials remain covered by native assertions. These observations cover the recorded paths only.
 
@@ -100,9 +102,9 @@ These tests do not establish arbitrary trace alignment, durability under power l
 
 ## Merge and cost evidence
 
-`Merge verification` requires the selected jobs on the reviewed head. FULL runs Loom schedules, native traces, lifecycle checks and Fleet models. FAST retains its scoped client checks.
+`Merge verification` requires the selected jobs on the reviewed head. FULL runs Loom schedules, lifecycle checks and Fleet models. FAST retains its scoped client checks. Only the [nightly workflow](../../.github/workflows/nightly-traces.yml) replays randomized Goal journals against TLC.
 
-The [manual Verus workflow](../../.github/workflows/verus.yml) retains the production proofs and their toolchain outside the merge gate. The public comparison found no unique historical detection from Verus. `vstd` is a dependency only under `cfg(verus_only)`, which [the proof script](../../test-support/verify_verus.sh) alone sets, so default and `--all-features` builds exclude it. Earlier [cost measurements](costs.md) include Verus and do not estimate this revised FULL profile.
+The public comparison found no unique historical detection from Verus. The [decision on #760](https://github.com/Caismis/rustX/pull/760#issuecomment-8247679816) retired the proof toolchain and fixed trace suite. Earlier [cost measurements](costs.md) describe the selections in those runs.
 
 Lifecycle models declare Lean proofs through `lean:` controls in `mutations.json`. A model keeps a proof only for a claim beyond TLC's finite bounds. GoalLifecycle keeps its induction over histories of any length. ExecutionTransport now uses TLC alone, because its proof only restated the freshness premises. All earlier proofs still run. The runner rejects missing or undeclared proofs and checks each public theorem's axioms and negative controls.
 

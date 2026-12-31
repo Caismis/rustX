@@ -168,10 +168,14 @@ def main():
     if not 0 <= args.seed < 2**64 or not 0 < args.cases < 2**32:
         parser.error('expected a u64 seed and a positive u32 case count')
     print(f'GoalLifecycle --seed {args.seed} --cases {args.cases}', flush=True)
+    env = dict(os.environ, PROPTEST_RNG_SEED=str(args.seed), PROPTEST_CASES=str(args.cases))
+    if 'CARGO_ENCODED_RUSTFLAGS' in env:
+        env['CARGO_ENCODED_RUSTFLAGS'] += '\x1f--cfg\x1frustx_nightly'
+    else:
+        env['RUSTFLAGS'] = f"{env.get('RUSTFLAGS', '')} --cfg rustx_nightly".strip()
     result = subprocess.run(['cargo', 'test', '--locked', '-p', 'rustx', '--lib', '--',
                              '--ignored', '--exact', TEST, '--nocapture'], cwd=ROOT,
-                            env=dict(os.environ, PROPTEST_RNG_SEED=str(args.seed), PROPTEST_CASES=str(args.cases)),
-                            stdout=subprocess.PIPE, text=True)
+                            env=env, stdout=subprocess.PIPE, text=True)
     if result.returncode or 'test result: ok. 1 passed;' not in result.stdout:
         raise RuntimeError(result.stdout)
     histories = [json.loads(line.split('TLC_OBS ', 1)[1]) for line in result.stdout.splitlines()
