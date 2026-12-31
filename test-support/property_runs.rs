@@ -1,6 +1,6 @@
 use proptest::test_runner::{Config, RngSeed};
 
-pub enum Tier {
+pub(crate) enum Tier {
     Pure,
     Io,
     Runtime,
@@ -8,17 +8,15 @@ pub enum Tier {
 
 impl Tier {
     fn cases(&self, full: bool) -> u32 {
-        match (self, full) {
-            (Self::Pure, false) => 128,
-            (Self::Pure, true) => 512,
-            (Self::Io, false) => 16,
-            (Self::Io, true) => 64,
-            (Self::Runtime, false) => 4,
-            (Self::Runtime, true) => 16,
-        }
+        let fast = match self {
+            Self::Pure => 128,
+            Self::Io => 16,
+            Self::Runtime => 4,
+        };
+        if full { fast * 4 } else { fast }
     }
 
-    pub fn config(&self) -> Config {
+    pub(crate) fn config(&self) -> Config {
         let full = std::env::var("VERIFICATION_PROFILE").as_deref() == Ok("full");
         proptest::test_runner::contextualize_config(Config {
             cases: self.cases(full),
