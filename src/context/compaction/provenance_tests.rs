@@ -164,7 +164,7 @@ fn ordered_provenance_uses_the_same_window_on_capture_and_decode() {
 }
 
 proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(16))]
+    #![proptest_config(crate::property_runs::Tier::Io.config())]
     #[test]
     fn successive_compactions_preserve_retired_sources_across_decode(
         batches in proptest::collection::vec(proptest::collection::vec(0usize..9, 1..8), 2..6)

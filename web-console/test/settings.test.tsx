@@ -673,8 +673,8 @@ it('shows the reread value and offers review after uncertain workspace resets', 
         });
         expect(sourceWrites(subject)).toHaveLength(1);
       } finally { cleanup(); }
-    }), propertyRuns(6));
-}, 30000 * propertyRuns(1).numRuns);
+    }), propertyRuns('C'));
+}, 30000 * propertyRuns('C').numRuns);
 
 it('WorkspaceFollowGlobal commits clearing multiple overrides sequentially after confirmation', async () => {
   let rev = 1;

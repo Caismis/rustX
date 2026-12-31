@@ -5,6 +5,10 @@
 //! replacements coexist. The caller owns the private output and discards
 //! it on failure.
 
+#[cfg(test)]
+#[path = "../../../test-support/property_runs.rs"]
+mod property_runs;
+
 mod stream;
 pub use stream::{StreamError, apply};
 

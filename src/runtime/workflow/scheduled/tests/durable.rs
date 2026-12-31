@@ -554,7 +554,7 @@ enum ClaimStep {
 }
 
 proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(12))]
+    #![proptest_config(crate::property_runs::Tier::Io.config())]
     #[test]
     fn interleaved_claims_keep_their_owner_until_physical_settlement(
         history in proptest::collection::vec((0..2usize, proptest::prop_oneof![

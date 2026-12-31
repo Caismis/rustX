@@ -1520,7 +1520,7 @@ describe("/files selector", () => {
         assert.ok(selector.render(120)[0]!.includes(label));
         for (const line of selector.render(width)) assert.ok(visibleWidth(line) <= width);
       },
-    ), propertyRuns());
+    ), propertyRuns("A"));
   });
 
   it("refuses unavailable actions explicitly and starts none", () => {

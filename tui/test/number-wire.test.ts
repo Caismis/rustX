@@ -53,7 +53,7 @@ const REPRESENTATIVE: Array<[label: string, value: number]> = [
 
 describe("the canonical Number wire representation", () => {
   it("compares binary64 and i64 with Rust and independent decimal bounds", async () => {
-    const runs = propertyRuns(256);
+    const runs = propertyRuns("A");
     const cases = [
       ...REPRESENTATIVE.map(([, value]) => ({ value, integer: "-0" })),
       ...[-(2n ** 63n), -(2n ** 53n), 0n, 2n ** 53n, 2n ** 63n].flatMap(bound =>

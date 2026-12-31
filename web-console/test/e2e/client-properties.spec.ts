@@ -18,7 +18,7 @@ test('generated chat turns match native read cuts, reconstructed events and arti
     await connectRemote(page, fixture.endpoint, fixture.token);
     await openExistingSession(page, id);
     const target = await wire.attachedTarget(id);
-    const turns = await fc.sample(fc.record({width:fc.integer({min:820,max:1600}), label:fc.constantFrom('界', '🙂', 'draft')}), propertyRuns(3));
+    const turns = await fc.sample(fc.record({width:fc.integer({min:820,max:1600}), label:fc.constantFrom('界', '🙂', 'draft')}), propertyRuns('C'));
     const expected: string[] = [];
     for (const [i, {width,label}] of turns.slice(0, 34).entries()) {
       await page.setViewportSize({width, height:900});
@@ -88,7 +88,7 @@ test('generated workbench widths retain keyboard access to the selected file', a
   await page.getByRole('button', {name:'docs', exact:true}).press('Enter');
   await page.getByRole('button', {name:'guide.md', exact:true}).press('Enter');
   const show = page.getByRole('button', {name:'Show workspace files', exact:true});
-  for (const width of [390, ...await fc.sample(fc.integer({min:390,max:1600}), propertyRuns(2))]) {
+  for (const width of [390, ...await fc.sample(fc.integer({min:390,max:1600}), propertyRuns('C'))]) {
     await page.setViewportSize({width, height:900});
     await expect(page.getByRole('heading', {name:'Rendered document'})).toBeVisible();
     await expect(page.getByRole('tab', {name:/^guide.md/, selected:true})).toBeVisible();

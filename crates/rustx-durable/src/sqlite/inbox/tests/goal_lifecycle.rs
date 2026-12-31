@@ -142,7 +142,7 @@ fn competing_goal_references_charge_only_the_winning_message() {
 }
 
 proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(12))]
+    #![proptest_config(crate::property_runs::Tier::Io.config())]
     #[test]
     fn generated_inbox_goal_history(order in [proptest::bool::ANY; 2], fault_slot in 0usize..4, edits in 1u64..4) {
         run_history(order, fault_slot, edits);

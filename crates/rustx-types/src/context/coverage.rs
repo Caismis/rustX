@@ -205,6 +205,7 @@ mod tests {
     use rustx_identity::CheckpointId;
 
     proptest! {
+        #![proptest_config(crate::property_runs::Tier::Pure.config())]
         #[test]
         fn native_checkpoints_replace_exactly_one_prior_summary(
             prefixes in prop::collection::vec(1_u32..=128, 1..32),

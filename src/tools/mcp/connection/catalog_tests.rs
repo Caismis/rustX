@@ -435,7 +435,7 @@ enum LifecycleStep {
 }
 
 proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(24))]
+    #![proptest_config(crate::property_runs::Tier::Io.config())]
     #[test]
     fn connection_lifecycle_preserves_freshness_and_settlement(
         steps in proptest::collection::vec(proptest::prop_oneof![

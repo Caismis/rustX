@@ -28,7 +28,7 @@
 use super::super::support::runtime_client_conformance as conformance;
 
 proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(8))]
+    #![proptest_config(crate::property_runs::Tier::Runtime.config())]
     #[test]
     fn both_drivers_preserve_request_identity_across_attachments(
         history in proptest::collection::vec(

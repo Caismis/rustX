@@ -36,19 +36,35 @@ async function observe(text: string, cuts: number[]) {
   return {ready, changes, status};
 }
 
-it('delivers ordered changes and retirement across UTF-8 partitions through the buffer limit', async () => {
-  await fc.assert(fc.property(fc.array(fc.constantFrom(...ids)), fc.boolean(),
-    fc.array(fc.nat()), async (changes, complete, splits) => {
-      const frames = connected + changes.map(id => frame('changed', id)).join('') + frame('ended', ids[0])
-        + (complete ? frame('ended', ids[1]) : '');
-      const expected = {ready:true, changes, status:['ended', complete ? 'ended' : 'unknown']};
-      for (const text of [frames, frames.padStart(65536)]) {
-        const size = Buffer.byteLength(text);
-        const cuts = splits.map(i => i % size).sort((a,b) => a-b);
-        expect(await observe(text, [])).toEqual(expected);
-        expect(await observe(text, cuts)).toEqual(expected);
+it('delivers complete frames up to the first oversized change across UTF-8 cuts', async () => {
+  const change = fc.record({
+    id: fc.constantFrom(...ids),
+    size: fc.oneof(fc.integer({min: 64, max: 4096}), fc.integer({min: 65534, max: 65538})),
+  });
+  await fc.assert(fc.property(fc.array(change, {minLength: 2, maxLength: 6}), fc.boolean(),
+    fc.array(fc.nat()), async (events, complete, splits) => {
+      const changes: string[] = [];
+      let valid = true;
+      let text = connected;
+      const cuts: number[] = [];
+      let offset = Buffer.byteLength(connected);
+      for (const {id, size} of events) {
+        const line = frame('changed', id).padStart(size);
+        const bytes = Buffer.from(line);
+        cuts.push(offset + bytes.indexOf('file-') + 'file-'.length + 1);
+        offset += bytes.length;
+        text += line;
+        valid &&= size <= 65536;
+        if (valid) changes.push(id);
       }
-    }), propertyRuns());
+      text += frame('ended', ids[0]) + (complete ? frame('ended', ids[1]) : '');
+      const length = Buffer.byteLength(text);
+      cuts.push(...splits.map(i => i % length));
+      const status = [valid ? 'ended' : 'unknown', valid && complete ? 'ended' : 'unknown'];
+      const expected = {ready: true, changes, status};
+      expect(await observe(text, [])).toEqual(expected);
+      expect(await observe(text, cuts.sort((a, b) => a - b))).toEqual(expected);
+    }), propertyRuns('A'));
 });
 
 it('retires each operation independently across reordered, duplicate and late notifications', async () => {
@@ -69,7 +85,7 @@ it('retires each operation independently across reordered, duplicate and late no
       const cuts = splits.map(i => i % size).sort((a, b) => a - b);
       const status = ids.map(id => live.has(id) ? 'unknown' : 'ended');
       expect(await observe(text, cuts)).toEqual({ready: true, changes, status});
-    }), propertyRuns());
+    }), propertyRuns('A'));
 });
 
 it('preserves the last permitted change with a trailing frame and rejects a longer change', async () => {

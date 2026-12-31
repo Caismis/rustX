@@ -216,6 +216,7 @@ mod tests {
     }
 
     proptest! {
+        #![proptest_config(crate::property_runs::Tier::Pure.config())]
         #[test]
         fn intersection_takes_each_tighter_limit(left in budget(), right in budget()) {
             let actual = left.intersect(right);

@@ -86,7 +86,7 @@ it('reconstructs native read cuts and transcript order across mixed full and del
         expect(observationCheckpoint(state, cursor)?.read_cut).toEqual(full.metadata.read_cut);
         expect(state.transcript.entries).toEqual(reference.transcript.entries);
       }
-    }), propertyRuns(12));
+    }), propertyRuns('B'));
   }
 });
 

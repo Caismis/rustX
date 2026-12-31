@@ -993,6 +993,8 @@ jobs:
     if: fromJSON(needs.plan.outputs.run)['tui']
     runs-on: ubuntu-26.04
     timeout-minutes: 25
+    env:
+      VERIFICATION_PROFILE: ${{ fromJSON(needs.plan.outputs.plan).profile }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -1228,6 +1230,8 @@ jobs:
     if: fromJSON(needs.plan.outputs.run)['web-client']
     runs-on: ubuntu-26.04
     timeout-minutes: 30
+    env:
+      VERIFICATION_PROFILE: ${{ fromJSON(needs.plan.outputs.plan).profile }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v6
@@ -1346,6 +1350,8 @@ jobs:
     name: Browser acceptance (shard ${{ matrix.shard }}/${{ strategy.job-total }})
     needs: [plan, browser-prepare]
     if: fromJSON(needs.plan.outputs.run)['browser-shard']
+    env:
+      VERIFICATION_PROFILE: ${{ fromJSON(needs.plan.outputs.plan).profile }}
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     strategy:

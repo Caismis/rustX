@@ -4781,7 +4781,7 @@ mod tests {
     }
 
     proptest::proptest! {
-        #![proptest_config(proptest::test_runner::Config::with_cases(8))]
+        #![proptest_config(crate::property_runs::Tier::Runtime.config())]
         #[test]
         fn session_reads_preserve_identity_after_expiry_and_reconnect(
             requests in proptest::collection::vec((0..2usize, proptest::prop_oneof![

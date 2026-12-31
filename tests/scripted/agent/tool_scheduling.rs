@@ -260,7 +260,7 @@ async fn client_bash_reversed_settlement_keeps_canonical_order() {
 }
 
 proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(12))]
+    #![proptest_config(crate::property_runs::Tier::Runtime.config())]
     #[test]
     fn physical_completion_permutations_preserve_call_identity(
         ranks in proptest::array::uniform3(proptest::num::u16::ANY),

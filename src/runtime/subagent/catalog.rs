@@ -631,6 +631,7 @@ mod tests {
     }
 
     proptest::proptest! {
+        #![proptest_config(crate::property_runs::Tier::Pure.config())]
         #[test]
         fn canonical_name_wire_identity_survives_only_valid_spellings(
             name in "[a-z][a-z0-9_-]{0,63}",

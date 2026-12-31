@@ -368,6 +368,31 @@ and transport witnesses against passing workspace member results. Both shard
 reports must account for every runnable test exactly once. A model
 counterexample or an unexpected axiom fails verification.
 
+### Generated cases
+
+`VERIFICATION_PROFILE` selects the daily property budgets. Local runs default
+to `fast`. Rust uses `test-support/property_runs.rs`. Web and TUI tests share
+`protocol/app-server/test-support/property-runs.ts`.
+
+| Tier | Work per case | FAST | FULL |
+| --- | --- | ---: | ---: |
+| A | Pure policy, codec or in-memory state | 128 | 512 |
+| B | Local storage or a short async operation | 16 | 64 |
+| C | Full runtime or UI | 4 | 16 |
+
+Daily runs use seed `757`. Set `PROPTEST_RNG_SEED` and `PROPTEST_CASES` to
+replay a Rust run. For fast-check, set `RUSTX_FC_SEED` and multiply the
+profile budget with `RUSTX_FC_SCALE`. The browser tests sample inputs within
+one running fixture.
+
+The separate Nightly Goal workflow uses the run ID as its seed. Replay a
+reported failure with `python3 test-support/verify_traces.py --seed <seed>
+--cases <count>` and `TLC_JAR` set. The runner checks SQLite journals,
+pending messages and reopened snapshots against `GoalLifecycle`. It also
+requires TLC to reject a corrupted round at admission.
+
+### Job selection
+
 The `plan` job (`.github/scripts/verification.py`) owns selection. It reads
 the pull request's changed files — each path with GitHub's change status and,
 for a rename or copy, its original path — and decides the profile, the risk, the

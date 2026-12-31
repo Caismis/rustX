@@ -159,6 +159,7 @@ mod tests {
     use proptest::prelude::*;
 
     proptest! {
+        #![proptest_config(crate::property_runs::Tier::Pure.config())]
         #[test]
         fn spill_and_reopen_preserve_each_byte(
             size in prop_oneof![16_382_usize..=16_386, 0_usize..=131_073],

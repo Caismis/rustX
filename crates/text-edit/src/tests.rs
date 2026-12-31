@@ -47,6 +47,7 @@ fn fuzz_replay_bom_and_overlapping_anchors() {
 }
 
 proptest::proptest! {
+    #![proptest_config(crate::property_runs::Tier::Pure.config())]
     #[test]
     fn disjoint_utf8_edits_are_simultaneous(
         spans in proptest::collection::vec("[a-z0-9λ界✓ ]{0,32}", 3..=3),
