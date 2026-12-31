@@ -647,9 +647,14 @@ conflate, and Cargo metadata defines the default members for bare selectors.
 The checker parses the executing workflow commands and shard specs.
 With `--receipt` it requires an exact match for each native target and
 asks that native binary directly through `--list --format terse [--ignored]`
-(and runs `cargo test --doc --locked ... -- --list` across all emitted rustdoc
-blocks for doctests) — so filters, `--skip`, features and `cfg` are
-Cargo's, rustdoc's, and libtest's own semantics. When a successful global
+(and runs `cargo test --workspace --doc --locked ... -- --list` across all
+emitted rustdoc blocks for doctests, attributing each doctest to the
+`Doc-tests <crate>` banner Cargo prints before it) — so filters, `--skip`,
+features and `cfg` are Cargo's, rustdoc's, and libtest's own semantics. The
+workspace-wide listing keeps the doctest step's feature unification and
+reuses its build. The doctest listings a run needs first are made
+concurrently, and Cargo's package identity variables from `cargo run` are
+removed so ring's build script does not rerun. When a successful global
 `--ignored` query for an exact `(features, target)` already returned an empty
 set, a subsequent `ignored`-only query with a single non-empty `[A-Za-z0-9_:]+`
 filter atom reuses that empty result directly; all positive queries,

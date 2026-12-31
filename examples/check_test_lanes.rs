@@ -178,6 +178,7 @@ fn main() {
     if !receipts.is_empty() {
         discovery.prepared = Some(read_receipts(&receipts).unwrap_or_else(|error| fail(&[error])));
     }
+    discovery.prefetch_doctests(&doctest_queries(&steps, host, &jobs, REQUIREMENTS));
     let report = check(
         &steps,
         &metadata.targets,
@@ -193,6 +194,54 @@ fn main() {
         fail(&report.findings);
     }
     println!("test lane coverage holds on {host}");
+}
+
+/// The workspace doctest listings `check` asks for first: each focused doc
+/// step's own selection, the whole universe and each required doc suite, all
+/// without `--ignored` except the universe, whose empty `--ignored` answer
+/// lets `list` skip the filtered ones.
+fn doctest_queries(
+    steps: &[Step],
+    host: Platform,
+    jobs: &[String],
+    requirements: &[Requirement],
+) -> BTreeSet<DoctestKey> {
+    let mut queries = BTreeSet::new();
+    for step in steps.iter().filter(|step| {
+        step.executes && step.platform == host && (jobs.is_empty() || jobs.contains(&step.job))
+    }) {
+        let docs: Vec<String> = step
+            .targets
+            .iter()
+            .filter(|target| target.kind == Kind::Doc)
+            .map(ToString::to_string)
+            .collect();
+        if docs.is_empty() {
+            continue;
+        }
+        let features = step.features.clone();
+        for ignored in [false, true] {
+            queries.insert((features.clone(), Vec::new(), ignored));
+        }
+        queries.insert((
+            features.clone(),
+            step.libtest(&step.filters, &step.skips),
+            false,
+        ));
+        for requirement in requirements.iter().filter(|requirement| {
+            requirement.platform == host
+                && requirement.profile == step.profile
+                && !requirement.filter.is_empty()
+                && docs.iter().any(|doc| doc == requirement.target)
+        }) {
+            let mut filters = vec![requirement.filter.to_owned()];
+            if requirement.profile == Profile::Fast {
+                filters.extend(["--skip".to_owned(), SCALE_SUITE.to_owned()]);
+            }
+            queries.insert((features.clone(), filters, false));
+        }
+    }
+    queries
 }
 
 /// The Cargo that runs this process, so discovery uses the same toolchain.
@@ -1084,6 +1133,7 @@ trait Discovery {
 
 type ListKey = (Vec<String>, Target, Vec<String>, bool);
 type HarnessKey = (Vec<String>, Target);
+type DoctestKey = (Vec<String>, Vec<String>, bool);
 
 struct CargoDiscovery<'a> {
     cargo: String,
@@ -1094,6 +1144,9 @@ struct CargoDiscovery<'a> {
     acquire_count: std::cell::Cell<usize>,
     harnesses: std::cell::RefCell<BTreeMap<HarnessKey, PathBuf>>,
     cache: std::cell::RefCell<BTreeMap<ListKey, BTreeSet<String>>>,
+    /// One workspace-wide doctest listing per `(features, libtest, ignored)`,
+    /// keyed by the crate name of each `Doc-tests` block.
+    doctests: std::cell::RefCell<BTreeMap<DoctestKey, BTreeMap<String, BTreeSet<String>>>>,
 }
 
 impl<'a> CargoDiscovery<'a> {
@@ -1113,6 +1166,7 @@ impl<'a> CargoDiscovery<'a> {
             acquire_count: std::cell::Cell::new(0),
             harnesses: std::cell::RefCell::default(),
             cache: std::cell::RefCell::default(),
+            doctests: std::cell::RefCell::default(),
         }
     }
 
@@ -1199,6 +1253,13 @@ impl<'a> CargoDiscovery<'a> {
         Ok(executable)
     }
 
+    /// Doctests of `target`'s crate, from one `cargo test --workspace --doc`
+    /// listing per `(features, libtest, ignored)`. The workspace-wide command
+    /// keeps the feature unification of the workflow's doctest step, so it
+    /// reuses that step's build instead of compiling one graph per package.
+    /// Cargo writes each `Doc-tests <crate>` banner before running that
+    /// crate's rustdoc, so one pipe for both streams attributes every listed
+    /// doctest to its crate.
     fn list_doctests(
         &self,
         features: &[String],
@@ -1207,43 +1268,147 @@ impl<'a> CargoDiscovery<'a> {
         ignored: bool,
     ) -> Result<BTreeSet<String>, String> {
         self.owner(target)?;
-        let mut command = Command::new(&self.cargo);
-        command
-            .args([
-                "test",
-                "-p",
-                &target.package,
-                "--doc",
-                "--locked",
-                "--color",
-                "never",
-            ])
-            .args(features)
-            .arg("--")
-            .args(libtest)
-            .arg("--list");
-        if ignored {
-            command.arg("--ignored");
+        let key = (features.to_vec(), libtest.to_vec(), ignored);
+        if !self.doctests.borrow().contains_key(&key) {
+            let crates = workspace_doctests(
+                &self.cargo,
+                self.root,
+                &self.doc_crates(),
+                features,
+                libtest,
+                ignored,
+            )?;
+            self.doctests.borrow_mut().insert(key.clone(), crates);
         }
-        let rendered = format!("{command:?}");
-        let start = std::time::Instant::now();
-        let output = command
-            .current_dir(self.root)
-            .output()
-            .map_err(|error| format!("cannot run {rendered}: {error}"))?;
-        eprintln!(
-            "discovery package={} target={target} features={features:?} elapsed={:?} command={rendered}",
-            target.package,
-            start.elapsed()
-        );
-        let parsed = parse_doctest_list(
-            output.status.success(),
-            &String::from_utf8_lossy(&output.stdout),
-            &String::from_utf8_lossy(&output.stderr),
-        )
-        .map_err(|problem| format!("{rendered}: {problem}"))?;
-        Ok(parsed.tests)
+        let crate_name = target.name.replace('-', "_");
+        self.doctests.borrow()[&key]
+            .get(&crate_name)
+            .cloned()
+            .ok_or_else(|| {
+                format!(
+                    "workspace doctest discovery printed no `Doc-tests {crate_name}` for {target}"
+                )
+            })
     }
+
+    /// The crate names of the workspace's doc targets, as `Doc-tests` prints them.
+    fn doc_crates(&self) -> BTreeSet<String> {
+        self.metadata
+            .targets
+            .iter()
+            .filter(|target| target.kind == Kind::Doc)
+            .map(|target| target.name.replace('-', "_"))
+            .collect()
+    }
+
+    /// Runs the given workspace doctest listings concurrently and caches the
+    /// successful ones. Each listing is mostly single-threaded rustdoc work.
+    /// A query left out or failed here runs, and reports, when `check` asks.
+    fn prefetch_doctests(&self, keys: &BTreeSet<DoctestKey>) {
+        let keys: Vec<&DoctestKey> = keys.iter().collect();
+        let known = self.doc_crates();
+        let jobs = std::thread::available_parallelism().map_or(1, usize::from);
+        for chunk in keys.chunks(jobs) {
+            let listed: Vec<_> = std::thread::scope(|scope| {
+                let handles: Vec<_> = chunk
+                    .iter()
+                    .map(|(features, libtest, ignored)| {
+                        let (cargo, root, known) = (&self.cargo, self.root, &known);
+                        scope.spawn(move || {
+                            workspace_doctests(cargo, root, known, features, libtest, *ignored)
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|handle| handle.join().expect("doctest discovery thread panicked"))
+                    .collect()
+            });
+            for (&key, crates) in chunk.iter().zip(listed) {
+                if let Ok(crates) = crates {
+                    self.doctests.borrow_mut().insert(key.clone(), crates);
+                }
+            }
+        }
+    }
+}
+
+fn workspace_doctests(
+    cargo: &str,
+    root: &Path,
+    known: &BTreeSet<String>,
+    features: &[String],
+    libtest: &[String],
+    ignored: bool,
+) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+    use std::io::Read;
+
+    let mut command = Command::new(cargo);
+    command
+        .args([
+            "test",
+            "--workspace",
+            "--doc",
+            "--locked",
+            "--color",
+            "never",
+        ])
+        .args(features)
+        .arg("--")
+        .args(libtest)
+        .arg("--list");
+    if ignored {
+        command.arg("--ignored");
+    }
+    let rendered = format!("{command:?}");
+    // `cargo run` exports this package's `CARGO_PKG_*` and
+    // `CARGO_MANIFEST_*` identity. Build scripts that declare
+    // `rerun-if-env-changed` on those names (ring does) would rerun and
+    // rebuild their dependents instead of reusing the doctest build.
+    for (name, _) in std::env::vars_os() {
+        if let Some(name) = name.to_str()
+            && (name.starts_with("CARGO_PKG_") || name.starts_with("CARGO_MANIFEST_"))
+        {
+            command.env_remove(name);
+        }
+    }
+    let start = std::time::Instant::now();
+    let (mut reader, writer) =
+        std::io::pipe().map_err(|error| format!("cannot run {rendered}: {error}"))?;
+    let mut child = command
+        .stdout(
+            writer
+                .try_clone()
+                .map_err(|error| format!("cannot run {rendered}: {error}"))?,
+        )
+        .stderr(writer)
+        .current_dir(root)
+        .spawn()
+        .map_err(|error| format!("cannot run {rendered}: {error}"))?;
+    // The pipe reaches end of file only once no `Command` holds its writer.
+    drop(command);
+    let mut output = Vec::new();
+    reader
+        .read_to_end(&mut output)
+        .map_err(|error| format!("cannot read {rendered}: {error}"))?;
+    let status = child
+        .wait()
+        .map_err(|error| format!("cannot run {rendered}: {error}"))?;
+    eprintln!(
+        "discovery doctests features={features:?} elapsed={:?} command={rendered}",
+        start.elapsed()
+    );
+    let crates = parse_doctest_list(status.success(), &String::from_utf8_lossy(&output))
+        .map_err(|problem| format!("{rendered}: {problem}"))?;
+    if let Some(unknown) = crates.keys().find(|name| !known.contains(*name)) {
+        return Err(format!(
+            "{rendered}: `Doc-tests {unknown}` names no workspace doc target"
+        ));
+    }
+    Ok(crates
+        .into_iter()
+        .map(|(name, parsed)| (name, parsed.tests))
+        .collect())
 }
 
 impl Discovery for CargoDiscovery<'_> {
@@ -1601,47 +1766,66 @@ fn parse_doctest_block_summary(line: &str) -> Option<(usize, usize)> {
     Some((tests, benchmarks))
 }
 
-/// Parses `cargo test --doc ... -- --list` stdout/stderr across all rustdoc
-/// test blocks, verifying every block summary. Rustdoc may omit timing when
-/// it lists tests without executing them.
+/// Parses the merged stdout and stderr of `cargo test --doc ... -- --list`
+/// into each `Doc-tests <crate>` section's rustdoc test blocks, verifying
+/// every block summary. Cargo's lines before the first banner are passed to
+/// `emit`. Rustdoc may omit timing when it lists tests without executing them.
 fn parse_doctest_list(
     success: bool,
-    stdout: &str,
-    stderr: &str,
-) -> Result<DoctestDiscovery, String> {
-    parse_doctest_list_with(success, stdout, stderr, &mut |line| eprintln!("{line}"))
+    output: &str,
+) -> Result<BTreeMap<String, DoctestDiscovery>, String> {
+    parse_doctest_list_with(success, output, &mut |line| eprintln!("{line}"))
 }
 
 fn parse_doctest_list_with(
     success: bool,
-    stdout: &str,
-    stderr: &str,
+    output: &str,
     emit: &mut dyn FnMut(&str),
-) -> Result<DoctestDiscovery, String> {
-    emit_stderr(stderr, emit);
+) -> Result<BTreeMap<String, DoctestDiscovery>, String> {
     if !success {
-        return Err(format!("doctest discovery failed:\n{stderr}"));
+        emit_stderr(output, emit);
+        return Err(format!("doctest discovery failed:\n{output}"));
     }
-    let running = stderr
-        .lines()
-        .filter(|line| line.trim_start().starts_with("Running "))
-        .count();
-    let doc_banners = stderr
-        .lines()
-        .filter(|line| line.trim_start().starts_with("Doc-tests "))
-        .count();
-    if running != 0 || doc_banners == 0 {
+    let mut sections: Vec<(String, Vec<&str>)> = Vec::new();
+    let mut cargo = Vec::new();
+    for line in output.lines() {
+        if line.trim_start().starts_with("Running ") {
+            return Err(format!(
+                "expected Doc-tests banners and no unit harness in doctest output:\n{output}"
+            ));
+        }
+        if let Some(name) = line.trim_start().strip_prefix("Doc-tests ") {
+            cargo.push(line);
+            sections.push((name.trim().to_owned(), Vec::new()));
+        } else if let Some((_, lines)) = sections.last_mut() {
+            lines.push(line);
+        } else {
+            cargo.push(line);
+        }
+    }
+    emit_stderr(&cargo.join("\n"), emit);
+    if sections.is_empty() {
         return Err(format!(
-            "expected Doc-tests banners and no unit harness in doctest stderr \
-             (running={running}, doc_banners={doc_banners}):\n{stderr}"
+            "expected Doc-tests banners in doctest output:\n{output}"
         ));
     }
+    let mut crates = BTreeMap::new();
+    for (name, lines) in sections {
+        let parsed = parse_doctest_blocks(&lines)
+            .map_err(|problem| format!("Doc-tests {name}: {problem}"))?;
+        if crates.insert(name.clone(), parsed).is_some() {
+            return Err(format!("duplicate `Doc-tests {name}` banner"));
+        }
+    }
+    Ok(crates)
+}
 
+fn parse_doctest_blocks(lines: &[&str]) -> Result<DoctestDiscovery, String> {
     let mut tests = BTreeSet::new();
     let mut blocks = Vec::new();
     let mut block_tests = 0usize;
     let mut block_benchmarks = 0usize;
-    for line in stdout.lines().filter(|line| !line.trim().is_empty()) {
+    for &line in lines.iter().filter(|line| !line.trim().is_empty()) {
         if let Some((summary_tests, summary_benchmarks)) = parse_doctest_block_summary(line) {
             if (summary_tests, summary_benchmarks) != (block_tests, block_benchmarks) {
                 return Err(format!(
@@ -2122,6 +2306,73 @@ jobs:
 
     fn findings_containing(findings: &[String], needle: &str) -> usize {
         findings.iter().filter(|f| f.contains(needle)).count()
+    }
+
+    /// Records the doctest queries `check` makes through a fake discovery.
+    struct Recording<'a>(&'a Fake, std::cell::RefCell<BTreeSet<DoctestKey>>);
+
+    impl Discovery for Recording<'_> {
+        fn list(
+            &self,
+            features: &[String],
+            target: &Target,
+            libtest: &[String],
+            ignored: bool,
+        ) -> Result<BTreeSet<String>, String> {
+            if target.kind == Kind::Doc {
+                self.1
+                    .borrow_mut()
+                    .insert((features.to_vec(), libtest.to_vec(), ignored));
+            }
+            self.0.list(features, target, libtest, ignored)
+        }
+    }
+
+    #[test]
+    fn prefetched_doctest_queries_are_the_ones_check_makes() {
+        let scope = scope();
+        let steps = parse_workflow(WORKFLOW, &scope).unwrap();
+        let fake = inventory();
+        for jobs in [
+            vec![],
+            vec!["contracts".to_owned()],
+            vec!["boundaries".to_owned()],
+        ] {
+            let recording = Recording(&fake, std::cell::RefCell::default());
+            check(
+                &steps,
+                &scope.targets,
+                Platform::Linux,
+                &jobs,
+                MACOS,
+                &recording,
+            );
+            // A filtered `--ignored` query is answered from the empty
+            // unfiltered one, so it is never listed.
+            let asked: BTreeSet<DoctestKey> = recording
+                .1
+                .into_inner()
+                .into_iter()
+                .filter(|(_, libtest, ignored)| !*ignored || libtest.is_empty())
+                .collect();
+            assert_eq!(
+                doctest_queries(&steps, Platform::Linux, &jobs, MACOS),
+                asked,
+                "{jobs:?}"
+            );
+        }
+        let features = vec!["--all-features".to_owned()];
+        assert_eq!(
+            doctest_queries(&steps, Platform::Linux, &[], MACOS),
+            BTreeSet::from([
+                (features.clone(), vec![], false),
+                (features.clone(), vec![], true),
+                (features, vec!["negative::Api".to_owned()], false),
+            ])
+        );
+        assert!(
+            doctest_queries(&steps, Platform::Linux, &["boundaries".to_owned()], MACOS).is_empty()
+        );
     }
 
     #[test]
@@ -3000,9 +3251,14 @@ jobs:
     #[test]
     fn doctest_block_parser_handles_all_blocks_and_fails_closed() {
         let banner = "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.14s\n   Doc-tests rustx\n";
+        let crate_of = |output: &str| {
+            let mut crates = parse_doctest_list(true, output)?;
+            assert_eq!(crates.len(), 1);
+            crates.remove("rustx").ok_or_else(|| "no rustx".to_owned())
+        };
         let single =
             "src/a.rs - a::Pos (line 10): test\n1 test, 0 benchmarks\nall doctests ran in 0.20s\n";
-        let single_parsed = parse_doctest_list(true, single, banner).unwrap();
+        let single_parsed = crate_of(&format!("{banner}{single}")).unwrap();
         assert_eq!(single_parsed.blocks, vec![(1, 0)]);
         assert_eq!(
             single_parsed.tests,
@@ -3019,7 +3275,7 @@ src/b.rs - b::Neg2 (line 25): test
 2 tests, 0 benchmarks
 all doctests ran in 1.40s; merged doctests compilation took 1.38s
 ";
-        let parsed = parse_doctest_list(true, stdout, banner).unwrap();
+        let parsed = crate_of(&format!("{banner}{stdout}")).unwrap();
         assert_eq!(parsed.blocks, vec![(1, 0), (2, 0)]);
         assert_eq!(
             parsed.tests,
@@ -3031,40 +3287,69 @@ all doctests ran in 1.40s; merged doctests compilation took 1.38s
         );
         let zero = "0 tests, 0 benchmarks\n0 tests, 0 benchmarks\nall doctests ran in 0.10s\n";
         assert_eq!(
-            parse_doctest_list(true, zero, banner).unwrap().blocks,
+            crate_of(&format!("{banner}{zero}")).unwrap().blocks,
             vec![(0, 0), (0, 0)]
         );
-        let workspace_stdout = "\
+        // Each crate's tests belong to the banner Cargo printed before them.
+        let workspace = "\
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.46s
+   Doc-tests rustx
 src/a.rs - a::Pos (line 10): test
 1 test, 0 benchmarks
 all doctests ran in 0.20s; merged doctests compilation took 0.20s
+   Doc-tests rustx_bounded_file
 0 tests, 0 benchmarks
+   Doc-tests rustx_types
 0 tests, 0 benchmarks
 src/b.rs - b::Neg (line 20): test
 1 test, 0 benchmarks
 all doctests ran in 0.10s; merged doctests compilation took 0.10s
 ";
-        let workspace_banner = "   Doc-tests rustx\n   Doc-tests rustx_types\n";
-        let workspace_parsed =
-            parse_doctest_list(true, workspace_stdout, workspace_banner).unwrap();
+        let crates = parse_doctest_list(true, workspace).unwrap();
+        let tests: BTreeMap<&str, Vec<&str>> = crates
+            .iter()
+            .map(|(name, parsed)| {
+                (
+                    name.as_str(),
+                    parsed.tests.iter().map(String::as_str).collect(),
+                )
+            })
+            .collect();
         assert_eq!(
-            workspace_parsed.tests,
-            BTreeSet::from([
-                "src/a.rs - a::Pos (line 10)".to_owned(),
-                "src/b.rs - b::Neg (line 20)".to_owned(),
+            tests,
+            BTreeMap::from([
+                ("rustx", vec!["src/a.rs - a::Pos (line 10)"]),
+                ("rustx_bounded_file", vec![]),
+                ("rustx_types", vec!["src/b.rs - b::Neg (line 20)"]),
             ])
         );
+        assert_eq!(crates["rustx_types"].blocks, vec![(0, 0), (1, 0)]);
         // Rustdoc can produce complete listing blocks without a timing footer.
         let without_timing = "src/a.rs - a::Pos (line 10): test\n1 test, 0 benchmarks\n";
         assert_eq!(
-            parse_doctest_list(true, without_timing, banner).unwrap(),
+            crate_of(&format!("{banner}{without_timing}")).unwrap(),
             single_parsed
         );
-        assert!(parse_doctest_list(true, zero, "   Running unittests src/lib.rs\n").is_err());
-        assert!(parse_doctest_list(true, zero, "").is_err());
-        assert!(parse_doctest_list(true, "src/a.rs - a::Pos (line 10): test\n", banner).is_err());
-        assert!(parse_doctest_list(true, "src/a.rs - a::Pos (line 10): test\n2 tests, 0 benchmarks\nall doctests ran in 1s\n", banner).is_err());
-        assert!(parse_doctest_list(false, "", "error[E0425]").is_err());
+        assert!(
+            parse_doctest_list(
+                true,
+                &format!("   Running unittests src/lib.rs\n{banner}{zero}")
+            )
+            .is_err()
+        );
+        assert!(parse_doctest_list(true, zero).is_err());
+        assert!(
+            parse_doctest_list(
+                true,
+                &format!("{banner}src/a.rs - a::Pos (line 10): test\n")
+            )
+            .is_err()
+        );
+        assert!(parse_doctest_list(true, &format!("{banner}src/a.rs - a::Pos (line 10): test\n2 tests, 0 benchmarks\nall doctests ran in 1s\n")).is_err());
+        assert!(parse_doctest_list(true, &format!("{banner}{zero}{banner}{zero}")).is_err());
+        assert!(parse_doctest_list(true, "   Doc-tests rustx\n").is_err());
+        assert!(parse_doctest_list(true, &format!("{banner}{zero}warning: doc lint\n")).is_err());
+        assert!(parse_doctest_list(false, "error[E0425]").is_err());
     }
 
     #[test]
@@ -3436,12 +3721,11 @@ all doctests ran in 0.10s; merged doctests compilation took 0.10s
         let mut doctest_emitted = Vec::new();
         let doc_parsed = parse_doctest_list_with(
             true,
-            "src/lib.rs - f (line 1): test\n1 test, 0 benchmarks\nall doctests ran in 0.1s\n",
-            "warning: doc lint\n   Doc-tests x\n",
+            "warning: doc lint\n   Doc-tests x\nsrc/lib.rs - f (line 1): test\n1 test, 0 benchmarks\nall doctests ran in 0.1s\n",
             &mut |line| doctest_emitted.push(line.to_owned()),
         )
         .unwrap();
-        assert_eq!(doc_parsed.blocks, vec![(1, 0)]);
+        assert_eq!(doc_parsed["x"].blocks, vec![(1, 0)]);
         assert_eq!(
             doctest_emitted,
             vec!["warning: doc lint\n   Doc-tests x".to_owned()]
@@ -4083,8 +4367,7 @@ fn flow_runs() {
     fn expected_doc_args(features: &[&str], libtest: &[&str], ignored: bool) -> Vec<String> {
         let mut args = to_strings(&[
             "test",
-            "-p",
-            "lane_fixture",
+            "--workspace",
             "--doc",
             "--locked",
             "--color",
