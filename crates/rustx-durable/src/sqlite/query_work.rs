@@ -396,3 +396,97 @@ impl super::SqliteConversationStore {
         finish_shared(&self.lock().unwrap());
     }
 }
+
+type RequestTimes = BTreeMap<&'static str, (usize, u128)>;
+
+static REQUEST_TIMES: Mutex<Option<RequestTimes>> = Mutex::new(None);
+
+pub(crate) struct Stage(&'static str, std::time::Instant);
+
+pub(crate) fn time_stage(name: &'static str) -> Stage {
+    Stage(name, std::time::Instant::now())
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        let micros = self.1.elapsed().as_micros();
+        if let Some(times) = REQUEST_TIMES.lock().unwrap().as_mut() {
+            let work = times.entry(self.0).or_default();
+            work.0 += 1;
+            work.1 += micros;
+        }
+    }
+}
+
+pub struct RequestWork {
+    first: i64,
+    pages: (i64, i64),
+    files: i64,
+    started: std::time::Instant,
+}
+
+fn file_bytes(db: &Connection) -> i64 {
+    let path = db.path().unwrap();
+    let main = std::fs::metadata(path).unwrap().len();
+    let wal = std::fs::metadata(format!("{path}-wal")).map_or_else(
+        |error| {
+            assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+            0
+        },
+        |info| info.len(),
+    );
+    i64::try_from(main + wal).unwrap()
+}
+
+fn page_bytes(db: &Connection) -> (i64, i64) {
+    db.query_row(
+        "SELECT (page_count - freelist_count) * page_size, page_count * page_size
+          FROM pragma_page_count, pragma_freelist_count, pragma_page_size",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .unwrap()
+}
+
+impl RequestWork {
+    pub fn begin(db: &Connection) -> Self {
+        let first = db
+            .query_row("SELECT coalesce(max(id), 0) FROM documents", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let pages = page_bytes(db);
+        assert!(
+            REQUEST_TIMES
+                .lock()
+                .unwrap()
+                .replace(BTreeMap::new())
+                .is_none()
+        );
+        Self {
+            first,
+            pages,
+            files: file_bytes(db),
+            started: std::time::Instant::now(),
+        }
+    }
+
+    pub fn finish(self, db: &Connection) -> serde_json::Value {
+        let elapsed = self.started.elapsed().as_micros();
+        let stages = REQUEST_TIMES.lock().unwrap().take().unwrap();
+        let (live, allocated) = page_bytes(db);
+        let files = file_bytes(db) - self.files;
+        let (documents, requests, inputs): (i64, i64, i64) = db
+            .query_row(
+                "SELECT sum(octet_length(content)),
+                    sum(octet_length(content)) FILTER (WHERE kind='request'),
+                    sum(octet_length(content->'$.input')) FILTER (WHERE kind='request')
+             FROM document_revisions WHERE document_id>?1",
+                [self.first],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        serde_json::json!({"stages":stages,"wall_us":elapsed,"files":files,"live":live-self.pages.0,
+            "allocated":allocated-self.pages.1,"request":requests,"input":inputs,"documents":documents})
+    }
+}

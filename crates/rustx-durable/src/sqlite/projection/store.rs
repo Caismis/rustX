@@ -161,6 +161,8 @@ impl ProjectionStore for SqliteConversationStore {
     fn projected_history(
         &self,
     ) -> Result<crate::projection::HistoricalModelInput, ConversationStoreError> {
+        #[cfg(any(test, feature = "test-hooks"))]
+        let _stage = crate::sqlite::query_work::time_stage("projected_history");
         self.read_transaction(|transaction| {
             #[cfg(any(test, feature = "test-hooks"))]
             if Self::consume(&self.fail_projection_history_remaining)

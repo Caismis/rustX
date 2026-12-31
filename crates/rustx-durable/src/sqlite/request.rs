@@ -157,6 +157,8 @@ impl RequestStore for SqliteConversationStore {
         timestamp: DateTime<Utc>,
         admission: Option<StagedModelAdmission<'_>>,
     ) -> Result<Option<ModelStartCommit>, ConversationStoreError> {
+        #[cfg(any(test, feature = "test-hooks"))]
+        let _stage = crate::sqlite::query_work::time_stage("commit_start");
         validate_snapshot_identity(snapshot)?;
         validate_request_context(snapshot, context)?;
         validate_contribution_start(snapshot, context)?;
@@ -571,6 +573,8 @@ pub fn reconstruct_request_start_reference(
     envelope: &RuntimeEventEnvelope,
     expected_json: Option<&str>,
 ) -> Result<ModelRequest, ConversationStoreError> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    let _stage = crate::sqlite::query_work::time_stage("reconstruct_start");
     let RuntimeEvent::ModelRequestStarted { request_id, .. } = &envelope.event else {
         return Err(ConversationStoreError::InvalidReference(
             "request reference validation requires a ModelRequestStarted fact".into(),

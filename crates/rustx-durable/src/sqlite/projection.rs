@@ -2029,6 +2029,8 @@ pub fn validate_request_selection(
     scope: &ConversationId,
     snapshot: &crate::model::snapshot::RequestSnapshot,
 ) -> Result<(), ConversationStoreError> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    let _stage = crate::sqlite::query_work::time_stage("full_validation");
     use rustx_types::model::{input::ModelInputMessage, projected::FrozenModelInput};
     let history = history_at(connection, scope, &snapshot.history_cut)?;
     let historical_len = history.messages.len();

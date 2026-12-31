@@ -615,6 +615,42 @@ def multi_source_summary() -> Scenario:
     )
 
 
+def million_token_window() -> AdaptiveScenario:
+    def select(requests):
+        current = requests[-1]
+        prior = [request.model for request in requests[:-1]]
+        if not prior:
+            return Step(
+                Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=CHAT_MODEL,
+                       tools_include=("read",), body_contains=(TURN_ONE, "long-history-0000")),
+                Stream(Text(FILLER), Finish("stop")),
+            ), False
+        if len(prior) < 3 and current.model == SUMMARY_MODEL and SUMMARY_MODEL not in prior:
+            return Step(
+                Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=SUMMARY_MODEL,
+                       no_direct_tools=True, body_contains=(SUMMARY_INSTRUCTION, "long-history-0000"),
+                       body_excludes=(COMPACTION_MARKER,)),
+                Stream(Text(summary_json(SUMMARY_TEXT)), Finish("stop")),
+            ), False
+        if len(prior) < 3 and prior.count(CHAT_MODEL) == 1:
+            return Step(
+                Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=CHAT_MODEL, tools_include=("read",),
+                       body_contains=(TURN_TWO, COMPACTION_MARKER, "long-history-0000"),
+                       body_excludes=(SUMMARY_TEXT,)),
+                Stream(Text("Before summary activation."), Finish("stop")),
+            ), False
+        if len(prior) == 3 and prior.count(CHAT_MODEL) == 2 and prior.count(SUMMARY_MODEL) == 1:
+            return Step(
+                Expect(protocol=OPENAI_CHAT_COMPLETIONS, model=CHAT_MODEL, tools_include=("read",),
+                       body_contains=("Verify the compacted context.", SUMMARY_TEXT, COMPACTION_MARKER),
+                       body_excludes=("long-history-0000",)),
+                Stream(Text("After summary activation."), Finish("stop")),
+            ), True
+        raise ValueError("unexpected request during million-token automatic compaction")
+
+    return AdaptiveScenario("million_token_window", select)
+
+
 def compaction_session_summary() -> Scenario:
     return _compaction("compaction_session_summary", CHAT_MODEL)
 
@@ -1329,6 +1365,7 @@ SCENARIOS = {
     "provider_http_error": provider_http_error,
     "gated_stream_cancellation": gated_stream_cancellation,
     "restart_after_request_start": restart_after_request_start,
+    "million_token_window": million_token_window,
     "compaction_session_summary": compaction_session_summary,
     "multi_source_summary": multi_source_summary,
     "compaction_explicit_summary": compaction_explicit_summary,

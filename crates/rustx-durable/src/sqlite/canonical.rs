@@ -601,6 +601,8 @@ impl CanonicalStore for SqliteConversationStore {
             .collect())
     }
     fn load_head(&self) -> Result<DurableConversationHead, ConversationStoreError> {
+        #[cfg(any(test, feature = "test-hooks"))]
+        let _stage = crate::sqlite::query_work::time_stage("load_head");
         self.read_transaction(|transaction| {
             #[cfg(any(test, feature = "test-hooks"))]
             if let Some(probe) = self.head_read_probe.lock().unwrap().take() {

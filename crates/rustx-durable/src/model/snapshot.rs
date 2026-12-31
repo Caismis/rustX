@@ -173,6 +173,8 @@ impl SnapshotInput {
         request: &ModelRequest,
         selected: &rustx_types::model::selected_input::SelectedInputManifest,
     ) -> Result<Self, String> {
+        #[cfg(any(test, feature = "test-hooks"))]
+        let _stage = crate::sqlite::query_work::time_stage("freeze");
         #[cfg(test)]
         let _reads = rustx_types::model::selected_input::PreparationReads::new();
         if !selected.messages().same_input(&request.messages) {

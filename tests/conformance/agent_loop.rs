@@ -33,6 +33,8 @@ mod asynchronous_compaction;
 mod asynchronous_process_death;
 #[path = "agent_loop/conversation_recall.rs"]
 mod conversation_recall;
+#[path = "agent_loop/long_context.rs"]
+mod long_context;
 #[path = "agent_loop/multi_source_summary.rs"]
 mod multi_source_summary;
 

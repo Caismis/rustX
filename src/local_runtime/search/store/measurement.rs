@@ -1,3 +1,4 @@
+mod long_context;
 use super::super::{
     CatchUpBudget, CatchUpOutcome, CatchUpStatus, ConversationSearchIndex, ConversationSearchScope,
     PrecheckTermMatch, QueryPolicy, RankingMode, RetirementFilter, SearchQueryRequest, SearchScope,

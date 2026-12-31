@@ -201,7 +201,11 @@ pub(super) fn freeze(
     let summary =
         observation_request_summary::summarize(snapshot, headers.prompt, relation, adoption)?;
     let json = &configuration.json;
-    let input_digest = input_digest(input);
+    let input_digest = {
+        #[cfg(any(test, feature = "test-hooks"))]
+        let _stage = crate::sqlite::query_work::time_stage("hash_input");
+        input_digest(input)
+    };
     let document = RequestDocument {
         snapshot: serde_json::from_str(json).map_err(|error| storage(error.to_string()))?,
         input: serde_json::from_str(input).map_err(|error| storage(error.to_string()))?,
@@ -212,6 +216,8 @@ pub(super) fn freeze(
         summary,
     };
     let content = serde_json::to_string(&document).map_err(|error| storage(error.to_string()))?;
+    #[cfg(any(test, feature = "test-hooks"))]
+    let _stage = crate::sqlite::query_work::time_stage("save_request");
     create_document_base(
         transaction,
         store.conversation_id.as_str(),
@@ -237,6 +243,8 @@ pub(super) fn freeze(
 mod tests;
 
 pub(super) fn encode_input(snapshot: &RequestSnapshot) -> Result<String, ConversationStoreError> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    let _stage = crate::sqlite::query_work::time_stage("encode_input");
     if snapshot
         .input
         .root
