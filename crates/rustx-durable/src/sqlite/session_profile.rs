@@ -8,6 +8,11 @@ static PENDING: AtomicU64 = AtomicU64::new(0);
 static PENDING_PEAK: AtomicU64 = AtomicU64::new(0);
 static STATEMENTS: AtomicU64 = AtomicU64::new(0);
 pub(super) static BUSY: AtomicU64 = AtomicU64::new(0);
+pub(super) static FROZEN_INPUTS: AtomicU64 = AtomicU64::new(0);
+pub(super) static RECONSTRUCTIONS: AtomicU64 = AtomicU64::new(0);
+pub(super) static ORIGINALS: AtomicU64 = AtomicU64::new(0);
+pub(super) static PARENT_READS: AtomicU64 = AtomicU64::new(0);
+pub(super) static LINEAGE_MESSAGES: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn writer_started() {
     WRITERS.fetch_add(1, Relaxed);
@@ -57,5 +62,10 @@ pub fn sample() -> serde_json::Value {
         "concurrent_writes_peak": PENDING_PEAK.load(Relaxed),
         "statements": STATEMENTS.load(Relaxed),
         "busy_callbacks": BUSY.load(Relaxed),
+        "frozen_inputs": FROZEN_INPUTS.load(Relaxed),
+        "reconstructions": RECONSTRUCTIONS.load(Relaxed),
+        "reconstructed_originals": ORIGINALS.load(Relaxed),
+        "parent_reads": PARENT_READS.load(Relaxed),
+        "lineage_messages": LINEAGE_MESSAGES.load(Relaxed),
     })
 }

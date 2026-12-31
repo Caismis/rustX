@@ -1367,3 +1367,45 @@ def web_message_search() -> Scenario:
 
 
 SCENARIOS["web_message_search"] = web_message_search
+
+
+def session_history_cost() -> AdaptiveScenario:
+    def expect(*contains: str, exclude=()) -> Expect:
+        return Expect(protocol=OPENAI_CHAT_COMPLETIONS, model="console-model",
+                      body_contains=contains, body_excludes=exclude)
+
+    def answer(text: str, *events) -> Stream:
+        return Stream(*events, Text(text), Finish(), Usage(32000, 20))
+
+    summary = "Keep the original ledger as evidence for later comparison."
+    replaced = ("Keep this first version", "First version ready.", "Revised version ready.")
+    gates = tuple(f"{source}-{action}-{side}" for side in range(2)
+                  for source in ("root", "leaf") for action in ("edit", "retry"))
+    turns = (
+        Step(expect("Check the old ledger", "axiomledger718"), answer("Ledger checked.")),
+        Step(expect("Preserve the earlier work", "Ledger checked."), answer("Evidence confirmed.")),
+        Step(expect("Read the saved observation", summary), Stream(
+            ToolCall("saved-read", "read", '{"path":"observation.txt"}'), Finish("tool_calls"), Usage(31000, 16))),
+        Step(expect("SAVED-OBSERVATION-水", summary), answer("Saved observation verified.")),
+        Step(expect("Keep this first version", "Saved observation verified."), answer("First version ready.")),
+        *(Step(expect("Send the revised version", "Saved observation verified.", exclude=replaced),
+               answer("Revised version ready." if "-edit-" in gate else "Regenerated version ready.", Gate(gate)))
+          for gate in gates),
+    )
+
+    def select(requests):
+        if len(requests) > len(turns) + 64:
+            raise ValueError("unexpected request after history reads")
+        previous = sum(SUMMARY_INSTRUCTION in r.body_text for r in requests[:-1])
+        index = len(requests) - previous - 1
+        if index == 2 and SUMMARY_INSTRUCTION in requests[-1].body_text:
+            required = (SUMMARY_INSTRUCTION,) if previous else (SUMMARY_INSTRUCTION, "axiomledger718")
+            return Step(expect(*required), Stream(Text(summary_json(summary)), Finish())), False
+        if index >= len(turns) or (index >= 2 and previous == 0):
+            raise ValueError("expected the compacted branch")
+        return turns[index], index == len(turns) - 1
+
+    return AdaptiveScenario("session_history_cost", select, gates)
+
+
+SCENARIOS["session_history_cost"] = session_history_cost

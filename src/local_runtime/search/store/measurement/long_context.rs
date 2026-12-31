@@ -2,6 +2,100 @@ use super::*;
 use rustx_durable::RequestStore;
 use rustx_types::model::projected::FrozenModelInput;
 
+#[test]
+#[ignore = "populate an empty Web measurement session while the server is stopped"]
+fn seed_session_reads() {
+    let path = std::env::var_os("RUSTX_MEASURE_SESSION").unwrap();
+    let id = ConversationId::new(std::env::var("RUSTX_MEASURE_CONVERSATION").unwrap());
+    let count: usize = std::env::var("RUSTX_MEASURE_MESSAGES")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(matches!(count, 1_000 | 10_000 | 100_000));
+    let store = SqliteConversationStore::open(id, Path::new(&path)).unwrap();
+    assert_eq!(store.load_head().unwrap().revision.get(), 0);
+    corpus(&store, count);
+    assert_eq!(store.load_head().unwrap().active_message_ids.len(), count);
+}
+
+#[test]
+#[cfg(feature = "issue-387-profile")]
+#[ignore = "time complete historical audits on a stopped copy of the Web fixture"]
+fn audit_session_reads() {
+    use rustx_durable::ObservationStore;
+    use rustx_durable::sqlite::session_profile::sample;
+    use rustx_durable::store::observation::RequestFieldSource;
+    use sha2::{Digest, Sha256};
+
+    let var = |name| std::env::var(name).unwrap();
+    let id = ConversationId::new(var("RUSTX_MEASURE_CONVERSATION"));
+    let path = var("RUSTX_MEASURE_SESSION");
+    let sequence = var("RUSTX_MEASURE_SEQUENCE").parse().unwrap();
+    let identity: crate::model::RequestIdentity =
+        serde_json::from_str(&var("RUSTX_MEASURE_IDENTITY")).unwrap();
+    let open =
+        || Arc::new(SqliteConversationStore::open_existing(id.clone(), Path::new(&path)).unwrap());
+    let report = |phase: &str, before, ms: f64, bytes: u64, parts: u64, digest: String| {
+        println!(
+            "NATIVE {}",
+            serde_json::json!({"phase":phase,"before":before,"after":sample(),"ms":ms,
+                "bytes":bytes,"parts":parts,"digest":digest})
+        );
+    };
+    let before = sample();
+    let start = Instant::now();
+    let request = crate::runtime::RequestHistory::new(open())
+        .reconstruct(&identity)
+        .unwrap();
+    let ms = start.elapsed().as_secs_f64() * 1000.0;
+    let bytes = serde_json::to_vec(&request).unwrap();
+    assert!(bytes.windows(14).any(|part| part == b"axiomledger718"));
+    report(
+        "native/reconstruct",
+        before,
+        ms,
+        bytes.len() as u64,
+        1,
+        format!("{:x}", Sha256::digest(&bytes)),
+    );
+    drop((bytes, request));
+
+    let before = sample();
+    let start = Instant::now();
+    let store = open();
+    let mut offset = 0;
+    let mut parts = 0;
+    let mut digest = Sha256::new();
+    loop {
+        let chunk = store
+            .request_value_read_at(
+                RequestFieldSource::Frozen(sequence),
+                sequence,
+                &[],
+                offset,
+                65_536,
+            )
+            .unwrap();
+        assert!(!chunk.bytes.is_empty());
+        parts += 1;
+        offset += chunk.bytes.len() as u64;
+        digest.update(&chunk.bytes);
+        if chunk.next_offset.is_none() {
+            assert_eq!(chunk.readable_end, offset);
+            break;
+        }
+        assert_eq!(chunk.next_offset, Some(offset));
+    }
+    report(
+        "native/frozen-detail",
+        before,
+        start.elapsed().as_secs_f64() * 1000.0,
+        offset,
+        parts,
+        format!("{:x}", digest.finalize()),
+    );
+}
+
 #[tokio::test]
 #[ignore = "manual comparison of branch and checkpoint persistence"]
 async fn measure_frozen_history() {

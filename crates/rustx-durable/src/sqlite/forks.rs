@@ -244,6 +244,8 @@ pub(super) fn history(
             return Ok(Some(history));
         }
     }
+    #[cfg(feature = "issue-387-profile")]
+    super::session_profile::PARENT_READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let store = SqliteConversationStore::open_fork_parent(parent.parent.clone(), path)?;
     let cut = store.read_transaction(|tx| {
         super::lineage::read_frozen(

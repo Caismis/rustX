@@ -40,6 +40,9 @@ pub fn reconstruct_snapshot_input(
     conversation: &ConversationId,
     snapshot: &RequestSnapshot,
 ) -> Result<ModelRequest, ConversationStoreError> {
+    #[cfg(feature = "issue-387-profile")]
+    crate::sqlite::session_profile::RECONSTRUCTIONS
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     #[cfg(any(test, feature = "test-hooks"))]
     REQUEST_INPUT_RECONSTRUCTIONS.with(|count| {
         let (requests, originals) = count.get();
@@ -59,6 +62,9 @@ pub fn reconstruct_snapshot_input(
                 let (requests, originals) = count.get();
                 count.set((requests, originals + 1));
             });
+            #[cfg(feature = "issue-387-profile")]
+            crate::sqlite::session_profile::ORIGINALS
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             load_message(connection, &source.message_id).map_err(|e| {
                 crate::model::snapshot::RequestReconstructionError::Conversation(e.to_string())
             })

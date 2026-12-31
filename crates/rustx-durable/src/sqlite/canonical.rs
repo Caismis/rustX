@@ -12,8 +12,10 @@ pub mod ledger;
 pub(super) mod tools;
 pub mod transcript;
 
+#[cfg(any(test, feature = "test-hooks"))]
+use self::ledger::load_head;
 use self::ledger::{
-    ensure_surface_head, load_head, load_message, load_surface_history, load_transcript_reference,
+    ensure_surface_head, load_message, load_surface_history, load_transcript_reference,
     reconstruct_surface, replay_surface_history, update_surface_head,
 };
 use self::transcript::{

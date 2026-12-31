@@ -92,6 +92,9 @@ fn read_at_cut(
         connection,
         seq_to_i64(revision.get())?,
     )?;
+    #[cfg(feature = "issue-387-profile")]
+    super::session_profile::LINEAGE_MESSAGES
+        .fetch_add(canonical.len() as u64, std::sync::atomic::Ordering::Relaxed);
     if !canonical.iter().map(MessageBlock::id).eq(&ids) {
         return Err(storage("Surface and canonical lineage disagree"));
     }

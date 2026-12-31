@@ -255,6 +255,9 @@ pub(super) fn load(
     digest: &str,
     max_bytes: usize,
 ) -> Result<SelectedInputManifest, ConversationStoreError> {
+    #[cfg(feature = "issue-387-profile")]
+    crate::sqlite::session_profile::FROZEN_INPUTS
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let json: Option<String> = connection
         .query_row_cached(
             "SELECT CASE WHEN octet_length(content->'$.input')<=?2
