@@ -25,16 +25,18 @@ Three questions have different answers throughout the design.
 
 The first saving comes **before publication**. Put the actionable ask in a short delivery. Keep long evidence on the task or in an authorized file. Preserve ordinary free-form posts exactly as sent. A user can still deliberately send a long message. Show its size and audience before sending.
 
-## One task, four different inputs
+## One example, four different inputs
+
+[ADR 015](decisions.md#adr-015--fleet-has-two-roles-and-expresses-collaboration-through-context-and-tasks) defines two organizational roles. In this example, preparing the table and checking its units are ordinary Tasks with different instructions, inputs and expected results. A short request can carry the same information in a message when tracking is unnecessary.
 
 The team is preparing a design report. Task `T42` asks for a table with every input in millimetres. Decision `D7` changes the unit from centimetres to millimetres. The author publishes `table.csv` version `v3`. A separate review task `T43` targets `v3`. All members can navigate the same public record. The following shows only the **new Fleet material** alongside each member's own native context.
 
 | Member and event | Include automatically | Fetch on demand | Leave out of automatic input |
 | --- | --- | --- | --- |
 | Coordinator receives a blocker | Goal, affected tasks, blocked dependency, owner, one unresolved choice and evidence references | Relevant decisions, task status and a concise finding from the specialist | Member transcripts, progress pings, raw check logs and full artifacts |
-| Author receives `T42` | Exact ask, current assignment, acceptance criteria, `D7`, input versions, permitted work scope and return target | Input file, interface spec, named peer's capability | Reviewer's scratch work, other tasks, full skill catalog of peers |
-| Reviewer receives `T43` | Independent check, original public criteria, `D7`, exact candidate version, comparison base and required evidence | Actual file or diff, checks and cited source requirements | Author's rationale and self-evaluation before the independent check |
-| Observer with no request | Nothing. No new Attempt. | Public task and Board when explicitly requested | All automatic briefing and progress traffic |
+| Member preparing the table (`T42`) | Exact ask, current assignment, acceptance criteria, `D7`, input versions, permitted work scope and return target | Input file, interface spec, named peer's capability | Reviewer's scratch work, other tasks, full skill catalog of peers |
+| Member checking units (`T43`) | Independent check, original public criteria, `D7`, exact candidate version, comparison base and required evidence | Actual file or diff, checks and cited source requirements | Author's rationale and self-evaluation before the independent check |
+| Member with no request | Nothing. No new Attempt. | Public task and Board when explicitly requested | All automatic briefing and progress traffic |
 
 Keep implementation and technical review in specialist Sessions. Use a separate clean Root for a blind review. A shared Board, a shared directory or a previously exposed Conversation cannot guarantee blindness. Filtering future additions cannot erase old messages.
 
@@ -123,7 +125,7 @@ Do not create a shared vector index, another summarizer or a global team prompt 
 
 ### 2. Bind a request to a task explicitly
 
-Extend **Ask on Board** with an optional structured task link. Capture `task_id`, `expected_revision`, purpose (`work`, `review` or `question`) and existing recipient bindings in the publication transaction. Reject a stale revision with the current row and preserve the draft. Use the existing command ID and frozen delivery key. Never infer a link from `#42`, an agent name or a file path.
+Extend **Ask on Board** with an optional structured task link. Capture `task_id`, `expected_revision` and existing recipient bindings in the publication transaction. Describe the requested activity in the message or Task instructions. Reject a stale revision with the current row and preserve the draft. Use the existing command ID and frozen delivery key. Never infer a link from `#42`, an agent name or a file path.
 
 The composer shows two separate actions. **Assign** changes responsibility. **Ask on Board** previews a public ask and the selected recipients. Posting requires a live Run. An Agent can address any other current member under ADR 004. `@name` resolves to a selected membership before publication, with disambiguation for duplicate names. Text pasted into a post cannot wake extra members. Board-only means no delivery.
 
@@ -132,7 +134,7 @@ Carry the typed link through native inbound storage beside the correlation key. 
 ### 3. Select evidence deterministically
 
 1. Capture the admitted Root binding and the selected message ID. Take one bounded read of the active Run, exact membership, linked task, duty revision and directly linked facts. Release the Fleet read before native commits. Do not put a live database handle into the contributor input.
-2. Check the original binding and work scope. For a review, also check the review task and candidate revision. A mismatch yields a compact change notice and a path to inspect the task. Withhold stale instructions. The original message remains historical evidence. Recheck task revision, membership and result target on writes. A prompt cannot fence a filesystem write.
+2. Check the original binding, work scope and any explicitly linked input revisions. A mismatch yields a compact change notice and a path to inspect the task. Withhold stale instructions. The original message remains historical evidence. Recheck task revision, membership and result target on writes. A prompt cannot fence a filesystem write.
 3. Start with the current task and binding. Follow with corrections and invalidations, acceptance criteria, direct prerequisite outcomes, role-specific evidence and optional recent changes. Resolve ties by stable task ID, source revision and source ID. Ignore similarity and wall-clock ordering. No transitive walk of all tasks.
 4. Drop facts already represented by the same typed source and revision in this member's active projection. Merge repeated edits by author and file. Never merge distinct decisions, approvals, questions or addressed inbound. Mark quoted material as background with author, addressee and whether a response is pending. A quote cannot delegate work.
 5. Render whole sections. Include a count, reason and lookup reference for omissions when space permits. Commit coverage only for admitted sections. A missing read or an omitted fact stays eligible. An empty delta emits nothing.
@@ -143,7 +145,7 @@ A receipt key includes producer, Fleet, Run, membership, task, source kind and s
 
 The existing task `revision` advances on every progress write. Keep it as the optimistic write guard. Add a separate `scope_revision` that advances on changes to instructions, criteria, assignment, release, retirement or closure. Reassigning A → B → A still changes the scope. A progress edit alone leaves the scope intact and injects nothing. At publication store the reviewed scope with the link. Later reads compare that scope and the current assignee, even when the row revision has moved on.
 
-A structured handoff references the task scope, the explicit decision revisions, the exact input versions, the candidate reference and its version, check results, known limitations and intended next owner. Use a committed file revision or a retained immutable artifact where available. Record the actual version read. A different input, revoked decision or changed candidate invalidates the corresponding review. Current owners must validate these facts together at acceptance. Keep historical findings readable. Do not reopen closed tasks. Create a linked follow-up for later corrections.
+A structured handoff references the task scope, the explicit decision revisions, the exact input versions, the candidate reference and its version, check results, known limitations and intended next owner. Use a committed file revision or a retained immutable artifact where available. Record the actual version read. A finding applies to the inputs, decisions and candidate version it cites. If they change, show the difference to the Member so they can decide what to check again. Keep historical findings readable. Do not reopen closed tasks. Create a linked follow-up for later corrections.
 
 Only deliberate publication creates shared evidence. A worker can submit a finding with evidence and confidence, but only a recorded decision by the designated owner can supersede an agreed requirement. A disagreement stays visible with both sources and one open question. Do not copy private Human instructions into the public decision. Ask the human to publish the applicable constraint explicitly.
 
@@ -184,7 +186,7 @@ For the first release, use `fleet_task.inspect` for the exact task and existing 
 * **Exhaustion** keeps the update on the public task, records why nobody was woken, and creates one human decision. Show the exact pending actions before continuing. Stopping a Run invalidates pending automatic actions. Recheck the Run and recipient memberships before each new publication.
 * **File changes** are hints scoped to an authorized shared Workspace and paths the recipient already used. Include the author, relative path, affected range when known and edit count. Coalesce before the next active step. Avoid sending raw diffs, absolute paths from another Workspace or claims of guaranteed conflict detection.
 * **Stalls** warrant one visible warning per episode. Exclude known approval waits, pending input and active long-running tools. Missing observation is unknown. A warning never proves failure or triggers an automatic retry.
-* **Completion** belongs to the task. A Member can share a result before or after completion. Show review information only when someone requested a check. Only the existing Run controls stop collaboration.
+* **Completion** belongs to the task. A Member can share a result before or after completion. Only the existing Run controls stop collaboration.
 
 ## Product experience
 
@@ -207,7 +209,7 @@ Actions       Review in Session      Inspect version change
 
 * **Task detail** keeps the brief, public decisions, dependency state, latest submission and activity together. Display assignment, native acceptance, committed input and reported result as separate facts. Link a request only with matching evidence. An unavailable link shows “Unknown”.
 * **Member detail** shows duties, assigned tasks, observed activity and the last linked request. The human with access to the Session can expand **Context used** to see included source versions, why they were chosen, omitted counts and a link to the frozen Trace. Show a separately labelled current preview for the next ask. Keep private request text, hidden reasoning, tools and history out of the shared AgentCard and Board.
-* **Needs you** groups by task but retains each question's identity. Prioritize blocked decisions and stale reviews. Opening an item marks it read. Only the owning Session resolves its approval or question. A new revision keeps its own pending item. Subscribing to status changes never subscribes the model to additional input.
+* **Needs you** groups by task but retains each question's identity. Prioritize blocked decisions and changed inputs. Opening an item marks it read. Only the owning Session resolves its approval or question. A new revision keeps its own pending item. Subscribing to status changes never subscribes the model to additional input.
 * **Interaction** uses the existing table, drawer, badges and disclosure. Keep one primary action, return focus on close, preserve drafts on conflict and never resend an uncertain write. On phones show list or detail with a back action. Theme, resize, selection and inspection have zero execution effects.
 
 ## Delivery sequence and acceptance
@@ -216,7 +218,7 @@ Actions       Review in Session      Inspect version change
 | --- | --- | --- |
 | 1 · Explicit handoff | Add typed links and a public audience preview to Ask on Board. Carry the link with inbound. Connect task, recipient and committed request in the inspector. Keep manual assignment. | One ask reaches exactly the selected bindings. Free text cannot forge a link. A busy member with another focus never shows a false start. |
 | 2 · Per-member context | Add the bounded native contributor and omission lookup. Initially use task, duty, existing references and changed revisions. Introduce structured criteria and decisions alongside the owner that stores them. | Captured inputs match the role matrix, budgets, omission and recovery cases below. An unchanged step contributes zero bytes. |
-| 3 · Optional review | When someone requests a check, reference the relevant submission in a message or tracked Task. | A direct reply requires no review or Coordinator turn. A finding on a previous version stays associated with that version. |
+| 3 · Referenced inputs | Carry the relevant version with a message or tracked Task. | A request to check a table and a request to correct it use identical operations. A finding on a previous version stays associated with that version. |
 | 4 · Bounded automation | Add explicit follow-up conditions, shared wake credits, file hints and stall warnings. | Concurrent triggers, duplicate delivery, Stop and restart cannot double-spend credits or wake replacement members. Verify isolation before enabling any default. |
 
 ### Implementation boundaries

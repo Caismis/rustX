@@ -171,6 +171,16 @@ Fleet requires neither a review stage nor a Coordinator turn to send a result or
 
 [Current tools](../../src/tools/native/fleet.rs) already separate public posts from Task changes. The [direct delivery examples](coordinator.md#technical-review-and-delivery) illustrate this distinction. No additional approval state or delivery tool is required by this decision.
 
+## ADR 015 · Fleet has two roles and expresses collaboration through context and Tasks
+
+**Accepted · 2026-12-31 · Organization / Role, Context Engineering and Work management · Pending implementation**
+
+The only organizational roles are `Coordinator` and `Member`. ADR 007 defines the dedicated Coordinator. Every other Agent in the Fleet is a Member. Authoring, reviewing, testing and integrating are activities. A Member can perform different activities on different requests without changing role or acquiring permissions.
+
+Use Context Engineering to give the recipient the objective, relevant inputs, constraints and expected response. A message can carry a lightweight request. Use an ordinary Task when the work needs an owner or progress tracking under ADR 010. This applies to every collaboration activity, including optional review under ADR 014.
+
+For example, ask a Member to check the units in a specific table and return the affected rows. Changing the request to correct those rows changes the instructions and expected result. Both use the same Task operations. Fleet needs no activity enum, special status, tool or mandatory sequence for either request.
+
 ## Research · Topology and direct contact
 
 **Background for ADRs 003–006 · 2026-12-30**
@@ -292,7 +302,7 @@ ADR 011 adopts selective involvement. Which exceptions trigger automatic reporti
 
 The [Coordinator proposal](coordinator.md) covers goal clarification, work organization, public information, exceptions and optional synthesis. A requester can watch for specific replies or a set of results. Specialists handle any requested technical checks.
 
-ADRs 009–013 record proposal items 3–4, 5–6, 7–8, 9 and 11 respectively. ADR 014 replaces the proposed handoff through a reviewer and Coordinator in item 12. Authority over assignment, cancellation and public edits remains open.
+ADRs 009–013 record proposal items 3–4, 5–6, 7–8, 9 and 11 respectively. ADR 014 replaces the proposed handoff through a reviewer and Coordinator in item 12. ADR 015 settles the role set and how to express collaboration activities. Authority over assignment, cancellation and public edits remains open.
 
 ## Deferred · Nested Fleets
 

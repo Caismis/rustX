@@ -2,9 +2,11 @@
 
 **Partially accepted · 2026-12-31 · Pending implementation**
 
-[ADRs 007–014](decisions.md#adr-007--each-fleet-has-exactly-one-dedicated-coordinator) define the accepted role, creation, default routing, peer autonomy, asynchronous watches, public information, budget reserve and direct delivery. Detailed watch and authority policies remain proposals. [Current Fleet behavior](../fleets.md) still applies.
+[ADRs 007–015](decisions.md#adr-007--each-fleet-has-exactly-one-dedicated-coordinator) define the two organizational roles, creation, default routing, peer autonomy, asynchronous watches, public information, budget reserve and direct delivery. Detailed watch and authority policies remain proposals. [Current Fleet behavior](../fleets.md) still applies.
 
 ## What the Coordinator owns
+
+Under [ADR 015](decisions.md#adr-015--fleet-has-two-roles-and-expresses-collaboration-through-context-and-tasks), `Coordinator` and `Member` are the only organizational roles. Describe the requested activity through the instructions, inputs and expected result in the recipient's context. Use an ordinary Task for tracked work. The same Member can prepare a report, check a peer's figures and integrate corrections without changing roles.
 
 Members own their technical work and can return results directly. When asked to coordinate work, the Coordinator tracks the objective, evidence and unresolved choices. Ordinary peer exchanges need no copy to the Coordinator.
 
