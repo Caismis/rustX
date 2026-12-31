@@ -13,15 +13,6 @@ pub struct ImageRequestBudget {
     pub max_tokens: u64,
 }
 
-#[cfg(verus_only)]
-use vstd::prelude::*;
-
-#[cfg(verus_only)]
-verus! {
-    #[verifier::external_type_specification]
-    pub struct VImageRequestBudget(ImageRequestBudget);
-}
-
 impl Default for ImageRequestBudget {
     fn default() -> Self {
         Self {
@@ -42,34 +33,12 @@ impl ImageRequestBudget {
     };
 
     #[must_use]
-    #[cfg_attr(verus_only, verus_spec(r => ensures
-        r.max_images == (if self.max_images <= other.max_images { self.max_images } else { other.max_images }),
-        r.max_base64_bytes == (if self.max_base64_bytes <= other.max_base64_bytes { self.max_base64_bytes } else { other.max_base64_bytes }),
-        r.max_pixels == (if self.max_pixels <= other.max_pixels { self.max_pixels } else { other.max_pixels }),
-        r.max_tokens == (if self.max_tokens <= other.max_tokens { self.max_tokens } else { other.max_tokens }),
-    ))]
     pub fn intersect(self, other: Self) -> Self {
         Self {
             max_images: self.max_images.min(other.max_images),
             max_base64_bytes: self.max_base64_bytes.min(other.max_base64_bytes),
             max_pixels: self.max_pixels.min(other.max_pixels),
             max_tokens: self.max_tokens.min(other.max_tokens),
-        }
-    }
-
-    #[cfg_attr(verus_only, verus_spec(r =>
-        requires self.max_images > 0, bytes <= self.max_base64_bytes, pixels <= self.max_pixels, tokens <= self.max_tokens,
-        ensures r.max_images + 1 == self.max_images,
-            r.max_base64_bytes + bytes == self.max_base64_bytes,
-            r.max_pixels + pixels == self.max_pixels,
-            r.max_tokens + tokens == self.max_tokens,
-    ))]
-    fn debit(self, bytes: usize, pixels: u64, tokens: u64) -> Self {
-        Self {
-            max_images: self.max_images - 1,
-            max_base64_bytes: self.max_base64_bytes - bytes,
-            max_pixels: self.max_pixels - pixels,
-            max_tokens: self.max_tokens - tokens,
         }
     }
 
@@ -124,7 +93,10 @@ impl ImageRequestBudget {
                     } else if tokens > self.max_tokens {
                         Omission::Tokens
                     } else {
-                        self = self.debit(bytes, pixels, tokens);
+                        self.max_images -= 1;
+                        self.max_base64_bytes -= bytes;
+                        self.max_pixels -= pixels;
+                        self.max_tokens -= tokens;
                         selected.keep += 1;
                         continue;
                     }

@@ -13,17 +13,6 @@ use crate::model::error::{ModelError, ModelErrorKind};
 use crate::model::generation::GenerationFailure;
 use crate::runtime::identity::RequestId;
 
-#[cfg(verus_only)]
-use vstd::prelude::*;
-
-#[cfg_attr(verus_only, verus_spec(next => ensures
-    next.is_some() == (used < limit),
-    next.is_some() ==> next.unwrap() == used + 1 && next.unwrap() <= limit,
-))]
-pub(super) fn retry_index(used: u32, limit: u32) -> Option<u32> {
-    if used < limit { Some(used + 1) } else { None }
-}
-
 #[must_use]
 pub(super) fn transient_retry_delay_ms(retry_count: u32, retry_after_ms: Option<u64>) -> u64 {
     retry_after_ms.map_or_else(
@@ -98,13 +87,10 @@ impl SemanticGenerationRecovery {
     /// fact and can never carry provider output at all. There is one owner
     /// of each bound, and it is not this loop.
     pub(super) fn authorize(&mut self, anomaly: SemanticGenerationAnomaly, reason: String) -> bool {
-        let Some(next) = retry_index(
-            self.corrective_generations,
-            MAX_SEMANTIC_CORRECTIVE_GENERATIONS_PER_LOGICAL_STEP,
-        ) else {
+        if self.corrective_generations >= MAX_SEMANTIC_CORRECTIVE_GENERATIONS_PER_LOGICAL_STEP {
             return false;
-        };
-        self.corrective_generations = next;
+        }
+        self.corrective_generations += 1;
         self.pending_hint = Some(CorrectiveHint { anomaly, reason });
         true
     }

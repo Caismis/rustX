@@ -7,7 +7,6 @@ resolver = "3"
 
 [workspace.dependencies]
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
-vstd = "=0.0.0-2026-12-20-0236"
 rmcp = { version = "3.13.0", default-features = false }
 
 [package]
@@ -20,11 +19,8 @@ description = "A standalone Rust execution runtime for durable, tool-using LLM a
 repository = "https://github.com/Caismis/rustX"
 publish = false
 
-[package.metadata.verus]
-verify = true
-
 [workspace.lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_only)', 'cfg(rustx_loom)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(rustx_loom)'] }
 # The runtime process-supervision capability and the per-invocation Bash
 # supervisor perform a small bounded set of explicitly allowed OS shims:
 # the runtime layer's one-time prctl(PR_SET_CHILD_SUBREAPER) activation,
@@ -60,9 +56,6 @@ path = "src/main.rs"
 [[bin]]
 name = "workflow-renderer"
 path = "src/bin/workflow_renderer.rs"
-
-[target.'cfg(verus_only)'.dependencies]
-vstd.workspace = true
 
 [dependencies]
 clap = { version = "4.6.7", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }

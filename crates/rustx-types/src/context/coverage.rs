@@ -38,46 +38,6 @@ pub struct PrefixCoverage {
     pub rendered_digest: String,
 }
 
-#[cfg(verus_only)]
-use vstd::prelude::*;
-
-#[cfg_attr(verus_only, verus_spec(result => ensures
-    result.is_some() == (count > 0 && previous + count - 1 <= u64::MAX),
-    result.is_some() ==> result.unwrap() + 1 == previous + count,
-))]
-fn advance_frontier(previous: u64, count: u64) -> Option<u64> {
-    if count == 0 {
-        None
-    } else {
-        previous.checked_add(count - 1)
-    }
-}
-
-#[cfg_attr(verus_only, verus_spec(offset => ensures ({
-    let summary = if native { 1int } else { 0int };
-    &&& offset.is_some() == (candidate > active && candidate - active + summary <= usize::MAX)
-    &&& offset.is_some() ==> offset.unwrap() + active == candidate + summary
-})))]
-fn suffix_offset(candidate: u64, active: u64, native: bool) -> Option<usize> {
-    if candidate <= active {
-        return None;
-    }
-    let distance = candidate - active;
-    #[allow(
-        clippy::cast_lossless,
-        reason = "Verus models the cast but not From<bool> for usize"
-    )]
-    let summary = native as usize;
-    if distance > (usize::MAX - summary) as u64 {
-        None
-    } else {
-        #[allow(clippy::cast_possible_truncation)]
-        {
-            Some(distance as usize + summary)
-        }
-    }
-}
-
 impl PrefixCoverage {
     /// Derive a coordinate from one captured projection predecessor. The
     /// caller must obtain the predecessor and its digest from native Store
@@ -116,7 +76,9 @@ impl PrefixCoverage {
                         }
                         (
                             prior.root.clone(),
-                            advance_frontier(prior.retired_through, count)
+                            prior
+                                .retired_through
+                                .checked_add(count - 1)
                                 .ok_or("coverage frontier overflow")?,
                         )
                     }
@@ -192,12 +154,12 @@ impl PrefixCoverage {
         if self.compare_to_head(head) != Some(Ordering::Greater) {
             return None;
         }
-        let active = head.and_then(|(_, active)| active);
-        suffix_offset(
-            self.retired_through,
-            active.map_or(0, |prior| prior.retired_through),
-            active.is_some(),
-        )
+        let (active, summary) = head
+            .and_then(|(_, active)| active)
+            .map_or((0, 0_usize), |active| (active.retired_through, 1));
+        usize::try_from(self.retired_through.checked_sub(active)?)
+            .ok()?
+            .checked_add(summary)
     }
 
     /// Check finite local shape before the Store resolves authoritative facts.

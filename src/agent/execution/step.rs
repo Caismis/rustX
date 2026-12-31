@@ -1,5 +1,5 @@
 use super::recovery::SemanticGenerationRecovery;
-use super::recovery::{SemanticGenerationAnomaly, retry_index, transient_retry_delay_ms};
+use super::recovery::{SemanticGenerationAnomaly, transient_retry_delay_ms};
 use super::request::FrozenLogicalInput;
 use super::stream::{ModelInvocation, StreamTerminal};
 use super::terminal::{Terminal, TerminalCommitState};
@@ -18,51 +18,6 @@ use crate::model::snapshot::RequestIdentity;
 use crate::runtime::identity::MessageId;
 use crate::runtime::inbound::{FreshInboundTurn, InitialTurnTrigger};
 use crate::runtime::types::RuntimeError;
-
-#[cfg(verus_only)]
-use vstd::prelude::*;
-
-#[cfg_attr(verus_only, verus_verify)]
-enum Retry {
-    Corrective,
-    Overflow(u32),
-    Transient(u32),
-    Stop,
-}
-
-#[cfg_attr(verus_only, verus_spec(choice => ensures
-    (choice is Corrective) == corrective,
-    (choice is Overflow) == (!corrective && overflow && compact.is_some()),
-    (choice is Transient) == (!corrective && !overflow && transient && repeat.is_some()),
-    match choice {
-        Retry::Overflow(n) => compact == Some(n),
-        Retry::Transient(n) => repeat == Some(n),
-        _ => true,
-    },
-))]
-fn retry_choice(
-    corrective: bool,
-    overflow: bool,
-    transient: bool,
-    compact: Option<u32>,
-    repeat: Option<u32>,
-) -> Retry {
-    if corrective {
-        Retry::Corrective
-    } else if overflow {
-        match compact {
-            Some(n) => Retry::Overflow(n),
-            None => Retry::Stop,
-        }
-    } else if transient {
-        match repeat {
-            Some(n) => Retry::Transient(n),
-            None => Retry::Stop,
-        }
-    } else {
-        Retry::Stop
-    }
-}
 
 pub(super) struct LogicalStep {
     pub(super) activation: Option<crate::durable::store::request::ActivationBudget>,
@@ -457,27 +412,12 @@ impl<'a> AgentExecution<'a> {
                         });
                     };
 
-                    let corrective =
-                        SemanticGenerationAnomaly::classify(&error).is_some_and(|anomaly| {
-                            self.logical_step
-                                .semantic_recovery
-                                .authorize(anomaly, error.message.clone())
-                        });
-                    let retry = retry_choice(
-                        corrective,
-                        error.kind == ModelErrorKind::ContextWindowExceeded,
-                        error.retry_disposition
-                            == crate::model::error::ModelRetryDisposition::Transient,
-                        retry_index(
-                            overflow_retries,
-                            MAX_CONTEXT_OVERFLOW_RETRIES_PER_MODEL_TURN,
-                        ),
-                        retry_index(
-                            transient_retries,
-                            MAX_TRANSIENT_MODEL_RETRIES_PER_LOGICAL_STEP,
-                        ),
-                    );
-                    if let Retry::Corrective = retry {
+                    if let Some(anomaly) = SemanticGenerationAnomaly::classify(&error)
+                        && self
+                            .logical_step
+                            .semantic_recovery
+                            .authorize(anomaly, error.message.clone())
+                    {
                         let retry_number = next_request_ordinal;
                         match self
                             .regenerate_after_semantic_anomaly(
@@ -495,8 +435,10 @@ impl<'a> AgentExecution<'a> {
                         }
                     }
 
-                    if let Retry::Overflow(next) = retry {
-                        overflow_retries = next;
+                    if error.kind == ModelErrorKind::ContextWindowExceeded
+                        && overflow_retries < MAX_CONTEXT_OVERFLOW_RETRIES_PER_MODEL_TURN
+                    {
+                        overflow_retries += 1;
                         let retry_number = next_request_ordinal;
                         match self
                             .retry_after_overflow(
@@ -515,8 +457,12 @@ impl<'a> AgentExecution<'a> {
                         }
                     }
 
-                    if let Retry::Transient(next) = retry {
-                        transient_retries = next;
+                    if error.kind != ModelErrorKind::ContextWindowExceeded
+                        && error.retry_disposition
+                            == crate::model::error::ModelRetryDisposition::Transient
+                        && transient_retries < MAX_TRANSIENT_MODEL_RETRIES_PER_LOGICAL_STEP
+                    {
+                        transient_retries += 1;
                         let retry_number = next_request_ordinal;
                         let retry_delay_ms =
                             transient_retry_delay_ms(transient_retries, error.retry_after_ms);

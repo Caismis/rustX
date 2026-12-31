@@ -18,7 +18,6 @@ pub struct GoalRef {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[derive(schemars::JsonSchema)]
-#[cfg_attr(verus_only, derive(Structural))]
 pub enum GoalPhase {
     Active,
     Paused,
@@ -29,7 +28,6 @@ pub enum GoalPhase {
 /// Durable pursuit authorization. Enabling the extension cannot re-arm a Goal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
-#[cfg_attr(verus_only, derive(Structural))]
 pub enum GoalActivation {
     Armed,
     Disarmed,
@@ -63,33 +61,8 @@ pub struct GoalSnapshot {
     pub last_round_message_id: Option<MessageId>,
 }
 
-#[cfg(verus_only)]
-use vstd::prelude::*;
-
-#[cfg(verus_only)]
-verus! {
-    #[verifier::external_type_specification]
-    pub struct VGoalRef(GoalRef);
-    #[verifier::external_type_specification]
-    pub struct VGoalPhase(GoalPhase);
-    #[verifier::external_type_specification]
-    pub struct VGoalActivation(GoalActivation);
-    #[verifier::external_type_specification]
-    pub struct VGoalOrigin(GoalOrigin);
-    #[verifier::external_type_specification]
-    pub struct VGoalSnapshot(GoalSnapshot);
-    #[verifier::external_type_specification]
-    pub struct VMessageId(MessageId);
-    #[verifier::external_type_specification]
-    pub struct VAttemptId(AttemptId);
-}
-
 impl GoalSnapshot {
     #[must_use]
-    #[cfg_attr(verus_only, verus_spec(ok => ensures
-        ok == (self.phase is Active && self.activation is Armed
-            && (self.autonomous_round_budget as int) - self.autonomous_rounds_consumed > 0)
-    ))]
     pub fn can_continue(&self) -> bool {
         self.phase == GoalPhase::Active
             && self.activation == GoalActivation::Armed

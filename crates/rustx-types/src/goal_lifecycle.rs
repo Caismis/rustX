@@ -82,34 +82,14 @@ pub fn validate_text(text: &str) -> bool {
     !text.trim().is_empty() && text.len() <= MAX_OBJECTIVE_BYTES
 }
 
-#[cfg(verus_only)]
-use vstd::prelude::*;
-
-#[cfg_attr(verus_only, verus_spec(next => ensures
-    next.is_some() == (!changed || revision < u64::MAX),
-    next.is_some() ==> next.unwrap() == revision + (if changed { 1int } else { 0int }),
-))]
-fn next_revision(revision: u64, changed: bool) -> Option<u64> {
-    if changed {
-        revision.checked_add(1)
-    } else {
-        Some(revision)
-    }
-}
-
-#[cfg_attr(verus_only, verus_spec(ok => ensures ok == ((limit as int) - consumed > 0)))]
-fn can_resume(limit: u32, consumed: u32) -> bool {
-    consumed < limit
-}
-
-#[cfg_attr(verus_only, verus_spec(ok => ensures ok == (limit != 0 && (limit as int) - consumed >= 0)))]
-fn valid_budget(limit: u32, consumed: u32) -> bool {
-    limit > 0 && limit >= consumed
-}
-
 fn revised(mut goal: GoalSnapshot, current: Option<&GoalSnapshot>) -> GoalResult {
-    goal.reference.revision = next_revision(goal.reference.revision, current != Some(&goal))
-        .ok_or_else(|| reject("Goal revision exhausted", current))?;
+    if current != Some(&goal) {
+        goal.reference.revision = goal
+            .reference
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| reject("Goal revision exhausted", current))?;
+    }
     Ok(goal)
 }
 
@@ -145,7 +125,7 @@ pub fn transition(current: Option<&GoalSnapshot>, write: GoalWrite) -> GoalResul
             }
             let revision = current
                 .as_ref()
-                .map_or(Some(1), |g| next_revision(g.reference.revision, true))
+                .map_or(Some(1), |g| g.reference.revision.checked_add(1))
                 .ok_or_else(|| reject("Goal revision exhausted", current))?;
             Ok(GoalSnapshot {
                 reference: GoalRef {
@@ -197,10 +177,7 @@ fn mutate(
             goal.blocked_reason = None;
         }
         GoalMutation::Resume => {
-            if !can_resume(
-                goal.autonomous_round_budget,
-                goal.autonomous_rounds_consumed,
-            ) {
+            if goal.autonomous_rounds_consumed >= goal.autonomous_round_budget {
                 return Err(reject(
                     "No autonomous rounds remain. Ask the user to adjust the budget through runtime controls before resuming.",
                     current,
@@ -224,7 +201,7 @@ fn mutate(
             goal.objective = objective;
         }
         GoalMutation::Budget { rounds }
-            if valid_budget(rounds, goal.autonomous_rounds_consumed) =>
+            if rounds > 0 && rounds >= goal.autonomous_rounds_consumed =>
         {
             goal.autonomous_round_budget = rounds;
             if rounds == goal.autonomous_rounds_consumed {

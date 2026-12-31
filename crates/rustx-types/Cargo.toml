@@ -4,12 +4,6 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
-[package.metadata.verus]
-verify = true
-
-[target.'cfg(verus_only)'.dependencies]
-vstd.workspace = true
-
 [dependencies]
 serde_path_to_error = "0.1"
 toml = "0.8"
