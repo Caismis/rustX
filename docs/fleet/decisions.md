@@ -220,6 +220,68 @@ sequenceDiagram
     A->>B: Check R2 if needed
 ```
 
+## ADR 017 · Communication alone cannot authorize changes to someone else's work
+
+**Accepted · 2026-12-31 · Organization / Authority · Derived from ADRs 002, 004, 005, 007, 008, 014 and 015 · Pending implementation**
+
+When configured edges are removed, evaluate the authority to assign a Task independently of the ability to message the target. The current [Task implementation](../../src/local_runtime/fleet/task.rs) uses an outgoing edge for an Agent assigning pending work. Simply dropping that check would let any Member assign pending work to any other Member. ADR 004 supplies no such grant.
+
+The same distinction applies to other actions. Asking a peer to check a result gives the requester no control over the peer's Session. Maintaining a summary gives the Coordinator no automatic right to rewrite its sources, inspect other participants' DMs or accept a result on the user's behalf. A membership that has ended cannot supply authority to a new one. The [existing membership check](../../src/local_runtime/fleet/member.rs) and [native permission checks](../fleets.md#delegate-work-between-root-sessions) remain relevant to any proposed grant.
+
+This decision rules out inferring authority from communication, descriptive duties or a request. The following proposal considers which actions to grant explicitly.
+
+## Proposal · Authority over shared work
+
+**Under review · 2026-12-31 · Organization / Authority**
+
+The Human is the user operating the Fleet. Only Coordinator and Member are Agent roles. Creator and assignee describe a relationship to one Task. They never change the Agent's role.
+
+### Current behavior
+
+* [Tasks](../../src/local_runtime/fleet/task.rs) allow any Member to assign a pending Task to an outgoing peer, even if a different Member created it. The creator can edit or cancel pending work. The assignee can report progress, release, complete or cancel it. The user can override open work. Task changes alone do not notify anyone.
+* [AgentCards](../../src/local_runtime/fleet/card.rs) let a Member edit its own supplemental description. [Management proposals](../fleets.md#review-a-roots-proposed-changes) require human approval. [Recruitment](../fleets.md#recruit-a-specialist) has separate capacity and approval rules. Neither recruiting nor inviting someone makes the caller the owner of that Session.
+
+### Recommended defaults for discussion
+
+| Action | Human | Coordinator | Member |
+| --- | --- | --- | --- |
+| Ask for work, create a Task or deliver a result | Yes | Within coordination duties | Yes |
+| Wake the whole team with one shortcut | Yes | Use named recipients | Use named recipients |
+| Assign or reassign someone else directly | Yes | Ask the intended owner to claim | Ask the intended owner to claim |
+| Claim pending work | Assign to an Agent | Coordination work only | Yes |
+| Edit or cancel pending work | Yes | Own creations | Own creations |
+| Report progress on active work | Inspect | Own assignments | Own assignments |
+| Release or complete active work | Yes | Own assignments | Own assignments |
+| Cancel active work | Yes | Request cancellation or release own work | Request cancellation or release own work |
+| Pin or unpin a Board post | Any post | Public posts except human pins | Suggest a pin |
+| Change roster, member limit or another Agent's duties | Decide | Propose for approval | Propose for approval |
+| Recruit a new Root | Govern limits and approvals | Apply existing recruitment checks | Apply existing recruitment checks |
+| Start, restart, stop or disband | Decide | May propose Stop | May propose Stop |
+| Increase the Fleet budget | Decide | Request | Request |
+
+Pinning preserves the original message and author. The proposal gives the Coordinator one way to curate public information without editing another Member's words. Routine roster actions must preserve the single Coordinator. Succession remains a separate lifecycle question.
+
+### Example · Ask and claim
+
+A creates a pending Task and asks B to take it. B can decline by replying. If B agrees, the existing `claim` operation records ownership. No offer status or acceptance tool is needed. If C claims first, B sees the current assignee through the existing revision conflict. A directed request does not reserve a Task.
+
+```mermaid
+sequenceDiagram
+    participant A as Requester
+    participant T as Task
+    participant B as Member B
+    A->>T: Create pending work
+    A->>B: Ask B to take it
+    alt B agrees
+        B->>T: Claim current revision
+        T-->>B: Ownership or conflict
+    else B declines
+        B-->>A: Explain or suggest another peer
+    end
+```
+
+The trade-off is an extra claim by the recipient and no guaranteed reservation. The alternative is to give the Coordinator an explicit right to assign pending work. Either option keeps authority over reassignment separate. The second proposed change limits cancellation of active work to the user. An assignee can still release work so someone else can take it. Both changes narrow current Agent permissions and need a decision before implementation.
+
 ## Research · Topology and direct contact
 
 **Background for ADRs 003–006 · 2026-12-30**
