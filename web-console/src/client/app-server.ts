@@ -1161,7 +1161,12 @@ export class AppServerClient {
         && (!initial.nodeConversationId || view.nodeConversationId === initial.nodeConversationId);
     };
     if (!scope()) throw new RequestNotDispatched('Session selection changed.');
-    if (this.isAttachmentPreparing(id)) await this.lifecycles.waitForOpen(id);
+    if (this.isAttachmentPreparing(id)) {
+      try { await this.lifecycles.waitForOpen(id); }
+      catch (error) {
+        if (!scope() || this.state.views[id]?.passiveHistory !== 'observing') throw error;
+      }
+    }
     if (!scope()) throw new RequestNotDispatched('Session selection changed.');
     const view = this.state.views[id];
     if (view.passiveHistory === 'observing' && view.nodeId && view.nodeConversationId) {

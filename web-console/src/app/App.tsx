@@ -265,7 +265,13 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
   const workbenchTarget: WorkbenchTarget | undefined = view?.summary
     ? { session_id: view.id, active_node: view.summary.active_node }
     : center.kind === 'new-conversation' && workspace ? { workspace_id: workspace } : undefined;
-  useLayoutEffect(() => previewOwner.selectSession(selected), [previewOwner, selected]);
+  const previewSession = center.kind === 'session-draft' && routeState.context.pending && !routeState.context.pending.recovery ? undefined : selected;
+  useLayoutEffect(() => {
+    previewOwner.selectSession(previewSession);
+    if (!home || !previewSession) return;
+    const current = committedRouteCurrent(shell);
+    void previewOwner.restoreVisible(() => current() && isHomeRoute(shell.getSnapshot().context.route));
+  }, [previewOwner, previewSession, home, previews.mode, shell]);
   const artifacts = useMemo(() => selected && view?.target ? new ArtifactResources(client, selected) : undefined, [client, selected, view?.target, state.generation, state.authorityRevision, fileAuthority]);
   useEffect(() => () => artifacts?.dispose(), [artifacts]);
   const connected = state.connection === 'connected';

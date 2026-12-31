@@ -387,6 +387,25 @@ it('defers Trace across attach, native publication and reconnect until the first
   expect(server.client.getSnapshot().views.A.trace?.readCuts?.['trace:11']).toEqual(published.read_cut);
 });
 
+it('a late capacity refusal leaves Trace available after a preview closes', async () => {
+  const server = new Server();
+  await server.connect();
+  server.idleHistory.add('A');
+  await server.client.browseHistory('A', () => true);
+  server.held.add('thread/resume');
+  server.handlers.set('thread/resume', () => { throw refusal('attachment_capacity'); });
+  let visible = true;
+  const opening = server.client.ensureAttached('A', () => visible);
+  const resume = await server.waitFor('thread/resume', 1);
+  visible = false;
+  server.reply(resume);
+  await expect(opening).rejects.toThrow(/Operation rejected/);
+  await server.client.loadInitialTrace('A');
+  expect(server.client.getSnapshot().views.A.passiveHistory).toBe('capacity');
+  expect(server.requests.filter(row => row.request.method === 'session/traceHistory')).toHaveLength(1);
+  expect(mutations(server)).toEqual(['thread/resume']);
+});
+
 it('a passive history window can page forward again after replacing a full cache', async () => {
   const server = new Server();
   await server.connect();

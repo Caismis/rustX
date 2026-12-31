@@ -510,13 +510,16 @@ async function webOpen(browser: import('@playwright/test').Browser, url: string,
     const before = (await fixture.control('state')).requestCount;
     await time(phase, async () => {
       const start = performance.now();
-      await click();
-      await fixture.gate(gate, deadline);
-      const release = performance.now();
-      await fixture.release(gate);
-      await reply();
-      const visible = performance.now();
-      return {providerMs: millis(release - start), replyMs: millis(visible - release), actionMs: millis(visible - start)};
+      const measureReply = async () => {
+        await fixture.gate(gate, deadline);
+        const release = performance.now();
+        await fixture.release(gate);
+        await reply();
+        const visible = performance.now();
+        return {providerMs: millis(release - start), replyMs: millis(visible - release), actionMs: millis(visible - start)};
+      };
+      const [timing] = await Promise.all([measureReply(), click()]);
+      return timing;
     }, async timing => {
       const providerRequests = (await fixture.control('state')).requestCount - before;
       assert.equal(providerRequests, 1, phase);
@@ -552,23 +555,31 @@ async function webOpen(browser: import('@playwright/test').Browser, url: string,
     };
     await time(phase, async () => {
       const start = performance.now();
-      await row.click();
-      await painted(answer);
-      const firstVisibleMs = millis(performance.now() - start);
-      if (source === 'recovery') await visible(interrupted);
-      await visible(answer);
-      await expect(message).toBeEditable({timeout: deadline});
-      await expect(article.getByRole('button', {name: 'Edit message'})).toBeEnabled({timeout: deadline});
-      const controlsMs = millis(performance.now() - start);
-      assert.notEqual(idleHistory, undefined, 'missing session/read');
-      if (browseSide !== undefined && source !== 'recovery') assert.equal(idleHistory, side === Number(browseSide), phase);
-      if (!observed()) {
-        while (!originalRequests('session/subscribe').length) {
-          assert.ok(performance.now() - start < deadline, 'missing subscription');
-          await delay(10);
+      const measureOpen = async () => {
+        await painted(answer);
+        const firstVisibleMs = millis(performance.now() - start);
+        if (source === 'recovery') await visible(interrupted);
+        await visible(answer);
+        const edit = article.getByRole('button', {name: 'Edit message'});
+        await Promise.all([
+          expect(message).toBeVisible({timeout: deadline}),
+          expect(message).toBeEditable({timeout: deadline}),
+          expect(edit).toBeVisible({timeout: deadline}),
+          expect(edit).toBeEnabled({timeout: deadline}),
+        ]);
+        const controlsMs = millis(performance.now() - start);
+        assert.notEqual(idleHistory, undefined, 'missing session/read');
+        if (browseSide !== undefined && source !== 'recovery') assert.equal(idleHistory, side === Number(browseSide), phase);
+        if (!observed()) {
+          while (!originalRequests('session/subscribe').length) {
+            assert.ok(performance.now() - start < deadline, 'missing subscription');
+            await delay(10);
+          }
         }
-      }
-      return {firstVisibleMs, controlsMs, interactiveMs: millis(performance.now() - start), idleHistory, observing: observed()};
+        return {firstVisibleMs, controlsMs, interactiveMs: millis(performance.now() - start), idleHistory, observing: observed()};
+      };
+      const [timing] = await Promise.all([measureOpen(), row.click()]);
+      return timing;
     }, result => result);
     checkOpen();
     if (action === 'browse') {

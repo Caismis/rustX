@@ -98,7 +98,7 @@ test('Issue #668: Trajectory stays readable across concurrent streaming, multiby
     expect(turn2CapturedPrompt).toContain('UPDATED_PROMPT_668_BETA');
 
     await inspector.getByRole('button', { name: 'Close details', exact: true }).click();
-    const listsBeforeRestart = wire.requests.filter(request => request.method === 'session/list').length;
+    const responsesBeforeRestart = wire.responses.length;
     writeFileSync(join(fixture.workspaceA, 'multibyte-668.txt'), 'replacement after the read');
     await fixture.restartApp();
     const reconnectButton = page.getByRole('button', { name: 'Reconnect now', exact: true });
@@ -106,11 +106,15 @@ test('Issue #668: Trajectory stays readable across concurrent streaming, multiby
     if (await reconnectButton.isVisible().catch(() => false)) {
       await reconnectButton.click();
     }
-    await expect.poll(() => wire.requests.filter(request => request.method === 'session/list').length, { timeout: 30_000 }).toBeGreaterThan(listsBeforeRestart);
+    await expect.poll(() => wire.responses.slice(responsesBeforeRestart).some(row =>
+      row.method === 'session/list' && row.result.sessions.some((session: { id: string }) => session.id === sessionId),
+    ), { timeout: 30_000 }).toBe(true);
     if (!await ledger.isVisible().catch(() => false)) {
       await openExistingSession(page, sessionId);
       await page.getByRole('tab', { name: 'Trajectory', exact: true }).click();
     }
+    await expect(page.locator(`button[data-session-id="${sessionId}"]`)).toHaveAttribute('aria-current', 'page');
+    await expect(ledger).toBeVisible();
 
     const detailCountAfterRestart = wire.requests.filter(request => request.method === 'session/traceHistoryDetail').length;
     await expect(initialPromptRow).toContainText('Initial System Prompt');

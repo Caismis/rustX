@@ -159,7 +159,7 @@ export async function inspectSessionTree(page: Page) {
 }
 
 export async function expectOpenedSession(page: Page) {
-  await expect(page.locator('#session-view[data-shell-route="session"], #session-view[data-shell-route="session-draft"] [data-chat-anchor-key]').first()).toBeVisible();
+  await expect(page.locator('#session-view[data-shell-route="session"], #session-view[data-shell-route="session-draft"] :is([data-chat-anchor-key], [data-trajectory-scroll]):visible').first()).toBeVisible();
 }
 
 export async function expectSettled(page: Page, wire: Awaited<ReturnType<typeof wireProbe>>) {

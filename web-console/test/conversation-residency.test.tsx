@@ -10,6 +10,7 @@ import { WorkspaceNavigation } from '../src/workspaces/WorkspaceNavigation';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { App } from '../src/app/App';
+import { PreviewWorkspaceOwner } from '../src/app/preview-workspace';
 import { AgentComposer } from '../src/app/agent/AgentComposer';
 import { AppFrame } from '../src/presentation/layout/AppFrame';
 import { modelPreferences, NewSessionModelPreference, selectSessionModel } from '../src/app/model-preference';
@@ -522,6 +523,42 @@ it('cold /model uses the workspace catalog and applies the last choice before th
   expect(server.client.getSnapshot().views.A.snapshot?.model?.configured.model).toBe('fixture/chosen');
   expect(server.client.getSnapshot().views.A.modelIntent).toBeUndefined();
   await act(async () => server.reply(start));
+});
+
+it('leaves a retained preview idle while Settings hides Home and resumes once on return', async () => {
+  const selected = vi.spyOn(PreviewWorkspaceOwner.prototype, 'selectSession');
+  await server.connect();
+  nativeModel();
+  await act(async () => { render(<App client={server.client} workspaceHost={server.workspaceHost}/>); });
+  const click = (name: string) => act(async () => fireEvent.click(screen.getByRole('button', { name })));
+  await click('Open Session A');
+  const owner = selected.mock.contexts.at(-1);
+  selected.mockRestore();
+  if (!(owner instanceof PreviewWorkspaceOwner)) throw new Error('Missing preview owner');
+  const file = { scope: { conversation_id: 'original', device: '1', inode: '2' }, path: 'sub/file.md', name: 'file.md', description: 'Report', mime_type: 'text/markdown' };
+  await act(async () => {
+    owner.openPreview({ source: { kind: 'session_file', conversationId: 'conversation-A', locator: { type: 'by_message_id', message_id: 'canonical-tool' }, index: 0, file }, name: file.name, image: false });
+  });
+  await click('Open Session B');
+  server.idleHistory.add('A');
+  server.requests.length = 0;
+  const admit = server.client.admitSessionOperation.bind(server.client);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  vi.spyOn(server.client, 'admitSessionOperation').mockImplementation(async (id, current) => {
+    if (id === 'A' && owner.getSnapshot().mode === 'preview') await gate;
+    return admit(id, current);
+  });
+  await click('Open Session A');
+  expect(server.client.isAttachmentPreparing('A')).toBe(true);
+  await click('Settings');
+  await act(async () => release());
+  const resumes = () => server.requests.filter(row => row.request.method === 'thread/resume');
+  expect(resumes()).toHaveLength(0);
+  expect(server.client.getSnapshot().views.A.passiveHistory).toBe('observing');
+  await click('Home');
+  expect(resumes()).toHaveLength(1);
+  expect(owner.getSnapshot().leases.size).toBe(1);
 });
 
 it.each(['release', 'switch'] as const)('Composer controls agree with synchronous %s revocation while the native reply is held', async transition => {

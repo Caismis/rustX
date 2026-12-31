@@ -337,6 +337,13 @@ original message boundary and requires the new branch's own attachment
 before submitting replacement content. Uncertain replies never authorize
 a repeated operation.
 
+Returning to an expanded file preview needs an attachment. A collapsed
+tab retains its position without reading file bytes. If Home becomes
+hidden or the tab collapses before dispatch, the same Session and Node
+can keep their prior observation. A waiting Send then makes its own
+admission check. Only an attachment to the same Conversation and
+runtime incarnation can restore the preview's [file leases](test/session-files.test.tsx).
+
 [Navigation tests](test/history-observation.test.ts) exercise reentry,
 ownership changes and approval notifications. The [composer](test/cold-session-navigation.test.tsx)
 and [command tests](test/commands.test.tsx) drive the actual controls

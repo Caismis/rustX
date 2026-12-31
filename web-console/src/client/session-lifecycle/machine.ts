@@ -240,6 +240,10 @@ export const sessionLifecycleMachine = setup({
         return {};
       }
       const op = c.active, kind = op.command.kind, f = c.facts;
+      const priorHistory = kind === 'open' && !op.command.observe && op.previous?.passiveHistory === 'observing'
+        && !f.target && intentCurrent(c, op) && f.nodeId === op.previous.nodeId && f.nodeConversationId === op.previous.nodeConversationId
+        ? op.previous : undefined;
+      if (priorHistory && event.outcome.ok && op.stage === 'preparing') return { facts: priorHistory };
       if (!event.outcome.ok) {
         const error = event.outcome.error, classification = c.port.classify(error);
         const unresolved = classification === 'uncertain' ? { kind, error } : c.unresolved;
@@ -248,7 +252,8 @@ export const sessionLifecycleMachine = setup({
         if (kind === 'delete' && classification === 'unsent') return { facts: { ...f, deleting: false, error: String(error) } };
         if (kind === 'recover') return { unresolved, facts: { ...f, recoveringDeletion: false, error: String(error), ...(classification === 'uncertain' ? { deletionRecovery: undefined } : {}) } };
         if (kind === 'open') {
-          if (classification === 'capacity' && !event.outcome.obsolete && intentCurrent(c, op)
+          if (priorHistory && event.outcome.obsolete && (op.stage === 'preparing' || classification === 'unsent')) return { facts: priorHistory };
+          if (classification === 'capacity' && (!event.outcome.obsolete || priorHistory) && intentCurrent(c, op)
             && !f.target && f.nodeId === op.node && f.nodeConversationId === op.conversation) {
             return { facts: { ...f, passiveHistory: 'capacity', attachment: 'detached', error: undefined } };
           }

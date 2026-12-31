@@ -2,6 +2,7 @@ import type { AttachmentTarget } from '../../../protocol/app-server/v108';
 import type { AppServerClient } from '../client/app-server';
 import { sameTarget } from '../../../protocol/app-server/attachment-identity';
 import { FilePreviewCoordinator, samePreviewSource, type FilePreviewLease, type PreviewSource } from '../client/session-files';
+import { canActivateHistory } from '../bindings/projection';
 import { PREVIEW_POLICY } from '../client/preview-policy';
 import type { WorkspaceAuthority } from '../workspaces/authority';
 import type { ProductHostWorkspaces } from '../../shared/workspaces/host';
@@ -102,7 +103,8 @@ export class PreviewWorkspaceOwner {
       const retained = view && !view.closed && !view.deleting && state.connection === 'connected'
         && state.generation === held.generation && state.authorityRevision === held.authorityRevision
         && this.authority.getRevision() === held.hostRevision
-        && view.nodeConversationId === held.target.conversation_id;
+        && (view.nodeConversationId === held.target.conversation_id
+          || view.nodeConversationId === undefined && this.client.isAttachmentPreparing(id));
       const restore = retained && scope && scope.target.conversation_id === held.target.conversation_id
         && scope.target.runtime_incarnation === held.target.runtime_incarnation;
       if (restore && !samePreviewScope(held, scope)) {
@@ -181,6 +183,18 @@ export class PreviewWorkspaceOwner {
     this.retireResources(); this.invalidateGeometry(); this.selected = id; this.problem = undefined; this.downloadError = undefined;
     this.invalidate();
     this.mode = this.current()?.expanded ? 'preview' : 'collapsed'; this.publish();
+  }
+  restoreVisible(current: () => boolean) {
+    const held = this.current()?.scope;
+    if (!held || this.mode !== 'preview') return;
+    const { sessionId, target } = held;
+    const view = this.client.getSnapshot().views[sessionId];
+    if (!canActivateHistory(view) || view.nodeConversationId !== target.conversation_id) return;
+    const visible = () => current() && this.mode === 'preview' && this.selected === sessionId
+      && this.current()?.scope.target.conversation_id === target.conversation_id;
+    return this.client.ensureAttached(sessionId, visible).catch(() => {
+      if (visible()) { this.problem = 'unavailable'; this.publish(); }
+    });
   }
   measure(width: number, epoch: number) {
     if (epoch !== this.geometryEpoch || this.mode !== 'preview' || !this.current()) return;
