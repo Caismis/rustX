@@ -176,7 +176,9 @@ fn main() {
     }
     let mut discovery = CargoDiscovery::from_metadata(cargo, root, metadata.clone());
     if !receipts.is_empty() {
-        discovery.prepared = Some(read_receipts(&receipts).unwrap_or_else(|error| fail(&[error])));
+        let head = git_head(root).unwrap_or_else(|error| fail(&[error]));
+        discovery.prepared =
+            Some(read_receipts(&receipts, &head).unwrap_or_else(|error| fail(&[error])));
     }
     discovery.prefetch_doctests(&doctest_queries(&steps, host, &jobs, REQUIREMENTS));
     let report = check(
@@ -1488,8 +1490,21 @@ struct ArtifactIdentity<'a> {
     target: &'a Target,
 }
 
-/// Only successful, complete Cargo streams from this runner can supply harnesses.
-fn read_receipts(paths: &[PathBuf]) -> Result<Vec<serde_json::Value>, String> {
+/// The checked-out commit, which every receipt must name.
+fn git_head(root: &Path) -> Result<String, String> {
+    let output = Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(root)
+        .output()
+        .map_err(|error| format!("cannot run git rev-parse HEAD: {error}"))?;
+    if !output.status.success() {
+        return Err("git rev-parse HEAD failed".into());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// Only successful, complete Cargo streams of this commit can supply harnesses.
+fn read_receipts(paths: &[PathBuf], head: &str) -> Result<Vec<serde_json::Value>, String> {
     let mut artifacts = Vec::new();
     for path in paths {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -1504,7 +1519,12 @@ fn read_receipts(paths: &[PathBuf]) -> Result<Vec<serde_json::Value>, String> {
                 ));
             }
             match row["reason"].as_str() {
-                Some("build-finished") if row["success"] == true => finished = true,
+                Some("build-finished") if row["success"] == true => {
+                    if row["rustx_head"] != head {
+                        return Err(format!("{} was built from another commit", path.display()));
+                    }
+                    finished = true;
+                }
                 Some("compiler-artifact") if row["profile"]["test"] == true => artifacts.push(row),
                 Some("compiler-artifact" | "compiler-message" | "build-script-executed") => {}
                 _ => return Err(format!("invalid Cargo receipt in {}", path.display())),
@@ -3381,10 +3401,15 @@ all doctests ran in 0.10s; merged doctests compilation took 0.10s
         });
         let check =
             |rows: &[serde_json::Value]| prepared_harness(rows, &identity, &["default".into()]);
-        let load = || read_receipts(std::slice::from_ref(&receipt));
+        let load = || read_receipts(std::slice::from_ref(&receipt), "head");
         std::fs::write(&receipt, row.to_string()).unwrap();
         assert!(load().is_err());
-        let finish = serde_json::json!({"reason": "build-finished", "success": true});
+        let stale =
+            serde_json::json!({"reason": "build-finished", "success": true, "rustx_head": "other"});
+        std::fs::write(&receipt, format!("{row}\n{stale}\n")).unwrap();
+        assert!(load().unwrap_err().contains("another commit"));
+        let finish =
+            serde_json::json!({"reason": "build-finished", "success": true, "rustx_head": "head"});
         std::fs::write(&receipt, format!("{row}\n{finish}\n")).unwrap();
         assert_eq!(check(&load().unwrap()).unwrap(), exe);
         assert!(check(&[]).is_err());
@@ -4053,6 +4078,29 @@ fn flow_runs() {
         assert_eq!(discovery.acquire_count.get(), 4);
         assert_eq!(discovery.harnesses.borrow().len(), 4);
         let receipt = root.join("artifacts.json");
+        for git in [
+            &["init", "-q"][..],
+            &[
+                "-c",
+                "user.name=fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "fixture",
+            ],
+        ] {
+            assert!(
+                Command::new("git")
+                    .args(git)
+                    .current_dir(&root)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
         let script =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("test-support/prepare_native_tests.py");
         let prepared = Command::new("python3")
@@ -4077,7 +4125,7 @@ fn flow_runs() {
             .unwrap();
         assert!(prepared.success());
         let mut reused = CargoDiscovery::new(cargo_program(), &root).unwrap();
-        reused.prepared = Some(read_receipts(&[receipt]).unwrap());
+        reused.prepared = Some(read_receipts(&[receipt], &git_head(&root).unwrap()).unwrap());
         for ((flags, target, filters, ignored), expected) in discovery.cache.borrow().iter() {
             assert_eq!(
                 &reused.list(flags, target, filters, *ignored).unwrap(),

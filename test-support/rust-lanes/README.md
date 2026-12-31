@@ -40,6 +40,11 @@ negative control without a Cargo build.
 
 `check_test_lanes` reads the shared receipt for both groups and checks the
 union of the two root library filters against the unfiltered library.
+`rust-contracts` builds the checker and uploads it with the receipt.
+`rust-contracts-post` restores both lane archives at their compile-time paths
+after its member tests and runs the check there, in parallel with the shards.
+The download comes from the same run, and the checker rejects a receipt
+built from another commit.
 
 Cargo metadata defines the workspace target universe. For each harness the
 checker requires one matching package ID, manifest, source, kind, name,

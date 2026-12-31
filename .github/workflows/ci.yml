@@ -332,12 +332,17 @@ jobs:
           cargo test --all-features --locked --no-run --lib --bins --examples
           --test contracts --test provider --test durable --test process
           --test subagent --test tools --test conformance --test cfg3_catalog --test cfg3_managed_output
-      - name: Check both lanes against the shared build
-        run: cargo run --profile test --all-features --locked --example check_test_lanes -- --job rust-contracts-shard --job rust-boundaries-shard --receipt "$RUNNER_TEMP/root-artifacts.json"
+      # Workspace member tests checks both lanes with this checker and receipt.
+      - name: Build the lane checker against the shared build
+        run: |
+          cargo build --profile test --all-features --locked --example check_test_lanes
+          cp target/debug/examples/check_test_lanes "$RUNNER_TEMP/"
       - uses: actions/upload-artifact@v7
         with:
           name: linux-lane-checker
-          path: target/debug/examples/check_test_lanes
+          path: |
+            ${{ runner.temp }}/check_test_lanes
+            ${{ runner.temp }}/root-artifacts.json
           retention-days: 3
           if-no-files-found: error
       - name: Discover both inventories from the shared receipt
@@ -556,6 +561,25 @@ jobs:
         env:
           RUSTX_MEMBER_SUITE: client
         run: python3 test-support/member_tests.py -- cargo test -p rustx-execution-client --lib --bins --test bootstrap --test websocket --all-features --locked
+      # The root lane check runs here, after the member tests, so the shards do
+      # not wait for it. A mismatch fails this job and the verdict.
+      - uses: actions/download-artifact@v8
+        with:
+          name: rust-contracts-prepared
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: rust-boundaries-prepared
+          path: ${{ runner.temp }}
+      - name: Restore both lanes' harnesses at their compile-time paths
+        run: |
+          for lane in contracts boundaries; do
+            tar -C . -xf "$RUNNER_TEMP/$lane-prepared.tar.zst"
+            rm "$RUNNER_TEMP/$lane-prepared.tar.zst"
+          done
+      - name: Check both lanes against the shared build
+        run: >-
+          "$RUNNER_TEMP/check_test_lanes" --job rust-contracts-shard --job rust-boundaries-shard --receipt "$RUNNER_TEMP/root-artifacts.json"
 
   rust-contracts-shard:
     name: Deterministic contracts (shard ${{ matrix.shard }}/3)

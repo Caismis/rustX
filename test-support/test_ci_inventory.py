@@ -90,6 +90,16 @@ class InventoryTests(unittest.TestCase):
         self.assertIn('ExecutionTransport::tests::late_predecessor_close_preserves_successor_dispatch_and_confirmation',
                       c['checks']['witnesses'])
 
+    def test_root_lane_check_output_in_member_tests_adds_no_results(self):
+        c = Attempt('c')
+        before = c.collect()
+        c.logs['Workspace member tests'] += '\n' + '\n'.join([
+            'reuse package=rustx target=lib features=["--all-features"] elapsed=18.9s path=target/x/rustx-x',
+            'linux FULL job `rust-contracts-shard` step `Execute shard ${{ matrix.shard }}`: '
+            'lib: 5629 runnable, 46 ignored selected',
+            'test lane coverage holds on linux'])
+        self.assertEqual(ci.compare(before, c.collect()), {})
+
     def test_verus_in_only_one_arm_breaks_job_parity(self):
         b = Attempt('b')
         b.logs['Verus production decisions'] = ''

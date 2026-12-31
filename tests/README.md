@@ -482,10 +482,13 @@ summarizes them and the lane check below verifies them against Cargo:
   Three contracts shards run the library with `--skip boundary_suites::`,
   bins, examples, contracts and provider. Three boundary shards run the
   complementary library filter and external integration tests.
+  The build uploads the lane checker and its receipt and does not run the check.
 - **rust-member-build** packages member tests, the ExecutionTransport harness
   and default-feature helpers before any member tests run.
 - **rust-contracts-post** runs the extracted tests, supervisor and client tests
-  including bootstrap and WebSocket, and the emulator suite. **rust-docs**
+  including bootstrap and WebSocket, and the emulator suite. It then restores
+  both lane archives and checks both root lanes against the uploaded receipt,
+  so the shards start without waiting for that check. **rust-docs**
   runs workspace doctests and checks rustdoc coverage independently.
 - **native-conformance** replays ten histories and their negative controls
   from both producers alongside the shards. **native-schedules** runs Loom.
@@ -682,7 +685,9 @@ for:
   `doc` plus all 6 documented owner symbol suites;
 - a test job without a declared profile or the canonical plan gate, and a
   step, Cargo artifact receipt, libtest output, or rustdoc block output it
-  cannot interpret exactly.
+  cannot interpret exactly;
+- a receipt whose `build-finished` record names a commit other than the
+  checked-out `HEAD`.
 
 Discovery is native and the CI lanes run it on Linux. `--job` restricts
 discovery to the targets one job already built. Without `--job` it checks
