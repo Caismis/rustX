@@ -113,9 +113,9 @@ jobs:
       - name: Install verified TLC and Lean releases
         working-directory: ${{ runner.temp }}
         run: |
-          curl --fail --location --retry 3 -o tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+          curl --fail --location --retry 3 -H 'Accept: application/octet-stream' -o tla2tools.jar https://api.github.com/repos/tlaplus/tlaplus/releases/assets/978605354
+          echo "31fe0a81bb10c68f42b1a3fbfb9b3134122e866bfe6191869291b4d41a55191c  tla2tools.jar" | sha256sum -c -
           curl --fail --location --retry 3 -o lean.tar.zst https://github.com/leanprover/lean4/releases/download/v4.19.0/lean-4.19.0-linux.tar.zst
-          echo "649f217632db06cd5ae2f6e4fc82a0ea0872e6471f7b6b59fe19a3e02db5abdf  tla2tools.jar" | sha256sum -c -
           echo "6fe3ce97a58f44e2b3567d455b994eacec5bfe9ae7774f2a573444480ba813fe  lean.tar.zst" | sha256sum -c -
           tar --zstd -xf lean.tar.zst
       - name: Check models, proofs, axiom audits and negative controls
