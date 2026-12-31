@@ -5094,6 +5094,214 @@ export type ConfigurationDomain =
  */
 export type RuntimeClientTranscriptCursor = string;
 /**
+ * One structured Agent Status section of the external view.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "RuntimeClientStatusSection".
+ */
+export type RuntimeClientStatusSection =
+  | {
+      reasons: TimeReminderReason[];
+      /**
+       * The runtime clock value sampled at composition time.
+       */
+      current_time: string;
+      /**
+       * The Time status timezone, when configured.
+       */
+      timezone?: string | null;
+      type: 'temporal';
+    }
+  | {
+      /**
+       * The active background executions in allocation order.
+       */
+      executions: RuntimeClientStatusBackgroundExecution[];
+      evidence: WorkEvidence;
+      /**
+       * Active executions omitted by the module-local bound.
+       */
+      omitted_count: number;
+      type: 'background_executions';
+    }
+  | {
+      changes: CodeModeChange[];
+      type: 'code_mode';
+    }
+  | {
+      reason: TodoReminderReason;
+      /**
+       * The first committed in-progress task, when any.
+       */
+      current?: TodoTask | null;
+      /**
+       * Remaining committed active tasks in creation order.
+       */
+      tasks?: TodoTask[];
+      /**
+       * Number of committed active tasks.
+       */
+      active_count: number;
+      /**
+       * Number of committed completed tasks.
+       */
+      completed_count: number;
+      /**
+       * Number of active tasks omitted from the bounded view.
+       */
+      omitted_count: number;
+      type: 'todo';
+    };
+/**
+ * Independent triggers combined in one Time section.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TimeReminderReason".
+ */
+export type TimeReminderReason =
+  'first_request' | 'after_compaction' | 'date_changed' | 'timezone_changed' | 'refresh';
+/**
+ * The public lifecycle of one background execution.
+ *
+ * Terminal states are absorbing. The allowed public transitions are:
+ *
+ * ```text
+ * Starting  → Running
+ * Starting  → Cancelling
+ * Starting  → Succeeded / Failed / Denied / Cancelled / TimedOut / OutcomeUnknown
+ * Running   → Cancelling
+ * Running   → Succeeded / Failed / Denied / Cancelled / TimedOut / OutcomeUnknown
+ * Starting / Running / Cancelling → PublishingTerminal
+ * Cancelling → Succeeded / Failed / Denied / Cancelled / TimedOut / OutcomeUnknown
+ * PublishingTerminal → Succeeded / Failed / Denied / Cancelled / TimedOut / OutcomeUnknown
+ * ```
+ *
+ * The terminal vocabulary claims only facts the executor proved: `Failed`
+ * is a *known* failure, `Denied` is policy/approval refusal (not `Failed`),
+ * `TimedOut` is a proven deadline settlement, and
+ * `OutcomeUnknown` means the executor could not prove the external outcome
+ * at all. A terminal lifecycle never claims a stronger external outcome
+ * than the canonical `ToolExecutionStatus` of the stored result proves —
+ * in particular an unknown outcome is never labelled `Failed`, and a
+ * cancellation request that could not be confirmed physically never
+ * becomes `Cancelled`.
+ *
+ * [`BackgroundLifecycle::PublishingTerminal`] is the honest non-terminal
+ * state in which the executor has returned its terminal candidate and the
+ * registry now owns durable terminal publication; it is never `Running`:
+ * the executor has returned and the runner now owns the durable settlement
+ * continuation, retaining the settlement candidate until publication
+ * reaches a terminal outcome. An internal unpublished prepared
+ * state implements dispatch atomicity but never leaks as an accepted
+ * execution.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "BackgroundLifecycle".
+ */
+export type BackgroundLifecycle =
+  | 'starting'
+  | 'running'
+  | 'cancelling'
+  | 'publishing_terminal'
+  | 'succeeded'
+  | 'failed'
+  | 'denied'
+  | 'cancelled'
+  | 'timed_out'
+  | 'outcome_unknown';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "JobReminderReason".
+ */
+export type JobReminderReason = 'restore' | 'long_running' | 'quiet' | 'unchanged_progress';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "DelegatedWait".
+ */
+export type DelegatedWait = 'approval' | 'questionnaire' | 'review';
+/**
+ * One model-visible edit to the bounded Code Mode directory.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "CodeModeChange".
+ */
+export type CodeModeChange =
+  | {
+      name: string;
+      kind: 'withdrawn_direct';
+    }
+  | {
+      name: string;
+      kind: 'restored_direct';
+    }
+  | {
+      name: string;
+      kind: 'pending_direct';
+    }
+  | {
+      name: string;
+      kind: 'cancelled_direct';
+    }
+  | {
+      reader?: SkillReadTool | null;
+      kind: 'skill_reader';
+    }
+  | {
+      entry: SkillCatalogEntry;
+      kind: 'available_skill';
+    }
+  | {
+      name: string;
+      kind: 'removed_skill';
+    }
+  | {
+      name: string;
+      summary: string;
+      contract?: string | null;
+      kind: 'added_namespace';
+    }
+  | {
+      name: string;
+      summary: string;
+      contract?: string | null;
+      kind: 'updated_namespace';
+    }
+  | {
+      name: string;
+      kind: 'removed_namespace';
+    }
+  | {
+      name: string;
+      kind: 'added_tool';
+    }
+  | {
+      name: string;
+      kind: 'removed_tool';
+    }
+  | {
+      omitted: boolean;
+      kind: 'omitted';
+    };
+/**
+ * How to find a reader for Skill instructions.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "SkillReadTool".
+ */
+export type SkillReadTool = 'read' | 'bash' | 'discovery';
+/**
+ * Why the current Todo list was presented.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TodoReminderReason".
+ */
+export type TodoReminderReason = 'restore' | 'stale' | 'cleanup';
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TodoStatus".
+ */
+export type TodoStatus = 'pending' | 'in_progress' | 'completed';
+/**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "AbortedDraftProvenance".
  */
@@ -5291,11 +5499,6 @@ export type RuntimeClientAttemptFailure =
           };
       type: 'runtime';
     };
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "TodoStatus".
- */
-export type TodoStatus = 'pending' | 'in_progress' | 'completed';
 /**
  * A content block inside a tool result.
  *
@@ -5607,31 +5810,6 @@ export type GoalOrigin =
  */
 export type AgentStatusModuleId = 'time' | 'background' | 'todo' | 'code_mode';
 /**
- * Independent triggers combined in one Time section.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "TimeReminderReason".
- */
-export type TimeReminderReason =
-  'first_request' | 'after_compaction' | 'date_changed' | 'timezone_changed' | 'refresh';
-/**
- * Why the current Todo list was presented.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "TodoReminderReason".
- */
-export type TodoReminderReason = 'restore' | 'stale' | 'cleanup';
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "JobReminderReason".
- */
-export type JobReminderReason = 'restore' | 'long_running' | 'quiet' | 'unchanged_progress';
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "DelegatedWait".
- */
-export type DelegatedWait = 'approval' | 'questionnaire' | 'review';
-/**
  * A content block inside an `AssistantMessageBlock`.
  *
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
@@ -5777,55 +5955,6 @@ export type JobStatus =
  * via the `definition` "JobKillOutcome".
  */
 export type JobKillOutcome = 'stopped' | 'already_finished';
-/**
- * The public lifecycle of one background execution.
- *
- * Terminal states are absorbing. The allowed public transitions are:
- *
- * ```text
- * Starting  → Running
- * Starting  → Cancelling
- * Starting  → Succeeded / Failed / Denied / Cancelled / TimedOut / OutcomeUnknown
- * Running   → Cancelling
- * Running   → Succeeded / Failed / Denied / Cancelled / TimedOut / OutcomeUnknown
- * Starting / Running / Cancelling → PublishingTerminal
- * Cancelling → Succeeded / Failed / Denied / Cancelled / TimedOut / OutcomeUnknown
- * PublishingTerminal → Succeeded / Failed / Denied / Cancelled / TimedOut / OutcomeUnknown
- * ```
- *
- * The terminal vocabulary claims only facts the executor proved: `Failed`
- * is a *known* failure, `Denied` is policy/approval refusal (not `Failed`),
- * `TimedOut` is a proven deadline settlement, and
- * `OutcomeUnknown` means the executor could not prove the external outcome
- * at all. A terminal lifecycle never claims a stronger external outcome
- * than the canonical `ToolExecutionStatus` of the stored result proves —
- * in particular an unknown outcome is never labelled `Failed`, and a
- * cancellation request that could not be confirmed physically never
- * becomes `Cancelled`.
- *
- * [`BackgroundLifecycle::PublishingTerminal`] is the honest non-terminal
- * state in which the executor has returned its terminal candidate and the
- * registry now owns durable terminal publication; it is never `Running`:
- * the executor has returned and the runner now owns the durable settlement
- * continuation, retaining the settlement candidate until publication
- * reaches a terminal outcome. An internal unpublished prepared
- * state implements dispatch atomicity but never leaks as an accepted
- * execution.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "BackgroundLifecycle".
- */
-export type BackgroundLifecycle =
-  | 'starting'
-  | 'running'
-  | 'cancelling'
-  | 'publishing_terminal'
-  | 'succeeded'
-  | 'failed'
-  | 'denied'
-  | 'cancelled'
-  | 'timed_out'
-  | 'outcome_unknown';
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "AgentObservation".
@@ -6159,135 +6288,6 @@ export type SubagentState =
   | 'limit_exceeded'
   | 'cancelled'
   | 'interrupted';
-/**
- * One structured Agent Status section of the external view.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "RuntimeClientStatusSection".
- */
-export type RuntimeClientStatusSection =
-  | {
-      reasons: TimeReminderReason[];
-      /**
-       * The runtime clock value sampled at composition time.
-       */
-      current_time: string;
-      /**
-       * The Time status timezone, when configured.
-       */
-      timezone?: string | null;
-      type: 'temporal';
-    }
-  | {
-      /**
-       * The active background executions in allocation order.
-       */
-      executions: RuntimeClientStatusBackgroundExecution[];
-      evidence: WorkEvidence;
-      /**
-       * Active executions omitted by the module-local bound.
-       */
-      omitted_count: number;
-      type: 'background_executions';
-    }
-  | {
-      changes: CodeModeChange[];
-      type: 'code_mode';
-    }
-  | {
-      reason: TodoReminderReason;
-      /**
-       * The first committed in-progress task, when any.
-       */
-      current?: TodoTask | null;
-      /**
-       * Remaining committed active tasks in creation order.
-       */
-      tasks?: TodoTask[];
-      /**
-       * Number of committed active tasks.
-       */
-      active_count: number;
-      /**
-       * Number of committed completed tasks.
-       */
-      completed_count: number;
-      /**
-       * Number of active tasks omitted from the bounded view.
-       */
-      omitted_count: number;
-      type: 'todo';
-    };
-/**
- * One model-visible edit to the bounded Code Mode directory.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "CodeModeChange".
- */
-export type CodeModeChange =
-  | {
-      name: string;
-      kind: 'withdrawn_direct';
-    }
-  | {
-      name: string;
-      kind: 'restored_direct';
-    }
-  | {
-      name: string;
-      kind: 'pending_direct';
-    }
-  | {
-      name: string;
-      kind: 'cancelled_direct';
-    }
-  | {
-      reader?: SkillReadTool | null;
-      kind: 'skill_reader';
-    }
-  | {
-      entry: SkillCatalogEntry;
-      kind: 'available_skill';
-    }
-  | {
-      name: string;
-      kind: 'removed_skill';
-    }
-  | {
-      name: string;
-      summary: string;
-      contract?: string | null;
-      kind: 'added_namespace';
-    }
-  | {
-      name: string;
-      summary: string;
-      contract?: string | null;
-      kind: 'updated_namespace';
-    }
-  | {
-      name: string;
-      kind: 'removed_namespace';
-    }
-  | {
-      name: string;
-      kind: 'added_tool';
-    }
-  | {
-      name: string;
-      kind: 'removed_tool';
-    }
-  | {
-      omitted: boolean;
-      kind: 'omitted';
-    };
-/**
- * How to find a reader for Skill instructions.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "SkillReadTool".
- */
-export type SkillReadTool = 'read' | 'bash' | 'discovery';
 /**
  * Model-visible role of one projected source occurrence.
  *
@@ -13701,11 +13701,231 @@ export interface TraceWorkflowLocation {
  * via the `definition` "ConversationWindow".
  */
 export interface ConversationWindow {
+  statuses?: AgentStatusView[];
   cut: ConversationReadCut;
   page: RuntimeClientTranscriptPage;
   newer_cursor?: RuntimeClientTranscriptCursor | null;
   target?: ObservedTurnIdentity | null;
   target_cursor?: RuntimeClientTranscriptCursor | null;
+}
+/**
+ * The structured Agent Status view of one composition.
+ *
+ * Derived from the exact composed status the model path consumed: the
+ * structured sections and the canonical rendered representation originate
+ * from the same composition, so a client never parses the rendered text
+ * to recover structure and never triggers a second composition.
+ *
+ * The view also carries the runtime facts that place the composition in
+ * conversation order: the eligible
+ * [`opportunities`](Self::opportunities), each with the durable identity it
+ * was established against. Placement is a runtime fact because only the
+ * runtime knows it, and it is frozen where it is determined rather than
+ * reconstructed downstream; how a client draws a status at that place is
+ * presentation and stays entirely outside this type.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "AgentStatusView".
+ */
+export interface AgentStatusView {
+  /**
+   * Identifies one attempt to execute an agent manifest.
+   */
+  attempt_id: string;
+  /**
+   * The turn number of the request preparation.
+   */
+  turn: number;
+  /**
+   * The canonical Agent Status User message described by this view. It is
+   * the stable identity of the composition: observing the same
+   * `status_message_id` twice describes one composition, never two.
+   */
+  status_message_id?: MessageId | null;
+  source_locator?: CanonicalContentLocator | null;
+  request_id?: RequestId | null;
+  rendered_ref?: ContentRef | null;
+  opportunities: AgentStatusOpportunityView;
+  /**
+   * The ordered structured sections.
+   */
+  sections: RuntimeClientStatusSection[];
+  /**
+   * The canonical rendered representation, derived from the same
+   * composition as the sections.
+   *
+   * It exists for diagnostics and for proving that a client and the model
+   * saw one composition. It is **not** a presentation source: a client
+   * renders [`sections`](Self::sections) and never parses this text back
+   * into structure.
+   */
+  rendered: string;
+}
+/**
+ * The delivery opportunities that made this generation eligible, each
+ * carrying its own placement fact.
+ *
+ * The Agent Status Context message is request-scoped model history: it
+ * carries no transcript cursor of its own and never becomes a transcript
+ * item, so placement has to be published or it cannot be known. Each
+ * opportunity publishes the identity it was established against —
+ * `FreshInbound` the exact inbound message, `PostToolBatch` the durable
+ * position of its settled tool batch — and both were frozen by the
+ * semantic owner at that establishment, not sampled when this
+ * observation was folded.
+ */
+export interface AgentStatusOpportunityView {
+  /**
+   * The `FreshInbound` opportunity that produced this status, when one is
+   * present. Future delivery opportunities can be added alongside it
+   * without making this member structurally mandatory.
+   */
+  fresh_inbound?: FreshInboundOpportunityView | null;
+  /**
+   * The complete settled tool batch that made this existing primary step
+   * eligible, when present.
+   */
+  post_tool_batch?: PostToolBatchOpportunityView | null;
+}
+/**
+ * The external view of one `FreshInbound` status opportunity.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "FreshInboundOpportunityView".
+ */
+export interface FreshInboundOpportunityView {
+  /**
+   * The inbound message that made status generation eligible.
+   */
+  target_message_id?: MessageId | null;
+  target_locator?: CanonicalContentLocator | null;
+  transcript_anchor?: RuntimeClientTranscriptCursor | null;
+  target_metadata_ref?: ContentRef | null;
+}
+/**
+ * The external view of one `PostToolBatch` status opportunity.
+ *
+ * The opportunity itself remains a marker with no durable or scheduling
+ * metadata. What it carries here is the one ordering fact that places a
+ * composition made from it: the durable transcript position of the canonical
+ * `ToolResult` batch that established it, frozen by the Agent Loop at that
+ * batch's commit.
+ *
+ * The freeze point matters and is the whole reason this is a published fact
+ * rather than something a client or the projection reconstructs. A status is
+ * composed at the primary-step preparation that consumes this opportunity,
+ * but it is not observed until the durable model-turn-start commit lands,
+ * and inbound acceptance is an independent durable boundary that may commit
+ * in between. Anything that read "the newest durable position" at fold time
+ * would place the status after an unrelated inbound turn.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "PostToolBatchOpportunityView".
+ */
+export interface PostToolBatchOpportunityView {
+  /**
+   * The durable position of the settled `ToolResult` batch this
+   * opportunity belongs to.
+   *
+   * `None` only when that batch committed no visible transcript item, in
+   * which case the composition carries no transcript-position placement
+   * and a client draws no annotation for it.
+   */
+  transcript_anchor?: RuntimeClientTranscriptCursor | null;
+}
+/**
+ * Exactly the bounded Background presentation accepted by the Status owner.
+ * Job invocation bodies and terminal results remain in the native Job read domain.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "RuntimeClientStatusBackgroundExecution".
+ */
+export interface RuntimeClientStatusBackgroundExecution {
+  job_id: ToolExecutionId;
+  tool_name: string;
+  state: BackgroundLifecycle;
+  progress?: ToolProgress | null;
+}
+/**
+ * A bounded structured progress notification of one tool execution.
+ *
+ * Progress is an execution fact, never canonical message history. All
+ * fields are optional; an empty `ToolProgress` is a bare tick. The progress
+ * message text is bounded by [`MAX_PROGRESS_MESSAGE_BYTES`].
+ *
+ * [`MAX_PROGRESS_MESSAGE_BYTES`]: crate::tools::limits::MAX_PROGRESS_MESSAGE_BYTES
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "ToolProgress".
+ */
+export interface ToolProgress {
+  /**
+   * A short human-readable progress message, when there is one.
+   */
+  message?: string | null;
+  /**
+   * Completed units, when a total is known.
+   */
+  completed?: number | null;
+  /**
+   * Total units, when known.
+   */
+  total?: number | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "WorkEvidence".
+ */
+export interface WorkEvidence {
+  jobs: JobReminder[];
+  delegates: DelegatedWork[];
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "JobReminder".
+ */
+export interface JobReminder {
+  observed_at: string;
+  job_id: JobId;
+  activity: JobActivity;
+  reasons: JobReminderReason[];
+  repeat: number;
+}
+/**
+ * Execution-owner evidence. Missing observations never imply inactivity.
+ *
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "JobActivity".
+ */
+export interface JobActivity {
+  started_at?: string | null;
+  last_output_at?: string | null;
+  last_progress_at?: string | null;
+  continuous_output: boolean;
+  waiting: boolean;
+  service: boolean;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "DelegatedWork".
+ */
+export interface DelegatedWork {
+  subagent_id: SubagentId;
+  agent_id: AgentId;
+  task_name?: string | null;
+  agent: string;
+  waiting_for?: DelegatedWait | null;
+}
+/**
+ * This interface was referenced by `ProtocolTypes`'s JSON-Schema
+ * via the `definition` "TodoTask".
+ */
+export interface TodoTask {
+  /**
+   * Nonempty and unique in the list after trimming.
+   */
+  content: string;
+  status: TodoStatus;
 }
 /**
  * One bounded newest-or-older page of derived transcript history.
@@ -14512,17 +14732,6 @@ export interface TodoSnapshot {
 }
 /**
  * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "TodoTask".
- */
-export interface TodoTask {
-  /**
-   * Nonempty and unique in the list after trimming.
-   */
-  content: string;
-  status: TodoStatus;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
  * via the `definition` "TodoCounts".
  */
 export interface TodoCounts {
@@ -14606,32 +14815,6 @@ export interface McpIcon {
   mimeType?: string | null;
   sizes?: string[] | null;
   theme?: McpIconTheme | null;
-}
-/**
- * A bounded structured progress notification of one tool execution.
- *
- * Progress is an execution fact, never canonical message history. All
- * fields are optional; an empty `ToolProgress` is a bare tick. The progress
- * message text is bounded by [`MAX_PROGRESS_MESSAGE_BYTES`].
- *
- * [`MAX_PROGRESS_MESSAGE_BYTES`]: crate::tools::limits::MAX_PROGRESS_MESSAGE_BYTES
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "ToolProgress".
- */
-export interface ToolProgress {
-  /**
-   * A short human-readable progress message, when there is one.
-   */
-  message?: string | null;
-  /**
-   * Completed units, when a total is known.
-   */
-  completed?: number | null;
-  /**
-   * Total units, when known.
-   */
-  total?: number | null;
 }
 /**
  * The normalized outcome of one tool execution.
@@ -14938,50 +15121,6 @@ export interface AgentStatusGenerationMetadata {
       ]
     | null;
   work?: WorkEvidence | null;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "WorkEvidence".
- */
-export interface WorkEvidence {
-  jobs: JobReminder[];
-  delegates: DelegatedWork[];
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "JobReminder".
- */
-export interface JobReminder {
-  observed_at: string;
-  job_id: JobId;
-  activity: JobActivity;
-  reasons: JobReminderReason[];
-  repeat: number;
-}
-/**
- * Execution-owner evidence. Missing observations never imply inactivity.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "JobActivity".
- */
-export interface JobActivity {
-  started_at?: string | null;
-  last_output_at?: string | null;
-  last_progress_at?: string | null;
-  continuous_output: boolean;
-  waiting: boolean;
-  service: boolean;
-}
-/**
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "DelegatedWork".
- */
-export interface DelegatedWork {
-  subagent_id: SubagentId;
-  agent_id: AgentId;
-  task_name?: string | null;
-  agent: string;
-  waiting_for?: DelegatedWait | null;
 }
 /**
  * One completed model generation produced by the current agent.
@@ -15976,7 +16115,39 @@ export interface RuntimeClientJob {
    */
   tool_name: string;
   /**
-   * The authoritative lifecycle state.
+   * The public lifecycle of one background execution.
+   *
+   * Terminal states are absorbing. The allowed public transitions are:
+   *
+   * ```text
+   * Starting  → Running
+   * Starting  → Cancelling
+   * Starting  → Succeeded / Failed / Denied / Cancelled / TimedOut / OutcomeUnknown
+   * Running   → Cancelling
+   * Running   → Succeeded / Failed / Denied / Cancelled / TimedOut / OutcomeUnknown
+   * Starting / Running / Cancelling → PublishingTerminal
+   * Cancelling → Succeeded / Failed / Denied / Cancelled / TimedOut / OutcomeUnknown
+   * PublishingTerminal → Succeeded / Failed / Denied / Cancelled / TimedOut / OutcomeUnknown
+   * ```
+   *
+   * The terminal vocabulary claims only facts the executor proved: `Failed`
+   * is a *known* failure, `Denied` is policy/approval refusal (not `Failed`),
+   * `TimedOut` is a proven deadline settlement, and
+   * `OutcomeUnknown` means the executor could not prove the external outcome
+   * at all. A terminal lifecycle never claims a stronger external outcome
+   * than the canonical `ToolExecutionStatus` of the stored result proves —
+   * in particular an unknown outcome is never labelled `Failed`, and a
+   * cancellation request that could not be confirmed physically never
+   * becomes `Cancelled`.
+   *
+   * [`BackgroundLifecycle::PublishingTerminal`] is the honest non-terminal
+   * state in which the executor has returned its terminal candidate and the
+   * registry now owns durable terminal publication; it is never `Running`:
+   * the executor has returned and the runner now owns the durable settlement
+   * continuation, retaining the settlement candidate until publication
+   * reaches a terminal outcome. An internal unpublished prepared
+   * state implements dispatch atomicity but never leaks as an accepted
+   * execution.
    */
   state:
     | 'starting'
@@ -17626,144 +17797,6 @@ export interface SubagentExecutionProfile {
    * The selected Model Profile, when the model declares any.
    */
   profile?: ModelProfileId | null;
-}
-/**
- * The structured Agent Status view of one composition.
- *
- * Derived from the exact composed status the model path consumed: the
- * structured sections and the canonical rendered representation originate
- * from the same composition, so a client never parses the rendered text
- * to recover structure and never triggers a second composition.
- *
- * The view also carries the runtime facts that place the composition in
- * conversation order: the eligible
- * [`opportunities`](Self::opportunities), each with the durable identity it
- * was established against. Placement is a runtime fact because only the
- * runtime knows it, and it is frozen where it is determined rather than
- * reconstructed downstream; how a client draws a status at that place is
- * presentation and stays entirely outside this type.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "AgentStatusView".
- */
-export interface AgentStatusView {
-  /**
-   * Identifies one attempt to execute an agent manifest.
-   */
-  attempt_id: string;
-  /**
-   * The turn number of the request preparation.
-   */
-  turn: number;
-  /**
-   * The canonical Agent Status User message described by this view. It is
-   * the stable identity of the composition: observing the same
-   * `status_message_id` twice describes one composition, never two.
-   */
-  status_message_id?: MessageId | null;
-  source_locator?: CanonicalContentLocator | null;
-  request_id?: RequestId | null;
-  rendered_ref?: ContentRef | null;
-  opportunities: AgentStatusOpportunityView;
-  /**
-   * The ordered structured sections.
-   */
-  sections: RuntimeClientStatusSection[];
-  /**
-   * The canonical rendered representation, derived from the same
-   * composition as the sections.
-   *
-   * It exists for diagnostics and for proving that a client and the model
-   * saw one composition. It is **not** a presentation source: a client
-   * renders [`sections`](Self::sections) and never parses this text back
-   * into structure.
-   */
-  rendered: string;
-}
-/**
- * The delivery opportunities that made this generation eligible, each
- * carrying its own placement fact.
- *
- * The Agent Status Context message is request-scoped model history: it
- * carries no transcript cursor of its own and never becomes a transcript
- * item, so placement has to be published or it cannot be known. Each
- * opportunity publishes the identity it was established against —
- * `FreshInbound` the exact inbound message, `PostToolBatch` the durable
- * position of its settled tool batch — and both were frozen by the
- * semantic owner at that establishment, not sampled when this
- * observation was folded.
- */
-export interface AgentStatusOpportunityView {
-  /**
-   * The `FreshInbound` opportunity that produced this status, when one is
-   * present. Future delivery opportunities can be added alongside it
-   * without making this member structurally mandatory.
-   */
-  fresh_inbound?: FreshInboundOpportunityView | null;
-  /**
-   * The complete settled tool batch that made this existing primary step
-   * eligible, when present.
-   */
-  post_tool_batch?: PostToolBatchOpportunityView | null;
-}
-/**
- * The external view of one `FreshInbound` status opportunity.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "FreshInboundOpportunityView".
- */
-export interface FreshInboundOpportunityView {
-  /**
-   * The inbound message that made status generation eligible.
-   */
-  target_message_id?: MessageId | null;
-  target_locator?: CanonicalContentLocator | null;
-  transcript_anchor?: RuntimeClientTranscriptCursor | null;
-  target_metadata_ref?: ContentRef | null;
-}
-/**
- * The external view of one `PostToolBatch` status opportunity.
- *
- * The opportunity itself remains a marker with no durable or scheduling
- * metadata. What it carries here is the one ordering fact that places a
- * composition made from it: the durable transcript position of the canonical
- * `ToolResult` batch that established it, frozen by the Agent Loop at that
- * batch's commit.
- *
- * The freeze point matters and is the whole reason this is a published fact
- * rather than something a client or the projection reconstructs. A status is
- * composed at the primary-step preparation that consumes this opportunity,
- * but it is not observed until the durable model-turn-start commit lands,
- * and inbound acceptance is an independent durable boundary that may commit
- * in between. Anything that read "the newest durable position" at fold time
- * would place the status after an unrelated inbound turn.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "PostToolBatchOpportunityView".
- */
-export interface PostToolBatchOpportunityView {
-  /**
-   * The durable position of the settled `ToolResult` batch this
-   * opportunity belongs to.
-   *
-   * `None` only when that batch committed no visible transcript item, in
-   * which case the composition carries no transcript-position placement
-   * and a client draws no annotation for it.
-   */
-  transcript_anchor?: RuntimeClientTranscriptCursor | null;
-}
-/**
- * Exactly the bounded Background presentation accepted by the Status owner.
- * Job invocation bodies and terminal results remain in the native Job read domain.
- *
- * This interface was referenced by `ProtocolTypes`'s JSON-Schema
- * via the `definition` "RuntimeClientStatusBackgroundExecution".
- */
-export interface RuntimeClientStatusBackgroundExecution {
-  job_id: ToolExecutionId;
-  tool_name: string;
-  state: BackgroundLifecycle;
-  progress?: ToolProgress | null;
 }
 /**
  * Runtime-owned context-compaction diagnostics. The values describe

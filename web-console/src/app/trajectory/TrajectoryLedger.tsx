@@ -63,8 +63,7 @@ export function TrajectoryLedger({ ref, rows, first, activeKey, focusKey, onFocu
     if (node) { node.focus({ preventScroll: true }); restoringFocus.current = undefined; }
   };
   useLayoutEffect(restoreFocus);
-  const requestOlder = (gapBefore?: string) => {
-    if (!gapBefore && !canLoadEarlier) return;
+  const rememberAnchor = (gapBefore?: string) => {
     const pane = viewport.current;
     if (pane) {
       const bounds = pane.getBoundingClientRect();
@@ -74,6 +73,10 @@ export function TrajectoryLedger({ ref, rows, first, activeKey, focusKey, onFocu
       const node = visible.find(node => node.getBoundingClientRect().top >= bounds.top) ?? visible.find(node => node.getBoundingClientRect().bottom > bounds.top);
       if (node) prepend.current = { first, boundary: gapBefore ? rows.find(row => row.historyBefore === gapBefore)?.display_key : undefined, key: node.dataset.displayKey!, offset: node.getBoundingClientRect().top - bounds.top };
     }
+  };
+  const requestOlder = (gapBefore?: string) => {
+    if (!gapBefore && !canLoadEarlier) return;
+    rememberAnchor(gapBefore);
     followsTail.current = false; loadEarlier(gapBefore);
   };
   useImperativeHandle(ref, () => ({ loadEarlier: requestOlder, reveal, restoreFocus: key => {
@@ -93,11 +96,13 @@ export function TrajectoryLedger({ ref, rows, first, activeKey, focusKey, onFocu
         const start = node ? node.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop : rows.slice(0, index).reduce((sum, row) => sum + row.height, 0);
         if (virtualized) virtualizer.scrollToOffset(Math.round(start - anchor.offset)); else pane.scrollTop = Math.round(start - anchor.offset);
       }
-      prepend.current = null; followsTail.current = false;
+      prepend.current = loading && !anchor.boundary && index >= 0 ? { ...anchor, first } : null;
+      followsTail.current = false;
     } else if (followsTail.current && rows.length) {
       pane.scrollTop = pane.scrollHeight;
     }
-  }, [first, rows, virtualized, virtualizer]);
+    if (!loading) prepend.current = null;
+  }, [first, rows, virtualized, virtualizer, loading]);
   useLayoutEffect(() => {
     const pane = viewport.current;
     if (!pane) return;
@@ -135,11 +140,16 @@ export function TrajectoryLedger({ ref, rows, first, activeKey, focusKey, onFocu
     }}
     onTouchMove={() => { readerScrolling.current = true; }}
     onPointerDown={event => { readerScrolling.current = event.target === event.currentTarget; }}
-    onKeyDownCapture={event => { readerScrolling.current = ['ArrowUp', 'PageUp', 'Home'].includes(event.key); }}
+    onKeyDown={event => {
+      readerScrolling.current = ['ArrowUp', 'PageUp', 'Home'].includes(event.key);
+      if (event.key === 'Escape' && event.target === event.currentTarget) close();
+    }}
     onScroll={event => {
     const pane = event.currentTarget;
     const atBottom = pane.scrollHeight - pane.clientHeight - pane.scrollTop <= 2;
     followsTail.current = atBottom;
+    if (atBottom) prepend.current = null;
+    else if (loading && !prepend.current?.boundary) rememberAnchor();
     if (pane.scrollTop > 48) {
       topLoadFirst.current = undefined;
     } else if (readerScrolling.current) pageAtTop(pane);

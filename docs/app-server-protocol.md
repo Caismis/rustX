@@ -2844,10 +2844,18 @@ open a saved Session without a runtime claim. It grants no read or execution
 authority. An absent or false hint uses ordinary attachment. An active status
 can trigger attachment while the user is reading. A command must still verify
 the current Node and acquire the execution target before dispatch.
+The hint also accounts for controls owned by a composed runtime. A current
+Goal, a native Todo publication or a resident Workflow, child Agent or Job
+can require an attachment even when no model request is running.
 
 `session/history { session_id, node_id?, at, limit }` returns `session_history`
 with the native `conversation_id` and a decorated durable transcript `window`.
-The page limit is 1..=64. The read retains allocation access through its bounded
+The page limit is 1..=32. An initial latest or unpinned Message window can
+include `statuses` from the resident publication that supplied the read cut.
+These Agent Status annotations use the checkpoint item and page limits.
+They expire with that publication. A cold runtime starts with no annotations.
+The original request contributions remain available in Trace.
+The read retains allocation access through its bounded
 SQLite read, validates the read cut, and neither composes a runtime nor acquires
 control. Unknown/deleting identities and invalid nodes fail through the existing
 Session errors. Connection preparation may run concurrently. Clients discard

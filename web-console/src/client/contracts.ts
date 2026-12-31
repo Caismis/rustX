@@ -59,10 +59,10 @@ export interface SessionView extends Omit<LifecycleFacts, 'error' | 'attachmentI
   history?: TranscriptCache;
   readingBookmark?: { conversationId: string; message?: string; trace?: string };
   /** Read-only durable history, never an execution snapshot or control claim. */
-  preview?: { conversationId: string; history: TranscriptCache };
+  preview?: { conversationId: string; history: TranscriptCache; statuses?: RuntimeClientSnapshot['statuses']; tail?: TranscriptCache['page'] };
   statisticsPreview?: { conversationId: string; nodeId?: string; cut: import('../../../protocol/app-server/v108').ViewSources; statistics: import('../../../protocol/app-server/v108').ConversationStatistics; occupancy?: import('../../../protocol/app-server/v108').RuntimeClientContextOccupancy | null };
   tracePreview?: { conversationId: string; cache: TraceCache };
-  turnOutline?: { paging: OutlinePagingIntent; page?: ObservedTurnPage; loading?: boolean; error?: string };
+  turnOutline?: { paging: OutlinePagingIntent; page?: ObservedTurnPage; tail?: ObservedTurnPage; loading?: boolean; error?: string };
   turnNavigation?: { intent: number; pending?: string; error?: string };
   settings?: SessionPersistentState;
   /** Exact acknowledged MessageIds awaiting projection reconciliation, not queue authority. */

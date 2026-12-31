@@ -1,6 +1,7 @@
 import { threadFor } from '../../protocol/app-server/testing.ts';
 import { domainReceipt } from './fixture';
-import { settingsReceipt } from './fixture';
+import { readCut, settingsReceipt } from './fixture';
+import { RpcFailure } from '../src/client/errors';
 
 import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { ConversationHeader } from '../src/app/agent/ConversationHeader';
@@ -384,6 +385,101 @@ it('restoring a cold selected view does not retire its own in-flight admission',
   expect(input().disabled).toBe(false);
   expect(server.client.getSnapshot().views.A.preview?.conversationId).toBe('conversation-A');
   expect(server.client.getSnapshot().views.A.tracePreview).toBeUndefined();
+});
+
+async function observedModel() {
+  await server.connect(); nativeModel(); server.idleHistory.add('A');
+  const saved = server.snapshots.get('A')!;
+  saved.transcript.source_cut = { read: readCut(), ledger_through: '0', transcript_total: '0', surface_revision: '0', inherited_through: '0' };
+  server.handlers.set('session/historyPage', () => ({ type: 'checkpoint_page', page: domainReceipt('projections', []).page }));
+  return saved;
+}
+
+async function chooseReplacement(trigger: HTMLElement) {
+  fireEvent.click(trigger);
+  const drill = screen.queryByRole('menuitem', { name: 'Model' });
+  if (drill) fireEvent.click(drill);
+  await act(async () => fireEvent.click(screen.getByRole('menuitemradio', { name: 'fixture/chosen' })));
+}
+
+it.each(['confirm', 'reject'])('Send from observed history waits for the model choice made before resume (%s)', async outcome => {
+  const saved = await observedModel();
+  server.handlers.set('session/settings', () => settingsReceipt({ cwd: '/workspace/A', model: saved.model!.configured }));
+  server.held.add('thread/resume');
+  server.held.add('session/setModel');
+  if (outcome === 'reject') server.handlers.set('session/setModel', () => { throw new RpcFailure({ code: -32000, message: 'Model removed' }); });
+  await act(async () => { render(<App client={server.client} workspaceHost={host()}/>); });
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session A' })));
+  fireEvent.change(input(), { target: { value: 'Only with the chosen model' } });
+  await chooseReplacement(screen.getByRole('button', { name: 'Model and thinking effort' }));
+  const opening = await server.waitFor('thread/resume', 1);
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Send' })));
+  await server.waitFor('session/submissionIntent', 1);
+  await act(async () => server.reply(opening));
+  const choice = await server.waitFor('session/setModel', 1);
+  expect(choice.params).toMatchObject({ config: { model: 'fixture/chosen' } });
+  const effects = () => server.requests.map(row => row.request.method).filter(method => ['thread/resume', 'session/setModel', 'turn/start'].includes(method));
+  expect(effects()).toEqual(['thread/resume', 'session/setModel']);
+  await act(async () => server.reply(choice));
+  if (outcome === 'reject') {
+    await waitFor(() => expect(firstSubmissions(server.client).session('A')?.phase).toBe('failed'));
+    expect(input().value).toBe('Only with the chosen model');
+    expect(effects()).toEqual(['thread/resume', 'session/setModel']);
+  } else {
+    expect(server.client.getSnapshot().views.A.snapshot?.model?.configured.model).toBe('fixture/chosen');
+    expect(effects()).toEqual(['thread/resume', 'session/setModel', 'turn/start']);
+    expect((await server.waitFor('turn/start', 1)).params).toMatchObject({ content: [{ type: 'text', text: 'Only with the chosen model' }] });
+  }
+});
+
+it.each(['replace', 'reject', 'empty'])('gates a removed observed model until the replacement is confirmed (%s)', async outcome => {
+  const saved = await observedModel();
+  saved.attempt = { attempt_id: 'previous', turn: 1, phase: { type: 'settled', outcome: { type: 'cancelled', reason: 'user_requested' } } };
+  saved.model_status = { available: false, body_deferred: false, binding_revision: '1' };
+  const configured = { model: 'fixture/removed', auxiliary: { mode: 'explicit' as const, model: 'fixture/root' } };
+  saved.model!.configured = configured;
+  server.handlers.set('session/settings', () => settingsReceipt({ cwd: '/workspace/A', model: configured }));
+  const workspace = host();
+  if (outcome === 'empty') (await workspace.configureWorkspace()).projection.session_models = { kind: 'unavailable', diagnostic: 'No models' };
+  await act(async () => { render(<App client={server.client} workspaceHost={workspace}/>); });
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Open Session A' })));
+  const unavailable = 'This conversation’s model is unavailable. Choose another model to continue.';
+  expect(await screen.findByText(unavailable)).toBeTruthy();
+  const trigger = screen.getByRole('button', { name: 'Model and thinking effort' });
+  expect(trigger.textContent).toContain(configured.model);
+  fireEvent.change(input(), { target: { value: 'Keep this draft' } });
+  const send = screen.getByRole('button', { name: 'Send' });
+  expect(send).toHaveProperty('disabled', true);
+  fireEvent.keyDown(input(), { key: 'Enter' });
+  expect(server.requests.filter(row => ['thread/resume', 'session/submissionIntent', 'turn/start'].includes(row.request.method))).toEqual([]);
+  if (outcome === 'empty') return;
+  if (outcome === 'reject') server.handlers.set('session/setModel', () => {
+    throw new RpcFailure({ code: -32000, message: 'Operation rejected', data: { kind: 'model_unavailable', diagnostic: configured.model } });
+  });
+  if (outcome === 'replace') server.held.add('session/setModel');
+  await chooseReplacement(trigger);
+  if (outcome === 'reject') {
+    expect(await screen.findByText('fixture/removed (model_unavailable)')).toBeTruthy();
+    expect(screen.getByText(unavailable)).toBeTruthy();
+    expect(send).toHaveProperty('disabled', true);
+  } else {
+    const selection = await server.waitFor('session/setModel', 1);
+    server.held.add('session/checkpoint');
+    server.held.add('session/subscribe');
+    await act(async () => server.reply(selection));
+    for (const method of ['session/checkpoint', 'session/subscribe'] as const) {
+      const refreshing = await server.waitFor(method, 2);
+      expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+      expect(screen.getByRole('button', { name: 'Send' })).toHaveProperty('disabled', true);
+      await act(async () => server.reply(refreshing));
+    }
+    await waitFor(() => expect(send).toHaveProperty('disabled', false));
+    expect(screen.queryByText(unavailable)).toBeNull();
+  }
+  expect(input().value).toBe('Keep this draft');
+  expect(server.requests.filter(row => row.request.method === 'session/setModel').map(row => row.request.params)).toMatchObject([
+    { config: { model: 'fixture/chosen', auxiliary: configured.auxiliary } },
+  ]);
 });
 
 it('cold composer reads native model and whole-conversation usage before runtime is ready', async () => {

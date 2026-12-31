@@ -51,7 +51,7 @@ import { available, commands } from './commands/registry';
 import { activeAttempt, canActivateHistory, lineageSwitchSafe, json } from '../bindings/projection';
 import { goalDock } from '../bindings/composer-context';
 
-import { PreviewContext } from './components/ArtifactPreview';
+import { PreviewContext, type PreviewArtifact } from './components/ArtifactPreview';
 import { ChangesReviewContext } from './changes-review';
 import { PreviewWorkspaceOwner } from './preview-workspace';
 import { PreviewWorkspace } from './components/PreviewWorkspace';
@@ -381,6 +381,22 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
   };
   const newConversationCurrent = useMemo(() => committedRouteCurrent(shell), [shell, routeState.context.control, state.generation, state.authorityRevision]);
   const startupCurrent = useMemo(() => routeState.context.draftSession ? draftSessionCurrent(shell, routeState.context.draftSession.intent) : newConversationCurrent, [shell, routeState.context.draftSession, newConversationCurrent]);
+  const withFileTarget = (artifact: PreviewArtifact, action: () => void) => {
+    const { source } = artifact;
+    const session = selected && client.getSnapshot().views[selected];
+    if (source.kind !== 'session_file' || source.agentId || !session || session.passiveHistory !== 'observing') return action();
+    const id = session.id, node = session.nodeId;
+    const current = () => {
+      const { route } = shell.getSnapshot().context, latest = client.getSnapshot().views[id];
+      return startupCurrent() && (route.kind === 'session' || route.kind === 'session-draft') && route.sessionId === id
+        && workspaceAuthority.getRevision() === fileAuthority && latest?.nodeId === node && latest?.nodeConversationId === source.conversationId;
+    };
+    if (!current() || !canActivateHistory(session)) return;
+    runGlobal(async () => {
+      await client.ensureAttached(id, current);
+      if (current() && client.target(id).conversation_id === source.conversationId) action();
+    }, current);
+  };
   const openOwningSettings = (owner: SourceTarget) => {
     if (owner.kind === 'user') openSettings(userSettingsTarget);
     else shell.send({ type: 'SETTINGS', destination: { type: 'OPEN.OWNER', directory: owner.directory } });
@@ -396,7 +412,7 @@ export function AppSurface({ client, workspaceHost, workspaceAuthority, connecti
   } : undefined;
   const managerOpen = manager && manage && manager.current();
   const conversationVisible = home && !(managerOpen && manager.panel);
-  return <WorkspaceActions value={manage}><ToolFileLinks.Provider value={(file, source) => { previewOwner.showWorkbench(); void fileWorkbench.current?.openFile(file.path, file.line, source); }}><TaskNavigationProvider value={{ openTask: (task, title) => { previewOwner.showWorkbench(); fileWorkbench.current?.openTask(taskKey(task), title); }, openTasks: () => shell.send({ type: 'SCHEDULES' }) }}><SubagentScope onMode={setConversationMode} client={client} sessionId={activeSessionId} openAside={(id, title) => { previewOwner.showWorkbench(); fileWorkbench.current?.openAgent(id, title); }}><PreviewContext value={{ openPreview: artifact => { previewOpener.current = document.activeElement as HTMLElement; previewOwner.openPreview(artifact); setPreviewFocus(value => value + 1); }, download: artifact => { void previewOwner.download(artifact); } }}><ChangesReviewContext value={request => { previewOpener.current=document.activeElement as HTMLElement; previewOwner.showWorkbench(); fileWorkbench.current?.openChanges(request); }}><NavigationGuardProvider><AppFrame home={home} initialSidebarPreference={initialSidebarPreference} onSidebarPreferenceChange={saveShellLayout} sidebarPublication={routeState.context.publication} dismissSidebarLabel={tx('sidebar:toggle.dismiss')} onSidebarDismiss={retirePendingSidebarNavigation}
+  return <WorkspaceActions value={manage}><ToolFileLinks.Provider value={(file, source) => { previewOwner.showWorkbench(); void fileWorkbench.current?.openFile(file.path, file.line, source); }}><TaskNavigationProvider value={{ openTask: (task, title) => { previewOwner.showWorkbench(); fileWorkbench.current?.openTask(taskKey(task), title); }, openTasks: () => shell.send({ type: 'SCHEDULES' }) }}><SubagentScope onMode={setConversationMode} client={client} sessionId={activeSessionId} openAside={(id, title) => { previewOwner.showWorkbench(); fileWorkbench.current?.openAgent(id, title); }}><PreviewContext value={{ openPreview: artifact => { previewOpener.current = document.activeElement as HTMLElement; withFileTarget(artifact, () => { previewOwner.openPreview(artifact); setPreviewFocus(value => value + 1); }); }, download: artifact => withFileTarget(artifact, () => { void previewOwner.download(artifact); }) }}><ChangesReviewContext value={request => { previewOpener.current=document.activeElement as HTMLElement; previewOwner.showWorkbench(); fileWorkbench.current?.openChanges(request); }}><NavigationGuardProvider><AppFrame home={home} initialSidebarPreference={initialSidebarPreference} onSidebarPreferenceChange={saveShellLayout} sidebarPublication={routeState.context.publication} dismissSidebarLabel={tx('sidebar:toggle.dismiss')} onSidebarDismiss={retirePendingSidebarNavigation}
     primary={geometry => <GuardedRail {...geometry} searchFocus={searchFocus} label={tx('sidebar:navigation.label')} activeId={home ? 'home' : primaryRoute.kind}
       items={[
         { id: 'home', label: tx('sidebar:navigation.home'), icon: <SidebarIcon name="house"/>, controls: 'home-sidebar', expanded: geometry.sidebarExpanded, select: () => { if (home) geometry.expandSidebar(); else shell.send({ type: 'HOME' }); } },

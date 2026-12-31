@@ -848,6 +848,8 @@ export class AppServerClient {
     publish: patch => this.publish(patch),
   });
   private readonly reading = new ReadingNavigation({
+    coldScope: id => this.cold.scope(id),
+    admit: (id, current) => this.admitSessionOperation(id, current),
     request: (...args) => this.request(...args),
     state: () => this.state,
     setSession: (id, patch) => this.setSession(id, patch),
@@ -963,13 +965,20 @@ export class AppServerClient {
   returnToLatest(id: string) {
     const view = this.state.views[id];
     if (!view?.passiveHistory) return this.reading.returnToLatest(id);
+    this.invalidateReading(id);
+    if (view.turnOutline?.paging.type === 'page') void this.readTurns(id);
     const preview = view.preview;
-    if (!preview?.history.window || preview.history.loading) return;
+    if (!preview?.history.window) return;
+    if (preview.tail) {
+      this.setSession(id, { readingBookmark: undefined, preview: { ...preview, tail: undefined, history: replaceTranscript(preview.tail, preview.history) } });
+      return;
+    }
+    if (preview.history.initialLoading) return;
     this.setSession(id, {
       readingBookmark: undefined,
-      preview: { ...preview, history: { ...preview.history, loading: true, initialLoading: true } },
+      preview: { ...preview, history: { ...preview.history, epoch: preview.history.epoch + 1, loading: true, initialLoading: true } },
     });
-    void this.cold.readHistoryPreview(id);
+    return this.cold.readHistoryPreview(id);
   }
   loadLater(id: string) { return this.reading.loadLater(id); }
   loadEarlier(id: string) { return this.reading.loadEarlier(id); }

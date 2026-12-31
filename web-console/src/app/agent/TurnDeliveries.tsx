@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ViewSources, RuntimeClientDeliveryHead } from '../../../../protocol/app-server/v108';
 import { deliveryHead, deliveryItemKey, deliveryPage, readDeliveryMetadata } from '../../../../protocol/app-server/delivery-observation';
+import { canActivateHistory } from '../../bindings/projection';
 import { latestTurnDeliveries, type DeliveryBatch } from '../../bindings/present';
 import { committedSource, observationSourceIdentity, useObservationSource } from './ObservationSource';
 import { DeliveryCards } from '../components/Artifact';
@@ -78,7 +79,7 @@ function NativeTurnDeliveries({ batches, conversationId }: { batches: readonly D
   const error = loaded?.error ?? metadata?.error;
   return <section data-turn-deliveries>
     <DeliveryCards conversationId={sourceCid ?? conversationId} owned={source?.owned}
-      pendingAttachment={!!source && !('target' in source)} deliveries={latestTurnDeliveries(deliveries)}/>
+      pendingAttachment={!!source && !('target' in source) && !canActivateHistory(source.client.getSnapshot().views[source.sessionId])} deliveries={latestTurnDeliveries(deliveries)}/>
     {continuation && <Button variant="ghost" disabled={loaded?.pending || metadata?.pending || !active} onClick={() => void next()}>{tx('common:activity.show-more')}</Button>}
     {error && <p role="alert">{error}</p>}
   </section>;

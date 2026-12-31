@@ -9,7 +9,7 @@ import { AgentTranscript } from '../src/app/agent/AgentTranscript';
 import { isRoutineStatus, agentStatusFacets, agentStatusAnchor, agentStatusPlacement, isRuntimeStatusContext, statusesAt } from '../src/bindings/agent-status';
 import { todoDock } from '../src/bindings/composer-context';
 import { replaceTranscript } from '../src/client/transcript';
-import { Server, snapshot, checkpoint, readingWindow } from './fixture';
+import { Server, snapshot, checkpoint, readingWindow, readCut, domainReceipt } from './fixture';
 
 let server: Server;
 afterEach(() => { cleanup(); server?.client.disconnect(); localStorage.clear(); });
@@ -269,6 +269,26 @@ describe('cold attach, live folding and resync converge on one placement', () =>
     await act(async () => { render(<App client={server.client} workspaceHost={server.workspaceHost} />); });
   };
   const transcript = () => document.querySelector('[aria-label="Canonical conversation"]') as HTMLElement;
+
+  it('places the resident status at its message before any execution attachment', async () => {
+    server = new Server();
+    server.idleHistory.add('A');
+    server.handlers.set('session/historyPage', () => ({ type: 'checkpoint_page', page: domainReceipt('projections', []).page }));
+    const data = withTranscript(Array.from({ length: 90 }, (_, i) => user('u' + (i + 1), String(i + 1))), [status('latest', fresh('u90'))]);
+    const read = { ...readCut('conversation-A'), through: '1000', journal: '1000', transcript: '1000' };
+    data.transcript.source_cut = { read, inherited_through: '0', ledger_through: '0', surface_revision: '0', transcript_total: '0' };
+    server.snapshots.set('A', data);
+    await server.connect();
+    localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint: server.client.getSnapshot().endpoint, openViews: ['A'], route: { kind: 'session', sessionId: 'A' } }));
+    await act(async () => { render(<App client={server.client} workspaceHost={server.workspaceHost} />); });
+    const placement = [['latest', 'message:u90']];
+    expect(annotations(transcript())).toEqual(placement);
+    await act(async () => { expect(await server.client.navigateMessage('A', 'u1')).toBe(true); });
+    await act(async () => server.client.returnToLatest('A'));
+    expect(screen.getByText('Ask u90')).toBeTruthy();
+    expect(annotations(transcript())).toEqual(placement);
+    expect(server.requests.some(row => row.request.method === 'thread/resume')).toBe(false);
+  });
 
   it('R12: a cold snapshot reproduces the identity, placement and order that live folding produced', async () => {
     await mount(withTranscript([], []));

@@ -23,7 +23,7 @@ export function currentTurnLocation(snapshot?: RuntimeClientSnapshot): string | 
 
 /** Retains only the native page and at most one live identity. Ordinal indexes
  * are arithmetic; unloaded marks are created only for the visible range. */
-export function turnRail(page?: ObservedTurnPage, current?: ObservedTurnIdentity, location?: string) {
+export function turnRail(page?: ObservedTurnPage, current?: ObservedTurnIdentity, location?: string, tail?: ObservedTurnPage) {
   const total = page ? turnPageCount(page) : 0;
   const newest = !page || page.offset + page.turns.length >= total;
   const pinned = current && newest && !page?.turns.some(turn => turnKey(turn.id) === turnKey(current))
@@ -35,7 +35,8 @@ export function turnRail(page?: ObservedTurnPage, current?: ObservedTurnIdentity
       if (!Number.isInteger(index) || index < 0 || index >= count) return;
       if (index === total && pinned) return { key: 'current', id: turnKey(pinned.id), ordinal: 0, turn: pinned };
       const ordinal = index + 1, turn = page?.turns[index - page.offset];
-      return turn?.ordinal === ordinal ? { key: `ordinal:${ordinal}`, id: turnKey(turn.id), ordinal, turn } : { key: `ordinal:${ordinal}`, ordinal };
+      const known = turn ?? tail?.turns[index - tail.offset];
+      return { key: `ordinal:${ordinal}`, ordinal, ...(known?.ordinal === ordinal && { id: turnKey(known.id), turn }) };
     },
     indexOfKey(key: string | null): number | undefined {
       if (key === 'current') return pinned ? total : undefined;
@@ -45,7 +46,7 @@ export function turnRail(page?: ObservedTurnPage, current?: ObservedTurnIdentity
     },
     indexOfTurn(id: string | undefined): number | undefined {
       if (!id) return;
-      const turn = page?.turns.find(turn => turnKey(turn.id) === id);
+      const turn = page?.turns.find(turn => turnKey(turn.id) === id) ?? tail?.turns.find(turn => turnKey(turn.id) === id);
       return turn ? turn.ordinal - 1 : pinned && turnKey(pinned.id) === id ? total : undefined;
     },
   };

@@ -3,6 +3,14 @@ use crate::durable::ConversationStore;
 use crate::observation::cut::{CheckpointPageItem, ViewSources};
 use crate::runtime_client::checkpoint::{CheckpointPage, CheckpointValueChunk};
 
+pub(crate) struct PublishedHistory {
+    pub cut: crate::durable::observation::ObservationReadCut,
+    pub statuses: super::projection::shared_snapshot::CowDomain<
+        Vec<crate::observation::status::AgentStatusView>,
+    >,
+    pub needs_controls: bool,
+}
+
 pub(crate) fn window(
     store: &dyn ConversationStore,
     at: &crate::durable::reading::ConversationWindowAt,
@@ -16,6 +24,7 @@ pub(crate) fn window(
     super::response::decorate_window(store, &mut page, read.cut.read.journal)?;
     Ok(super::snapshot::ConversationWindow {
         cut: read.cut.read,
+        statuses: Vec::new(),
         page,
         newer_cursor: read.newer_cursor.map(Into::into),
         target: read.target,

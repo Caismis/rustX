@@ -18,7 +18,7 @@ import { selectSessionModel } from '../model-preference';
 
 /** Catalog reads follow the attachment. While connecting, display client-owned
  * intent; after apply, native confirmation unlocks dependent sends. */
-export function AgentControls({ client, view, navigationCurrent, draft, coldSource, readingWorkspace, blocked: pending = false, children }: { children?: (toolbar: ReactNode, picker: ModelPickerState) => ReactNode; client: AppServerClient; view?: SessionView; navigationCurrent?: () => boolean; coldSource?: SourceSettings; readingWorkspace?: boolean; blocked?: boolean; draft?: { source?: SourceSettings; intent?: SessionModelConfig; choose: (selection: SessionModelConfig) => void; disabled: boolean } }) {
+export function AgentControls({ client, view, navigationCurrent, draft, coldSource, readingWorkspace, blocked: pending = false, children }: { children?: (toolbar: ReactNode, picker: ModelPickerState, unavailable: boolean) => ReactNode; client: AppServerClient; view?: SessionView; navigationCurrent?: () => boolean; coldSource?: SourceSettings; readingWorkspace?: boolean; blocked?: boolean; draft?: { source?: SourceSettings; intent?: SessionModelConfig; choose: (selection: SessionModelConfig) => void; disabled: boolean } }) {
   const tx = useTranslation();
  const [sourcePage,setSourcePage] = useState<SourceFieldPage>();
  const [sourceCatalog,setSourceCatalog] = useState<ModelCatalogView>();
@@ -151,13 +151,11 @@ export function AgentControls({ client, view, navigationCurrent, draft, coldSour
    if (draft) { draft.choose(selection); return true; }
    if (connecting) {
      if (view?.passiveHistory === 'observing') {
-       if (!navigationCurrent) return false;
+       if (!navigationCurrent?.()) return false;
        try {
-         await client.ensureAttached(view.id, navigationCurrent);
-         if (!navigationCurrent()) return false;
-         await selectSessionModel(client, view.id, selection);
+         await Promise.all([client.ensureAttached(view.id, navigationCurrent), selectSessionModel(client, view.id, selection)]);
        } catch (cause) {
-         if (navigationCurrent()) setSelectionError(String(cause));
+         if (navigationCurrent()) setSelectionError(actionError(cause));
          return false;
        }
      } else void selectSessionModel(client, view!.id, selection).catch(() => {});
@@ -166,6 +164,11 @@ export function AgentControls({ client, view, navigationCurrent, draft, coldSour
    return !!await mutate(selection);
  };
  const sourceTotal = source && sourceObservation(source)?.collections.find(row=>row.field==='session_models')?.total;
+ const removed = view?.passiveHistory === 'observing' && !!view.settings && !view.settings.session_config
+   && (coldSource?.session_models?.kind === 'unavailable' || !!currentModel && !!coldCatalog
+     && Number(sourceTotal ?? 0) <= (coldCatalog.catalog.models?.length ?? 0)
+     && !catalogAdmits(coldCatalog.catalog, currentModel, currentProfile));
+ const unavailable = modelStatus?.available === false || removed;
  const sourceOffset = sourcePage?.next_offset ?? (sourcePage ? undefined : sourceTotal != null && Number(sourceTotal)>32 ? 32 : undefined);
  useEffect(()=>{++sourceEpoch.current;setSourcePage(undefined);setSourceCatalog(undefined);return()=>{++sourceEpoch.current;};},[source]);
  const nextSourcePage = source && sourceOffset != null ? async () => {
@@ -185,7 +188,7 @@ export function AgentControls({ client, view, navigationCurrent, draft, coldSour
  const toolbar = <div ref={root} className="agent-control"><ModelSelect binding={JSON.stringify([generation, view?.id, target, draft?.source?.target])} choices={picker.choices}
    current={picker.current} profile={picker.profile} effectiveProfile={displayProfile} resolving={resolving} disabled={draft ? draft.disabled || !choices : disabled} loading={draft ? !draft.source : connecting ? !coldSource : blocked} error={picker.error} load={load}
    choose={choose} nextPage={picker.nextPage}/>
-   {!draft && modelStatus?.available === false && <p role="status">{tx('common:activity.model-unavailable')}</p>}
+   {!draft && unavailable && <p role="status">{tx('common:activity.model-unavailable')}</p>}
  </div>;
- return <>{children ? children(toolbar, picker) : toolbar}{draftError && <p role="alert">{draftError}</p>}{selectionError && <Toast key={toastSequence} text={selectionError} holdMs={6000} icon={<IconWarningOutline16 />} anchor={root.current?.closest<HTMLElement>('[data-composer-card]') ?? null} onDone={() => setSelectionError('')}/>}</>;
+ return <>{children ? children(toolbar, picker, unavailable) : toolbar}{draftError && <p role="alert">{draftError}</p>}{selectionError && <Toast key={toastSequence} text={selectionError} holdMs={6000} icon={<IconWarningOutline16 />} anchor={root.current?.closest<HTMLElement>('[data-composer-card]') ?? null} onDone={() => setSelectionError('')}/>}</>;
 }

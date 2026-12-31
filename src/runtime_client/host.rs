@@ -662,16 +662,24 @@ impl RuntimeClientHost {
         self.inner.respond_interaction(interaction, response).await
     }
 
-    pub(crate) fn published_read_cut(
+    pub(crate) fn published_history(
         &self,
-    ) -> Result<crate::observation::cut::ViewSources, RuntimeClientError> {
+    ) -> Result<super::history_observation::PublishedHistory, RuntimeClientError> {
         let state = self.inner.state.lock().expect("runtime client state lock");
         state.projection.validate_published_source()?;
-        let cut = state.projection.checkpoint_read_cut();
-        if cut.source_cut.is_none() {
-            return Err(RuntimeClientError::ReadCutExpired);
-        }
-        Ok(cut)
+        let cut = state
+            .projection
+            .checkpoint_read_cut()
+            .source_cut
+            .ok_or(RuntimeClientError::ReadCutExpired)?;
+        let snapshot = state.projection.snapshot_ref_checked()?;
+        Ok(super::history_observation::PublishedHistory {
+            cut,
+            statuses: snapshot.statuses.clone(),
+            needs_controls: !snapshot.workflows.runs.is_empty()
+                || !snapshot.agents.is_empty()
+                || !snapshot.jobs.is_empty(),
+        })
     }
 
     /// # Errors

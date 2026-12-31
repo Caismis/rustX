@@ -3,7 +3,7 @@ import { selectedSessionId, selectedTarget, selectedCheckpoint } from './shell-a
 import { openQuestionnaire } from './source-reading';
 import { createBoundSession, openEmptySession, openExistingSession } from './shell-actions';
 import { connectRemote } from './shell-actions';
-import { closeSessionView } from './shell-actions';
+import { closeSessionView, expectOpenedSession, inspectSessionTree } from './shell-actions';
 import {
   choose, returnHome, connectionAction, openSettingsPage, openWorkspaceSettings, selectedSettingsPage,
 } from './shell-actions';
@@ -34,9 +34,11 @@ test('two real rustX Sessions, browser loss, native interactions, raw wire, and 
     await connectRemote(page, `${fixture.endpoint}/`, fixture.token);
     await expect(page.getByLabel('Access token')).toBeHidden();
   };
-  const openSession = async (id: string) => {
+  const openSession = async (id: string, running = false) => {
     await page.locator(`button[data-session-id="${id}"]`).click();
     await expect(page.locator(`button[data-session-id="${id}"]`)).toHaveAttribute('aria-current', 'page');
+    await expectOpenedSession(page);
+    if (!running && await page.locator('#session-view[data-shell-route="session-draft"]').isVisible()) await inspectSessionTree(page);
     await expect(page.locator('#session-view')).toHaveAttribute('data-shell-route', 'session');
   };
   const send = async (text: string) => { await page.getByRole('textbox', { name: 'Message', exact: true }).fill(text); await page.getByRole('button', { name: 'Send', exact: true }).click(); };
@@ -93,7 +95,7 @@ test('two real rustX Sessions, browser loss, native interactions, raw wire, and 
     await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeEnabled();
     await remote.shutdown(); remote = undefined;
 
-    await openSession(idA);
+    await openSession(idA, true);
     await connectionAction(page, 'Disconnect');
     await expect(page.locator('button[data-phase=disconnected]')).toBeVisible();
     await connectionAction(page, 'Reconnect');

@@ -84,9 +84,9 @@ export function ConversationLive({ client, sessionId, mode, disabled, historical
     const preview = !view.snapshot && view.target?.conversation_id === view.preview?.conversationId
       ? view.preview : cold && (passiveHistory || view.preview?.conversationId !== view.snapshot?.conversation_id) ? view.preview : undefined;
     const observing = !!preview && preview.conversationId === view.nodeConversationId && state.connection === 'connected' && canActivateHistory(view);
-    const snapshot = preview ? { messages: [], attempt: null, statuses: [], conversation_id: preview.conversationId, transcript: preview.history.page } : view.snapshot;
+    const snapshot = preview ? { messages: [], attempt: null, statuses: preview.statuses ?? [], conversation_id: preview.conversationId, transcript: preview.tail ?? preview.history.page } : view.snapshot;
     if (!snapshot) return undefined;
-    return { retrying, revision: view.attachmentIntentRevision, hasBranches: !!view.summary?.has_branches, nodeId:view.nodeId,generation:state.generation,content: preview ? preview.history.page.content ?? [] : transcriptContent(view.history,contentBindings(view.snapshot!)), collections: view.checkpoint?.collections, hasCheckpoint: !!view.checkpoint, configurationObservation:state.configurationObservation?.[view.id], id: view.id, target: view.target, observation: view.attachmentObservation, readable: !disabled && client.isAttachmentObservationCurrent(view.id, view.attachmentObservation), inbound: 'inbound' in snapshot ? snapshot.inbound : undefined, messages: snapshot.messages, message_descriptors: 'message_descriptors' in snapshot ? snapshot.message_descriptors : [], attempt: snapshot.attempt, submissions: view.submissions, sendingSubmissions: view.sendingSubmissions,
+    return { retrying, revision: view.attachmentIntentRevision, hasBranches: !!view.summary?.has_branches, nodeId:view.nodeId,generation:state.generation,content: preview ? preview.tail ? transcriptContent(preview.history, preview.tail.content ?? []) : preview.history.page.content ?? [] : transcriptContent(view.history,contentBindings(view.snapshot!)), collections: view.checkpoint?.collections, hasCheckpoint: !!view.checkpoint, configurationObservation:state.configurationObservation?.[view.id], id: view.id, target: view.target, observation: view.attachmentObservation, readable: !disabled && client.isAttachmentObservationCurrent(view.id, view.attachmentObservation), inbound: 'inbound' in snapshot ? snapshot.inbound : undefined, messages: snapshot.messages, message_descriptors: 'message_descriptors' in snapshot ? snapshot.message_descriptors : [], attempt: snapshot.attempt, submissions: view.submissions, sendingSubmissions: view.sendingSubmissions,
       capabilities: 'capabilities' in snapshot ? snapshot.capabilities : undefined, transcript: snapshot.transcript, statuses: snapshot.statuses, pending_interactions: 'pending_interactions' in snapshot ? snapshot.pending_interactions : undefined, conversation_id: snapshot.conversation_id,
       observing, readingPreview: !!preview, history: preview?.history ?? view.history, trace: mode === 'trajectory' ? view.trace : undefined,
       safe: !retrying && (observing || lineageSwitchSafe(view)), disabled: retrying || disabled || !observing && !client.isAttachmentControlCurrent(view.id, view.attachmentObservation)
@@ -107,7 +107,8 @@ export function ConversationLive({ client, sessionId, mode, disabled, historical
   const messageControls = mode === 'chat' && !!onRetryMessage && !!switchVersion;
   const versions = useMessageVersions(client, switchVersion && view?.hasBranches && (view.observing || view.readable) && !view.retrying && !readingPending ? view : undefined);
   const searchHit = useSearchLanding(client, sessionId, viewport, view?.target,
-    mode === 'chat' && !!view?.readable && !!view.history && !view.retrying && !view.readingPreview);
+    mode === 'chat' && !!view?.history && !view.retrying && !readingPending
+      && (view.observing ? !view.history.loading : view.readable && !view.readingPreview));
   const visitedVersion = useRef<typeof messageVersionFocus>(undefined);
   useEffect(() => {
     const target = view?.target;
@@ -276,7 +277,9 @@ export function ConversationLive({ client, sessionId, mode, disabled, historical
         let clientIntent: number | undefined;
         const clientCurrent = () => {
           const current = client.getSnapshot().views[view.id];
-          return current?.target === view.target && current.attachment === 'attached' && current.turnNavigation?.intent === clientIntent;
+          return current?.turnNavigation?.intent === clientIntent && (view.target
+            ? current?.target === view.target && current.attachment === 'attached'
+            : current?.passiveHistory === 'observing' && current.nodeId === view.nodeId && current.nodeConversationId === view.conversation_id && current.attachmentIntentRevision === view.revision && client.getSnapshot().generation === view.generation);
         };
         const intent=viewport.current?.beginNavigation(() => { if (clientCurrent()) client.invalidateReading(view.id); });
         if(intent){

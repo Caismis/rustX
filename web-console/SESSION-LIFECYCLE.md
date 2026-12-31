@@ -294,6 +294,13 @@ with an authenticated, current recovery frontier. It also checks for
 unsettled work and the manager's current activity. Unknown, active or
 interrupted work follows ordinary attachment and recovery.
 
+The native Goal and Todo controls depend on the configured Agent Extensions.
+The Store checks for their source records by index. The manager also checks
+for a resident Workflow, child Agent or Job. These views use the ordinary
+subscription. An Agent Status annotation alone can travel with the initial
+history window at its published cut. Only the issuing runtime owns that
+annotation. The browser discards it when the cut changes.
+
 When the Session is quiet, the actor publishes the selected Node and
 Conversation without a runtime claim. The editor stays on its current
 binding. The client requests a bounded history window, then reads older
@@ -311,6 +318,10 @@ copy carries no read cut. A different Node or Conversation discards it.
 The first confirmed page also starts a statistics read for local history.
 For inherited history, the Session statistics button requests the exact
 totals on demand. Both paths work without an attachment.
+Local Turn navigation uses the same read boundary. A jump keeps the native
+IDs from the tail directory so a scroll back to a recent Turn can select
+the right marker. Inherited outlines are requested on demand. Opening a
+delivered file acquires the live target and rechecks the file authority.
 
 The first active status, including a request for approval, can come from
 a list, summary, notification or resync. These sources share one check

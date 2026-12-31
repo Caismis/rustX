@@ -946,10 +946,13 @@ impl SessionRuntimeManager {
         });
     }
 
-    pub(crate) fn history_observation_cut(
+    pub(crate) fn published_history(
         &self,
         conversation: &ConversationId,
-    ) -> Result<Option<crate::observation::cut::ViewSources>, RuntimeManagerError> {
+    ) -> Result<
+        Option<crate::runtime_client::history_observation::PublishedHistory>,
+        RuntimeManagerError,
+    > {
         let resident = {
             let state = self.registry.0.lock().expect("registry mutex");
             match state.entries.get(conversation) {
@@ -968,7 +971,7 @@ impl SessionRuntimeManager {
             .host()
             .clone();
         let cut = host
-            .published_read_cut()
+            .published_history()
             .map_err(RuntimeManagerError::Client)?;
         drop(lease);
         Ok(Some(cut))

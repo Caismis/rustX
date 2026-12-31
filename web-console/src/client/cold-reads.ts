@@ -72,19 +72,24 @@ export class ColdReads {
     return { node, conversation, current };
   }
   async readHistoryPreview(id: string, opening?: Promise<unknown>, previousJournal?: string) {
-    const scope = this.scope(id); if (!scope?.current()) return;
+    const original = this.port.state().views[id]?.preview;
+    let epoch = original?.history.epoch;
+    const scope = this.scope(id, () => this.port.state().views[id]?.preview?.history.epoch === epoch);
+    if (!scope?.current()) return;
     const { node, conversation, current } = scope;
     let admission: OperationAdmission | undefined;
     const allowed = () => current() && (!admission || admission.current());
     const retained = this.port.state().views[id]?.tracePreview?.cache;
     const through = retained?.page.read_cut?.through ?? previousJournal;
+    let statuses = original?.statuses;
     const publish = (history: TranscriptCache) => {
       if (!allowed()) return;
       const view = this.port.state().views[id];
       const cut = history.page.source_cut?.read;
       const stale = !view?.preview?.history.page.source_cut && retained && view?.tracePreview?.cache.epoch === retained.epoch
         && cut && (through == null || BigInt(through) < BigInt(cut.journal));
-      this.port.setSession(id, { preview: { conversationId: conversation, history }, ...(stale ? { tracePreview: undefined } : {}) });
+      epoch = history.epoch;
+      this.port.setSession(id, { preview: { conversationId: conversation, history, statuses }, ...(stale ? { tracePreview: undefined } : {}) });
     };
     try {
       if (this.port.state().views[id]?.passiveHistory) {
@@ -101,15 +106,16 @@ export class ColdReads {
         const result = await this.port.request({ method: 'session/history', params: { session_id: id, node_id: node, at, limit: HISTORY_PAGE_SIZE } }, 'session_history', undefined, admission ?? current);
         if (!allowed()) return;
         if (result.conversation_id !== conversation || result.window.cut.conversation_id !== conversation) throw new Error('Invalid history page.');
+        statuses = result.window.statuses;
         if (this.port.state().views[id]?.passiveHistory === 'observing' && result.window.page.source_cut?.inherited_through === '0') {
           void this.readMetadata(id, allowed);
         }
         if (at.type === 'message') {
-          publish(installTranscriptWindow(result.window));
+          publish(installTranscriptWindow(result.window, preview?.history));
           return;
         }
         cut = result.window.cut;
-        cache = { ...replaceTranscript(result.window.page), loading: true, initialLoading: true };
+        cache = { ...replaceTranscript(result.window.page, preview?.history), loading: true, initialLoading: true };
         if (!preview) publish(cache);
       } else {
         if (cache.window || cache.loading || cache.error || cache.page.next_cursor == null || transcriptHydrated(cache)) return;

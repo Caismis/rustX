@@ -401,7 +401,7 @@ export class Server {
         const target = at.type === 'message' ? entries.find(entry => entry.item.type === 'message' && entry.item.message.id === at.id) : undefined;
         if (at.type === 'message' && !target) throw new RpcFailure({ code: -32000, message: 'Unknown Message', data: { kind: 'operation_failed' } });
         const selected = at.type === 'older' ? entries.filter(entry => BigInt(entry.cursor) < BigInt(at.before)).slice(-request.params.limit) : at.type === 'newer' ? entries.filter(entry => BigInt(entry.cursor) > BigInt(at.after)).slice(0, request.params.limit) : target ? entries.slice(Math.max(0, entries.indexOf(target) - Math.floor(request.params.limit / 2)), Math.max(0, entries.indexOf(target) - Math.floor(request.params.limit / 2)) + request.params.limit) : entries.slice(-request.params.limit);
-        result = { type: 'session_history', conversation_id: history.conversation_id, window: { cut: 'cut' in at && at.cut ? at.cut : { conversation_id: history.conversation_id, through: '1000', journal: '1000', transcript: '1000', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, target_cursor: target?.cursor, page: { ...history.transcript, entries: selected } } }; break;
+        result = { type: 'session_history', conversation_id: history.conversation_id, window: { statuses: at.type === 'latest' || at.type === 'message' && !at.cut ? history.statuses : undefined, cut: 'cut' in at && at.cut ? at.cut : { conversation_id: history.conversation_id, through: '1000', journal: '1000', transcript: '1000', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, target_cursor: target?.cursor, page: { ...history.transcript, entries: selected } } }; break;
       }
       case 'thread/resume': {
         this.reservations.get(socket)?.delete(id);
@@ -419,7 +419,10 @@ export class Server {
       case 'session/projections': result = { type: 'projections', page: { records: request.params.after === '0' && this.snapshots.get(request.params.target.session_id)?.context?.projection_head ? [this.snapshots.get(request.params.target.session_id)!.context!.projection_head!] : [], next_activation: null } }; break;
       case 'session/configuration': result = { type: 'session_configuration', projection:(null) }; break;
       case 'configuration/sourcesRead': result = { type: 'source_settings', projection:boundedSettings(cfg3Source()) }; break;
-      case 'session/turns': result = { type: 'conversation_turns', page: { cut: { conversation_id: this.target(id, socket).conversation_id, through: '0', journal: '0', transcript: '0', mutation_revision: '0' ,ledger_through:'0',surface_revision:'0',transcript_total:'0',pending_through:'0',pending_total:'0'}, offset: 0, total: "0", turns: [] } }; break;
+      case 'session/turns': {
+        const selected = this.nodeSnapshots.get(request.params.node_id ?? '') ?? this.snapshots.get(id)!;
+        result = { type: 'conversation_turns', page: { cut: readCut(selected.conversation_id), offset: 0, total: '0', turns: [] } }; break;
+      }
       case 'session/settings': result = settingsReceipt({ cwd: `/workspace/${id}` },'0'); break;
       case 'session/checkpoint': {
         const source=this.snapshots.get(id)?.conversation_id===request.params.target.conversation_id?this.snapshots.get(id)!:[...this.nodeSnapshots.values()].find(value=>value.conversation_id===request.params.target.conversation_id)!;

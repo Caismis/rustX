@@ -2403,6 +2403,29 @@ async fn durable_trace_reads_succeed_across_unloaded_loading_loaded_and_reloaded
             })
             .expect("canonical content ref")
             .clone();
+        let latest = || Method::SessionHistory {
+            session_id: session_id.clone(),
+            node_id: None,
+            at: crate::durable::reading::ConversationWindowAt::Latest,
+            limit: 32,
+        };
+        let MethodResult::Checkpoint { checkpoint } = call(
+            &initial_conn,
+            6452,
+            Method::SessionCheckpoint {
+                target: initial_target.clone(),
+                trace_records: Vec::new(),
+            },
+        )
+        .await
+        else {
+            panic!("live checkpoint")
+        };
+        let MethodResult::SessionHistory { window, .. } = call(&initial_conn, 6453, latest()).await
+        else {
+            panic!("resident history")
+        };
+        assert_eq!(window.statuses, checkpoint.snapshot.statuses);
         initial_conn.close();
         f.manager.unload(&id).await.unwrap();
 
@@ -2410,6 +2433,11 @@ async fn durable_trace_reads_succeed_across_unloaded_loading_loaded_and_reloaded
         initialize(&connection).await;
         let probe = f.manager.probe(&id);
         let compositions_before_cold = probe.compositions.load(std::sync::atomic::Ordering::SeqCst);
+        let MethodResult::SessionHistory { window, .. } = call(&connection, 6454, latest()).await
+        else {
+            panic!("cold history")
+        };
+        assert_eq!(window.statuses, []);
 
         let verify_all_reads =
             |state_label: &'static str,

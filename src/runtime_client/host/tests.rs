@@ -6110,6 +6110,9 @@ async fn agent_status_projection_shares_one_composition() {
         .checkpoint()
         .map(|checkpoint| (checkpoint.snapshot, checkpoint.cursor))
         .expect("snapshot");
+    let history = fixture.host.published_history().unwrap();
+    assert_eq!(history.statuses.as_slice(), snapshot.statuses);
+    assert_eq!(history.statuses.first(), Some(status_event));
     let committed_status = snapshot
         .messages
         .iter()

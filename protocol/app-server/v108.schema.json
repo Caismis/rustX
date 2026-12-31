@@ -17894,6 +17894,12 @@
     "ConversationWindow": {
       "type": "object",
       "properties": {
+        "statuses": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AgentStatusView"
+          }
+        },
         "cut": {
           "$ref": "#/$defs/ConversationReadCut"
         },

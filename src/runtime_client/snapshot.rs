@@ -630,6 +630,8 @@ impl RuntimeClientSnapshot {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConversationWindow {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub statuses: Vec<crate::observation::status::AgentStatusView>,
     pub cut: crate::durable::reading::ConversationReadCut,
     pub page: RuntimeClientTranscriptPage,
     pub newer_cursor: Option<RuntimeClientTranscriptCursor>,

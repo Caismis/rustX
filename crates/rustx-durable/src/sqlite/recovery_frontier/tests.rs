@@ -394,6 +394,27 @@ fn idle_history_requires_an_existing_quiet_and_authenticated_conversation() {
 }
 
 #[test]
+fn idle_history_keeps_goal_controls_with_their_runtime() {
+    use crate::InboxStore;
+    use rustx_types::goal::GoalOrigin;
+    use rustx_types::goal_lifecycle::GoalWrite;
+
+    let store = store();
+    store.initialize(&[user_message("prompt", "seed")]).unwrap();
+    assert!(store.has_idle_history().unwrap());
+    store
+        .write_goal(GoalWrite::Create {
+            objective: "Deliver".into(),
+            budget: 3,
+            origin: GoalOrigin::RuntimeControl,
+        })
+        .unwrap()
+        .0
+        .unwrap();
+    assert!(!store.has_idle_history().unwrap());
+}
+
+#[test]
 fn idle_history_requires_settled_seed_tool_calls_even_without_an_attempt() {
     let store = store();
     let (proposal, _) = derived_enrichment_proposal();

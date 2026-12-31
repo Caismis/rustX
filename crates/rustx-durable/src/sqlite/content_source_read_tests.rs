@@ -303,6 +303,14 @@ fn ordered_todo_effects_are_readable_after_unsuccessful_outer_settlement_and_reo
 }
 
 #[test]
+fn idle_history_requires_composed_todo_controls_for_native_publications() {
+    let messages = todo_messages("result", ToolExecutionStatus::Success, "first task");
+    let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+    store.initialize(&messages).unwrap();
+    assert!(!store.has_idle_history().unwrap());
+}
+
+#[test]
 fn todo_capture_defers_the_whole_list_even_when_the_message_fits() {
     for body in ["first task".to_owned(), "x".repeat(2048)] {
         let messages = todo_messages("result", ToolExecutionStatus::Success, &body);

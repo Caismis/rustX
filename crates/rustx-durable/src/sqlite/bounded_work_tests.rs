@@ -766,6 +766,44 @@ fn bounded_work_workflow_tool_parent_seeks_kind_without_a_turn_prefix_gap() {
 }
 
 #[test]
+fn bounded_work_turn_outline_checks_page_evidence_once() {
+    let store = store();
+    for index in 0..8 {
+        let attempt = response_start(&store, &format!("outline-{index}"));
+        response_complete(&store, &attempt);
+    }
+    query_work::capture(&store.lock().unwrap());
+    let page = store.observation_turns(None, Some(0), 8).unwrap();
+    let work = query_work::finish(&store.lock().unwrap());
+    assert_eq!(page.turns.len(), 8);
+    let cut = &page.cut;
+    let owner = &cut.conversation_id;
+    for turn in &page.turns {
+        let id = crate::reading::ConversationTurnId {
+            conversation_id: owner.clone(),
+            attempt_id: turn.id.attempt_id.clone().unwrap(),
+        };
+        let single = store
+            .read_transaction(|tx| observation_turn::selected(tx, owner, cut, turn.ordinal))
+            .unwrap();
+        let by_id = store
+            .read_transaction(|tx| observation_turn::by_identity(tx, owner, cut, &id))
+            .unwrap();
+        assert_eq!(&single, turn);
+        assert_eq!(&by_id, turn);
+    }
+    let calls = |fragment: &str| {
+        work.iter()
+            .filter(|(sql, _)| sql.contains(fragment))
+            .map(|(_, execution)| execution.calls)
+            .sum::<usize>()
+    };
+    assert_eq!(calls("observation_turn_required=1"), 1);
+    assert_eq!(calls("ORDER BY provenance_ordinal"), 2);
+    assert_eq!(calls("entries_journal_observation_turn_anchor_idx"), 8);
+}
+
+#[test]
 fn bounded_work_turn_prompt_and_holes_seek_exact_owner_and_old_cut() {
     let mut winners = vec![];
     let mut holes = vec![];

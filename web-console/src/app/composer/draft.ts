@@ -63,30 +63,32 @@ export class ComposerDraft {
       this.drafts.clear();
       this.state = undefined;
     }
-    if (!this.state || this.state.key !== key) {
-      const previous = this.state;
-      if (scope && previous?.conversation && (previous.text || previous.restored.length || this.blocked(previous))) {
-        this.drafts.set(this.conversationKey(previous.conversation), previous.submission?.outcome === 'accepted' ? {...previous, submission: undefined} : previous);
+    const previous = this.state;
+    const replacing = !previous || previous.key !== key;
+    if (scope && replacing && previous?.conversation && (previous.text || previous.restored.length || this.blocked(previous))) {
+      this.drafts.set(this.conversationKey(previous.conversation), previous.submission?.outcome === 'accepted' ? {...previous, submission: undefined} : previous);
+    }
+    if (scope && conversation && (replacing || !previous.conversation)) {
+      const id = this.conversationKey(conversation);
+      const saved = this.drafts.get(id);
+      this.drafts.delete(id);
+      const untouched = replacing || previous.revision === 0 && !previous.submission && previous.supported && !previous.text && !previous.restored.length;
+      if (saved && !initial.length && untouched) {
+        this.publish({...saved, key, receiptAuthority, restored: saved.receiptAuthority === receiptAuthority ? saved.restored : []});
+        if (saved.submission?.outcome === 'accepted') this.settle(saved.submission);
+        return this.state!;
       }
-      if (scope && conversation) {
-        const id = this.conversationKey(conversation);
-        const saved = this.drafts.get(id);
-        this.drafts.delete(id);
-        if (saved && !initial.length) {
-          this.publish({...saved, key, receiptAuthority, restored: saved.receiptAuthority === receiptAuthority ? saved.restored : []});
-          if (saved.submission?.outcome === 'accepted') this.settle(saved.submission);
-          return this.state!;
-        }
-      }
+    }
+    if (replacing) {
       const supported = editableContent(initial);
       this.publish({ key, incarnation: ++this.incarnation, revision: 0, conversation,
         supported, text: supported ? initial.flatMap(block => block.type === 'text' ? [block.text] : []).join('') : '',
         restored: supported ? initial.flatMap(block => block.type === 'upload' ? [block] : []) : [], receiptAuthority });
     } else {
-      const next = conversation ?? this.state.conversation;
-      if (this.state.receiptAuthority !== receiptAuthority || !sameConversation(this.state.conversation, next)) {
-        this.publish({ ...this.state, conversation: next, receiptAuthority,
-          restored: [], submission: this.state.submission?.conversation && !sameConversation(this.state.submission.conversation, next) ? undefined : this.state.submission });
+      const next = conversation ?? previous.conversation;
+      if (previous.receiptAuthority !== receiptAuthority || !sameConversation(previous.conversation, next)) {
+        this.publish({ ...previous, conversation: next, receiptAuthority,
+          restored: [], submission: previous.submission?.conversation && !sameConversation(previous.submission.conversation, next) ? undefined : previous.submission });
       }
     }
     return this.state!;

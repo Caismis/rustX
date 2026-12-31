@@ -345,6 +345,23 @@ impl SessionRuntimeManager {
         })
     }
 
+    pub(crate) async fn can_browse_history(&self, id: ConversationId) -> bool {
+        let manager = self.clone();
+        tokio::task::spawn_blocking(move || {
+            match manager.registry.capture_status(&id, StatusRead::Immediate) {
+                Ok(observation) => match observation.status {
+                    ThreadRuntimeStatus::NotLoaded => true,
+                    ThreadRuntimeStatus::Idle => matches!(manager.published_history(&id),
+                        Ok(Some(history)) if !history.needs_controls),
+                    _ => false,
+                },
+                Err(_) => false,
+            }
+        })
+        .await
+        .unwrap_or(false)
+    }
+
     pub(crate) async fn thread_status(
         &self,
         id: ConversationId,

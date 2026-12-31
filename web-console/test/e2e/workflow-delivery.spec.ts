@@ -52,11 +52,15 @@ test('Workflow present commits each snapshot before continuation and survives re
     unlinkSync(source);
     await fixture.restartApp();
     await page.reload();
+    const before = wire.requests.length;
     await connectRemote(page, fixture.endpoint, fixture.token);
-    await wire.attachedTarget(session);
     await expect(cards).toHaveCount(2);
+    const resumes = () => wire.requests.slice(before).filter(row => row.method === 'thread/resume');
+    expect(resumes()).toHaveLength(0);
     await download(0, 'first snapshot');
     await download(1, 'second snapshot');
+    expect(resumes()).toHaveLength(1);
+    expect(wire.requests.slice(before).filter(row => ['session/submissionIntent', 'turn/start'].includes(row.method))).toEqual([]);
     passed = true;
   } finally { await stopDogfoodPage(page, fixture, passed); }
 });

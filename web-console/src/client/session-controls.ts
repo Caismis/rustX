@@ -174,9 +174,10 @@ export class SessionControls {
     const view = this.port.state().views[id], attempt = view?.snapshot?.attempt;
     if (!this.port.observesAttachment(id, view?.attachmentObservation) || !this.port.controlReady() || view?.attachmentIntent !== 'wanted'
       || !view.target || !attempt?.attempt_id || view.deleting || this.cancellationPending(id)) return;
-    if (this.port.observationPhase(id) === 'following' && (!attempt || attempt.attempt_id == null || !['admitted','running'].includes(attempt.phase.type)
-      || view.snapshot?.shutting_down || view.snapshot?.durability_failure || this.port.hasPendingInteractions(id))) return;
-    return { generation: this.port.state().generation, target: view.target, attemptId: attempt?.attempt_id ?? undefined, attachment: view.attachmentObservation };
+    const phase = this.port.observationPhase(id);
+    if (phase !== 'unavailable' && !['admitted', 'running'].includes(attempt.phase.type)) return;
+    if (phase === 'following' && (view.snapshot?.shutting_down || view.snapshot?.durability_failure || this.port.hasPendingInteractions(id))) return;
+    return { generation: this.port.state().generation, target: view.target, attemptId: attempt.attempt_id, attachment: view.attachmentObservation };
   }
   private cancellationPending(id: string): boolean {
     const view = this.port.state().views[id], cancellation = view?.cancellation;

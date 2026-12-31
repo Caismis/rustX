@@ -7,6 +7,7 @@ use super::AppServerConnection;
 use crate::app_server::protocol::{ErrorData, Method, MethodResult, RpcError};
 use crate::app_server::rpc_error::{client_error, domain, manager_error, session_error};
 use crate::durable::observation::ObservationReadCut;
+use crate::durable::reading::ConversationWindowAt as At;
 use crate::durable::{ConversationStore, ObservationStore, SqliteConversationStore};
 use crate::local_runtime::session::{SessionId, SessionNodeId};
 use crate::local_runtime::session_controller::TraceFilter;
@@ -83,7 +84,7 @@ impl AppServerConnection {
                     .sessions
                     .read_history(&session_id, &node, move |store| {
                         store.observation_turns(
-                            upper.as_ref().map(|bound| &bound.read),
+                            upper.as_ref().map(|bound| &bound.cut.read),
                             offset.map(|value| value as u64),
                             limit,
                         )
@@ -102,11 +103,21 @@ impl AppServerConnection {
                     return Err(domain(ErrorData::InvalidParams));
                 }
                 let (node_id, upper) = self.history_bound(&session_id, node_id.as_ref()).await?;
-                let at = history_anchor(at, upper)?;
+                let initial = matches!(at, At::Latest | At::Message { cut: None, .. });
+                let statuses = upper
+                    .as_ref()
+                    .filter(|_| initial)
+                    .map(|history| history.statuses.clone());
+                let at = history_anchor(at, upper.map(|history| history.cut))?;
                 let (conversation_id, window) = self
                     .sessions
                     .read_history(&session_id, &node_id, move |store| {
-                        history_observation::window(store, &at, limit)
+                        let mut window = history_observation::window(store, &at, limit)?;
+                        if let Some(statuses) = statuses {
+                            window.statuses = crate::observation::capture::Capture::new(0)
+                                .page("statuses", &statuses);
+                        }
+                        Ok(window)
                     })
                     .await
                     .map_err(session_error)?;
@@ -493,11 +504,11 @@ impl AppServerConnection {
                     .history_bound(&origin.source_session, Some(&origin.source_node))
                     .await?;
                 let at = history_anchor(
-                    crate::durable::reading::ConversationWindowAt::Canonical {
+                    At::Canonical {
                         locator: origin.source_locator,
                         cut: None,
                     },
-                    upper,
+                    upper.map(|history| history.cut),
                 )?;
                 let (conversation_id, window) = self
                     .sessions
@@ -534,7 +545,7 @@ impl AppServerConnection {
                 session,
                 Some(&node),
                 false,
-                move |store| read(store, upper.as_ref()),
+                move |store| read(store, upper.as_ref().map(|history| &history.cut)),
             )
             .await
             .map_err(session_error)?;
@@ -604,24 +615,17 @@ impl AppServerConnection {
         &self,
         session: &SessionId,
         node: Option<&SessionNodeId>,
-    ) -> Result<(SessionNodeId, Option<ObservationReadCut>), RpcError> {
+    ) -> Result<(SessionNodeId, Option<history_observation::PublishedHistory>), RpcError> {
         let (selected, conversation) = self
             .sessions
             .history_target(session, node)
             .await
             .map_err(session_error)?;
         let manager = self.host.manager().clone();
-        let upper =
-            tokio::task::spawn_blocking(move || manager.history_observation_cut(&conversation))
-                .await
-                .map_err(|_| domain(ErrorData::OperationFailed))?
-                .map_err(manager_error)?;
-        let upper = upper
-            .map(|cut| {
-                cut.source_cut
-                    .ok_or_else(|| domain(ErrorData::ReadCutExpired))
-            })
-            .transpose()?;
+        let upper = tokio::task::spawn_blocking(move || manager.published_history(&conversation))
+            .await
+            .map_err(|_| domain(ErrorData::OperationFailed))?
+            .map_err(manager_error)?;
         Ok((selected, upper))
     }
 
@@ -702,11 +706,7 @@ fn validate_content_read(
     Ok(())
 }
 
-fn history_anchor(
-    mut at: crate::durable::reading::ConversationWindowAt,
-    upper: Option<ObservationReadCut>,
-) -> Result<crate::durable::reading::ConversationWindowAt, RpcError> {
-    use crate::durable::reading::ConversationWindowAt as At;
+fn history_anchor(mut at: At, upper: Option<ObservationReadCut>) -> Result<At, RpcError> {
     use crate::observation::content::CanonicalContentLocator;
     if let At::Canonical {
         locator: CanonicalContentLocator::ByMessageId { message_id },

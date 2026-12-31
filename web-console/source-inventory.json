@@ -712,6 +712,8 @@
         "../../locale/react",
         "../useReadSnapshot",
         "./turn-rail-items",
+        "@/components/ui/button",
+        "lucide-react",
         "react"
       ],
       "excluded_dependencies": [
@@ -720,7 +722,7 @@
         "Harness scroll ownership",
         "Total-sized virtualizer measurement cache"
       ],
-      "local_sha256": "b6e87873cd03860aee771769d4c7fa557ffbea570c3b53fded6d0a96f954d52b"
+      "local_sha256": "c1103e0732f76b4f41c87a7cee95604a7f0da5500290ba56621ad54c69a17205"
     },
     {
       "upstream": "packages/client/ui-chat/src/client/chat/MessageIconActions.tsx",
@@ -2022,7 +2024,7 @@
         "Harness provider/permission semantics",
         "ANSI interpreter (native bounded text remains verbatim)"
       ],
-      "local_sha256": "dd53986f07a95b9bccba9969c4c44a04eb42abdef179af03dc113fc6e30cd6a1",
+      "local_sha256": "815e9f42f23d4384e5629fc64312826f006c39469aac9b1d2e8f4e022629a937",
       "additional_sources": [
         {
           "upstream": "packages/client/ui-workspace/src/client/WorkspacePicker.tsx",
@@ -2811,7 +2813,7 @@
           "treatment": "Issue #421 semantic ledger adaptation; exact rustX native ownership replaces Harness runtime relationships."
         }
       ],
-      "local_sha256": "4851f2a6f2663ab284f02511d11158686372ee4401d5556aaf0f766e139f2a94"
+      "local_sha256": "d2b797290012c09d05755523cd9bb969f7822753dc2e358811593ff1210deab1"
     },
     {
       "commit": "477b4f420553e8a52c2fbccc464d7561b239c443",

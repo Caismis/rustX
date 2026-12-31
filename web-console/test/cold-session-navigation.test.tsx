@@ -4,7 +4,8 @@ import { App } from '../src/app/App';
 import { ComposerDraft, type ComposerSubmission } from '../src/app/composer/draft';
 import { RpcFailure } from '../src/client/errors';
 import { firstSubmissions } from '../src/app/new-conversation/first-submit';
-import { Server, snapshot } from './fixture';
+import { PreviewWorkspaceOwner } from '../src/app/preview-workspace';
+import { readCut, Server, snapshot } from './fixture';
 
 let server: Server;
 afterEach(() => { cleanup(); server?.client.disconnect(); localStorage.clear(); vi.restoreAllMocks(); });
@@ -442,7 +443,7 @@ it.each(['leave', 'disconnect', 'branch change'] as const)('retires a Send from 
   expect(server.requests.filter(row => ['turn/start', 'inbound/queue', 'turn/steer', 'session/uploadPrepare', 'session/branch'].includes(row.request.method))).toEqual([]);
 });
 
-it('keeps an observed draft on its original branch across reconnects', async () => {
+it.each(['unsent', 'refused', 'uncertain'])('keeps an observed %s draft on its original branch across switches and reconnects', async phase => {
   const f = await fixture();
   server.idleHistory.add('B');
   await act(async () => fireEvent.click(f.ui.getByRole('button', { name: 'Open Session B' })));
@@ -450,6 +451,18 @@ it('keeps an observed draft on its original branch across reconnects', async () 
   fireEvent.change(f.editor(), { target: { value: 'Only for the original branch' } });
   await act(async () => fireEvent.change(f.ui.getByLabelText('Attach files'), { target: { files: [new File(['B'], 'branch-file.txt')] } }));
   expect(f.ui.getByText('branch-file.txt')).toBeTruthy();
+  const submission = () => firstSubmissions(server.client).session('B')?.phase;
+  const outcome = phase === 'uncertain' ? 'uncertain' : 'failed';
+  if (phase !== 'unsent') {
+    const method = phase === 'uncertain' ? 'turn/start' : 'session/submissionIntent';
+    server.handlers.set(method, () => {
+      if (phase === 'uncertain') throw new RpcFailure({ code: -32000, message: 'Response lost', data: { kind: 'outcome_unknown' } });
+      throw new RpcFailure({ code: -32000, message: 'Workspace is unavailable' });
+    });
+    await act(async () => fireEvent.click(f.ui.getByRole('button', { name: 'Send' })));
+    await waitFor(() => expect(submission()).toBe(outcome));
+    server.handlers.delete(method);
+  }
   server.nodeSnapshots.set('changed', { ...server.snapshots.get('B')!, conversation_id: 'changed-conversation' });
   async function reconnect(node: string) {
     await act(async () => {
@@ -459,13 +472,172 @@ it('keeps an observed draft on its original branch across reconnects', async () 
     });
     await waitFor(() => expect(server.client.getSnapshot().views.B.nodeId).toBe(node));
   }
-  await reconnect('changed');
+  async function reopen(node: string) {
+    await act(async () => fireEvent.click(f.ui.getByRole('button', { name: 'Open Session A' })));
+    await waitFor(() => expect(server.client.getSnapshot().views.B.target).toBeUndefined());
+    server.loaded.delete('B');
+    server.summaries.set('B', { active_node: node });
+    await act(async () => fireEvent.click(f.ui.getByRole('button', { name: 'Open Session B' })));
+    await waitFor(() => expect(server.client.getSnapshot().views.B.passiveHistory).toBe('observing'));
+    expect(server.client.getSnapshot().views.B.nodeId).toBe(node);
+  }
+  if (phase === 'uncertain') await reopen('changed');
+  else await reconnect('changed');
   expect(f.editor().value).toBe('');
   expect(f.ui.queryByText('branch-file.txt')).toBeNull();
+  expect(f.editor().readOnly).toBe(false);
   fireEvent.change(f.editor(), { target: { value: 'Only for the second branch' } });
-  await reconnect('node-B');
+  const dispatched = phase === 'uncertain' ? 1 : 0;
+  if (phase !== 'unsent') {
+    await act(async () => fireEvent.click(f.ui.getByRole('button', { name: 'Send' })));
+    await waitFor(() => expect(submission()).toBe('admitted'));
+    expect((await server.waitFor('turn/start', dispatched + 1)).params).toMatchObject({
+      target: { conversation_id: 'changed-conversation' }, content: [{ type: 'text', text: 'Only for the second branch' }],
+    });
+    await reopen('node-B');
+    expect(submission()).toBe(outcome);
+  } else await reconnect('node-B');
   expect(f.editor().value).toBe('Only for the original branch');
+  expect(f.editor().readOnly).toBe(phase !== 'unsent');
   expect(f.ui.getByText('branch-file.txt')).toBeTruthy();
-  expect(server.requests.filter(row => row.request.method === 'session/uploadPrepare')).toHaveLength(0);
-  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(0);
+  expect(server.requests.filter(row => row.request.method === 'session/uploadPrepare')).toHaveLength(dispatched);
+  expect(server.requests.filter(row => row.request.method === 'turn/start')).toHaveLength(phase === 'unsent' ? 0 : dispatched + 1);
+});
+
+it.each(['checkpoint', 'subscribe', 'refusal'] as const)('first send while opening an empty Session waits for native admission and observation (%s)', async phase => {
+  const f = await fixture();
+  const count = (method: string) => server.requests.filter(row => row.request.method === method).length;
+  const method = phase === 'subscribe' ? 'session/subscribe' : 'session/checkpoint';
+  const before = count(method);
+  server.held.add('thread/resume');
+  server.held.add(method);
+  await act(async () => fireEvent.click(f.ui.getByRole('button', { name: 'Open Session B' })));
+  const attach = await server.waitFor('thread/resume', 2);
+  fireEvent.change(f.editor(), { target: { value: 'Stop before output' } });
+  const send = f.ui.getByRole('button', { name: 'Send' });
+  expect(send.hasAttribute('disabled')).toBe(false);
+  await act(async () => server.reply(attach));
+  const observation = await server.waitFor(method, before + 1);
+  expect(send.isConnected).toBe(true);
+  expect(send.hasAttribute('disabled')).toBe(false);
+  if (phase === 'refusal') server.handlers.set('session/submissionIntent', () => { throw new RpcFailure({ code: -32000, message: 'Workspace is unavailable' }); });
+  await act(async () => { fireEvent.click(send); fireEvent.click(send); });
+  const intent = await server.waitFor('session/submissionIntent', 1);
+  expect(intent.params).toEqual({ session_id: 'B', node_id: 'node-B' });
+  expect(count('turn/start')).toBe(0);
+  await act(async () => server.reply(observation));
+  if (phase === 'refusal') {
+    await waitFor(() => expect(firstSubmissions(server.client).session('B')?.phase).toBe('failed'));
+    expect(f.editor().value).toBe('Stop before output');
+    expect(count('turn/start')).toBe(0);
+  } else {
+    await waitFor(() => expect(count('turn/start')).toBe(1));
+    expect((await server.waitFor('turn/start', 1)).params).toMatchObject({ target: { session_id: 'B' }, content: [{ type: 'text', text: 'Stop before output' }] });
+  }
+  expect(count('session/submissionIntent')).toBe(1);
+  expect(count('thread/resume')).toBe(2);
+  expect(count('turn/steer') + count('inbound/queue')).toBe(0);
+});
+
+it.each(['download', 'preview', 'branch change', 'leave', 'settings', 'host replacement'] as const)('idle workflow delivery requires its own attachment on %s', async action => {
+  const f = await fixture();
+  const history = snapshot('B');
+  server.idleHistory.add('B');
+  const domain = 'workflow.journal:7.deliveries';
+  const file = { scope: { conversation_id: history.conversation_id, device: '1', inode: '2' }, path: 'report.txt', name: 'report.txt', mime_type: 'text/plain' };
+  const locator = { type: 'by_workflow_delivery', sequence: 7 } as const;
+  history.transcript.source_cut = { read: { ...readCut(history.conversation_id), journal: '7' }, ledger_through: '0', transcript_total: '1', surface_revision: '0', inherited_through: '0' };
+  history.transcript.entries = [{ cursor: '1', item: {
+    type: 'workflow_delivery', sequence: 7, after_nodes: 1,
+    invocation: { caller: 'workflow', node: { node: 'present', visit: 0, block: {
+      definition: { workflow_id: 'delivery', blocks: [] }, invocations: [0],
+      run: { conversation_id: history.conversation_id, invocation: '1', origin: { type: 'scheduled', start_id: `swf_${'a'.repeat(64)}` } },
+    } } },
+    head: { domain, total: '1', items: [{ index: 0, locator, metadata_deferred: false, encoded_bytes: '2048', metadata_domain: `${domain}.0.metadata`, file }] },
+  } }];
+  server.snapshots.set('B', history);
+  server.handlers.set('session/historyPage', request => {
+    if (request.method !== 'session/historyPage' || request.params.domain !== 'projections') throw Error('Unexpected history page');
+    return { type: 'checkpoint_page', page: { domain: request.params.domain, total: '0', next_offset: null, items: [], collections: [],
+      read_cut: { ...request.params.cut, source_cut: history.transcript.source_cut, domain_revisions: {}, collection_cuts: {} } } };
+  });
+  const download = vi.spyOn(PreviewWorkspaceOwner.prototype, 'download').mockResolvedValue();
+  const preview = vi.spyOn(PreviewWorkspaceOwner.prototype, 'openPreview').mockReturnValue(1);
+  await act(async () => fireEvent.click(f.ui.getByRole('button', { name: 'Open Session B' })));
+  const button = await f.ui.findByRole('button', { name: action === 'preview' ? 'Preview report.txt in sidebar' : 'Download report.txt' });
+  expect(server.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(1);
+  const before = server.requests.filter(row => row.request.method === 'session/read').length;
+  server.held.add('session/read');
+  await act(async () => fireEvent.click(button));
+  const metadata = await server.waitFor('session/read', before + 1);
+  expect(download).not.toHaveBeenCalled();
+  expect(preview).not.toHaveBeenCalled();
+  server.held.delete('session/read');
+  if (action === 'host replacement') {
+    const catalog = await server.workspaceHost.listWorkspaces();
+    vi.spyOn(server.workspaceHost, 'listWorkspaces').mockResolvedValue({ ...catalog, authorityId: 'new-host' });
+  }
+  if (action === 'branch change') server.summaries.set('B', { active_node: 'other' });
+  if (action === 'settings') await act(async () => fireEvent.click(f.ui.getByRole('button', { name: 'Settings' })));
+  if (action === 'leave') await act(async () => fireEvent.click(f.ui.getByRole('button', { name: 'Open Session A' })));
+  await act(async () => server.reply(metadata));
+  if (action === 'download' || action === 'preview') {
+    const called = action === 'preview' ? preview : download;
+    await waitFor(() => expect(called).toHaveBeenCalledTimes(1));
+    expect(called.mock.calls[0][0].source).toMatchObject({ conversationId: history.conversation_id, locator, index: 0, file });
+    expect(server.client.target('B').conversation_id).toBe(history.conversation_id);
+  } else {
+    expect(download).not.toHaveBeenCalled();
+    expect(preview).not.toHaveBeenCalled();
+  }
+  expect(server.requests.filter(row => ['session/submissionIntent', 'turn/start'].includes(row.request.method))).toEqual([]);
+});
+
+it('restores the correct idle draft when reopening a released session', async () => {
+  server = new Server();
+  server.idleHistory.add('A');
+  server.idleHistory.add('B');
+  await server.connect();
+  const ui = await act(async () => render(<App client={server.client} workspaceHost={server.workspaceHost}/>));
+  const editor = () => ui.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement;
+  const open = async (id: string) => {
+    await act(async () => fireEvent.click(await ui.findByRole('button', { name: 'Open Session ' + id })));
+    await waitFor(() => expect(server.client.getSnapshot().views[id]?.passiveHistory).toBe('observing'));
+  };
+  await open('A');
+  fireEvent.change(editor(), { target: { value: 'Unsent draft' } });
+  await open('B');
+  expect(editor().value).toBe('');
+  fireEvent.change(editor(), { target: { value: 'Draft for B' } });
+  await open('B');
+  expect(editor().value).toBe('Draft for B');
+  await open('A');
+  expect(editor().value).toBe('Unsent draft');
+  expect(server.requests.filter(row => row.request.method === 'thread/resume')).toEqual([]);
+});
+
+it.each(['attached','observing','attaching'] as const)('keeps an attachment visible and submits it once when %s', async phase => {
+  server = new Server();
+  if (phase === 'observing') server.idleHistory.add('A');
+  if (phase === 'attaching') server.held.add('thread/resume');
+  await server.connect();
+  const ui = await act(async () => render(<App client={server.client} workspaceHost={server.workspaceHost}/>));
+  await act(async () => fireEvent.click(await ui.findByRole('button', { name: 'Open Session A' })));
+  const editor = () => ui.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement;
+  await waitFor(() => expect(editor().disabled).toBe(false));
+  fireEvent.change(editor(), { target: { value: 'My uploaded file' } });
+  await act(async () => fireEvent.change(ui.getByLabelText('Attach files'), { target: { files: [new File(['A'], 'A-owned.txt')] } }));
+  if (phase === 'attaching') {
+    const attach = await server.waitFor('thread/resume', 1);
+    await act(async () => server.reply(attach));
+  }
+  await waitFor(() => expect(ui.container.querySelector('[data-attachment-state=ready]')).toBeTruthy());
+  const count = (method: string) => server.requests.filter(row => row.request.method === method).length;
+  expect(count('session/uploadPrepare')).toBe(phase === 'attached' ? 1 : 0);
+  const send = ui.getByRole('button', { name: 'Send' });
+  await act(async () => { fireEvent.click(send); fireEvent.click(send); });
+  const turn = await server.waitFor('turn/start', 1);
+  expect(turn.params).toMatchObject({ target: { session_id: 'A' }, content: [{ type: 'upload', session_id: 'A', name: 'A-owned.txt' }, { type: 'text', text: 'My uploaded file' }] });
+  expect(count('session/uploadPrepare')).toBe(1);
+  expect(count('turn/start')).toBe(1);
 });

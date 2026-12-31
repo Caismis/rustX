@@ -757,6 +757,7 @@ pub fn fixtures() -> Vec<ProtocolMessage> {
         MethodResult::SessionHistory {
             conversation_id: target.conversation_id.clone(),
             window: crate::runtime_client::snapshot::ConversationWindow {
+                statuses: Vec::new(),
                 cut: crate::durable::reading::ConversationReadCut {
                     conversation_id: target.conversation_id.clone(),
                     through: 0,

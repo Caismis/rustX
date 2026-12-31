@@ -150,6 +150,18 @@ export async function sessionTree(page: Page) {
   await page.getByRole('menuitem', { name: 'Session tree', exact: true }).click();
 }
 
+export async function inspectSessionTree(page: Page) {
+  await sessionTree(page);
+  const tree = page.getByRole('dialog', { name: 'Session tree', exact: true });
+  await expect(tree.getByRole('option').first()).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(tree).toBeHidden();
+}
+
+export async function expectOpenedSession(page: Page) {
+  await expect(page.locator('#session-view[data-shell-route="session"], #session-view[data-shell-route="session-draft"] [data-chat-anchor-key]').first()).toBeVisible();
+}
+
 export async function expectSettled(page: Page, wire: Awaited<ReturnType<typeof wireProbe>>) {
   await expect.poll(async () => (await selectedCheckpoint(page, wire)).snapshot.attempt?.phase.type).toBe('settled');
 }
@@ -196,7 +208,7 @@ export async function openExistingSession(page: Page, id: string) {
     await expect(page.locator('main')).not.toHaveAttribute('inert', '');
     await expand.click();
   }
-  await expect(page.locator('#session-view')).toHaveAttribute('data-shell-route', /^session(-draft)?$/);
+  await expectOpenedSession(page);
   await expect(page.locator(`button[data-session-id="${id}"]`)).toHaveAttribute('aria-current', 'page');
   await expect(page.getByLabel('Message', { exact: true })).toBeEnabled();
   await expect(page.getByLabel('Session location', { exact: true })).toHaveCount(0);

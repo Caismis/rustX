@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ObservedTurn, ObservedTurnPage, RuntimeClientTranscriptEntry } from '../../protocol/app-server/v108';
 import { traceRecord } from './trace-fixture';
-import { Server, snapshot, checkpoint, traceRefreshed } from './fixture';
+import { Server, snapshot, checkpoint, traceRefreshed, domainReceipt } from './fixture';
 import { HISTORY_PAGE_MAX_BYTES, turnKey } from '../src/client/transcript';
 const owner=(n:number)=>({attempt_id_source:null, final_message_locator:null,final_message_id_deferred:false,final_message_id_source:null,conversation_id:'conversation-A',attempt_id:`attempt-${n}`,control_cursor:String(n),message_count:1,tool_call_count:0,outcome:'completed' as const});
 const entry=(n:number):RuntimeClientTranscriptEntry=>({cursor:String(n),item:{type:'message',message:{role:'assistant',id:`m${n}`,content:[{type:'text',text:`answer-${n}`}]}},turn_process:owner(n)});
@@ -650,4 +650,77 @@ it('keeps an evicted bookmark if the user switches away during restoration', asy
   server.held.delete('session/history');
   await server.client.attach('A');
   await vi.waitFor(() => expect(cursors()?.[0]).toBe(1));
+});
+
+it('observed turns use the selected node and exact outline cut, retain the tail and reject revoked jumps without resuming', async () => {
+  server = new Server();
+  await server.connect();
+  server.idleHistory.add('A');
+  const source_cut = { read: cut, ledger_through: '0', transcript_total: '0', surface_revision: '0', inherited_through: '0' };
+  server.handlers.set('session/turns', () => ({ type: 'conversation_turns', page: outline }));
+  server.handlers.set('session/history', request => {
+    if (request.method !== 'session/history') throw Error('Expected history read');
+    const at = request.params.at;
+    const n = at.type === 'turn_ordinal' ? at.ordinal : 6063;
+    return { type: 'session_history', conversation_id: cut.conversation_id, window: { cut,
+      target: turn(n).id, target_cursor: String(n), page: { source_cut, entries: [entry(n)], next_cursor: null } } };
+  });
+  await server.client.browseHistory('A', () => true);
+  const preview = () => server.client.getSnapshot().views.A.preview;
+  await vi.waitFor(() => expect(preview()?.history.loading).toBe(false));
+  expect(await server.client.refreshTurns('A')).toEqual(outline);
+  expect(await server.client.navigateTurn('A', 1)).toEqual(turn(1));
+  expect((await server.waitFor('session/history', 2)).params).toMatchObject({ node_id: 'node-A', at: { type: 'turn_ordinal', ordinal: 1, cut }, limit: 32 });
+  expect(preview()?.history.page.entries).toEqual([entry(1)]);
+  expect(preview()?.tail?.entries).toEqual([entry(6063)]);
+  let authorized = true;
+  server.client.setSessionAdmission(async (_id, current) => ({ current: () => authorized && current(), validate: async () => authorized }));
+  server.held.add('session/history');
+  const jump = server.client.navigateTurn('A', { turn: turn(2), cut });
+  const request = await server.waitFor('session/history', 3);
+  authorized = false;
+  server.reply(request);
+  expect(await jump).toBe(false);
+  expect(preview()?.history.page.entries).toEqual([entry(1)]);
+  server.held.delete('session/history');
+  authorized = true;
+  server.client.returnToLatest('A');
+  expect(preview()?.history.page.entries).toEqual([entry(6063)]);
+  expect(server.requests.filter(row => row.request.method === 'session/history')).toHaveLength(3);
+  expect(server.requests.filter(row => row.request.method === 'thread/resume')).toEqual([]);
+});
+
+it.each(['latest', 'jump'])('the last navigation wins a race with an older observed page (%s)', async last => {
+  server = new Server();
+  await server.connect();
+  server.idleHistory.add('A');
+  server.handlers.set('session/historyPage', () => ({ type: 'checkpoint_page', page: domainReceipt('projections', []).page }));
+  let read = cut;
+  server.handlers.set('session/history', request => {
+    if (request.method !== 'session/history') throw Error('Expected history read');
+    const { at } = request.params;
+    const n = at.type === 'turn_ordinal' ? at.ordinal : at.type === 'newer' ? 2 : 6063;
+    const source_cut = { read, inherited_through: '0', ledger_through: '0', surface_revision: '0', transcript_total: '0' };
+    return { type: 'session_history', conversation_id: cut.conversation_id, window: { cut: read, target: turn(n).id, target_cursor: String(n),
+      newer_cursor: at.type === 'turn_ordinal' ? '1' : null, page: { source_cut, entries: [entry(n)], next_cursor: null } } };
+  });
+  const preview = () => server.client.getSnapshot().views.A.preview;
+  await server.client.browseHistory('A', () => true);
+  await vi.waitFor(() => expect(preview()?.history.loading).toBe(false));
+  read = { ...cut, mutation_revision: '1' };
+  expect(await server.client.navigateTurn('A', { turn: turn(1), cut: read })).toEqual(turn(1));
+  expect(preview()?.tail).toBeUndefined();
+  server.held.add('session/history');
+  const pending = last === 'latest' ? server.client.loadLaterPreview('A') : server.client.returnToLatest('A');
+  const late = await server.waitFor('session/history', 3);
+  expect(late.params).toMatchObject({ at: { type: last === 'latest' ? 'newer' : 'latest' } });
+  server.held.delete('session/history');
+  if (last === 'latest') server.client.returnToLatest('A');
+  else expect(await server.client.navigateTurn('A', { turn: turn(2), cut: read })).toEqual(turn(2));
+  const expected = [entry(last === 'latest' ? 6063 : 2)];
+  await vi.waitFor(() => expect(preview()?.history.page.entries).toEqual(expected));
+  server.reply(late);
+  await pending;
+  expect(preview()?.history.page.entries).toEqual(expected);
+  expect(server.requests.some(row => row.request.method === 'thread/resume')).toBe(false);
 });

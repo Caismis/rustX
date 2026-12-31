@@ -50,6 +50,15 @@ tasks and unfinished compaction can all require recovery. The
 the active conversation and current runtime status. An inconclusive
 check takes the ordinary attachment path.
 
+The browser also needs a live subscription for composed controls. The
+store probes the current Goal document and the partial Todo index.
+For a resident conversation the manager checks the published Workflow,
+child Agent and Job lists. Those controls can keep a settled conversation
+on the attachment path. A time annotation alone cannot. The initial
+window can carry the resident's bounded Agent Status list at the same
+publication. After retirement, the original model request still carries
+the exact status contribution in Trace.
+
 For quiet history, the browser reads 32 entries per page. It may fill a
 sparse window with up to 16 pages. Opening Trace uses its own cursor.
 The display needs no runtime, checkpoint subscription, model call or
@@ -72,6 +81,10 @@ inherited totals only on a click on Session statistics. The ordinary
 local case updates the meter after the first page. Returning to a
 recent branch reuses the existing display budget while checking its
 identity again. No cached text authorizes paging or execution.
+The Turn rail reads a local directory page of up to 64 identities and
+retains the tail page while the user jumps to earlier results at that
+cut. Inherited directories can traverse the parent, so the browser
+requests them only when the user opens navigation.
 
 ### Cold window cost
 
@@ -115,6 +128,15 @@ the child. In a SQLite probe, changing an interior terminal into a
 configuration event preserved all three hints. The shortcut reported six
 visible entries where the read transaction saw five. We kept the exact
 query and added no durable hints.
+
+The [Turn directory](../../../crates/rustx-durable/src/sqlite/observation_turn.rs)
+now reads the total once per page. For eight local turns the
+[statement counter](../../../crates/rustx-durable/src/sqlite/bounded_work_tests.rs)
+fell from nine queries for that total to one. Each row still matches a
+separate read by ordinal and by identity in the same committed prefix.
+The index finds the last attempt start at or before the cut. SQLite can
+walk back over starts that did not require a turn. A cold inherited
+directory still validates the parent history when requested.
 
 ## What must finish before the first send
 
@@ -268,7 +290,15 @@ Neither model simulates the WebSocket or the browser's Open transaction.
 [Real lifecycle actors](../../../web-console/test/history-observation.test.ts)
 exercise delayed replies, selection changes, reconnect and approval
 status arriving in either order. [Draft tests](../../../web-console/test/cold-session-navigation.test.tsx)
-switch branches during reconnect and check unsent text and local files.
+switch branches with an unsent draft, a refusal or a lost reply. They
+check which branch retains the text and files and count uploads and sends.
+The [model tests](../../../web-console/test/conversation-residency.test.tsx)
+hold a model change during attachment. Confirmation allows one send.
+Rejection leaves the text in place.
+The [navigation tests](../../../web-console/test/reading-navigation.test.ts)
+deliver an older page after a jump or a return to the latest message.
+The [status test](../../../web-console/test/agent-status.test.tsx) checks
+the annotation at its message before and after a jump.
 The [editor test](../../../web-console/test/commands.test.tsx)
 counts branch and send calls and inspects the content sent to the child.
 The [store tests](../../../crates/rustx-durable/src/sqlite/recovery_frontier/tests.rs)

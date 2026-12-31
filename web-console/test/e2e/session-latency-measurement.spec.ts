@@ -1,7 +1,7 @@
 import { test, expect, type Page, type TestInfo } from '@playwright/test';
 import { startDogfood } from './dogfood-server';
 import { routeWorkspaceHost } from './workspace-host';
-import { connectRemote, openEmptySession, closeSessionView } from './shell-actions';
+import { connectRemote, openEmptySession, closeSessionView, inspectSessionTree } from './shell-actions';
 import { recoveredThreadStatusReads, supersededHistoryReads, supersededTraceReads, type RequestTiming, type ThreadStatusTiming } from '../session-latency';
 import type { ThreadStatusEntry } from '../../../protocol/app-server/v108';
 
@@ -186,11 +186,15 @@ test('measure native Fork, warm navigation and resident reattachment', async ({ 
     await mark(page, 'warm'); await page.locator(`button[data-session-id="${source}"]`).click();
     await expect(page.locator(`button[data-session-id="${source}"]`)).toHaveAttribute('aria-current', 'page');
     await expect(page.getByRole('button', { name: 'Regenerate', exact: true })).toBeEnabled();
+    await mark(page, 'warm-action');
+    await inspectSessionTree(page);
     await mark(page, 'close-view'); await closeSessionView(page, child);
     await mark(page, 'reattach-resident'); await page.locator(`button[data-session-id="${child}"]`).click();
     await expect(page.locator(`button[data-session-id="${child}"]`)).toHaveAttribute('aria-current', 'page');
     await expect(page.getByRole('button', { name: 'Regenerate', exact: true })).toBeEnabled();
     await expect(page.getByText('Completed fork answer.', { exact: true })).toBeVisible();
+    await mark(page, 'resident-action');
+    await inspectSessionTree(page);
     await expect(page.getByRole('alert')).toHaveCount(0);
     const evidence = await report(page, info);
     expect(evidence.rpc.filter(row => row.method === 'thread/fork')).toHaveLength(1);
@@ -204,6 +208,8 @@ test('measure native Fork, warm navigation and resident reattachment', async ({ 
     const end = evidence.marks.find(row => row.kind === 'phase' && row.name === 'close-view')!.time;
     expect(owners.filter(row => row.start > start && row.start < end)).toEqual([owners[2]]);
     const reattach = evidence.marks.find(row => row.kind === 'phase' && row.name === 'reattach-resident')!.time;
+    expect(owners[2].start).toBeGreaterThanOrEqual(evidence.marks.find(row => row.name === 'warm-action')!.time);
+    expect(owners[3].start).toBeGreaterThanOrEqual(evidence.marks.find(row => row.name === 'resident-action')!.time);
     expect(evidence.rpc.filter(row => row.method === 'session/checkpoint' && row.start > reattach).map(row => row.target)).toEqual([owners[3].target]);
     passed = true;
   } finally { await page.close(); await fixture.stop(passed); }

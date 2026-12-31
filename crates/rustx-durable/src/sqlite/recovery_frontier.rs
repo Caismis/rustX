@@ -188,6 +188,9 @@ impl super::SqliteConversationStore {
                 || !frontier.background.is_empty() || !frontier.subagents.is_empty()
                 || frontier.stop_boundary.is_some() || frontier.unanswered_adopted_turn.is_some()
                 || frontier.unadopted_goal_round.is_some() || frontier.continuation_task.is_some()
+                || crate::records::documents::live_revision(
+                    tx, self.conversation_id.as_str(), super::inbox::GOAL_KIND, "",
+                )?.is_some()
                 || super::observation_state::latest_compaction_operations(tx, frontier.through())?
                     .iter().any(|status| !status.phase.is_terminal())
             {
@@ -197,6 +200,8 @@ impl super::SqliteConversationStore {
                 "SELECT record->>'$.initialized'=1 AND record->>'$.event_seq'=?1
                     AND (record->>'$.transcript'>0 OR coalesce(parent_through,0)>0)
                     AND record->>'$.pending_count'=0 AND record->>'$.open_tools'=0
+                    AND NOT EXISTS(SELECT 1 FROM entries INDEXED BY entries_todo_idx
+                        WHERE conversation_id=rustx_conversation_row() AND native_todo=1)
                     AND NOT EXISTS(SELECT 1 FROM tasks INDEXED BY tasks_open
                         WHERE conversation_id=rustx_conversation_row() AND status<>'terminal')
                     AND NOT EXISTS(SELECT 1 FROM document_revisions INDEXED BY live_document_unsettled_idx

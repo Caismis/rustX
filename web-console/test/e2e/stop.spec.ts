@@ -103,11 +103,13 @@ for (const [width, locale, theme] of [[1440, 'en', 'light'], [390, 'zh', 'dark']
       await expect(page.getByText(/Abandoned .* response\./)).toHaveCount(0);
       await expect(controls).toHaveCount(6); await expect(markers).toHaveCount(4);
 
-      // Credentials are memory-only; restore the real attachment after reload.
+      await expect.poll(() => wire.projection(target)?.attempt?.phase.type).toBe('settled');
       await page.evaluate(() => localStorage.setItem('rustx-locale-v1', 'en'));
       const beforeRestore = wire.responses.length;
+      const beforeRequests = wire.requests.length;
       await page.reload(); await connectRemote(page, fixture.endpoint, fixture.token);
-      await expect.poll(() => wire.responses.slice(beforeRestore).some(row => row.method === 'session/subscribe')).toBe(true);
+      await expect.poll(() => wire.responses.slice(beforeRestore).some(row =>
+        row.method === 'session/history' && row.result?.conversation_id === target.conversation_id)).toBe(true);
       await expect(page.getByText('The conversation continued after all stops.', { exact: true })).toBeVisible();
       await expect(page.getByRole('textbox', { name: 'Message', exact: true })).toBeEnabled();
       await localize();
@@ -125,6 +127,7 @@ for (const [width, locale, theme] of [[1440, 'en', 'light'], [390, 'zh', 'dark']
       await expect(page.locator('vite-error-overlay')).toHaveCount(0);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       if (await page.locator('[data-chat-latest]').isVisible()) await page.locator('[data-chat-latest]').click();
+      expect(wire.requests.slice(beforeRequests).filter(row => ['thread/resume', 'session/subscribe', 'turn/start'].includes(row.method))).toEqual([]);
       await page.screenshot({ path: `/tmp/rustx-stop-history-${width}.png` });
       await page.getByRole('button', { name: zh ? '在新会话中分支' : 'Branch into a new Session', exact: true }).last().click();
       await expect.poll(() => wire.responses.some(row => row.method === 'thread/fork' && row.result?.session?.id)).toBe(true);

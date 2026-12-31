@@ -61,7 +61,7 @@ export function ConversationSeat({ visible = true, client, host, authority, sess
         context={view && <ConversationDocks key={view.id} client={client} sessionId={view.id} disabled={disabled}/>}
         active={view ? {
           initialContent: restored?.conversation === (view.nodeConversationId ?? view.target?.conversation_id ?? view.snapshot?.conversation_id) ? restored?.content : undefined,
-          submissionTarget: view.target, submitDisabled: view.snapshot?.model_status?.available === false, disabled, busy: sending === owner, active: activeAttempt(view.snapshot),
+          submissionTarget: view.target, disabled, busy: sending === owner, active: activeAttempt(view.snapshot),
           hasQueuedMessages: queueRows(view.snapshot).some(row => row.message.source === 'human'),
           onSteerQueue: async () => {
             if (!current()) return;

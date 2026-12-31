@@ -1032,3 +1032,21 @@ it.each(['0', '1'] as const)('edits an observed message with %s inherited entrie
     .toEqual(['thread/resume', 'session/messageBoundary', 'session/branch', 'session/switchNode', 'thread/resume', 'turn/start']);
   expect(original.transcript.entries![0]).toMatchObject({ item: { message: { content: [{ text: 'Try this' }] } } });
 });
+
+it('restores native uploads after /fork from observed history without resubmitting them', async () => {
+  nativeFixture().content.reverse();
+  server.idleHistory.add('A');
+  await server.connect();
+  localStorage.setItem('rustx-console-view-v3', JSON.stringify({ endpoint: server.client.getSnapshot().endpoint, openViews: ['A'], route: { kind: 'session', sessionId: 'A' } }));
+  await act(async () => render(<App client={server.client} workspaceHost={server.workspaceHost}/>));
+  await waitFor(() => expect(server.client.getSnapshot().views.A?.passiveHistory).toBe('observing'));
+  expect(methods()).not.toContain('thread/resume');
+  const message = () => screen.getByRole('textbox', { name: 'Message' });
+  fireEvent.change(message(), { target: { value: '/fork' } });
+  await act(async () => fireEvent.keyDown(message(), { key: 'Enter' }));
+  await act(async () => fireEvent.click(await screen.findByRole('option', { name: /Try this/ })));
+  await waitFor(() => expect(message()).toHaveProperty('value', 'Try this'));
+  expect(screen.getByText('note.txt')).toBeTruthy();
+  await waitFor(() => expect(server.requests.filter(({ request }) => request.method === 'session/detach' && request.params.target.session_id === 'A')).toHaveLength(1));
+  expect(methods().filter(method => ['thread/fork', 'session/uploadPrepare', 'turn/start'].includes(method))).toEqual(['thread/fork']);
+});

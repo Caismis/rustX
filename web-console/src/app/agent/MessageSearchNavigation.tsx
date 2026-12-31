@@ -128,14 +128,18 @@ export function useSearchLanding(client: AppServerClient, id: string | undefined
   const visited = useRef<Destination>(undefined);
   const [landing, setLanding] = useState<{ destination: Destination; commit(): void }>();
   useLayoutEffect(() => {
-    if (!destination || visited.current === destination || !id || id !== destination.hit.session_id || !ready || !target) return;
+    if (!destination || visited.current === destination || !id || id !== destination.hit.session_id || !ready) return;
     const { hit } = destination;
-    if (target.conversation_id !== hit.conversation_id || client.getSnapshot().views[id]?.nodeId !== hit.node_id)
-      return destination.unavailable();
+    const matches = () => {
+      const view = client.getSnapshot().views[id];
+      return view?.nodeId === hit.node_id && view.target === target
+        && (target?.conversation_id ?? view.preview?.conversationId) === hit.conversation_id;
+    };
+    if (!matches()) return destination.unavailable();
     const intent = viewport.current?.beginNavigation();
     if (!intent) return;
     let mounted = true;
-    const current = () => mounted && destination.current() && client.getSnapshot().views[id]?.target === target;
+    const current = () => mounted && destination.current() && matches();
     const work = client.navigateMessage(id, hit.anchor_message_id, () => current() && intent.current());
     const revision = client.getSnapshot().views[id]?.turnNavigation?.intent;
     const ownsReading = () => current() && client.getSnapshot().views[id]?.turnNavigation?.intent === revision;

@@ -63,7 +63,7 @@ test('Session uploads compose with model Tool IO, fork, source deletion and relo
     for (const path of sourcePaths) expect(projected).toContain(path);
 
     await page.reload(); await connect();
-    await selectedCheckpoint(page, wire);
+    await expect(page.locator(`button[data-session-id="${source}"]`)).toHaveAttribute('aria-current', 'page');
     await expect(message).toBeEnabled();
     await expect(canonical.getByText('acceptance.txt', { exact: true })).toBeVisible();
     await expect(canonical.getByText('pixel.png', { exact: true })).toBeVisible();

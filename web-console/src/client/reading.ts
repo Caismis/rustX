@@ -1,6 +1,7 @@
 import { HISTORY_PAGE_SIZE, TURN_PAGE_SIZE, sameReadCut, readTranscriptPages, transcriptHydrated, installTranscriptWindow, refreshTranscript, replaceTranscript, transcriptCoverageTarget, transcriptPresentation, transcriptRepairs, repairTranscript, turnKey, turnPageCount, type TranscriptCache, type TurnSelection } from './transcript';
 import { isPlainMessageKind } from '../../../protocol/app-server/message-kind';
 import type { ConversationWindowAt, ObservedTurn, ObservedTurnPage } from '../../../protocol/app-server/v108';
+import type { ColdReads, ColdReadPort } from './cold-reads';
 import type { SessionLifecycles } from './session-lifecycle/system';
 import type { ClientView, ConnectionRequest, OutlinePagingIntent, SessionView } from './contracts';
 
@@ -24,9 +25,11 @@ interface OutlineRead {
 export interface ReadingPort {
   request: ConnectionRequest;
   state(): Readonly<ClientView>;
-  setSession(id: string, patch: Partial<Pick<SessionView, 'history' | 'turnOutline' | 'turnNavigation'>>): void;
+  setSession(id: string, patch: Partial<Pick<SessionView, 'history' | 'preview' | 'turnOutline' | 'turnNavigation'>>): void;
   /** The Session actor's live observation proof, if attached. */
   observe: SessionLifecycles['observe'];
+  coldScope: ColdReads['scope'];
+  admit: ColdReadPort['admit'];
   epoch(id: string): number | undefined;
 }
 
@@ -39,7 +42,10 @@ export class ReadingNavigation {
   constructor(private readonly port: ReadingPort) {}
   private async window(id: string, conversation: string, at: ConversationWindowAt, current: () => boolean, limit = HISTORY_PAGE_SIZE) {
     const node_id = this.port.state().views[id]?.nodeId ?? null;
-    const result = await this.port.request({ method: 'session/history', params: { session_id: id, node_id, at, limit } }, 'session_history', undefined, current);
+    const admission = this.port.state().views[id]?.passiveHistory ? await this.port.admit(id, current) : undefined;
+    if (admission === false) throw Error('History access changed.');
+    const result = await this.port.request({ method: 'session/history', params: { session_id: id, node_id, at, limit } }, 'session_history', undefined, admission ?? current);
+    if (admission && !admission.current()) throw Error('History access changed.');
     if (result.conversation_id !== conversation || result.window.cut.conversation_id !== conversation) throw Error('History source changed.');
     return result.window;
   }
@@ -58,6 +64,26 @@ export class ReadingNavigation {
     const observation = this.port.observe(id);
     const authority = this.readingAuthorities.get(id), epoch = this.port.epoch(id);
     return () => !!observation?.current() && this.readingAuthorities.get(id) === authority && this.port.epoch(id) === epoch;
+  }
+  private destination(id: string) {
+    const view = this.port.state().views[id];
+    const scope = view?.passiveHistory === 'observing' ? this.port.coldScope(id) : undefined;
+    const conversation = scope?.conversation ?? this.port.observe(id)?.target.conversation_id;
+    if (!conversation || scope && view.preview?.conversationId !== conversation) return;
+    const current = scope ? () => scope.current() && this.port.state().views[id]?.passiveHistory === 'observing' : this.readingAuthority(id);
+    const history = () => scope ? this.port.state().views[id]?.preview?.history : this.port.state().views[id]?.history;
+    const install = (next: TranscriptCache, intent: number) => {
+      const preview = scope && this.port.state().views[id]?.preview;
+      const tail = preview && (preview.history.window ? preview.tail : preview.history.page);
+      const previousCut = preview?.history.page.source_cut?.read;
+      const cut = next.page.source_cut?.read;
+      const same = previousCut && cut && sameReadCut(previousCut, cut);
+      this.port.setSession(id, { turnNavigation: { intent }, ...(preview
+        ? { preview: { conversationId: conversation, history: next, statuses: next.window?.statuses ?? (same ? preview.statuses : undefined),
+          tail: tail?.source_cut && next.window && sameReadCut(tail.source_cut.read, next.window.cut) ? tail : undefined } }
+        : { history: next }) });
+    };
+    return { conversation, current, history, install, cold: !!scope };
   }
   retireOutline(id: string) {
     const read = this.outlineReads.get(id);
@@ -84,7 +110,8 @@ export class ReadingNavigation {
   }
   private demandOutline(id: string, offset: number | undefined, paging: OutlinePagingIntent | undefined, userCurrent: () => boolean, automatic = false): Promise<ObservedTurnPage | undefined> {
     const view = this.port.state().views[id];
-    if (!view || !userCurrent() || !this.port.observe(id)) return Promise.resolve(undefined);
+    const destination = this.destination(id);
+    if (!view || !userCurrent() || !destination?.current()) return Promise.resolve(undefined);
     let read = this.outlineReads.get(id);
     if (read && !read.authority()) { this.retireOutline(id); read = undefined; }
     if (read) {
@@ -106,7 +133,7 @@ export class ReadingNavigation {
     const start = !read;
     if (read) { read.pending?.resolve(); read.pending = demand; }
     else {
-      read = { authority: this.readingAuthority(id), active: demand, refresh: false };
+      read = { authority: destination.current, active: demand, refresh: false };
       this.outlineReads.set(id, read);
     }
     if (paging) this.port.setSession(id, { turnOutline: { paging: { type: 'latest' }, ...view.turnOutline, loading: true, error: undefined } });
@@ -120,13 +147,23 @@ export class ReadingNavigation {
     let page: ObservedTurnPage | undefined;
     try {
       if (!current()) return;
-      const target = this.port.observe(id)!.target;
-      const result = await this.port.request({ method: 'session/turns', params: { session_id: id, node_id: this.port.state().views[id]?.nodeId ?? null, offset: demand.offset ?? null, limit: TURN_PAGE_SIZE } }, 'conversation_turns', undefined, owned);
-      if (current()) {
-        if (result.page.cut.conversation_id !== target.conversation_id || result.page.turns.length > TURN_PAGE_SIZE) throw new Error('Invalid native turn outline.');
+      const destination = this.destination(id);
+      if (!destination) return;
+      const admission = destination.cold ? await this.port.admit(id, owned) : undefined;
+      if (admission === false) return;
+      const result = await this.port.request({ method: 'session/turns', params: { session_id: id, node_id: this.port.state().views[id]?.nodeId ?? null, offset: demand.offset ?? null, limit: TURN_PAGE_SIZE } }, 'conversation_turns', undefined, admission ?? owned);
+      if (current() && (!admission || admission.current())) {
+        if (result.page.cut.conversation_id !== destination.conversation || result.page.turns.length > TURN_PAGE_SIZE) throw new Error('Invalid native turn outline.');
         page = result.page;
         turnPageCount(result.page);
-        if (demand.paging) this.port.setSession(id, { turnOutline: { paging: demand.paging, page } });
+        if (demand.paging) {
+          const view = this.port.state().views[id], previous = view?.turnOutline;
+          const latest = previous?.paging.type === 'latest' ? previous.page : previous?.tail;
+          const source = view?.preview?.tail ?? view?.preview?.history.page;
+          const tail = destination.cold && demand.paging.type === 'page' && latest?.total === page.total && source?.source_cut
+            && sameReadCut(source.source_cut.read, page.cut) && sameReadCut(latest.cut, page.cut) ? latest : undefined;
+          this.port.setSession(id, { turnOutline: { paging: demand.paging, page, tail } });
+        }
       }
     } catch (error) {
       if (demand.paging && current()) this.port.setSession(id, { turnOutline: { paging: { type: 'latest' }, ...this.port.state().views[id]?.turnOutline, ...(page?{page}:{}), loading: false, error: String(error) } });
@@ -153,8 +190,9 @@ export class ReadingNavigation {
   /** Native resolves the exact Turn at its outline cut in one bounded read. */
   async navigateTurn(id: string, selection: TurnSelection, userCurrent: () => boolean = () => true) {
     const view = this.port.state().views[id];
-    if (!view?.history || !userCurrent() || !this.port.observe(id)) return false;
-    const authority = this.readingAuthority(id), intent = this.invalidateReading(id);
+    const destination = this.destination(id);
+    if (!destination?.history() || !userCurrent() || !destination.current()) return false;
+    const authority = destination.current, intent = this.invalidateReading(id);
     const current = () => userCurrent() && authority() && this.readingIntents.get(id) === intent;
     let turn: ObservedTurn, cut: ObservedTurnPage['cut'] | undefined;
     if (typeof selection === 'number') {
@@ -181,19 +219,19 @@ export class ReadingNavigation {
     const cursor = turn.cursor, key = turnKey(turn.id);
     if (!current()) return false;
     if (cursor == null) { this.port.setSession(id, { turnNavigation: { intent } }); return false; }
-    const anchored = () => !!this.port.state().views[id]?.history?.page.entries?.some(entry => entry.cursor === cursor
+    const anchored = () => !!destination.history()?.page.entries?.some(entry => entry.cursor === cursor
       && (entry.turn_process && turnKey(entry.turn_process) === key || entry.item.type === 'attempt_terminal' && turnKey(entry.item.turn) === key));
-    if (turn.ordinal > 0 && (!cut || cut.conversation_id !== view.target!.conversation_id)) { this.port.setSession(id, { turnNavigation: { intent, error: 'Reload the native Turn outline before navigating.' } }); return false; }
+    if (turn.ordinal > 0 && (!cut || cut.conversation_id !== destination.conversation)) { this.port.setSession(id, { turnNavigation: { intent, error: 'Reload the native Turn outline before navigating.' } }); return false; }
     if (anchored()) { this.port.setSession(id, { turnNavigation: { intent } }); return turn; }
     if (!cut || !Number.isSafeInteger(turn.ordinal) || turn.ordinal < 1) { this.port.setSession(id, { turnNavigation: { intent, error: 'The live Turn has no loaded native anchor.' } }); return false; }
     this.port.setSession(id, { turnNavigation: { intent, pending: key } });
     try {
-      const window = await this.window(id, view.target!.conversation_id, { type: 'turn_ordinal', ordinal: turn.ordinal, cut }, current);
+      const window = await this.window(id, destination.conversation, { type: 'turn_ordinal', ordinal: turn.ordinal, cut }, current);
       if (!current()) return false;
       if (!sameReadCut(window.cut, cut) || window.target_cursor !== cursor || !window.target || turnKey(window.target) !== key) throw new Error('Invalid native Turn window.');
-      const history = installTranscriptWindow(window, this.port.state().views[id]?.history);
+      const history = installTranscriptWindow(window, destination.history());
       if (!(history.page.entries ?? []).some(entry => entry.cursor === cursor)) throw new Error('This turn is outside the readable native history.');
-      this.port.setSession(id, { history, turnNavigation: { intent } });
+      destination.install(history, intent);
       return anchored() && current() ? turn : false;
     } catch (error) {
       if (current()) this.port.setSession(id, { turnNavigation: { intent, error: String(error) } });
@@ -202,32 +240,33 @@ export class ReadingNavigation {
   }
   /** Native owns the exact message position; one read installs a bounded window. */
   async navigateMessage(id: string, messageId: string, userCurrent: () => boolean = () => true) {
-    const view = this.port.state().views[id];
-    const observation = this.port.observe(id);
-    if (!view?.history || !observation || !userCurrent()) return false;
-    const authority = this.readingAuthority(id), intent = this.invalidateReading(id), target = observation.target;
-    const current = () => observation.current() && authority() && this.readingIntents.get(id) === intent && userCurrent();
+    const destination = this.destination(id);
+    if (!destination?.history() || !userCurrent()) return false;
+    const intent = this.invalidateReading(id);
+    const current = () => destination.current() && this.readingIntents.get(id) === intent && userCurrent();
     const anchored = () => {
+      const history = destination.history();
+      if (!history) return false;
       const latest = this.port.state().views[id];
-      if (!latest?.history) return false;
-      const snapshot = latest.snapshot;
+      const snapshot = destination.cold ? undefined : latest?.snapshot;
       if (snapshot?.inbound?.pending?.some(row => row.message.id === messageId)) return false;
-      const entries = transcriptPresentation(latest.history, snapshot?.transcript ?? { entries: [] });
+      const tail = destination.cold ? latest?.preview?.tail : snapshot?.transcript;
+      const entries = transcriptPresentation(history, tail ?? { entries: [] });
       if (entries.some(entry => entry.item.type === 'message' && entry.item.message.id === messageId)) return true;
-      return !latest.history.window && !!snapshot?.messages.some(message => message.id === messageId
+      return !history.window && !!snapshot?.messages.some(message => message.id === messageId
         && message.role !== 'tool' && (message.role !== 'user' || isPlainMessageKind(message.kind)));
     };
     if (anchored()) return current();
     this.port.setSession(id, { turnNavigation: { intent, pending: `message:${messageId}` } });
     try {
-      const window = await this.window(id, target.conversation_id, { type: 'message', id: messageId, cut: null }, current);
+      const window = await this.window(id, destination.conversation, { type: 'message', id: messageId, cut: null }, current);
       if (!current()) return false;
       const cursor = window.target_cursor, entries = window.page.entries ?? [];
       if (cursor == null || entries.length > HISTORY_PAGE_SIZE
         || !entries.some(entry => entry.cursor === cursor && entry.item.type === 'message' && entry.item.message.id === messageId)) throw new Error('Invalid native message window.');
-      const history = installTranscriptWindow(window, this.port.state().views[id]?.history);
+      const history = installTranscriptWindow(window, destination.history());
       if (!history.page.entries?.some(entry => entry.item.type === 'message' && entry.item.message.id === messageId)) throw new Error('The fork source message is outside the readable native history.');
-      this.port.setSession(id, { history, turnNavigation: { intent } });
+      destination.install(history, intent);
       return current() && !!anchored();
     } catch (error) {
       if (current()) this.port.setSession(id, { turnNavigation: { intent, error: String(error) } });

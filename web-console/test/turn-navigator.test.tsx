@@ -7,7 +7,7 @@ import { Server } from './fixture';
 import { installTurnNavigatorObserver } from './turn-navigator-fixture';
 import type { ObservedTurn, RuntimeClientSnapshot } from '../../protocol/app-server/v108';
 let server: Server;
-afterEach(() => { cleanup(); server?.client.disconnect(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); server?.client.disconnect(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 const turnsRequests = () => server.requests.filter(row => row.request.method === 'session/turns');
 const native = (n: number, prompt = `Prompt ${n}`): ObservedTurn => ({ id: { conversation_id: 'conversation-A', attempt_id: `native-${n}` }, ordinal: n, cursor: String(n), prompt, response: `Response ${n}` });
 const scroller = (ui: ReturnType<typeof render>) => ui.getByRole('navigation', { name: 'Turn navigation' }).firstElementChild as HTMLElement;
@@ -386,4 +386,83 @@ it('pointer leave retires a dispatched preview without publishing its page or er
  expect(fixture.ui.queryByRole('tooltip')).toBeNull();
  expect(server.client.getSnapshot().views.A.turnOutline).toBe(committed);
  expect(fixture.navigate).not.toHaveBeenCalled();
+});
+
+it.each(['0', '875'])('observed turns with inherited frontier %s load automatically only for local history', async inherited_through => {
+  installTurnNavigatorObserver();
+  server = new Server();
+  await server.connect();
+  server.idleHistory.add('A');
+  const cut = { conversation_id: 'conversation-A', through: '1000', journal: '1000', transcript: '1000', mutation_revision: '0', ledger_through: '0', surface_revision: '0', transcript_total: '0', pending_through: '0', pending_total: '0' };
+  server.snapshots.get('A')!.transcript.source_cut = { read: cut, inherited_through, ledger_through: '0', surface_revision: '0', transcript_total: '0' };
+  server.handlers.set('session/turns', () => ({ type: 'conversation_turns', page: { cut, offset: 0, total: '2', turns: [native(1), native(2)] } }));
+  server.held.add('session/turns');
+  await server.client.browseHistory('A', () => true);
+  await vi.waitFor(() => expect(server.client.getSnapshot().views.A.preview?.history.loading).toBe(false));
+  const navigate = vi.fn();
+  const rail = (key: number) => <TurnNavigator key={key} client={server.client} sessionId="A" onNavigate={navigate}/>;
+  const ui = await act(async () => render(rail(0)));
+  if (inherited_through !== '0') {
+    const open = ui.getByRole('button', { name: 'Turn navigation' });
+    act(() => open.focus());
+    expect(turnsRequests()).toHaveLength(0);
+    await act(async () => fireEvent.click(open));
+    expect(ui.getByRole('button', { name: 'Loading turns…' }).hasAttribute('disabled')).toBe(true);
+  }
+  const request = await server.waitFor('session/turns', 1);
+  expect(request.params).toMatchObject({ node_id: 'node-A', limit: 64 });
+  await act(async () => ui.rerender(rail(1)));
+  await act(async () => server.reply(request));
+  await act(async () => ui.rerender(rail(2)));
+  fireEvent.click(await ui.findByRole('button', { name: 'Jump to turn 1' }));
+  expect(navigate).toHaveBeenCalledExactlyOnceWith({ turn: native(1), cut });
+  expect(turnsRequests()).toHaveLength(1);
+  if (inherited_through === '0') {
+    server.held.delete('session/turns');
+    server.handlers.set('session/turns', () => ({ type: 'conversation_turns', page: { cut: { ...cut, mutation_revision: '1' }, offset: 0, total: '2', turns: [native(1), native(2)] } }));
+    await act(async () => { await server.client.refreshTurns('A'); });
+    expect(turnsRequests()).toHaveLength(2);
+    await act(async () => ui.rerender(rail(3)));
+    expect(turnsRequests()).toHaveLength(3);
+  }
+  expect(server.requests.filter(row => row.request.method === 'thread/resume')).toEqual([]);
+});
+
+it('keeps the observed tail located across outline jumps only at its original cut', async () => {
+  installTurnNavigatorObserver();
+  server = new Server();
+  await server.connect();
+  server.idleHistory.add('A');
+  const cut = { conversation_id: 'conversation-A', through: '1000', journal: '1000', transcript: '1000', mutation_revision: '0', ledger_through: '0', surface_revision: '0', transcript_total: '0', pending_through: '0', pending_total: '0' };
+  server.snapshots.get('A')!.transcript.source_cut = { read: cut, inherited_through: '0', ledger_through: '0', surface_revision: '0', transcript_total: '0' };
+  server.snapshots.get('A')!.transcript.entries = [277, 300].map(n => ({
+    cursor: String(n), item: { type: 'message', message: { role: 'assistant', id: `m${n}`, content: [{ type: 'text', text: `answer ${n}` }] } },
+    turn_process: { ...native(n).id, final_message_id_deferred: false, control_cursor: String(n), message_count: 1, tool_call_count: 0, outcome: 'completed' },
+  }));
+  let revision = '0';
+  server.handlers.set('session/turns', request => {
+    if (request.method !== 'session/turns') throw Error('outline method');
+    const offset = request.params.offset ?? 256;
+    const turns = Array.from({ length: Math.min(64, 300 - offset) }, (_, i) => native(offset + i + 1));
+    return { type: 'conversation_turns', page: { cut: { ...cut, mutation_revision: revision }, offset, total: '300', turns } };
+  });
+  await server.client.browseHistory('A', () => true);
+  await vi.waitFor(() => expect(server.client.getSnapshot().views.A.preview?.history.loading).toBe(false));
+  const navigate = navigationIntent();
+  const rail = (n: number) => <TurnNavigator client={server.client} sessionId="A" active={`turn:["conversation-A","native-${n}"]`} onNavigate={navigate}/>;
+  const ui = await act(async () => render(rail(300)));
+  const current = () => [...ui.container.querySelectorAll('[aria-current="true"]')].map(mark => mark.getAttribute('data-turn-ordinal'));
+  await waitFor(() => expect(current()).toEqual(['300']));
+  for (const ordinal of [1, 90]) {
+    await act(async () => { await server.client.navigateTurn('A', ordinal); });
+    ui.rerender(rail(ordinal));
+    await waitFor(() => expect(current()).toEqual([String(ordinal)]));
+    ui.rerender(rail(277));
+    await waitFor(() => expect(current()).toEqual(['277']));
+  }
+  expect(turnsRequests()).toHaveLength(3);
+  revision = '1';
+  await act(async () => { await server.client.refreshTurns('A'); });
+  expect(current()).toEqual([]);
+  expect(server.requests.filter(row => row.request.method === 'thread/resume')).toEqual([]);
 });

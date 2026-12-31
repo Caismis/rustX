@@ -426,7 +426,6 @@ impl AppServerConnection {
                 Ok(MethodResult::SessionSummary { summary })
             }
             Method::SessionRead { session_id } => {
-                use crate::local_runtime::session_runtime_manager::status::ThreadRuntimeStatus;
                 let session = self
                     .sessions
                     .read_session(&session_id)
@@ -444,17 +443,8 @@ impl AppServerConnection {
                     && self
                         .host
                         .manager()
-                        .thread_status(
-                            session.active_conversation_id.clone(),
-                            StatusRead::Immediate,
-                        )
-                        .await
-                        .is_ok_and(|entry| {
-                            matches!(
-                                entry.status,
-                                ThreadRuntimeStatus::NotLoaded | ThreadRuntimeStatus::Idle
-                            )
-                        });
+                        .can_browse_history(session.active_conversation_id.clone())
+                        .await;
                 Ok(MethodResult::Session {
                     session,
                     idle_history,
