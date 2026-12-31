@@ -12,10 +12,10 @@ import * as progressive from '../src/app/components/documents/geometry/progressi
 import type { GeometrySource } from '../shared/geometry-source';
 import { WorkspaceHostError } from '../shared/workspaces/host';
 const graphics = vi.hoisted(() => vi.fn(() => ({ dispose: vi.fn() })));
-const imports = vi.hoisted(() => ({ pending: [] as { resolve: (value: unknown) => void; reject: (reason: unknown) => void }[], cad: [] as { stage: (stage: GeometryImportStage) => void; resolve: (value: unknown) => void }[], mounts: [] as { fit: ReturnType<typeof vi.fn>; setOutlines: ReturnType<typeof vi.fn>; setProjection: ReturnType<typeof vi.fn>; setNavigationMode: ReturnType<typeof vi.fn>; focusAxis: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn>; publish: (patch: unknown) => void; pending?: unknown; saved?: unknown; flush: ReturnType<typeof vi.fn> }[] }));
+const imports = vi.hoisted(() => ({ pending: [] as { resolve: (value: unknown) => void; reject: (reason: unknown) => void }[], cad: [] as { stage: (stage: GeometryImportStage) => void; resolve: (value: unknown) => void; progressive: boolean }[], mounts: [] as { fit: ReturnType<typeof vi.fn>; setOutlines: ReturnType<typeof vi.fn>; setProjection: ReturnType<typeof vi.fn>; setNavigationMode: ReturnType<typeof vi.fn>; focusAxis: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn>; publish: (patch: unknown) => void; pending?: unknown; saved?: unknown; flush: ReturnType<typeof vi.fn> }[] }));
 vi.mock('../src/app/components/documents/geometry/glb', () => ({ importGlb: () => new Promise((resolve, reject) => { imports.pending.push({ resolve, reject }); }) }));
 vi.mock('../src/app/components/documents/geometry/parse', () => ({
-  parseGeometry: (_bytes: unknown, _format: unknown, _signal: unknown, stage: (stage: GeometryImportStage) => void) => new Promise(resolve => { imports.cad.push({ stage, resolve }); }),
+  parseGeometry: (_bytes: unknown, _format: unknown, _signal: unknown, stage: (stage: GeometryImportStage) => void, _take: unknown, lod: unknown) => new Promise(resolve => { imports.cad.push({ stage, resolve, progressive: typeof lod === 'function' }); }),
   parseGeometryStream: (source: GeometrySource, signal: AbortSignal) => source.consume({ start() {}, chunk() {} }, signal),
 }));
 vi.mock('../src/app/components/documents/geometry/viewport', () => ({ prepareGeometryGraphics:graphics,mountGeometry: (_element: unknown, _object: unknown, _bounds: unknown, saved: unknown, _labels: unknown, publish: (patch: unknown) => void) => {
@@ -259,6 +259,18 @@ it('does not reimport the same copy after background time or unrelated view-stat
     ui.rerender(<GeometryPreview {...props} visible viewState={{ bodyScrollTop: 17 }}/>);
     expect(imports.pending).toHaveLength(1); expect(imports.mounts).toHaveLength(1); expect(source.disposed).not.toHaveBeenCalled();
   } finally { vi.useRealTimers(); }
+});
+
+it.each([
+  { visible: true, copyId: 'copy', hidden: ['0.1'], expected: false },
+  { visible: true, copyId: 'copy', hidden: [], isolation: { target: '0', hidden: [] }, expected: false },
+  { visible: true, copyId: 'copy', hidden: [], section: { enabled: true, axis: 'z' as const, offset: 0, reversed: false }, expected: false },
+  { visible: false, copyId: 'copy', hidden: [], expected: false },
+  { visible: true, copyId: 'old', hidden: ['0.1'], expected: true },
+  { visible: true, copyId: 'copy', hidden: [], expected: true },
+])('requests a whole CAD tier only when it can represent the opening view ($copyId, visible=$visible, hidden=$hidden)', ({ visible, expected, ...geometry }) => {
+  render(<GeometryPreview bytes={new Uint8Array([1])} name="cube.step" copyId="copy" visible={visible} signal={new AbortController().signal} current={() => true} viewState={{ geometry }} onViewStateChange={vi.fn()} onGeometryRetire={vi.fn()}/>);
+  expect(imports.cad[0].progressive).toBe(expected);
 });
 
 it.each(['body', 'external'] as const)('hidden provisional completion leaves %s focus untouched', async focus => {

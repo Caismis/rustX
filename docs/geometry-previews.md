@@ -66,7 +66,10 @@ overlap after explicit demand. Before a real mesh is ready, the viewer displays
 its actual loading stage rather than inventing a model picture.
 CAD refinement operates on the entire model at each level of detail (LOD).
 The Worker parses the source once, then attempts a complete coarse model before
-the final tessellation. The shared CAD adapter selects this policy for STEP,
+the final tessellation when the opening view can show the whole model. Hidden
+viewers and retained copies with hidden parts, isolation or a section request
+only the final tessellation. A coarse view would otherwise briefly reveal
+parts the user hid. The shared CAD adapter uses this policy for STEP,
 IGES and BREP. Coarse precision uses a bounding-box deflection ratio of 0.02 and
 an angular deflection of 1.0 radian; final precision retains 0.001 and 0.5.
 Each published level contains
@@ -354,7 +357,16 @@ the error bound, or use an unbounded/unsupported projection draw the original
 geometry. The bound is independent of the motion drawing-buffer pixel ratio.
 This is a display approximation, not a replacement for the admitted model.
 
-Large binary STL first attempts exact retriangulation of consecutive axis-planar,
+During stream decoding, large uncolored binary STL can combine pairs of triangles
+that tile axis-aligned rectangles. Each pair must share a diagonal with consistent
+winding and identical authored normals. Adjacent rectangles merge only along a
+complete common edge with matching normals. After source validation, a complete
+surface within the whole-model limits can be displayed while the receiver
+validates the original mesh in short tasks. This surface also qualifies for
+motion during a cut. No partial file can supply a picture.
+
+For other large binary STL inputs, background preparation first attempts exact
+retriangulation of consecutive axis-planar,
 constant-normal runs in the already owned source buffer. Every source triangle
 must have the same nonzero robust orientation within its run. A fixed-capacity
 directed-edge table cancels opposite edges; the complete remaining boundary must
@@ -438,7 +450,13 @@ restores the uncut view. Those boxes can extend past the retained surfaces, so
 a cut can also leave an empty view without this report.
 The plane is copy-bound inert state. It is retained for the same copy through
 parking and layout changes, and a refreshed copy starts with the toggle off.
-Section interaction and navigation use original surfaces throughout a cut.
+Picking always uses the original mesh. Above 20,000 triangles, the receiver
+builds bounds for contiguous blocks of 512 triangles and joins up to 16 blocks
+per parent. Instances share the hierarchy. A ray tests candidate ranges in
+source order, keeping the original material and occurrence identities.
+During section motion, the viewer can omit blocks completely outside the cut
+on unshared single-group meshes within the draw budget. Certified rectangular
+surfaces can replace the original for motion. Settled frames use the original.
 Whole-model approximations provide no section-boundary guarantee, so section
 controls become available after original geometry arrives and a sectioned
 retained copy waits for that geometry when remounted. Plane changes reuse the
@@ -570,10 +588,11 @@ and the receiver's independent admission. The original absolute parser deadline
 includes reading and is never renewed by a chunk acknowledgement. GLB and native
 CAD still assemble one exact-size complete input buffer before parsing.
 
-Eligible large uncolored binary STL retains one bounded raw copy inside the
-Worker for the existing exact moving-view proof after first GPU readiness.
-It fills that buffer during incremental decoding. Worker retirement releases
-this optional backing together with the decoded data. Small sources can also
+The streaming rectangle check uses the decoded positions and normals directly.
+If a pair fails the check or exceeds the output budget, the Worker rebuilds
+only the STL records needed for background preparation from the decoded prefix
+and appends incoming bytes. This buffer stays within the source size limit.
+Worker retirement releases it. Small sources can also
 fill the existing owner's bounded raw-copy cache while decoding proceeds; that
 cache is published only after final validation. A completed cached stream can
 replay acknowledged pages after reauthorization without rereading a changed

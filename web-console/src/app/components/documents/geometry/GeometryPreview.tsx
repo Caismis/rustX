@@ -72,24 +72,23 @@ export default function GeometryPreview({ bytes, source, name, previewFormat, co
     void (async () => {
       let object: Object3D, bounds: Box3, displayStart: number, prepared = Promise.resolve(), startPreview: (() => void) | undefined;
       const retained = latest.current.viewState.geometry;
-      // A whole-model approximation has no section-boundary error bound.
-      // Wait for originals when reopening a retained, already sectioned copy.
-      const sectioned = retained?.copyId === copyId && retained.section?.enabled;
+      const previous = retained?.copyId === copyId ? retained : undefined;
+      const wholeModel = !previous?.section?.enabled && !previous?.hidden?.length && !previous?.isolation;
       const graphicsLost = () => { const publish = live(); retire(); if (publish) setState({ error: 'webgl' }); };
       if (format === 'glb') stage('importing');
       const streaming = source && format === 'stl';
-      const onLod = sectioned ? undefined : (lod: GeometryLod) => {
+      const progressiveFormat = format === 'stl' ? streaming : format !== 'glb';
+      const onLod = progressiveFormat && wholeModel && latest.current.visible !== false ? (lod: GeometryLod) => {
         if (live() && progressive) progressive.add(lod); else lod.dispose();
-      };
+      } : undefined;
       const pending = streaming ? parseGeometryStream(source, controller.signal, stage, onLod) : format === 'glb' ? importGlb(bytes!, controller.signal, previewFormat === 'glb')
-        : parseGeometry(bytes!, format, controller.signal, stage, () => live() ? takeSource?.() : undefined, format === 'stl' ? undefined : onLod);
+        : parseGeometry(bytes!, format, controller.signal, stage, () => live() ? takeSource?.() : undefined, onLod);
       void pending.catch(() => {});
       try { graphics = prepareGeometryGraphics(format !== 'glb', graphicsLost, { visible: latest.current.visible }); }
       catch (error) { void pending.then(value => value.dispose(), () => {}); throw error; }
-      if ((streaming || format !== 'glb' && format !== 'stl') && onLod) {
-        const props = latest.current;
+      if (onLod) {
         progressive = progressivePresentation({ visible: latest.current.visible, container: container.current!, graphics, current: live, copyId, labels: () => latest.current.t,
-          saved: props.viewState.geometry?.copyId === copyId ? props.viewState.geometry : undefined,
+          saved: previous,
           mounted: view => { provisional = view; active.current = view ?? mounted; if (view) setState(value => ({ ...value, navigationMode: view.navigationMode })); },
           displayed: () => { if (live()) setState(value => ({ ...value, preview: true })); }, failed,
         });
