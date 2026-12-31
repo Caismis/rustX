@@ -386,9 +386,9 @@ it('hides the selection with H, everything else with Shift+H and reveals all wit
   await keypad(f, 'KeyH', { altKey: true }); expect(f.changed.mock.lastCall![0].hidden).toEqual([]);
   await keypad(f, 'KeyH', { shiftKey: true }); expect(f.changed.mock.lastCall![0].hidden).toEqual(['0.0']); expect(f.changed.mock.lastCall![0].selected).toBe('0.1');
 });
+const gizmo = (target: EventTarget, type: string, x: number, buttons = type === 'pointerup' ? 0 : 1) => target.dispatchEvent(new PointerEvent(type, { pointerId: 1, isPrimary: true, button: 0, buttons, clientX: x, clientY: 50, bubbles: true }));
 it('orbits about Z by dragging the navigation gizmo and publishes once at release', async () => {
-  const f = mount(), disc = f.canvas.parentElement!.querySelector('svg > circle')!;
-  const pointer = (target: EventTarget, type: string, x: number) => target.dispatchEvent(new PointerEvent(type, { pointerId: 1, isPrimary: true, button: 0, clientX: x, clientY: 50, bubbles: true }));
+  const f = mount(), disc = f.canvas.parentElement!.querySelector('svg > circle')!, pointer = gizmo;
   const before = await keypad(f, 'Numpad1'); f.changed.mockClear();
   pointer(disc, 'pointerdown', 50); pointer(document, 'pointermove', 170);
   pointer(document, 'pointerup', 170);
@@ -396,4 +396,18 @@ it('orbits about Z by dragging the navigation gizmo and publishes once at releas
   const eye = new Vector3().fromArray(pose.position).sub(new Vector3().fromArray(pose.target)).normalize();
   // 120px of a 480px viewport turns a quarter, as a canvas orbit drag does.
   expect(eye.distanceTo(new Vector3(-1, 0, 0))).toBeLessThan(1e-9); expect(pose.up).toEqual([0, 0, 1]); expect(pose.target).toEqual(before.target.toArray());
+});
+it.each<[string, (f: ReturnType<typeof mount>) => void]>([
+  ['the viewer hides', f => { f.view.setVisible(false); f.view.setVisible(true); }],
+  ['the owner window blurs', () => window.dispatchEvent(new Event('blur'))],
+  ['the pointer is released outside the window', () => gizmo(document, 'pointermove', 110, 0)],
+  ['the viewer disposes', f => f.view.dispose()],
+])('retires a gizmo drag when %s', async (_case, retire) => {
+  const f = mount(), disc = f.canvas.parentElement!.querySelector('svg > circle')!;
+  await keypad(f, 'Numpad1');
+  gizmo(disc, 'pointerdown', 50); gizmo(document, 'pointermove', 110);
+  retire(f); await Promise.resolve(); vi.advanceTimersByTime(200); f.changed.mockClear();
+  gizmo(document, 'pointermove', 290); gizmo(document, 'pointerup', 290);
+  await Promise.resolve(); vi.advanceTimersByTime(200);
+  expect(f.changed).not.toHaveBeenCalled();
 });

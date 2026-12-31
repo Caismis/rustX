@@ -52,16 +52,18 @@ export function createAxisNavigation(container: HTMLElement, labels: AxisLabels,
   const press = (event: PointerEvent) => {
     if (disposed || drag || !event.isPrimary || event.button !== 0) return;
     drag = { id: event.pointerId, x: event.clientX, y: event.clientY, started: false }; dragged = false;
-    owner.addEventListener('pointermove', move, true); owner.addEventListener('pointerup', release, true); owner.addEventListener('pointercancel', release, true);
+    owner.addEventListener('pointermove', move, true); owner.addEventListener('pointerup', release, true); owner.addEventListener('pointercancel', release, true); owner.defaultView?.addEventListener('blur', stop);
   };
   const move = (event: PointerEvent) => {
     if (event.pointerId !== drag?.id) return;
+    // A release outside the owner window can arrive only as a buttonless move.
+    if (!(event.buttons & 1)) { stop(); return; }
     const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
     if (!drag.started) { if (dx ** 2 + dy ** 2 <= 16) return; drag.started = true; actions.orbitStart(); }
     drag.x = event.clientX; drag.y = event.clientY; actions.orbit(dx, dy);
   };
   const stop = () => {
-    owner.removeEventListener('pointermove', move, true); owner.removeEventListener('pointerup', release, true); owner.removeEventListener('pointercancel', release, true);
+    owner.removeEventListener('pointermove', move, true); owner.removeEventListener('pointerup', release, true); owner.removeEventListener('pointercancel', release, true); owner.defaultView?.removeEventListener('blur', stop);
     const started = drag?.started; drag = undefined;
     if (started) { dragged = true; actions.orbitEnd(); }
   };
@@ -71,6 +73,8 @@ export function createAxisNavigation(container: HTMLElement, labels: AxisLabels,
   relabel(labels); container.append(element);
   return {
     element, relabel,
+    /** Ends a press or drag, as a release would. */
+    cancel: stop,
     get focusedAxis() { return disposed ? undefined : axes.find(control => control.group === container.ownerDocument.activeElement)?.axis; },
     focusAxis(axis: GeometryAxis) { if (!disposed) axes.find(control => control.axis === axis)?.group.focus({ preventScroll: true }); },
     update(camera: Camera, side: number) {

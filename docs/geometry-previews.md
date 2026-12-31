@@ -148,8 +148,10 @@ Three enlarged SVG arrows supply orientation and navigation, with no visible
 signed coordinate labels. Activate an arrow to align its positive axis; activate
 it again to reverse the view. As in Blender, dragging anywhere on the gizmo
 orbits on the turntable at the canvas drag speed. A press becomes a drag after
-four CSS pixels, and a drag never activates the arrow under its release. Manual orbit updates the next action from the
-actual camera direction. All six axis views use orthographic projection from
+four CSS pixels, and a drag never activates the arrow under its release. A
+drag ends at release, including a release outside the window, and when the
+window loses focus or the viewer hides or closes. Manual orbit updates the next
+action from the actual camera direction. All six axis views use orthographic projection from
 the gizmo, menu or keypad. As in Blender's default Auto Perspective, an axis
 view entered from perspective returns to perspective on the next orbit or on
 Isometric. A projection chosen in the View menu or with Numpad 5 stays. An

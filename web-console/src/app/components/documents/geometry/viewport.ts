@@ -532,7 +532,7 @@ export function mountGeometry(container: HTMLElement, object: Object3D, bounds: 
       cancelAnimationFrame(frame); frame = 0; cancelAnimationFrame(presentationFrame); presentationFrame = 0;
       clearTimeout(fenceRecheck); fenceRecheck = undefined; sectionDrawDeadline = -Infinity;
       clearTimeout(refinement); refinement = undefined; clearTimeout(publication); publication = undefined;
-      input.cancel(); interacting = false; options?.onInteraction?.(false);
+      input.cancel(); navigation.cancel(); interacting = false; options?.onInteraction?.(false);
       return;
     }
     resolution.removeEventListener('change', resolutionChanged); watchResolution();

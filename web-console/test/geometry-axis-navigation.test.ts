@@ -106,7 +106,7 @@ it('supports Enter and Space, updates localized action names, and retires its co
 
 it('orbits by dragging the gizmo past four pixels and does not activate the released arrow', () => {
   const f = mount(); f.navigation.update(camera([1, -1, 1]), 144);
-  const pointer = (target: EventTarget, type: string, x: number, y: number) => target.dispatchEvent(new PointerEvent(type, { pointerId: 1, isPrimary: true, button: 0, clientX: x, clientY: y, bubbles: true }));
+  const pointer = (target: EventTarget, type: string, x: number, y: number) => target.dispatchEvent(new PointerEvent(type, { pointerId: 1, isPrimary: true, button: 0, buttons: type === 'pointerup' ? 0 : 1, clientX: x, clientY: y, bubbles: true }));
   const disc = f.container.querySelector('svg > circle')!;
   pointer(disc, 'pointerdown', 50, 50); pointer(document, 'pointermove', 52, 51);
   expect(f.actions.orbitStart).not.toHaveBeenCalled();
