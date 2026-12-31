@@ -145,7 +145,7 @@ fn state(
                 .ok_or_else(|| storage("Scheduled start missing after admission"))?;
             Ok(match head.state {
                 ScheduledWorkflowState::Accepted { .. } => DeliveryState::Ready,
-                ScheduledWorkflowState::Claimed { .. } => DeliveryState::Running,
+                ScheduledWorkflowState::Claimed { .. } => DeliveryState::Claimed,
                 ScheduledWorkflowState::Settled { .. } => DeliveryState::Finished,
             })
         }

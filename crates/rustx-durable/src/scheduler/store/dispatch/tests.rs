@@ -72,6 +72,59 @@ fn applied(result: ScheduleCommandResult) -> ScheduleValue {
 }
 
 #[test]
+fn fixed_targets_page_distinct_sessions_across_definitions_and_dispatches() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SchedulerStore::open(&dir.path().join("scheduler.sqlite3")).unwrap();
+    let run = |source: &ScheduleContext, command: ScheduleCommand| {
+        applied(
+            store
+                .command(
+                    source,
+                    &command,
+                    &Minute(0),
+                    &ScheduleCommandAuthority::RuntimeControl,
+                    None,
+                    None,
+                )
+                .unwrap(),
+        )
+    };
+    let shared = context();
+    let missing = context();
+    let paused = context();
+    run(&shared, create("first", SessionTarget::ThisSession));
+    run(&shared, create("second", SessionTarget::ThisSession));
+    run(&missing, create("missing", SessionTarget::ThisSession));
+    let value = run(&paused, create("paused", SessionTarget::ThisSession));
+    run(&paused, edit("pause", &value, json!({"active":false})));
+    run(&shared, create("new", SessionTarget::New));
+    assert!(
+        store
+            .target_deleted(&missing.binding.session_id, Minute(0).now())
+            .unwrap()
+    );
+
+    let mut expected = vec![shared.binding.session_id, paused.binding.session_id];
+    for _ in 0..3 {
+        let claim = store.claim_due(Minute(1).now(), || false).unwrap().unwrap();
+        if claim.target == ScheduleTarget::New {
+            expected.push(claim.target_session_id);
+        }
+    }
+    assert_eq!(expected.len(), 3);
+    expected.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    assert_eq!(store.fixed_targets("", 0).unwrap(), [] as [SessionId; 0]);
+    let first = store.fixed_targets("", 2).unwrap();
+    assert_eq!(first, expected[..2]);
+    let second = store.fixed_targets(first[1].as_str(), 2).unwrap();
+    assert_eq!(second, expected[2..]);
+    assert_eq!(
+        store.fixed_targets(second[0].as_str(), 2).unwrap(),
+        [] as [SessionId; 0]
+    );
+}
+
+#[test]
 fn invalid_input_and_retried_sibling_creates_leave_two_human_request_receipts() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("scheduler.sqlite3");

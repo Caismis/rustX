@@ -772,7 +772,7 @@ async fn joining_manual_tail_fences_every_admission_until_the_join_publishes() {
         "the mailbox is empty: human-input priority cannot refuse this reservation"
     );
     assert!(
-        runtime.inner.reserve_scheduled_start(|_| true).is_none(),
+        runtime.inner.reserve_scheduled_start().is_none(),
         "scheduled reservation is fenced by the unreaped tail"
     );
     let admitted_before = runtime.inner.lock_state().foreground.admitted_attempts;
@@ -1587,7 +1587,7 @@ async fn a_mutated_generation_between_prep_and_claim_refuses_the_stale_claim() {
     let runtime = fixture.runtime.clone();
     let reservation = runtime
         .inner
-        .reserve_scheduled_start(|_| true)
+        .reserve_scheduled_start()
         .expect("the admitted start is reserved");
     let snapshot = ScheduledSnapshot {
         resources: reservation.resources.clone(),

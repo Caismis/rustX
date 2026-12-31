@@ -4,9 +4,9 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use futures_util::FutureExt;
 
 use super::lifecycle::{
-    QuiescenceSource, ScheduledWorkflowOutcome, ScheduledWorkflowOwnerRetirement,
-    ScheduledWorkflowQuiescence, ScheduledWorkflowSettlement, ScheduledWorkflowStart,
-    ScheduledWorkflowStartId, ScheduledWorkflowState, bounded_reason,
+    QuiescenceSource, ScheduledWorkflowHead, ScheduledWorkflowOutcome,
+    ScheduledWorkflowOwnerRetirement, ScheduledWorkflowQuiescence, ScheduledWorkflowSettlement,
+    ScheduledWorkflowStart, ScheduledWorkflowStartId, ScheduledWorkflowState, bounded_reason,
 };
 use super::{ScheduledWorkflowPreparation, ScheduledWorkflowPreparationError as PreparationError};
 use crate::capabilities::CapabilityCoordinator;
@@ -194,26 +194,46 @@ impl ScheduledExecutor {
         submitted.expect("reconcile_scheduled returns one of owner probe or ownerless result")
     }
 
-    #[allow(clippy::too_many_lines)]
+    pub(crate) fn next_accepted(
+        &self,
+        pending: Vec<ScheduledWorkflowHead>,
+        retry_at: &mut Option<u64>,
+    ) -> Option<ScheduledWorkflowHead> {
+        let mut retries = self.retries.lock().expect("scheduled retries poisoned");
+        retries.retain(|id, _| pending.iter().any(|head| &head.id == id));
+        let utc = self.clock.now();
+        let now = self.monotonic_clock.now_millis();
+        let mut earliest: Option<u64> = None;
+        for head in pending {
+            let ScheduledWorkflowState::Accepted { retry_after, .. } = head.state else {
+                continue;
+            };
+            let deadline = if let Some(deadline) = retries.get(&head.id) {
+                *deadline
+            } else if let Some(after) = retry_after {
+                let remaining = (after - utc).to_std().unwrap_or_default();
+                let millis =
+                    u64::try_from(remaining.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX);
+                let at = now.saturating_add(millis);
+                retries.insert(head.id.clone(), at);
+                at
+            } else {
+                return Some(head);
+            };
+            if deadline <= now {
+                return Some(head);
+            }
+            earliest = Some(earliest.map_or(deadline, |at| at.min(deadline)));
+        }
+        *retry_at = earliest;
+        None
+    }
+
     pub(crate) fn admit_next(self: &Arc<Self>) -> bool {
         let Some(runtime) = self.runtime() else {
             return false;
         };
-        let now = self.monotonic_clock.now_millis();
-        if let Ok(pending) = self.store.scheduled_workflow_pending(256) {
-            self.retries
-                .lock()
-                .expect("scheduled retries poisoned")
-                .retain(|id, _| pending.iter().any(|head| &head.id == id));
-        }
-        let retries = &self.retries;
-        let Some(reservation) = runtime.reserve_scheduled_start(|id| {
-            retries
-                .lock()
-                .expect("scheduled retries poisoned")
-                .get(id)
-                .is_none_or(|at| *at <= now)
-        }) else {
+        let Some(reservation) = runtime.reserve_scheduled_start() else {
             return false;
         };
         let executor = self.clone();

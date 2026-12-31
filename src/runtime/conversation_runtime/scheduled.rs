@@ -45,16 +45,18 @@ pub(crate) struct ScheduledOwnerProbe {
 }
 
 impl RuntimeInner {
-    pub(crate) fn reserve_scheduled_start(
-        &self,
-        retry_ready: impl Fn(&ScheduledWorkflowStartId) -> bool,
-    ) -> Option<ScheduledReservation> {
+    pub(crate) fn reserve_scheduled_start(&self) -> Option<ScheduledReservation> {
         use crate::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowState;
         let mut state = self.lock_state();
+        state.foreground.scheduled_retry_at = None;
+        if state.config.configuration_commit_waiting {
+            state.config.configuration_admission_deferred = true;
+            self.wake.eligibility.notify_one();
+            return None;
+        }
         if !self.lifecycle.is_running()
             || state.foreground.slot.is_foreground_active()
             || state.foreground.manual_tail.is_unreaped()
-            || state.config.configuration_commit_waiting
             || self.durability_gate.is_failed()
             || self.store.admission_stopped().unwrap_or(true)
         {
@@ -74,10 +76,8 @@ impl RuntimeInner {
             return None;
         }
         let next = recovered.or_else(|| {
-            pending.into_iter().find(|head| {
-                matches!(&head.state, ScheduledWorkflowState::Accepted { .. })
-                    && retry_ready(&head.id)
-            })
+            self.scheduled_executor
+                .next_accepted(pending, &mut state.foreground.scheduled_retry_at)
         })?;
         if next.binding != binding {
             return None;

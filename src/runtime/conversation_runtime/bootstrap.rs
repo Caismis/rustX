@@ -861,6 +861,7 @@ impl ConversationRuntime {
                 admitted_attempts: 0,
                 latest_settlement: None,
                 retained_inbox: None,
+                scheduled_retry_at: None,
                 job_batch_until: None,
                 one_shot_cancel: None,
             },
@@ -1273,6 +1274,10 @@ impl ConversationRuntime {
             });
         }
         if !self.inner.scheduled_executor.admit_next() {
+            let retry_at = self.inner.lock_state().foreground.scheduled_retry_at;
+            if retry_at.is_some() {
+                self.inner.wake.eligibility.notify_one();
+            }
             self.inner.admit_next_attempt();
         }
     }

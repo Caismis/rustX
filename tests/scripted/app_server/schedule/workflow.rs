@@ -481,12 +481,18 @@ async fn scheduler85_total_deadline_settles_scheduled_review_without_an_attempt(
     scheduled_review(2).await;
 }
 
-async fn reopened_workflow(claim_before_reopen: bool) {
+#[derive(Clone, Copy)]
+enum Reopen {
+    Claimed,
+    Waiting,
+    ChangedProgram,
+}
+
+async fn reopened_workflow(case: Reopen) {
     bounded(async {
         let mut f = Fixture::with_session_count(None, 1).await;
         f.install_scheduled_workflow("Before interruption");
-        let clock = Clock::new();
-        f.manager.schedule_clock = clock.clone();
+        let (clock, _, mut waiting) = manual_driver(&mut f);
         let resident = f.load(0).await.unwrap().unwrap();
         let created = scheduled(&f).await;
         drop(resident);
@@ -507,7 +513,8 @@ async fn reopened_workflow(claim_before_reopen: bool) {
         else {
             panic!("cold acceptance")
         };
-        if claim_before_reopen {
+        let retry_after = clock.now() + Duration::seconds(2);
+        if matches!(case, Reopen::Claimed | Reopen::Waiting) {
             let access = f
                 .manager
                 .sessions
@@ -534,19 +541,22 @@ async fn reopened_workflow(claim_before_reopen: bool) {
                 ),
             )
             .unwrap();
-            let accepted = store.scheduled_workflow_get(&start.id).unwrap().unwrap();
-            let claim = store
-                .scheduled_workflow_claim(
-                    &start.id,
-                    accepted.contract.as_ref().unwrap(),
-                    "interrupted-native-owner",
-                    clock.now(),
-                )
-                .unwrap()
-                .unwrap();
-            drop(claim);
-            drop(store);
-            drop(access);
+            if matches!(case, Reopen::Claimed) {
+                let accepted = store.scheduled_workflow_get(&start.id).unwrap().unwrap();
+                store
+                    .scheduled_workflow_claim(
+                        &start.id,
+                        accepted.contract.as_ref().unwrap(),
+                        "interrupted-native-owner",
+                        clock.now(),
+                    )
+                    .unwrap()
+                    .unwrap();
+            } else {
+                store
+                    .scheduled_workflow_wait(&start.id, "dependency unavailable", retry_after)
+                    .unwrap();
+            }
         } else {
             let mut changed = review_definition(30);
             changed["description"] = serde_json::json!("Changed after acceptance");
@@ -568,52 +578,80 @@ async fn reopened_workflow(claim_before_reopen: bool) {
                 .unwrap()
                 .remove(&f.sessions[0].id);
         }
-        let resident = f.load(0).await.unwrap().unwrap();
-        let runtime = resident.inspect_runtime().unwrap();
+        let task = matches!(case, Reopen::Claimed).then(|| driver(&f));
+        let runtime = if task.is_some() {
+            waiting.changed().await.unwrap();
+            f.manager
+                .configuration_runtime(&f.sessions[0].id)
+                .expect("the driver must recover a claimed workflow without a client load")
+        } else {
+            f.load(0).await.unwrap().unwrap().inspect_runtime().unwrap()
+        };
+        if matches!(case, Reopen::Waiting) {
+            assert!(runtime.idle_epoch().is_ok(), "waiting must leave the foreground idle");
+            let waiting = runtime.tool_runtime().sqlite_store().scheduled_workflow_get(&start.id).unwrap().unwrap();
+            assert!(matches!(waiting.head.state, ScheduledWorkflowState::Accepted { retry_after: Some(at), .. } if at == retry_after));
+            clock.add(2);
+        }
         let view = finished(&f, &runtime, &start.id).await;
-        assert_eq!(
-            matches!(
-                view.start.state,
-                ScheduledWorkflowState::Settled {
-                    outcome: ScheduledWorkflowOutcome::OutcomeUnknown { .. },
-                    ..
-                }
-            ),
-            claim_before_reopen
-        );
-        if !claim_before_reopen {
-            assert!(
-                matches!(
-                    view.start.state,
-                    ScheduledWorkflowState::Settled {
-                        outcome: ScheduledWorkflowOutcome::RejectedBeforeStart { .. },
-                        ..
-                    }
-                ),
-                "{:?}",
-                view.start.state
-            );
+        let ScheduledWorkflowState::Settled {
+            outcome,
+            settled_at,
+        } = &view.start.state
+        else {
+            panic!("{:?}", view.start.state)
+        };
+        match case {
+            Reopen::Waiting => {
+                assert_eq!(*settled_at, retry_after);
+                assert_eq!(*outcome, ScheduledWorkflowOutcome::Completed);
+            }
+            Reopen::Claimed => assert!(matches!(
+                outcome,
+                ScheduledWorkflowOutcome::OutcomeUnknown { .. }
+            )),
+            Reopen::ChangedProgram => assert!(matches!(
+                outcome,
+                ScheduledWorkflowOutcome::RejectedBeforeStart { .. }
+            )),
         }
         assert_eq!(
             view.effects,
             [] as [crate::runtime::workflow::scheduled::lifecycle::ScheduledWorkflowEffect; 0]
         );
         assert!(!view.capacity_blocked && !view.deletion_blocked);
-        assert!(events(&runtime).iter().all(|event| !matches!(
-            event,
-            RuntimeEvent::AttemptStarted { .. } | RuntimeEvent::WorkflowStarted { .. }
-        )));
+        let history = events(&runtime);
+        assert!(
+            history
+                .iter()
+                .all(|event| !matches!(event, RuntimeEvent::AttemptStarted { .. }))
+        );
+        assert_eq!(
+            history
+                .iter()
+                .filter(|event| matches!(event, RuntimeEvent::WorkflowStarted { .. }))
+                .count(),
+            usize::from(matches!(case, Reopen::Waiting))
+        );
+        if let Some(task) = task {
+            f.host.begin_drain();
+            task.await.unwrap().unwrap();
+        }
         f.close().await;
     })
     .await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn scheduler85_reopened_claim_retires_without_executing_the_graph() {
-    reopened_workflow(true).await;
+    reopened_workflow(Reopen::Claimed).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scheduler85_reopened_wait_respects_retry_after_and_wakes_without_a_driver() {
+    reopened_workflow(Reopen::Waiting).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn scheduler85_changed_accepted_program_is_durably_rejected_before_execution() {
-    reopened_workflow(false).await;
+    reopened_workflow(Reopen::ChangedProgram).await;
 }
 
 async fn scheduled_native_effect(kind: ScheduledEffectKind) {

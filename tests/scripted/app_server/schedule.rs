@@ -692,6 +692,95 @@ async fn driver_scans_empty_inventory_without_activating_ordinary_runtime_or_hum
     .await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn target_reconciliation_repairs_a_missed_retirement_beyond_the_first_page() {
+    bounded(async {
+        use crate::local_runtime::session::deletion::SessionDeleteResult;
+        let mut f = Fixture::new().await;
+        let (clock, _, mut waiting) = manual_driver(&mut f);
+        let origin = &f.sessions[0];
+        let revision = super::deletion::deletion_revision(&f, 0).await;
+        assert!(matches!(
+            f.manager
+                .delete_session(&origin.id, &revision)
+                .await
+                .unwrap(),
+            SessionDeleteResult::Deleted { .. }
+        ));
+        let insert = |session_id| {
+            let context = ScheduleContext {
+                binding: ScheduleBinding {
+                    session_id,
+                    node_id: origin.active_node.clone(),
+                    conversation_id: origin.active_conversation_id.clone(),
+                },
+                settings: serde_json::Value::Null,
+                workspace_id: None,
+            };
+            receipt(
+                f.manager
+                    .scheduler
+                    .command(
+                        &context,
+                        &create(
+                            &f,
+                            context.binding.session_id.as_str(),
+                            SessionTarget::ThisSession,
+                        ),
+                        clock.as_ref(),
+                        &ScheduleCommandAuthority::RuntimeControl,
+                        None,
+                        None,
+                    )
+                    .unwrap(),
+            )
+        };
+        let missed = insert(origin.id.clone());
+        clock.add(60);
+        for i in 0..64 {
+            insert(SessionId::new(format!(
+                "ses_00000000-0000-7000-8000-{i:012}"
+            )));
+        }
+        let task = driver(&f);
+        waiting
+            .wait_for(|deadline| *deadline == 30_000)
+            .await
+            .unwrap();
+        let repaired = f.manager.scheduler.get(&missed.id).unwrap().unwrap();
+        assert_eq!(repaired.status, ScheduleStatus::Paused);
+        assert_eq!(repaired.last_error.unwrap().code, "missing_target");
+        assert_eq!(f.manager.schedule_driver_diagnostics().stores_visited, 0);
+        f.manager.schedule_stop.cancel();
+        task.await.unwrap().unwrap();
+        let other = &f.sessions[1];
+        let retarget = ScheduleCommand {
+            command_id: "retarget".into(),
+            mutation: ScheduleMutation::Edit(ScheduleEdit {
+                id: missed.id,
+                revision: repaired.revision,
+                action: ScheduleAction::Update,
+                title: None,
+                rrule: None,
+                target: Some(SessionTarget::ThisSession),
+                active: Some(true),
+                prompt: None,
+                workflow_id: None,
+                workflow_arguments: None,
+            }),
+        };
+        let resumed = receipt(
+            f.manager
+                .schedule_command(&other.id, &other.active_node, retarget)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(resumed.scheduled_at, missed.scheduled_at);
+        f.close().await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn lost_creation_hint_is_reconciled_from_an_empty_index_with_controlled_clocks() {
     bounded(async {
         use futures_util::FutureExt;

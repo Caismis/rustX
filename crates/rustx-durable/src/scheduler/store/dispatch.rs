@@ -350,10 +350,22 @@ impl SchedulerStore {
         Ok(changed)
     }
 
-    pub fn fixed_targets(&self) -> Result<Vec<SessionId>> {
+    pub fn fixed_targets(&self, after: &str, limit: u32) -> Result<Vec<SessionId>> {
         let connection = self.lock()?;
-        let mut statement = connection.prepare("SELECT DISTINCT session FROM definitions WHERE session IS NOT NULL AND coalesce(record->>'$.last_error.code','')<>'missing_target' UNION SELECT target FROM dispatches")?;
-        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        let mut statement = connection.prepare(
+            "WITH RECURSIVE targets(id) AS (
+                VALUES(?1)
+                UNION ALL
+                SELECT (
+                    SELECT session FROM definitions INDEXED BY schedule_fixed_target
+                    WHERE session > targets.id AND record->>'$.last_error.code' IS NOT 'missing_target'
+                    UNION ALL
+                    SELECT target FROM dispatches WHERE target > targets.id
+                    ORDER BY 1 LIMIT 1
+                ) FROM targets WHERE id IS NOT NULL
+            ) SELECT id FROM targets WHERE id > ?1 LIMIT ?2",
+        )?;
+        let rows = statement.query_map(params![after, limit], |row| row.get::<_, String>(0))?;
         rows.map(|row| Ok(serde_json::from_value(serde_json::Value::String(row?))?))
             .collect()
     }
