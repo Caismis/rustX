@@ -161,6 +161,16 @@ Board posts carry public discussion and summaries. A pin highlights an existing 
 
 Protect a portion of the total Fleet budget for coordination so that Member work cannot consume the capacity needed for escalation and reporting. The reserve counts toward the overall ceiling. Its size, spending rules and replenishment remain open.
 
+## ADR 014 · Members can deliver directly and review is optional
+
+**Accepted · 2026-12-31 · Organization / Role and Work management**
+
+A Member can return a result directly to the user or peer who requested it, or publish it to the agreed audience. A Coordinator may synthesize multiple results when useful. Its default intake role under ADR 009 gives it no exclusive delivery or sign-off right.
+
+Fleet requires neither a review stage nor a Coordinator turn to send a result or complete a Task. Anyone can ask for a check through ordinary collaboration. If the request explicitly calls for review, report whether it happened. Task completion, communication and acceptance remain separate. This preserves peer autonomy and keeps routine traffic out of the Coordinator's context.
+
+[Current tools](../../src/tools/native/fleet.rs) already separate public posts from Task changes. The [direct delivery examples](coordinator.md#technical-review-and-delivery) illustrate this distinction. No additional approval state or delivery tool is required by this decision.
+
 ## Research · Topology and direct contact
 
 **Background for ADRs 003–006 · 2026-12-30**
@@ -280,9 +290,9 @@ ADR 011 adopts selective involvement. Which exceptions trigger automatic reporti
 
 **Partially accepted · 2026-12-31 · Organization / Role, Context Engineering and Budget**
 
-The [Coordinator proposal](coordinator.md) covers five responsibilities. The Coordinator clarifies the objective, organizes work, maintains public information, handles exceptions and delivers findings to the user. Members communicate directly. A requester can register a wait for specific replies or a set of required reports. Runtime checks the explicit references. Specialists judge technical validity and the Coordinator explains the outcome against the objective.
+The [Coordinator proposal](coordinator.md) covers goal clarification, work organization, public information, exceptions and optional synthesis. A requester can watch for specific replies or a set of results. Specialists handle any requested technical checks.
 
-ADRs 009–013 record proposal items 3–4, 5–6, 7–8, 9 and 11 respectively. [Item 12 · Technical review and delivery](coordinator.md#technical-review-and-delivery) remains under review. ADR 007 already keeps specialist work outside the Coordinator. The proposal explains when to request an independent check, what the Coordinator can conclude from the findings and who may authorize adoption. None of those detailed rules is adopted here.
+ADRs 009–013 record proposal items 3–4, 5–6, 7–8, 9 and 11 respectively. ADR 014 replaces the proposed handoff through a reviewer and Coordinator in item 12. Authority over assignment, cancellation and public edits remains open.
 
 ## Deferred · Nested Fleets
 

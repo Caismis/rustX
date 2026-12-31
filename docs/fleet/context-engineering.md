@@ -6,7 +6,7 @@
 
 Keep one independent Root Session per member. Give that Session a short, task-specific brief when someone explicitly asks it to act. Let it fetch more evidence by reference. Give the human a task page where they can see the request, the revision used, the result and the next decision.
 
-Start with **one handoff that can be verified**. The Fleet's single dedicated Coordinator asks an implementer to change something, a reviewer checks the exact revision, and the Coordinator receives the outcome. [ADR 007](decisions.md#adr-007--each-fleet-has-exactly-one-dedicated-coordinator) limits the Coordinator's context, tools and hooks to coordination for the lifetime of the Fleet.
+Start with a direct handoff between two Members. One asks for a change and the other returns the result. [ADR 014](decisions.md#adr-014--members-can-deliver-directly-and-review-is-optional) makes review and Coordinator involvement optional. The example below includes an explicit request for a second check. [ADR 007](decisions.md#adr-007--each-fleet-has-exactly-one-dedicated-coordinator) limits the Coordinator's context, tools and hooks to coordination for the lifetime of the Fleet.
 
 Three questions have different answers throughout the design.
 
@@ -47,7 +47,7 @@ The first block below is the exact short inbound message. The second is proposed
 Update the input table. Return a versioned file and the unit check to Lin.
 
 [Fleet background · Run R8 · T42 r6 · assigned to you]
-Duty       Prepare the table. Leave acceptance to the reviewer.
+Duty       Prepare the table and return it to Lin.
 Decision   D7 r2 replaces D7 r1. Output units are mm.
 Inputs     I9 v4. Read the referenced file with your own permissions.
 Accept     Every row has a value and unit. Report any missing source values.
@@ -68,7 +68,7 @@ Input replaced   I9 v5 supersedes I9 v4. Review of table.csv v3 is now historica
 New submission   T43 · Review table.csv v4 against I9 v5. D7 r2 still applies.
 ```
 
-The correction is background for an active reviewer. An idle reviewer needs a new addressed request. While the author works, the Coordinator sees only the affected task and missing check. A summary for the Coordinator includes the disposition, version, residual risk, next owner and references.
+The correction is background for an active reviewer. An idle reviewer needs a new addressed request. An explicitly requested Coordinator summary includes only the affected task, missing check, disposition, version, residual risk, next owner and references.
 
 ## Context and budget questions by role
 
@@ -184,7 +184,7 @@ For the first release, use `fleet_task.inspect` for the exact task and existing 
 * **Exhaustion** keeps the update on the public task, records why nobody was woken, and creates one human decision. Show the exact pending actions before continuing. Stopping a Run invalidates pending automatic actions. Recheck the Run and recipient memberships before each new publication.
 * **File changes** are hints scoped to an authorized shared Workspace and paths the recipient already used. Include the author, relative path, affected range when known and edit count. Coalesce before the next active step. Avoid sending raw diffs, absolute paths from another Workspace or claims of guaranteed conflict detection.
 * **Stalls** warrant one visible warning per episode. Exclude known approval waits, pending input and active long-running tools. Missing observation is unknown. A warning never proves failure or triggers an automatic retry.
-* **Completion** belongs to the task. Show “Ready for review” only for a submitted version. Show “All requested work reviewed” only when required reviews match current versions, all required tasks are resolved and no relevant delivery, wake or decision is outstanding. Missing evidence keeps this status unknown. A quiet team can still have open work. Only the existing Run controls stop collaboration.
+* **Completion** belongs to the task. A Member can share a result before or after completion. Show review information only when someone requested a check. Only the existing Run controls stop collaboration.
 
 ## Product experience
 
@@ -216,7 +216,7 @@ Actions       Review in Session      Inspect version change
 | --- | --- | --- |
 | 1 · Explicit handoff | Add typed links and a public audience preview to Ask on Board. Carry the link with inbound. Connect task, recipient and committed request in the inspector. Keep manual assignment. | One ask reaches exactly the selected bindings. Free text cannot forge a link. A busy member with another focus never shows a false start. |
 | 2 · Per-member context | Add the bounded native contributor and omission lookup. Initially use task, duty, existing references and changed revisions. Introduce structured criteria and decisions alongside the owner that stores them. | Captured inputs match the role matrix, budgets, omission and recovery cases below. An unchanged step contributes zero bytes. |
-| 3 · Review and decisions | Link a review task to a specific submission. Add dependency gates, version invalidation and task-grouped Needs you. Keep role assignment explicit. | A stale review cannot close a replacement. A cancelled prerequisite appears as blocked. Cycles are rejected. Opening a question cannot approve it. |
+| 3 · Optional review | When someone requests a check, reference the relevant submission in a message or tracked Task. | A direct reply requires no review or Coordinator turn. A finding on a previous version stays associated with that version. |
 | 4 · Bounded automation | Add explicit follow-up conditions, shared wake credits, file hints and stall warnings. | Concurrent triggers, duplicate delivery, Stop and restart cannot double-spend credits or wake replacement members. Verify isolation before enabling any default. |
 
 ### Implementation boundaries

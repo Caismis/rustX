@@ -2,11 +2,11 @@
 
 **Partially accepted · 2026-12-31 · Pending implementation**
 
-[ADRs 007–013](decisions.md#adr-007--each-fleet-has-exactly-one-dedicated-coordinator) define the accepted role, creation, default routing, peer autonomy, asynchronous watches, public information and budget reserve. The detailed policies and [division of review and delivery](#technical-review-and-delivery) remain proposals. [Current Fleet behavior](../fleets.md) still applies.
+[ADRs 007–014](decisions.md#adr-007--each-fleet-has-exactly-one-dedicated-coordinator) define the accepted role, creation, default routing, peer autonomy, asynchronous watches, public information, budget reserve and direct delivery. Detailed watch and authority policies remain proposals. [Current Fleet behavior](../fleets.md) still applies.
 
 ## What the Coordinator owns
 
-The Coordinator owes the user an account of the objective, the evidence collected so far and the next decision. Members own their technical work. Runtime tracks who was asked for what and which responses have arrived. Nobody has to copy the Coordinator on an ordinary peer exchange.
+Members own their technical work and can return results directly. When asked to coordinate work, the Coordinator tracks the objective, evidence and unresolved choices. Ordinary peer exchanges need no copy to the Coordinator.
 
 | Responsibility | Coordinator action | Observable result |
 | --- | --- | --- |
@@ -14,9 +14,23 @@ The Coordinator owes the user an account of the objective, the evidence collecte
 | Organize work | Ask a peer directly for a short answer. Create a Task for work that needs an owner, a deliverable or follow-up. Identify which results are required together. | Each request names its recipient, expected response and applicable input. A Member can accept, decline or explain a blocker. |
 | Maintain public information | Publish a concise summary when a decision changes, a conflict affects others or a milestone is reached. Link the original sources. | A Member joining later can find the current guidance and trace corrections without waking anyone. |
 | Handle exceptions | Ask the affected specialists to resolve technical disagreements. Bring the user a decision when scope, authority, cost or an unresolved trade-off requires it. | Each exception identifies the affected work, options, consequences and who can resolve it. Independent work can continue. |
-| Deliver outcomes | Compare the available results and review findings with each agreed criterion. Give the user a conclusion, supporting references, gaps and any remaining choice. | The user can distinguish a partial result from a supported conclusion. Delivery leaves the Fleet available for follow-up. |
+| Synthesize when useful | When the user wants a combined answer, relate the available findings to the objective and identify any gaps. | Members can deliver their own results before or independently of a summary. |
+
+## Technical review and delivery
+
+[ADR 014](decisions.md#adr-014--members-can-deliver-directly-and-review-is-optional) lets the person or Member who requested work receive the result directly.
+
+| Request | How to return the result |
+| --- | --- |
+| A user asks a specialist in its Root Session for a report. | Reply in that conversation with the report or a reference. No Board publication is needed. |
+| A asks B publicly for an interface value. | B uses `fleet_post` to address A. The post remains public. Current delivery requires B to have an outgoing connection to A. |
+| B finishes a tracked Task for the team. | B can publish the result and references on the Board and mark the Task complete with `fleet_task`. Either action can happen independently. |
+
+A request for a second opinion is an ordinary message. Use a Task if the check needs tracking. If the user asked for an independent check, disclose any outstanding check when sharing preliminary work. The [Task implementation](../../src/local_runtime/fleet/task.rs) records completion and the [tool contract](../../src/tools/native/fleet.rs) documents that changes send no notification. A completed Task alone supplies no evidence of receipt, review or approval.
 
 ## One interface change
+
+In this example the user wants one combined answer from the Coordinator.
 
 The user asks whether revision R2 can replace R1. The evidence required is a shaft fit check and a bearing clearance check against the same revision. The specialists have already agreed to perform their respective checks. These labels are illustrative. Each participant works in an independent Root Session.
 
@@ -48,34 +62,15 @@ sequenceDiagram
 
 The Coordinator can deliver a well-supported negative answer. A missing report instead calls for an incomplete assessment. If the user requests R3, retain the earlier findings as history and ask only for checks affected by the change. A closed Task stays closed. Link any follow-up Task to the earlier work.
 
-## Technical review and delivery
-
-**Item 12 · Under review**
-
-Distinguish three questions. Does the evidence support a technical finding? What do the findings establish about the user's objective? Who can decide to adopt the result?
-
-| Participant | Proposed responsibility | Limit |
-| --- | --- | --- |
-| Authoring Member | Submit the result, inputs, exact revision, checks performed and evidence references. State limitations. | Label self-checks as such. They cannot satisfy an independent review requirement. |
-| Reviewing Member | Inspect the actual submission against the applicable criteria. Give a finding for each criterion, with evidence and any required correction. | A review is a duty on a Task. If independence is required, use a different qualified Member. Missing access or an unavailable reviewer leaves the check outstanding. |
-| Coordinator | Map criteria to current findings, reconcile scope and versions, identify gaps, seek clarification and present the supported conclusion. | Refer technical disputes to specialists. Do not rerun calculations, vote on correctness, waive a check or infer acceptance from a closed Task. |
-| Human or authorized decision maker | Decide whether to adopt, request rework or change a constraint. | The report records any authorized exception separately from the technical finding. |
-
-Use a direct reply for ordinary advice. For a deliverable, agree on the required checks when defining the work. Request a separate review Task when the user requires independence or the team agrees a consequential finding needs verification. Link the review to the submitted revision. If the version changes, retain the original review as history and request a new check where affected. A second Member alone cannot guarantee blind review.
-
-For example, a bearing specialist may report that R2 fails clearance. An independent reviewer can confirm the report is correct while also concluding R2 fails the requirement. The Coordinator can recommend against adopting R2 and cite both findings. If the reviewer instead identifies a wrong input, the clearance result remains unresolved. Ask for a corrected check. If all agreed criteria pass, report that scope and any limitations. Adoption still depends on the applicable authority.
-
-When the combined effect of two valid reports requires a new engineering judgment, create a specialist integration Task. For example, two passing component checks under different operating conditions cannot establish system performance. The Coordinator identifies the mismatch and asks for a common-condition assessment. It can deliver a partial report while that assessment is pending.
-
 ## A request and a watch
 
-Keep the public working record in Board and Tasks. A pin highlights an existing post. A watch is private execution state for the requester. It can be implemented without a second public plan, a standing monitor Agent or a model that reads every message.
+The following steps apply when a requester chooses to track a result. A direct reply needs no watch. A watch is private execution state for the requester.
 
 1. **Address the request.** Use a message ID and target membership for a short question. For a deliverable, also bind the Task, its work scope and the applicable input reference. An assignment records ownership. The explicit request asks the recipient to act. Show co-recipients on public requests. DMs remain between their two participants.
 2. **Record the expectation.** The requester can ask to resume on the first pertinent reply or after all named requirements have reports. For a required set, record the individual requests and expected references. Register before dispatch or check already committed replies when registering. A fast reply must count. New members do not join an existing set implicitly.
 3. **Receive a result.** Ordinary answers return to the requester. An acknowledgment or progress update leaves a required report outstanding. A final report identifies the request, source membership, applicable input, finding and evidence reference. A failed technical check is a valid report. A failed execution, refusal, cancellation or wrong revision is an exception. Runtime can compare explicit identifiers. Specialists must verify what the evidence actually demonstrates.
 4. **Resume selectively.** Persist matched results and unresolved requirements. Combine simultaneous changes into one reason to resume. Repeated delivery of the same event must not launch another turn. An exception can interrupt the wait without erasing successful results. After a correction, replace only the affected expectation and retain its predecessor for inspection.
-5. **Decide and communicate.** Recheck current scope and references before reporting. Where a review is required, obtain a specialist's review of the submitted revision. The Coordinator explains what the findings imply for the user. A report alone never approves a scope change, accepts a deliverable on the user's behalf or disbands the Fleet.
+5. **Communicate.** Return the result to the agreed audience. A watch can help the requester follow up on missing evidence. It grants no approval authority.
 
 ## Tools, hooks and authority
 
@@ -123,6 +118,7 @@ Track context capacity, wake count and model cost separately by role and in tota
 
 | Input | Expected behavior |
 | --- | --- |
+| B returns a result directly to A with no watch or review request | A gets the answer without starting a Coordinator turn or creating another Task. |
 | A2 passes and B2 fails on R2 | Report the negative conclusion with both references. Leave any change of scope to the user. |
 | A2 arrives with B1 from R1 | Keep A2, identify the clearance gap and ask B for R2. Do not claim a conclusion on R2. |
 | B2 arrives first, twice, with an unrelated reply from A | Count B2 once. Wait for A2. Resume once when the set is complete. |
