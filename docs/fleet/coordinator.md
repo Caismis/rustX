@@ -2,7 +2,7 @@
 
 **Partially accepted · 2026-12-31 · Pending implementation**
 
-[ADRs 007–019](decisions.md#adr-007--each-fleet-has-exactly-one-dedicated-coordinator) define the two organizational roles, creation, default routing, peer autonomy, asynchronous watches, public information, budget reserve, direct delivery and Task authority. Detailed watch policies and [organization and Board permissions](decisions.md#proposal--authority-over-shared-work) remain proposals. [Current Fleet behavior](../fleets.md) still applies.
+[ADRs 007–020](decisions.md#adr-007--each-fleet-has-exactly-one-dedicated-coordinator) define the two organizational roles, creation, default routing, peer autonomy, asynchronous watches, public information, budget reserve, direct delivery and Task authority. Detailed watch policies and [organization and Board permissions](decisions.md#proposal--authority-over-shared-work) remain proposals. [Current Fleet behavior](../fleets.md) still applies.
 
 ## What the Coordinator owns
 
@@ -80,9 +80,9 @@ These are proposed operations. The [current tool inventory](../fleets.md#delegat
 
 | Surface | Recommendation |
 | --- | --- |
-| Read | Use `fleet_info`, `fleet_peers`, `fleet_task` and `fleet_board_read` for targeted inspection. Return a concise status, source ID and version before details. |
+| Read | Use `fleet_info`, `fleet_peers`, `fleet_task` and `fleet_board_read` for targeted inspection. Under [ADR 020](decisions.md#adr-020--the-coordinator-can-inspect-files-and-artifacts-read-only), read authorized files and artifacts on demand. Return a concise status, source ID and version before details. |
 | Ask and reply | Extend `fleet_post` with a structured reply link and an optional Task reference. Allow a direct question without creating a Task. Keep DM delivery separate. |
-| Organize | Under [ADR 019](decisions.md#adr-019--five-task-operations-use-field-and-ownership-checks), either Agent role can take pending work or assign its own pending Task to another Agent. Only the user can directly replace an existing assignee. |
+| Organize | Under [ADR 019](decisions.md#adr-019--five-task-operations-use-field-and-ownership-checks), the Coordinator can assign pending work, clarify an active Task's title or description, release it or replace its assignee directly. Contact affected Members separately. Only the assignee reports progress. |
 | Publish | Let the Coordinator highlight a public post or publish a linked correction. Preserve originals and human pins. Members can publish findings. Only the authorized decision maker can change a requirement. |
 | Wait | Add one `fleet_watch` capability to register, inspect and cancel the requester's own waits. Use the same operation for Members awaiting peers. Keep triggers limited to identifiable requests, results and deadlines. |
 | Escalate | Use the existing Human interaction path for decisions. State the issue, options, effect on the objective and recommended next step. Native permissions still apply. |

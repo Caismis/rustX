@@ -94,7 +94,7 @@ The Coordinator needs to retain the objective, decisions and unresolved dependen
 | Surface | Coordination scope | Keep outside |
 | --- | --- | --- |
 | Context | Objective, constraints, responsibilities, decisions, blockers, concise outcomes and supporting references | Unrelated prior history, routine chatter, full execution logs and specialist working context |
-| Tools | Inspect coordination state, contact members, maintain public Fleet information and report outcomes | Specialist execution tools such as a shell, editor or solver |
+| Tools | Inspect coordination state, read authorized files and artifacts (ADR 020), contact members, maintain public Fleet information and report outcomes | Specialist execution tools such as a shell, editor or solver |
 | Hooks | Surface events that require coordination, such as an unresolved dependency | Automatic replay of member activity, tool output or the entire Board |
 
 Apply these limits to the context, tools and hooks available to the Session itself. A duty description alone cannot enforce them. Members still communicate directly under ADR 004. ADR 005 protects other members' private exchanges. The role confers no additional authority by implication.
@@ -246,37 +246,45 @@ ADR 019 extends `Assign` to release work and defines assignment and cancellation
 
 Extend ADR 018. Keep `Create`, `Update`, `Assign`, `Complete` and `Cancel` as the five mutations. `Update` replaces `Edit` and `Progress`. An explicit `membership_id = null` in `Assign` replaces `Release`. Omitting the target cannot release a Task. `List` and `Inspect` remain queries.
 
-Coordinator and Member have identical Task permissions. Creator and assignee refer to the caller's current membership on this particular Task. The Coordinator's dedicated duties still apply under ADR 007.
+Creator and assignee refer to the caller's current membership on this Task. The Coordinator can redirect stalled work and clarify active requirements. ADR 007 still limits its own work to coordination.
 
-| Operation | Human | Coordinator or Member |
-| --- | --- | --- |
-| Create | Yes | Yes |
-| Update title or description | Any open Task | Own pending creations |
-| Update progress | Read only | Current assignee |
-| Assign pending work to self | No Agent membership | Yes |
-| Assign pending work to another Agent | Yes | Own pending creations |
-| Replace an existing assignee directly | Yes | No |
-| Assign null to release work | Any assigned Task | Current assignee |
-| Complete | Any open Task | Current assignee |
-| Cancel | Any open Task | Own pending creations or current assignments |
+| Operation | Human | Coordinator | Member |
+| --- | --- | --- | --- |
+| Create | Yes | Yes | Yes |
+| Update title or description | Any open Task | Own pending creations or any `InProgress` Task | Own pending creations |
+| Update progress | Read only | Current assignee | Current assignee |
+| Assign pending work to self | No Agent membership | Yes | Yes |
+| Assign pending work to another Agent | Yes | Yes, including released work | Own pending creations |
+| Replace an existing assignee directly | Yes | Yes | No |
+| Assign null to release work | Any assigned Task | Any assigned Task | Current assignee |
+| Complete | Any open Task | Current assignee | Current assignee |
+| Cancel | Any open Task | Own pending creations or current assignments | Own pending creations or current assignments |
 
-Check every supplied field against the same Task revision before writing. Reject a mixed update in full if any field is unauthorized. Closed Tasks stay closed. A stale revision returns a conflict. Changing responsibility alone neither starts nor interrupts a Session.
+`Update` is a patch. Omitted fields stay unchanged. Preserve explicit `null` and empty strings through decoding and validate them per field. For example, an empty title is invalid. Define which fields can be cleared when specifying the schema. Expose a patch schema with optional fields and instruct callers to send only changes. Avoid serializing a complete Task with null placeholders.
+
+Check the expected revision first. Compare supplied values with that same revision. An unchanged value echoed by a caller requires no write. For example, B can report progress while echoing the current title. If B also changes the title without permission, reject the entire patch. Closed Tasks stay closed. A stale revision returns a conflict. Changing responsibility alone neither starts nor interrupts a Session.
 
 ### Example · Authority follows the Task state
 
-A creates a Task and assigns B. A can no longer change its requirements, cancel it or replace B. B can release it to the pending pool or cancel it outright. After release, A can assign C or another Agent can take the Task first. A release does not reserve the next assignment.
+Member A creates a Task and assigns B. A loses the right to edit its requirements, cancel it or replace B. If B runs out of budget while still a member, the Coordinator can clarify the description without changing ownership, assign C directly in one revision, or release the Task for anyone to take. Release reserves no next owner. If B resumes after replacement, its old revision is stale and it can no longer report progress as assignee. [Departure](../../src/local_runtime/fleet/task.rs) already releases assigned work automatically.
 
 ```mermaid
 stateDiagram-v2
     [*] --> Pending: Create
     Pending --> InProgress: Assign self or peer
-    InProgress --> InProgress: Human replaces assignee
+    InProgress --> InProgress: Human or Coordinator replaces assignee
     InProgress --> Pending: Assign null
     InProgress --> Completed: Complete
     Pending --> Completed: Human completes
     Pending --> Cancelled: Cancel
     InProgress --> Cancelled: Cancel
 ```
+
+## ADR 020 · The Coordinator can inspect files and artifacts read-only
+
+**Accepted · 2026-12-31 · Organization / Authority and Context Engineering · Pending implementation**
+
+The Coordinator can read files and artifacts within its authorized scope to answer coordination questions. For example, inspect a report's revision and the row containing a disputed value. Keep the source reference and relevant excerpt in context. A path in a message grants no additional access. The Coordinator gains no write or execution rights, access to another Session's private history or exception to ADR 005. The exact read tools, size limits and handling of large artifacts remain open.
 
 ## Proposal · Authority over shared work
 
@@ -297,14 +305,61 @@ ADR 019 settles Task permissions. The remaining question is how much control eit
 | Change the member limit or another Agent's duties | Decide | Propose for approval | Propose for approval |
 | Edit own supplemental description | Can edit any card | Yes | Yes |
 | Pin or unpin a Board post | Any post | Public posts except human pins | Suggest a pin |
-| Recruit a new Root | Govern limits and approvals | Apply existing recruitment checks | Apply existing recruitment checks |
+| Recruit a new Root | Govern limits and approvals | [Proposed Spawn rules](#proposal--who-can-recruit-a-new-root) | Same as Coordinator |
 | Start, restart, stop or disband | Decide | May propose Stop | May propose Stop |
 | Wake the whole team with one shortcut | Yes | Use named recipients | Use named recipients |
 | Increase the Fleet budget | Decide | Request | Request |
 
 Pinning preserves the original message and author. The proposal gives the Coordinator one way to curate public information without editing another Member's words. Routine roster actions must preserve the single Coordinator. Succession remains a separate lifecycle question.
 
-Inviting an existing Session binds its current Conversation and preserves its history. Recruiting a fresh Root starts a separate Conversation. The proposal keeps the [existing recruitment checks](../fleets.md#recruit-a-specialist) for both Agent roles. Whether the Coordinator may approve an invitation or remove a Member without the user remains open.
+Inviting an existing Session binds its current Conversation and preserves its history. Recruiting a fresh Root starts a separate Conversation. Whether the Coordinator may approve an invitation or remove a Member without the user remains open.
+
+## Proposal · Who can recruit a new Root?
+
+**Under review · 2026-12-31 · Organization / Authority and Governance**
+
+`Spawn` creates a peer with a fresh Conversation, a Fleet membership and an initial brief. `Invite` binds an existing Session. Neither establishes a parent, gives the caller control of the peer or creates another Coordinator. A request to help with a Task alone authorizes neither action.
+
+### Current rustX behavior
+
+* A current Root with [tool access](../../src/tools/native/fleet.rs) in Direct or Hybrid mode can recruit another Root. A recruit can do the same. Each call uses the immediate caller's membership and Run. [Destination settings](../../src/local_runtime/session/spawn.rs) supply omitted values. Sharing a directory does not copy the caller's grants.
+* The [Spawn review](../../src/local_runtime/session_runtime_manager/fleet_spawn.rs) requires human approval when the resolved mode increases (`Plan` to `Automatic` or `FullAccess`, or `Automatic` to `FullAccess`) or when extra incoming or outgoing connections are requested. Choosing another eligible Workspace or a template alone does not trigger this check. [Ordinary tool policy](../../src/agent/execution/tools.rs) still applies. Denial takes precedence and an explicit request for human approval applies even in Full Access.
+* [Review holds no slot](../fleets.md#recruit-a-specialist). The runtime rechecks the destination and [reserves capacity](../../src/local_runtime/fleet/spawn.rs) against the current roster. A successful binding publishes the brief as a public Board post addressed to the recruit. An identical committed retry returns the receipt. A recruit can outlive its creator's membership and the Fleet itself.
+
+### Reference implementations
+
+| Project | What actually starts or admits a peer | Implication for Fleet |
+| --- | --- | --- |
+| Eta | The [Captain proposes an agent](https://github.com/0xfe-project/eta/blob/c1f65bd5b5d28155a70597ea7213da13c66ecfe4/apps/eta/src/captain/tools.ts#L830-L837). The [user decides each proposal](https://github.com/0xfe-project/eta/blob/c1f65bd5b5d28155a70597ea7213da13c66ecfe4/apps/eta/src/captain/proposals.ts#L105-L146). [Creation](https://github.com/0xfe-project/eta/blob/c1f65bd5b5d28155a70597ea7213da13c66ecfe4/apps/eta/src/captain/propose-agent.ts#L178-L202) leaves the agent outside groups. | Distinguish creating an agent from admitting it to a team. Fleet Spawn combines both effects. |
+| JCode | [Swarm roots can spawn workers](https://github.com/1jehuang/jcode/blob/c1cca8dd8fe821901c4c29b4e310f74ca962a1b1/crates/jcode-app-core/src/server/comm_session.rs#L1129-L1179) subject to capacity. The [worker reports back to its creator](https://github.com/1jehuang/jcode/blob/c1cca8dd8fe821901c4c29b4e310f74ca962a1b1/crates/jcode-app-core/src/server/comm_session.rs#L429-L495) and cannot recruit recursively. | The capacity check transfers to Fleet. A parent relationship cannot determine which independent peers may recruit. |
+| Kun | A user can [add or create agents in room settings](https://github.com/KunAgent/Kun/blob/0e7a5b7251b006d08be3af1cebf57c4afb35442c/src/renderer/src/components/rooms/RoomSettings.tsx#L382-L403). [Peer topic invitations](https://github.com/KunAgent/Kun/blob/0e7a5b7251b006d08be3af1cebf57c4afb35442c/kun/src/rooms/room-peer-publication.ts#L52-L96) select existing eligible members. | Asking another specialist to participate may need only a message. |
+| Ekko Studio | [Room managers add agents](https://github.com/EKKOLearnAI/ekko-studio/blob/cd89f31b8d74bdfeead496f9ef4c4b4676c2d15c/packages/server/src/modules/studio/controllers/group-chat.ts#L739-L819) directly. A [guest request](https://github.com/EKKOLearnAI/ekko-studio/blob/cd89f31b8d74bdfeead496f9ef4c4b4676c2d15c/packages/server/src/modules/studio/controllers/group-chat-agent-link.ts#L614-L668) needs a [manager decision](https://github.com/EKKOLearnAI/ekko-studio/blob/cd89f31b8d74bdfeead496f9ef4c4b4676c2d15c/packages/server/src/modules/studio/controllers/group-chat-agent-link.ts#L713-L749). | Admission can depend on who controls the incoming agent. |
+| Apache Maka | A scoped tool can [change room members](https://github.com/apache/maka/blob/88205c6c9f17524b402021fa685b81943bf36535/plugins/agent/native/src/owner/session_tools.rs#L2101-L2124). In the [creation test](https://github.com/apache/maka/blob/88205c6c9f17524b402021fa685b81943bf36535/plugins/agent/native/src/owner/creation.rs#L586-L615), even a direct session has a parent. | Adding an existing session and creating a child provide separate precedents. |
+| pi-intercom | [Resolve the target directory](https://github.com/nicobailon/pi-intercom/blob/d03e35fbc6320886fc49c1c2e1d4b9e35b6943a5/project-agent.ts#L25-L63), reuse a match or [explicitly open a visible pane and wait for registration](https://github.com/nicobailon/pi-intercom/blob/d03e35fbc6320886fc49c1c2e1d4b9e35b6943a5/index.ts#L1945-L1969). [Send confirmation](https://github.com/nicobailon/pi-intercom/blob/d03e35fbc6320886fc49c1c2e1d4b9e35b6943a5/index.ts#L2006-L2019) depends on settings and UI availability. | A directory with several possible recipients requires a specific target. This path has no Fleet membership decision. |
+| pi-swarm | The [plan tool](https://github.com/huggingface/pi-swarm/blob/1159f9b546a7af901d20787f75e3ccb56f9a7dbe/src/index.ts#L708-L762) presents the team, briefs and workspace choices together. It requires interactive approval before starting the plan. | One approval can cover named resources. Its worker and verifier plan is a different organization from independent Roots. |
+
+These are pinned source comparisons. Isolated checks exercised the rustX approval predicate across all 36 mode and extra-connection combinations and five pi-intercom target resolution cases, including ambiguous peers. They did not run full products or approval dialogs.
+
+### Proposed rule for discussion
+
+Let both Agent roles request a new Member directly. Only the Human can expand the scope of recruitment. Under ADR 004, every new Member can contact the team. Remove extra connections from the approval decision. Instead, consider the destination and what the new Member can do there. The Coordinator's read-only inspection rights cannot by themselves authorize a specialist to write files.
+
+```mermaid
+flowchart TD
+    R[Coordinator or Member requests a new Root] --> V{Valid Run, caller and permitted tool?}
+    V -->|No| D[Reject]
+    V -->|Yes| P{Within human authorization, no mode increase and no explicit Ask?}
+    P -->|Yes| C[Recheck destination, revision, capacity and budget]
+    P -->|No| H{Human approves this request?}
+    H -->|Yes| C
+    H -->|No| D
+    C -->|Valid| S[Bind one Member and address the initial brief]
+    C -->|Conflict or exhausted| D
+```
+
+For example, a user may authorize automatic recruitment in the same Workspace with specified Member capabilities. A different Workspace, a template copy, a stronger mode or capabilities outside that grant need human review. Without a grant, ask. Show the requester, brief, destination, effective capabilities and model together. Approval never overrides a denial, raises a member limit or funds an exhausted budget. Check each subsequent recruitment independently. A roster limit bounds simultaneous membership but cannot bound cumulative creation if members keep leaving.
+
+Open questions include whether to allow both roles to recruit automatically within that scope, how to express the initial authorization and whether to limit total recruits per Run. No new Spawn policy has been accepted.
 
 ## Research · Topology and direct contact
 

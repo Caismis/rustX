@@ -79,7 +79,7 @@ Under [ADR 007](decisions.md#adr-007--each-fleet-has-exactly-one-dedicated-coord
 | Design question | Coordinator | Member |
 | --- | --- | --- |
 | Context selection | Which conflicts require attention, and which conclusions and references suffice? | Which request, inputs and evidence does this specialist need to resolve the discrepancy? |
-| Tools and hooks | How can reports be grouped without hiding a blocker or importing execution logs? | Which tools expose the relevant evidence, and which changes warrant an interruption? |
+| Tools and hooks | Under [ADR 020](decisions.md#adr-020--the-coordinator-can-inspect-files-and-artifacts-read-only), which excerpts should a read-only file or artifact inspection return? How can reports be grouped without hiding a blocker or importing execution logs? | Which tools expose the relevant evidence, and which changes warrant an interruption? |
 | Continuity | Which goals, decisions and open issues must survive across Runs? | Which working state remains relevant after a correction or handoff? |
 | Context capacity | What space is needed to reconcile multiple reports and retain outstanding decisions? | What space is needed for the current task, tool results and corrections? |
 | Automatic wakes | What triggers a coordination turn when several reports arrive together? | Which explicit requests warrant another execution turn? |
