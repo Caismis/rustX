@@ -1,6 +1,6 @@
 import { GEOMETRY_LIMITS as L, GeometryError, type GeometryFailure } from './limits';
 import { type GeometryModel } from './model';
-import { modelScene, disposeScene } from './scene-resources';
+import { modelScene, prepareModelScene, disposeScene } from './scene-resources';
 import type { GeometryFormat } from './format';
 import { geometryStageObserver, type GeometryImportStage } from './stages';
 import { cadCode } from './cad-code';
@@ -58,8 +58,10 @@ function admittedGeometry(input: Uint8Array<ArrayBuffer> | undefined, format: Ex
       : new Worker(new URL('./cad-worker.ts', import.meta.url), { type: 'module', name: 'rustx-cad' }); }
     catch { fail('worker'); return; }
     worker.onerror = worker.onmessageerror = () => fail('worker');
-    worker.onmessage = event => {
+    let admitting = false;
+    worker.onmessage = async event => {
       if (finished || signal?.aborted || !dispatched) return;
+      if (admitting) { fail('invalid'); return; }
       if (performance.now() > deadline) { fail('timeout'); return; }
       if (event.data?.kind === 'stream-ack') {
         if (!source || !acknowledgement || event.data.offset !== acknowledgement.offset) { fail('invalid'); return; }
@@ -97,7 +99,10 @@ function admittedGeometry(input: Uint8Array<ArrayBuffer> | undefined, format: Ex
           fail(['invalid', 'limit', 'external', 'unsupported', 'empty'].includes(code) ? code : 'worker'); return;
         }
         if (source && !sourceComplete) { fail('invalid'); return; }
-        const prepareStart = performance.now(), result = modelScene(event.data.model as GeometryModel);
+        admitting = true;
+        const prepareStart = performance.now(), result = await prepareModelScene(event.data.model as GeometryModel, streamController.signal);
+        admitting = false;
+        if (finished) { disposeScene([result.scene]); return; }
         prepared = result;
         let disposed = false;
         const dispose = () => { if (!disposed) { disposed = true; finish(); disposeScene([result.scene]); } };
