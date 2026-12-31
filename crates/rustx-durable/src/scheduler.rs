@@ -328,6 +328,7 @@ pub enum ScheduleAdmission {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeliveryState {
     Ready,
+    Claimed,
     Running,
     Finished,
 }

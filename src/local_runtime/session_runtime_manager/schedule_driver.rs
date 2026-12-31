@@ -170,7 +170,7 @@ impl SessionRuntimeManager {
                 .await?;
             self.schedule_catalog_changed.send_modify(|()| {});
         }
-        if state == DeliveryState::Ready {
+        if matches!(state, DeliveryState::Ready | DeliveryState::Claimed) {
             self.activate_scheduled_target(&binding, &claim.trigger)
                 .await?;
         }

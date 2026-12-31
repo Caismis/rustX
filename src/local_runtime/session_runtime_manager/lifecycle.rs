@@ -54,7 +54,7 @@ async fn scheduled_target_pending(
         Ok(store
             .schedule_summary()
             .map_err(error)?
-            .ready
+            .pending
             .contains(&trigger))
     })
     .await

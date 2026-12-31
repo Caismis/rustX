@@ -376,6 +376,7 @@ impl RuntimeInner {
                 tokio::pin!(lifecycle_changed);
                 lifecycle_changed.as_mut().enable();
                 let commit_blocked;
+                let scheduled_retry;
                 {
                     let Some(inner) = weak.upgrade() else {
                         break;
@@ -403,12 +404,17 @@ impl RuntimeInner {
                     let state = inner.lock_state();
                     commit_blocked = state.config.catalog_commit_blocked
                         || state.config.configuration_commit_waiting;
+                    scheduled_retry = state
+                        .foreground
+                        .scheduled_retry_at
+                        .map(|at| inner.monotonic_clock.wait_until_millis(at));
                 }
                 check_idle_install = true;
                 admit = tokio::select! {
                     biased;
                     () = wake.notify.notified() => true,
                     () = mailbox_wake.notified() => true,
+                    Some(()) = futures_util::future::OptionFuture::from(scheduled_retry) => true,
                     () = wake.eligibility.notified() => false,
                     () = &mut lifecycle_changed => { check_idle_install = false; false },
                     () = lifecycle.commit_available(), if commit_blocked => false,
