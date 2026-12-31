@@ -1146,7 +1146,9 @@ export class AppServerClient {
   async browseHistory(id: string, current: () => boolean, attached?: (target: AttachmentTarget) => void): Promise<boolean> {
     if (!current()) return false;
     await this.lifecycles.command(id, { kind: 'open', observe: true, current, attached });
-    return current() && this.state.views[id]?.passiveHistory === 'observing';
+    if (!current() || this.state.views[id]?.passiveHistory !== 'observing') return false;
+    if (!this.state.sessions.some(row => row.id === id)) void this.catalog.refreshDisplaySummary(id);
+    return true;
   }
   async ensureAttached(id: string, current: () => boolean): Promise<void> {
     const generation = this.state.generation, owner = this.sessionAdmission;
