@@ -114,14 +114,16 @@ function Fixture() {
 let raycastTimes: number[] = [];
 Object.assign(window, { geometryContract: {
   async observeRaycasts() {
-    const { Mesh } = await import('three');
-    const original = Mesh.prototype.raycast;
+    const { Raycaster } = await import('three');
+    const original = Raycaster.prototype.intersectObjects;
     raycastTimes = [];
-    Mesh.prototype.raycast = function (...args) {
-      const start = performance.now();
-      try { return original.apply(this, args); }
-      finally { raycastTimes.push(performance.now() - start); }
-    };
+    Raycaster.prototype.intersectObjects = new Proxy(original, {
+      apply(target, receiver, args) {
+        const start = performance.now();
+        try { return Reflect.apply(target, receiver, args); }
+        finally { raycastTimes.push(performance.now() - start); }
+      },
+    });
   },
   raycastTimes: () => [...raycastTimes],
   reads, operations, activity, source: (name: string) => [...files.get(name)!.data],

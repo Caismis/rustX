@@ -1,5 +1,6 @@
 import { Box3, BufferAttribute, BufferGeometry, Color, Group, InterleavedBufferAttribute, Material, Mesh, MeshStandardMaterial, Sphere, Texture, Vector3, type Object3D } from 'three';
 import { GEOMETRY_LIMITS as L, requireGeometry as check } from './limits';
+import { enableRangePicking, meshBounds } from './mesh-ranges';
 import { validateModelStructure, type GeometryModel, type GeometryNode, type GeometryPreviewData } from './model';
 
 export interface GeometryPreviewState { pending: boolean; geometry?: BufferGeometry; error: number }
@@ -39,17 +40,10 @@ function validateBounds(bounds: Box3): Box3 {
   check(Math.max(bounds.max.x - bounds.min.x, bounds.max.y - bounds.min.y, bounds.max.z - bounds.min.z) > 1e-12, 'empty');
   return bounds;
 }
-function positionBounds(position: BufferAttribute): Box3 {
-  const values = position.array;
-  let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-  for (let index = 0; index < values.length; index += 3) {
-    const x = values[index], y = values[index + 1], z = values[index + 2];
-    check(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)
-      && Math.abs(x) <= L.coordinate && Math.abs(y) <= L.coordinate && Math.abs(z) <= L.coordinate);
-    minX = Math.min(minX, x); minY = Math.min(minY, y); minZ = Math.min(minZ, z);
-    maxX = Math.max(maxX, x); maxY = Math.max(maxY, y); maxZ = Math.max(maxZ, z);
-  }
-  return new Box3(new Vector3(minX, minY, minZ), new Vector3(maxX, maxY, maxZ));
+function complete<T>(steps: Generator<void, T>): T {
+  let step = steps.next();
+  while (!step.done) step = steps.next();
+  return step.value;
 }
 export function validateScene(roots: Object3D[], selected?: Object3D, materialPrimitives?: ReadonlySet<Object3D>): Box3 {
   return admitScene(roots, selected, undefined, materialPrimitives);
@@ -79,7 +73,7 @@ function admitScene(roots: Object3D[], selected?: Object3D, generated?: BufferGe
           for (let index = 0; index < attribute.array.length; index++) check(attribute.array[index] < position.count);
         } else for (let index = 0; index < attribute.count; index++) { const value = attribute.getX(index); check(Number.isSafeInteger(value) && value >= 0 && value < position.count); }
       }
-      const bounds = position instanceof BufferAttribute && position.array instanceof Float32Array && !position.normalized ? positionBounds(position) : undefined;
+      const bounds = position instanceof BufferAttribute && position.array instanceof Float32Array && !position.normalized ? complete(meshBounds(position.array, geometry)) : undefined;
       for (const [name, attribute] of Object.entries(geometry.attributes)) {
         check(attribute.count === position.count && attribute.itemSize >= 1 && attribute.itemSize <= 4);
         bytes += attribute.count * attribute.itemSize * 4;
@@ -118,6 +112,7 @@ function admitScene(roots: Object3D[], selected?: Object3D, generated?: BufferGe
       triangles += count / 3; draws += Math.max(1, geometry.groups.length);
       check(triangles <= L.triangles && draws <= L.drawCalls, 'limit');
       admitGeometry(geometry);
+      enableRangePicking(object);
     });
   }
   check(parts.size > 0, 'empty');
@@ -208,7 +203,7 @@ export function modelScene(model: GeometryModel) {
             check(normalOutput[vertex*3+component] === normalInput[normalVertex*3+component]);
           }
         }
-        const box = positionBounds(new BufferAttribute(data.positions, 3)), error = data.error;
+        const box = complete(meshBounds(data.positions)), error = data.error;
         for (const axis of ['x', 'y', 'z'] as const) if (Math.abs(box.min[axis] - sourceBox.min[axis]) > error || Math.abs(box.max[axis] - sourceBox.max[axis]) > error) return;
         const geometry = new BufferGeometry().setAttribute('position', new BufferAttribute(data.positions, 3)).setAttribute('normal', new BufferAttribute(data.normals, 3));
         geometry.addGroup(0, data.sourceVertices.length, 0); geometry.boundingBox = sourceBox.clone(); geometry.boundingSphere = original.boundingSphere!.clone();
