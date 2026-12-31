@@ -47,6 +47,7 @@ These failures passed on a fresh run without a change to the test or the code it
 | Reported failure | Observation | Disposition |
 | --- | --- | --- |
 | [Long reply hand-off](https://github.com/Caismis/rustX/actions/runs/52666282272/job/162989784414) on `a0cd879b3`, attempt 1 | `chat-flow.spec.ts:143` failed its final check at line 160 after settlement: the last line's bottom edge was `534.015625` instead of `534`, a 1/64 px shift. The other 171 tests on browser shard 5/6 passed. | The fresh [run on `ef04e26c1`](https://github.com/Caismis/rustX/actions/runs/52671588115) passed it with every other browser test. `web-console/` is identical at both revisions. |
+| [Child history at 390 px](https://github.com/Caismis/rustX/actions/runs/52899873187/job/163774764708) on `a3504873b`, attempt 1 | `child-navigation.spec.ts:3` at width 390 hit its 120 s timeout clicking `Load earlier`: the button kept detaching from the DOM while a long response re-rendered above it. That commit's refreshed shard weights had moved the test to browser shard 2/6, where the other 158 tests passed. | Attempt 2 of the same run passed it with every other browser test. `web-console/` source is identical to the green [run on `137709673`](https://github.com/Caismis/rustX/actions/runs/52894111684); only `web-console/test/e2e/shard-weights.json` changed. |
 
 ## Reproduce the regression checks
 
