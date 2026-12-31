@@ -122,8 +122,11 @@ fails explicitly without silently changing the definition.
 A native start identity is derived from the immutable TriggerId. Atomic admission
 creates `Accepted`; final native resource/model/approval/lifecycle validation
 issues the unique `Claimed` capability before any graph effect. Preparation runs
-off the coordinator lock. Transient dependency unavailability parks Accepted work
-with a monotonic retry; semantic mismatch durably rejects it before execution.
+off the coordinator lock. When a dependency is unavailable, the executor saves
+`retry_after` on the `Accepted` start. On reopen it converts the remaining UTC
+interval to a monotonic deadline. The admission worker wakes at the earliest
+retry and can run other eligible starts in the meantime. A semantic mismatch
+rejects the start before execution.
 
 The conversation's foreground slot, capability lease and counted lifecycle owner
 cover preparation, execution and physical settlement. Scheduled runs share the
@@ -140,7 +143,8 @@ proof and wakes that owner; only that owner publishes its pending terminal resul
 A graph-finished publication does not transfer this authority. A Schedule
 admission receipt does not claim this execution succeeded.
 
-Reopening or reconciling Claimed work never restarts its graph. The native owner
+The scheduler driver activates cold Sessions with a pending `Claimed` start.
+Recovery needs no client connection and never restarts the graph. The native owner
 reconciles exact Agent ownership/terminal/physical publications and Auxiliary Call
 terminal audit. Historical interactions close through their original durable
 scope and are never recreated as live waiters. A recovered run with positive
@@ -174,18 +178,21 @@ receipt before completing admission. Only confirmed admission records
 `lastDelivery`. It says nothing about eventual execution success. Recovery never
 replays a graph or external effect to repair missing bookkeeping.
 
+Session deletion immediately retires the target in the scheduler. To repair a
+missed notification, the driver checks fixed targets at startup and starts a new
+scan 30 seconds after the previous scan finishes. Each page checks up to 64
+Session IDs across definitions and outstanding dispatches. Dispatch and target
+checks have independent cursors and wake times.
+
 Cold and resident target writes share the native writer registry. An unknown
 physical owner keeps its capacity until retirement. Drain closes new admission
 and joins the driver and outstanding storage work before reporting quiescence.
 
 ## ScheduledExecutor ownership (Issue #606)
 
-Scheduled workflow execution — driving a due start through durable Claim,
-foreground occupation, run finish and retry bookkeeping — is owned by
-`ScheduledExecutor`, not by `RuntimeInner`. The runtime keeps only the
-coordinator bookkeeping the claim itself needs (`ForegroundSlot::Scheduled`
-and the `scheduled_retries` backoff map, both under the one coordinator
-lock); all sequencing lives in `runtime/workflow/scheduled/executor.rs`.
+`ScheduledExecutor` prepares starts, tracks retry deadlines and settles runs.
+The runtime coordinator owns `ForegroundSlot::Scheduled` and the next wake time.
+The admission worker waits on that deadline alongside mailbox and lifecycle events.
 
 `claim_scheduled_start` is one atomic critical section: it rejects a start
 whose frozen resources/model/approval no longer match the live

@@ -58,15 +58,23 @@ impl SessionRuntimeManager {
     }
 
     async fn reconcile_schedule_targets(&self) -> Result<(), RuntimeManagerError> {
-        let mut targets = self
-            .product_schedule(crate::scheduler::SchedulerStore::fixed_targets)
-            .await?;
-        {
-            let catalog = self.sessions.catalog.lock().await;
-            targets.retain(|id| catalog.schedule_target_retired(id));
-        }
-        for id in targets {
-            self.schedule_target_deleted(&id).await;
+        let mut after = String::new();
+        while !self.schedule_stop.is_cancelled() {
+            let mut targets = self
+                .product_schedule(move |store| store.fixed_targets(&after, PAGE))
+                .await?;
+            let next = targets
+                .get(PAGE as usize - 1)
+                .map(|id| id.as_str().to_owned());
+            {
+                let catalog = self.sessions.catalog.lock().await;
+                targets.retain(|id| catalog.schedule_target_retired(id));
+            }
+            for id in targets {
+                self.schedule_target_deleted(&id).await;
+            }
+            let Some(cursor) = next else { break };
+            after = cursor;
         }
         Ok(())
     }
@@ -240,10 +248,17 @@ impl SessionRuntimeManager {
         Ok(more)
     }
 
-    async fn schedule_pass(&self, cursor: &mut String) -> Result<u64, RuntimeManagerError> {
+    async fn schedule_pass(
+        &self,
+        cursor: &mut String,
+        reconcile_at: &mut u64,
+    ) -> Result<u64, RuntimeManagerError> {
         let started = self.clock.now_millis();
         if cursor.is_empty() {
-            self.reconcile_schedule_targets().await?;
+            if started >= *reconcile_at {
+                self.reconcile_schedule_targets().await?;
+                *reconcile_at = self.clock.now_millis().saturating_add(RECONCILE_MS);
+            }
             for _ in 0..PAGE {
                 let clock = self.schedule_clock.clone();
                 let stop = self.schedule_stop.clone();
@@ -283,7 +298,7 @@ impl SessionRuntimeManager {
                 .unwrap_or(0)
                 .min(interval)
         });
-        Ok(now.saturating_add(wait))
+        Ok(now.saturating_add(wait).min(*reconcile_at))
     }
 
     pub(crate) async fn run_schedule_driver(&self) -> Result<(), RuntimeManagerError> {
@@ -299,8 +314,9 @@ impl SessionRuntimeManager {
             DriverPermit(state.schedule_drivers.clone())
         };
         let mut cursor = String::new();
+        let mut reconcile_at = 0;
         while !self.schedule_stop.is_cancelled() {
-            let deadline = match self.schedule_pass(&mut cursor).await {
+            let deadline = match self.schedule_pass(&mut cursor, &mut reconcile_at).await {
                 Ok(deadline) => deadline,
                 Err(failure) => {
                     self.schedule_diagnostics

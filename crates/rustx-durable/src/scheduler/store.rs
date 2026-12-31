@@ -524,11 +524,14 @@ impl SchedulerStore {
                 id TEXT PRIMARY KEY, active INTEGER NOT NULL, due INTEGER, session TEXT, search TEXT NOT NULL, record TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS schedule_due ON definitions(active DESC, due, id);
             CREATE INDEX IF NOT EXISTS schedule_target ON definitions(session);
+            CREATE INDEX IF NOT EXISTS schedule_fixed_target ON definitions(session)
+                WHERE session IS NOT NULL AND record->>'$.last_error.code' IS NOT 'missing_target';
             CREATE TABLE IF NOT EXISTS commands(
                 scope TEXT NOT NULL, id TEXT NOT NULL, attempt TEXT NOT NULL, digest TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(scope,id));
             CREATE TABLE IF NOT EXISTS dispatches(
                 occurrence TEXT PRIMARY KEY, schedule TEXT NOT NULL, target TEXT NOT NULL, claim TEXT NOT NULL, receipt TEXT, error TEXT);
-            CREATE INDEX IF NOT EXISTS dispatch_owner ON dispatches(schedule);")?;
+            CREATE INDEX IF NOT EXISTS dispatch_owner ON dispatches(schedule);
+            CREATE INDEX IF NOT EXISTS dispatch_target ON dispatches(target);")?;
         connection.execute_batch(include_str!("pages.sql"))?;
         connection.create_scalar_function(
             "scheduler_lower",
