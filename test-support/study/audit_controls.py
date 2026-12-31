@@ -3,13 +3,15 @@ import json
 from pathlib import Path
 from statistics import median
 
-from controls import IMAGE, RESPONSE, SIGNAL
 from duplicate import audit as audit_duplicate
 from measure import COMBINED
 from search import TARGETS
 
 HERE = Path(__file__).resolve().parent
 RESULTS = HERE / 'results'
+SIGNAL = 'signal::loom_parent_cancel_and_child_grant_share_one_gate'
+IMAGE = 'intersection_takes_each_tighter_limit'
+RESPONSE = 'exact_boundary_and_unterminated_frame_are_bounded_before_parsing'
 
 
 def load(name):

@@ -39,16 +39,15 @@ def summarize(run):
         'path': [job['name'] for job in path],
         'spare_s': {j['key']: j['spare_s'] for j in active if j['key'] in (
             'rust-contracts', 'rust-contracts-post', 'rust-member-build', 'rust-docs',
-            'rust-boundaries', 'native-schedules',
-            'production-proofs', 'native-conformance', 'formal-verification')},
+            'rust-boundaries', 'native-schedules', 'formal-verification')},
         'build_s': {j['key']: j['duration_s'] for j in active if j['key'] in (
             'rust-contracts', 'rust-contracts-post', 'rust-member-build', 'rust-docs', 'rust-boundaries')},
         'slowest_shard_s': {lane: max((j['duration_s'] for j in active if j['key'] == f'{lane}-shard'), default=None)
                             for lane in ('rust-contracts', 'rust-boundaries', 'browser')},
         'upload_s': overhead('upload-artifact'), 'download_s': overhead('download-artifact'),
         'pack_s': overhead('^Pack(age)? (the|only|workspace)|^Prepare default helpers'),
-        'restore_s': overhead('^Restore the (packed|trace|member)'),
-        'cache_s': overhead('cache (rust|loom|the verified verus)|rust-cache@|actions/cache/'),
+        'restore_s': overhead('^Restore the (packed|member)'),
+        'cache_s': overhead('cache (rust|loom)|rust-cache@|actions/cache/'),
         'failures': [j['name'] for j in active if j['conclusion'] != 'success'],
     }
 
@@ -58,7 +57,7 @@ def verify_checks(runs, checks):
         if hashlib.sha256(json.dumps(items, separators=(',', ':')).encode()).hexdigest() != digest:
             raise ValueError(f'corrupt inventory {digest}')
     for run in runs:
-        if run['arm'] == 'A' or run['conclusion'] != 'success' or run['run_attempt'] != 1:
+        if run['arm'] != 'C' or run['conclusion'] != 'success' or run['run_attempt'] != 1:
             continue
         for name, (count, digest) in run['checks'].items():
             if not count or len(checks[digest]) != count:
@@ -78,30 +77,24 @@ def compare(runs):
     for row in rows:
         if row['attempt'] != 1 or row['outcome'] != 'success':
             continue
-        triple = cells.setdefault((row['cache'], row['pair']), {})
-        if row['arm'] in triple:
+        pair = cells.setdefault((row['cache'], row['pair']), {})
+        if row['arm'] in pair:
             raise ValueError('duplicate successful cell')
-        triple[row['arm']] = row
+        pair[row['arm']] = row
     matched = {}
     for cache in ('cold', 'warm'):
-        matched[cache] = {}
-        for arm in 'AB':
-            pairs = {i: t for (state, i), t in cells.items() if state == cache and arm in t and 'C' in t}
-            result = {'pairs': sorted(pairs)}
-            matched[cache][f'C-{arm}'] = result
-            if not pairs:
-                continue
-            if arm == 'B':
-                for i, t in pairs.items():
-                    if t['B'].get('checks') != t['C'].get('checks'):
-                        raise ValueError(f'different B and C inventories in pair {i} {cache}')
-            for metric in ('wall_s', 'runner_min'):
-                changes = {i: round(t['C'][metric] - t[arm][metric], 3) for i, t in pairs.items()}
-                result[metric] = {
-                    'median': {a: round(median(t[a][metric] for t in pairs.values()), 3) for a in (arm, 'C')},
-                    'paired_changes': changes,
-                    'median_change': round(median(changes.values()), 3),
-                }
+        pairs = {i: pair for (state, i), pair in cells.items() if state == cache and 'A' in pair and 'C' in pair}
+        result = {'pairs': sorted(pairs)}
+        matched[cache] = {'C-A': result}
+        if not pairs:
+            continue
+        for metric in ('wall_s', 'runner_min'):
+            changes = {i: round(pair['C'][metric] - pair['A'][metric], 3) for i, pair in pairs.items()}
+            result[metric] = {
+                'median': {arm: round(median(p[arm][metric] for p in pairs.values()), 3) for arm in 'AC'},
+                'paired_changes': changes,
+                'median_change': round(median(changes.values()), 3),
+            }
     return {'attempts': rows, 'matched': matched}
 
 

@@ -1,7 +1,7 @@
-"""Compare successful first-attempt FULL B and C dispatches using gh.
+"""Compare successful first-attempt FULL A and C dispatches using gh.
 
-Run from the experiment checkout whose witness definitions apply to both arms.
-JSON includes both inventories. Exit 1 for differences, 2 for invalid evidence.
+Run from the optimized checkout. JSON includes both inventories and their
+differences. Invalid or unmatched evidence exits with status 2.
 """
 
 import argparse
@@ -14,16 +14,13 @@ import subprocess
 from zipfile import BadZipFile, ZipFile
 
 from formal_checks import DURABLE_MODELS, REQUEST_MODELS
-from trace_cases import TESTS, histories
 from verify_loom import MODELS as LOOM_MODELS
 from verification_inventory import specs
 from verify_lifecycles import CASES, PACKAGES
 
 MEMBERS = 'Deterministic contracts (doctests + members)'
 BOUNDARY = 'Boundary suites (Linux)'
-COMBINED = 'Production schedules and traces'
 LOOM = 'Loom production schedules'
-TRACE = 'Native trace alignment'
 FLEET = {
     **dict.fromkeys(('lanes', 'none', 'live'), 'Model checking completed. No error has been found.'),
     **dict.fromkeys(('stale', 'post', 'key', 'fence', 'run', 'member', 'partial'),
@@ -92,39 +89,34 @@ def libtest(text):
 def logs(read, arm, sha):
     if f'FULL verification holds for commit `{sha}`' not in read('Experimental verdict').splitlines():
         raise ValueError('missing FULL verdict for tested commit')
-    if arm == 'b':
+    if arm == 'a':
         members = read(MEMBERS) + '\n' + read(BOUNDARY)
-        loom = trace = read(COMBINED)
     else:
         members = read('Workspace member tests') + '\n' + read('Workspace doctests')
-        loom, trace = read(LOOM), read(TRACE)
     formal = read('TLA+ and Lean')
     models = [*REQUEST_MODELS, *DURABLE_MODELS, *CASES]
     observed = [line for line in formal.splitlines() if line in models]
-    if Counter(observed) != Counter(models):
+    expected = models if arm == 'c' else [name for name in models if name not in PACKAGES]
+    if Counter(observed) != Counter(expected):
         raise ValueError('incomplete lifecycle model log')
-    scenarios = [line for line in formal.splitlines() if line.partition(': ')[0] in FLEET]
-    if Counter(scenarios) != Counter(f'{name}: {result}' for name, result in FLEET.items()):
-        raise ValueError('missing, duplicated or unexpected Fleet result')
-    for text, member in [(members, True), (read('Boundary suites coverage'), False)]:
-        count = sum(len(cases) for model, (_, cases) in CASES.items() if (model in PACKAGES) == member)
-        if f'Verified {count} Rust witnesses' not in text.splitlines():
-            raise ValueError('missing lifecycle witness verification')
-    traces = re.findall(r'^(\w+) ([\w:]+): (matched \d+, negative control rejected at \d+)$', trace, re.M)
-    expected = [(model, name) for model, tests in TESTS.items() for test in tests for name in histories(test)]
-    if Counter((model, test) for model, test, _ in traces) != Counter(expected):
-        raise ValueError('missing or unexpected trace witnesses')
-    loom_tests = libtest(loom)
-    if Counter(loom_tests) != Counter(LOOM_MODELS):
-        raise ValueError('missing or unexpected Loom witnesses')
-    checks = {
-        'members': libtest(members), 'loom': loom_tests, 'models': observed, 'fleet': scenarios,
-        'provider_passed': re.findall(r'^(\d+) passed in ', members, re.M),
-        'traces': [f'{model} {test}: {result}' for model, test, result in traces],
-    }
-    for suite, values in checks.items():
-        if not values:
-            raise ValueError(f'missing {suite} results')
+    root_count = sum(len(cases) for model, (_, cases) in CASES.items() if model not in PACKAGES)
+    if f'Verified {root_count} Rust witnesses' not in read('Boundary suites coverage').splitlines():
+        raise ValueError('missing root lifecycle witness verification')
+    provider = re.findall(r'^(\d+) passed in ', members, re.M)
+    if not provider:
+        raise ValueError('missing provider results')
+    checks = {'members': libtest(members), 'models': observed, 'provider_passed': provider,
+              'loom': [], 'fleet': []}
+    if arm == 'c':
+        count = sum(len(CASES[model][1]) for model in PACKAGES)
+        if f'Verified {count} Rust witnesses' not in members.splitlines():
+            raise ValueError('missing member lifecycle witness verification')
+        checks['fleet'] = [line for line in formal.splitlines() if line.partition(': ')[0] in FLEET]
+        if Counter(checks['fleet']) != Counter(f'{name}: {result}' for name, result in FLEET.items()):
+            raise ValueError('missing, duplicated or unexpected Fleet result')
+        checks['loom'] = libtest(read(LOOM))
+        if Counter(checks['loom']) != Counter(LOOM_MODELS):
+            raise ValueError('missing or unexpected Loom witnesses')
     return checks
 
 
@@ -132,6 +124,8 @@ def witnesses(checks):
     root = checks['contracts'] + checks['boundaries']
     found = []
     for model, (_, cases) in CASES.items():
+        if model not in checks['models']:
+            continue
         passed = checks['members'] if model in PACKAGES else root
         for case in cases:
             matches = [name for name in passed if name.endswith('::' + case)]
@@ -168,9 +162,8 @@ def collect(api, run_id, arm):
             return json.loads(archive.read(filename))
 
     checks = logs(read, arm, sha)
-    # Compare the remaining jobs by name. The builds and schedule jobs changed shape.
-    replaced = ({'Deterministic contracts (Linux)', BOUNDARY, COMBINED, MEMBERS} if arm == 'b'
-                else {'Contracts and boundary builds (Linux)', LOOM, TRACE, 'Workspace member tests',
+    replaced = ({'Deterministic contracts (Linux)', BOUNDARY, MEMBERS} if arm == 'a'
+                else {'Contracts and boundary builds (Linux)', LOOM, 'Workspace member tests',
                       'Workspace member builds (Linux)', 'Workspace doctests'})
     if not replaced <= job_ids.keys():
         raise ValueError(f'missing successful jobs: {sorted(replaced - job_ids.keys())}')
@@ -183,11 +176,11 @@ def collect(api, run_id, arm):
             'checks': {key: sorted(values) for key, values in checks.items()}}
 
 
-def compare(b, c):
-    if b['workflow'][:-1] != c['workflow'][:-1]:
+def compare(a, c):
+    if a['workflow'][:-1] != c['workflow'][:-1]:
         raise ValueError('different experiment pairs')
     changes = {}
-    for suite, before in b['checks'].items():
+    for suite, before in a['checks'].items():
         left, right = Counter(before), Counter(c['checks'][suite])
         if left != right:
             changes[suite] = {'lost': left - right, 'added': right - left}
@@ -196,7 +189,7 @@ def compare(b, c):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('B', type=int)
+    parser.add_argument('A', type=int)
     parser.add_argument('C', type=int)
     parser.add_argument('--repo', default='{owner}/{repo}')
     args = parser.parse_args()
@@ -206,10 +199,9 @@ if __name__ == '__main__':
                                         f'repos/{args.repo}/actions/{path}'])
 
     try:
-        b = collect(api, args.B, 'b')
+        a = collect(api, args.A, 'a')
         c = collect(api, args.C, 'c')
-        changes = compare(b, c)
+        changes = compare(a, c)
     except (BadZipFile, KeyError, ValueError, subprocess.CalledProcessError) as error:
         parser.error(str(error))
-    print(json.dumps({'B': b, 'C': c, 'differences': changes}, indent=2))
-    raise SystemExit(bool(changes))
+    print(json.dumps({'A': a, 'C': c, 'differences': changes}, indent=2))

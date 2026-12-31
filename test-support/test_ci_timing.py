@@ -126,25 +126,24 @@ class TimingTests(unittest.TestCase):
         self.assertEqual(result['uploads'], {'helpers': '900'})
 
     def test_only_matched_successful_first_attempts_contribute_to_wait(self):
-        def row(arm, pair, duration, result='success', attempt=1):
+        def row(arm, pair, duration, result='success', attempt=1, cache='cold'):
             run = dict(self.run, conclusion=result, run_attempt=attempt)
             verdict = job(1, 'verification', 0, 1, duration, result, attempt)
             data = analyze(run, {'jobs': [verdict]}, {'jobs': {'verification': {}}})
-            return dict(data, arm=arm, pair=pair, cache='cold', source='abc')
+            return dict(data, arm=arm, pair=pair, cache=cache, source='abc')
 
-        runs = [row('A', 1, 12), row('B', 1, 15), row('C', 1, 9),
-                row('A', 2, 32), row('B', 2, 24), row('C', 2, 22, 'failure'), row('C', 2, 13, attempt=2)]
+        runs = [row('A', 1, 12), row('C', 1, 9), row('A', 2, 32),
+                row('C', 2, 22, 'failure'), row('C', 2, 13, attempt=2),
+                row('A', 1, 8, cache='warm'), row('C', 1, 10, cache='warm')]
         result = compare(runs)
         self.assertEqual(len(result['attempts']), 7)
-        self.assertEqual(result['matched']['warm']['C-A']['pairs'], [])
+        self.assertEqual(result['matched']['warm']['C-A']['wall_s']['paired_changes'], {1: 2})
         cold = result['matched']['cold']
         self.assertEqual(cold['C-A']['pairs'], [1])
         self.assertEqual(cold['C-A']['wall_s']['paired_changes'], {1: -3})
-        self.assertEqual(cold['C-B']['wall_s']['paired_changes'], {1: -6})
+        self.assertEqual(cold['C-A']['runner_min']['median_change'], -0.05)
         runs[0]['conclusion'] = 'failure'
-        cold = compare(runs)['matched']['cold']
-        self.assertEqual(cold['C-A']['pairs'], [])
-        self.assertEqual(cold['C-B']['pairs'], [1])
+        self.assertEqual(compare(runs)['matched']['cold']['C-A']['pairs'], [])
 
     def test_rejects_truncated_or_mixed_attempts(self):
         with self.assertRaises(ValueError):

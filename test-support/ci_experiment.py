@@ -8,7 +8,6 @@ import subprocess
 
 BASE = '6f193671deea43714baa1dfd18e7db1ef6e2543a'
 UPSTREAM = '7d35c999eb1da94c9ab6012c8823935a769867e4'
-EXPANDED = '0802e2324eb0f6ac6b5df706073d13fb392e617c'
 WATCHER = 'crates/execution-client/src/watch/config.rs'
 FIXTURES = (
     'tests/scripted/app_server/source_repair.rs', 'tests/scripted/app_server/transports.rs',
@@ -68,20 +67,6 @@ def baseline(root, shared):
         path.write_text(production.rstrip() + ('\n\n' + tests if tests else '') + '\n')
 
 
-def remove_full_verus(root):
-    workflow = root / WORKFLOW
-    text = workflow.read_text()
-    start = text.index('  production-proofs:\n')
-    end = text.index('  native-conformance:\n', start)
-    workflow.write_text((text[:start] + text[end:]).replace('      - production-proofs\n', ''))
-    planner = root / '.github/scripts/verification.py'
-    planner.write_text(planner.read_text().replace('        "production-proofs": full,\n', ''))
-    test = root / TEST
-    test.write_text(test.read_text().replace('"production-proofs", ', '').replace(
-        'self.assertIn("test-support/verify_verus.sh", jobs["production-proofs"])',
-        'self.assertNotIn("production-proofs", jobs)'))
-
-
 def adapt(root, key):
     path = root / WORKFLOW
     text = path.read_text()
@@ -101,7 +86,7 @@ def adapt(root, key):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('arm', choices='ABC')
+    parser.add_argument('arm', choices='AC')
     parser.add_argument('pair', type=int)
     parser.add_argument('worktree', type=Path)
     parser.add_argument('--optimized', required=True)
@@ -120,16 +105,6 @@ def main():
     git('worktree', 'add', '--detach', str(root), ref)
     if args.arm == 'A':
         baseline(root, shared)
-    elif args.arm == 'B':
-        git('restore', '--source', EXPANDED, '--staged', '--worktree', '--',
-            WORKFLOW, '.github/scripts/verification.py', TEST, 'examples/check_test_lanes.rs',
-            'test-support/prepare_native_tests.py', 'test-support/test_prepare_native_tests.py',
-            'test-support/record_cargo_tests.py', 'test-support/rust_test_shards.py',
-            'test-support/test_rust_test_shards.py',
-            'test-support/member_tests.py', 'test-support/test_member_tests.py',
-            'test-support/native_companions.py', 'test-support/trace_artifacts.py',
-            'test-support/test_trace_artifacts.py', cwd=root)
-        remove_full_verus(root)
     changed = git('diff', '--name-only', ref, '--', *FIXTURES, cwd=root)
     if changed:
         parser.error(f'unmatched optimized fixtures: {changed}')

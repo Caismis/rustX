@@ -13,7 +13,7 @@ def libtest(names):
 
 class Attempt:
     def __init__(self, arm):
-        self.id = 1 if arm == 'b' else 2
+        self.id = 1 if arm == 'a' else 2
         self.run = dict(id=self.id, name=f'FULL comparison series-1-{arm}', head_sha=arm,
                         run_attempt=1, status='completed', conclusion='success', event='workflow_dispatch')
         root, members = [], []
@@ -38,27 +38,24 @@ class Attempt:
         self.logs = {
             'Experimental verdict': f'FULL verification holds for commit `{arm}`',
             'Boundary suites coverage': f'Verified {len(root)} Rust witnesses',
-            ci.MEMBERS: libtest(members) + f'\nVerified {len(members)} Rust witnesses',
-            'TLA+ and Lean': '\n'.join([*ci.REQUEST_MODELS, *ci.DURABLE_MODELS, *ci.CASES,
-                                       *(f'{name}: {result}' for name, result in ci.FLEET.items())]),
+            'TLA+ and Lean': '\n'.join([*ci.REQUEST_MODELS, *ci.DURABLE_MODELS,
+                                       *(model for model in ci.CASES if model not in ci.PACKAGES)]),
         }
-        traces = []
-        for model, tests in ci.TESTS.items():
-            for test in tests:
-                for name in ci.histories(test):
-                    traces.append(f'{model} {name}: matched 7, negative control rejected at 2')
+        shared = libtest(['workspace::shared'])
         client = '63 passed in 0.32s\n' + libtest(['client::bootstrap'])
-        if arm == 'b':
+        if arm == 'a':
             self.logs['Deterministic contracts (Linux)'] = ''
             self.logs[ci.BOUNDARY] = client
-            self.logs[ci.COMBINED] = '\n'.join([*traces, libtest(ci.LOOM_MODELS)])
+            self.logs[ci.MEMBERS] = shared
         else:
             self.logs['Contracts and boundary builds (Linux)'] = ''
-            self.logs['Workspace member tests'] = self.logs.pop(ci.MEMBERS) + '\n' + client
+            self.logs['Workspace member tests'] = '\n'.join([
+                libtest(members), f'Verified {len(members)} Rust witnesses', shared, client])
             self.logs['Workspace doctests'] = ''
             self.logs['Workspace member builds (Linux)'] = ''
             self.logs[ci.LOOM] = libtest(ci.LOOM_MODELS)
-            self.logs[ci.TRACE] = '\n'.join(traces)
+            self.logs['TLA+ and Lean'] += '\n' + '\n'.join([
+                *ci.PACKAGES, *(f'{name}: {result}' for name, result in ci.FLEET.items())])
 
     def api(self, path):
         kind, index, *rest = path.split('/')
@@ -82,9 +79,13 @@ class Attempt:
 
 
 class InventoryTests(unittest.TestCase):
-    def test_moved_checks_and_different_build_paths_match(self):
-        b, c = Attempt('b').collect(), Attempt('c').collect()
-        self.assertEqual(ci.compare(b, c), {})
+    def test_matched_pair_reports_expanded_checks_and_matches_moved_checks(self):
+        a, c = Attempt('a').collect(), Attempt('c').collect()
+        changes = ci.compare(a, c)
+        self.assertEqual(set(changes), {'models', 'fleet', 'loom', 'members', 'witnesses'})
+        self.assertEqual(changes['models']['added'], {'GoalLifecycle': 1, 'ExecutionTransport': 1})
+        self.assertNotIn('client::bootstrap', changes['members']['added'])
+        self.assertFalse(any(change['lost'] for change in changes.values()))
         self.assertEqual(c['checks']['boundaries'], ['rustx::some::boundary'])
         self.assertIn('client::bootstrap', c['checks']['members'])
         self.assertIn('ExecutionTransport::tests::late_predecessor_close_preserves_successor_dispatch_and_confirmation',
@@ -100,35 +101,30 @@ class InventoryTests(unittest.TestCase):
             'test lane coverage holds on linux'])
         self.assertEqual(ci.compare(before, c.collect()), {})
 
-    def test_verus_in_only_one_arm_breaks_job_parity(self):
-        b = Attempt('b')
-        b.logs['Verus production decisions'] = ''
-        diff = ci.compare(b.collect(), Attempt('c').collect())
-        self.assertEqual(diff['common_jobs']['lost'], {'Verus production decisions': 1})
-
-    def test_requires_both_approval_orders(self):
-        c = Attempt('c')
-        c.logs[ci.TRACE] = c.logs[ci.TRACE].replace('::beta_first', '::alpha_first')
-        with self.assertRaisesRegex(ValueError, 'trace witnesses'):
-            c.collect()
+    def test_requires_root_witness_verification_in_both_arms(self):
+        for arm in 'ac':
+            run = Attempt(arm)
+            run.logs['Boundary suites coverage'] = ''
+            with self.subTest(arm=arm), self.assertRaises(ValueError):
+                run.collect()
 
     def test_losses_and_additions_keep_multiplicity_and_skips(self):
         c = Attempt('c')
         c.results[0]['status'] = 'skipped'
         c.logs['Workspace member tests'] += '\n' + libtest(['client::bootstrap'])
-        diff = ci.compare(Attempt('b').collect(), c.collect())
+        diff = ci.compare(Attempt('a').collect(), c.collect())
         self.assertEqual(diff['browser']['lost'], {'a.ts::1@web': 1})
         self.assertEqual(diff['browser_skipped']['added'], {'a.ts::1@web': 1})
-        self.assertEqual(diff['members']['added'], {'client::bootstrap': 1})
+        self.assertEqual(diff['members']['added']['client::bootstrap'], 1)
 
     def test_missing_common_job_and_unmatched_pair(self):
-        b = Attempt('b')
-        b.logs['Format and lint'] = ''
+        a = Attempt('a')
+        a.logs['Format and lint'] = ''
         c = Attempt('c')
-        self.assertEqual(ci.compare(b.collect(), c.collect())['common_jobs']['lost'], {'Format and lint': 1})
+        self.assertEqual(ci.compare(a.collect(), c.collect())['common_jobs']['lost'], {'Format and lint': 1})
         c.run['name'] = 'FULL comparison series-2-c'
         with self.assertRaises(ValueError):
-            ci.compare(b.collect(), c.collect())
+            ci.compare(a.collect(), c.collect())
 
     def test_rejects_failed_or_retried_runs(self):
         for change in [dict(conclusion='failure'), dict(run_attempt=2), dict(status='in_progress')]:
@@ -147,6 +143,14 @@ class InventoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             c.collect()
 
+    def test_member_models_belong_only_to_the_optimized_arm(self):
+        a, c = Attempt('a'), Attempt('c')
+        a.logs['TLA+ and Lean'] += '\nGoalLifecycle'
+        c.logs['TLA+ and Lean'] = c.logs['TLA+ and Lean'].replace('GoalLifecycle', '')
+        for run in (a, c):
+            with self.subTest(arm=run.run['head_sha']), self.assertRaises(ValueError):
+                run.collect()
+
     def test_rejects_missing_fleet_scenario(self):
         c = Attempt('c')
         c.logs['TLA+ and Lean'] = c.logs['TLA+ and Lean'].replace('fifo: ', 'missing: ')
@@ -154,7 +158,7 @@ class InventoryTests(unittest.TestCase):
             c.collect()
 
     def test_rejects_missing_witness_even_at_equal_count(self):
-        for job in (ci.TRACE, 'Workspace member tests', ci.LOOM):
+        for job in ('Workspace member tests', ci.LOOM):
             c = Attempt('c')
             first = c.logs[job].splitlines()[0]
             c.logs[job] = c.logs[job].replace(first, first.replace('::', '::wrong_', 1))

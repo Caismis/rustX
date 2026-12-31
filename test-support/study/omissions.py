@@ -2,9 +2,10 @@ from collections import Counter
 import json
 import sys
 
-from audit_controls import RESULTS, index, load
-from controls import DISPATCH, SIGNAL
+from audit_controls import RESULTS, SIGNAL, index, load
 from measure import save
+
+DISPATCH = 'late_predecessor_close_preserves_successor_dispatch_and_confirmation'
 
 
 def matrix():

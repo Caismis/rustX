@@ -14,57 +14,7 @@ The #366 native regression failed on both faulty runs. In a separate capture the
 
 ## Reproduce
 
-Use a full Git checkout on Linux with Python 3.12, rustup, Rust 1.98.1 for the #366 pair and 1.100.0 for the other builds, GNU time and timeout, Java 21 on PATH and the TLC jar whose SHA-256 is `660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8`. Run from the repository root. To check the published evidence without building Rust or running TLC, use the first block. It checks the file hashes, expands deduplicated logs, verifies the schedule and selected IDs against libtest lists, checks diagnostics and regenerates the results.
-
-```sh
-set -eu
-d=test-support/study/durable
-export DURABLE_WORK="$(mktemp -d)"
-cp -r "$d" "$DURABLE_WORK/audit"
-python3 -B "$DURABLE_WORK/audit/results.py"
-cmp "$d/results.json" "$DURABLE_WORK/audit/results.json"
-```
-
-To replay the archived #366 omission without compiling, run the following from the repository root after the audit block. It extracts the original six observations and checks the specific rejection. Use `TLC_JAR` and Java 21 as above.
-
-```sh
-export TLC_JAR="${TLC_JAR:-$HOME/.cache/tla/tla2tools.jar}"
-events="$DURABLE_WORK/fault.events"
-python3 -B - "$d/commands.jsonl.gz" > "$events" <<'PY'
-import gzip, json, sys
-logs = {}
-for row in map(json.loads, gzip.open(sys.argv[1])):
-    if 'output' in row:
-        logs[row['log']] = row['output']
-    if row['name'] == 's1-366-retention-da5a43e83-366-native':
-        print(json.dumps([json.loads(line.split('TLC_OBS ', 1)[1])
-                          for line in logs[row['log']].splitlines() if 'TLC_OBS ' in line]))
-        break
-PY
-test_id=boundary_suites::durable::process_death::conformance::goal350_process_death_after_adoption_interrupt_pauses_without_refund
-python3 -B "$d/score.py" all "$events" "$test_id" > "$DURABLE_WORK/all.log" 2>&1 || test "$?" = 1
-grep 'first unmatched prefix 6.*foreign interruption' "$DURABLE_WORK/all.log"
-python3 -B "$d/score.py" omit "$events" "$test_id"
-```
-
-To run the comparison in a fresh scratch directory, set `TLC_JAR` to the jar path. These commands keep the published files intact. The copied scripts write new patches, logs, manifest and results under the scratch directory. Use a filesystem with room for multiple Cargo targets and executable copies. The per-command timeout includes compilation. If a cold build times out, retain the diagnostic separately and repeat with its warmed target and a fresh source extraction.
-
-```sh
-set -eu
-export TLC_JAR="${TLC_JAR:-$HOME/.cache/tla/tla2tools.jar}"
-test -r "$TLC_JAR"
-export DURABLE_WORK="$(mktemp -d)"
-cp -r test-support/study/durable "$DURABLE_WORK/replay"
-d="$DURABLE_WORK/replay"
-python3 -B "$d/companions.py"
-python3 -B "$d/run.py" historical
-python3 -B "$d/ports.py"
-python3 -B "$d/score.py"
-python3 -B "$d/pack.py"
-python3 -B "$d/results.py"
-```
-
-To replay one historical case, run the companion step and `python3 -B "$d/run.py" historical 'h366-a775e7094^' h366-a775e7094`. Fresh scoring also saves each capture under `$DURABLE_WORK` with the corresponding schedule prefix and `.events` suffix.
+See the [offline audit](../README.md#verify-the-published-evidence) to rebuild these results from the saved commands. For the original #366 omission and the full comparison, use the [durable study at `29a02ed89`](https://github.com/Caismis/rustX/blob/29a02ed89c19291c2fb6ace1846ca9c338c0f6f2/test-support/study/durable/README.md#reproduce). The file hashes in the manifest cover the scripts and README at that revision.
 
 ## Rebase and coverage
 

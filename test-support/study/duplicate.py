@@ -4,9 +4,9 @@ from random import Random
 import subprocess
 import sys
 
-from blocks import FEED
 from measure import COMBINED, digest, measure, save
 
+FEED = 'delivers ordered changes and retirement'
 SOURCE = 'web-console/src/workspaces/file-observation.ts'
 SUITE = 'web-console/test/file-observation-feed.test.ts'
 
