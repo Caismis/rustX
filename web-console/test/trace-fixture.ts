@@ -64,6 +64,7 @@ export const requestDetail = (n: number, overrides: Partial<TraceDetail> = {}): 
     input_header: { response_schema: null, continuation: null },
     tool_associations: [], tool_associations_truncated: false,
     contributions: [],
+    hook_context: [],
     request_id: `request-${n}`,
     attempt_id: 'attempt-a',
     step_id: '1',

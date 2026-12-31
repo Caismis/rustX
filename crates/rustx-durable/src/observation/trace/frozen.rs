@@ -1,4 +1,4 @@
-pub const REQUEST_FIELD_COUNT: u64 = 27;
+pub const REQUEST_FIELD_COUNT: u64 = 28;
 use super::types::{TraceInputContinuation, TraceInputHeader, TraceResponseSchema};
 use super::{TraceRequestDetail, TraceRequestPredecessor, TraceText};
 use crate::model::snapshot::RequestSnapshot;
@@ -58,7 +58,7 @@ impl<M: serde::Serialize> serde::Serialize for RequestInspection<'_, M> {
         let mut value = serializer.serialize_struct(
             "TraceRequestDetail",
             if matches!(self.capture, Capture::Prefix | Capture::StablePrefix) {
-                6
+                7
             } else {
                 usize::try_from(REQUEST_FIELD_COUNT).expect("finite request field count")
             },
@@ -76,6 +76,7 @@ impl<M: serde::Serialize> serde::Serialize for RequestInspection<'_, M> {
             };
         }
         prefix_field!("contributions", &Contributions(snapshot));
+        prefix_field!("hook_context", &snapshot.hook_context);
         prefix_field!("request_id", &snapshot.request_id);
         prefix_field!("attempt_id", &snapshot.identity.attempt_id);
         prefix_field!("step_id", &snapshot.identity.turn);

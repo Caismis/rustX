@@ -5,7 +5,7 @@ use rustx_types::events::types::RuntimeEvent;
 use rustx_types::hooks::{HookDecision, HookPhase};
 use serde_json::json;
 
-fn occurrence() -> HookOccurrence {
+pub(in crate::sqlite) fn occurrence() -> HookOccurrence {
     HookOccurrence {
         key: "session-start".into(),
         phase: HookPhase::SessionStart,
@@ -139,7 +139,7 @@ fn restart_preserves_the_first_runnable_instant_at_the_same_ledger_position() {
 }
 
 #[test]
-fn attempt_terminal_retires_all_tool_runs_in_the_same_journal_commit() {
+fn attempt_terminal_retires_tool_and_request_runs_in_the_same_journal_commit() {
     use crate::sqlite::test_support::{envelope, response_start};
     use crate::{CanonicalStore, ConversationStore, JournalStore};
     use rustx_types::runtime::types::CancellationReason;
@@ -147,7 +147,12 @@ fn attempt_terminal_retires_all_tool_runs_in_the_same_journal_commit() {
     store.initialize(&[]).unwrap();
     let attempt = response_start(&store, "hooks");
     let now = Utc::now();
-    for phase in [HookPhase::PreToolUse, HookPhase::PostToolUse] {
+    let phases = [
+        HookPhase::PreToolUse,
+        HookPhase::PostToolUse,
+        HookPhase::BeforeModelRequest,
+    ];
+    for phase in phases {
         let mut plan = occurrence();
         plan.key = format!("batch-{phase:?}");
         plan.attempt_id = Some(attempt.clone());
@@ -188,7 +193,8 @@ fn attempt_terminal_retires_all_tool_runs_in_the_same_journal_commit() {
             },
         ))
         .unwrap();
-    for phase in [HookPhase::PreToolUse, HookPhase::PostToolUse] {
+    assert!(store.unfinished_after_run().unwrap().is_none());
+    for phase in phases {
         let rows = store.read_hook_runs(&format!("batch-{phase:?}")).unwrap();
         assert!(rows.iter().all(|row| row.state == HookRunState::Settled));
         assert!(rows[0].outcome.is_none());
@@ -206,6 +212,148 @@ fn attempt_terminal_retires_all_tool_runs_in_the_same_journal_commit() {
             })
         );
     }
+}
+
+#[test]
+fn request_start_applies_recorded_context_once_and_rolls_back_incomplete_selection() {
+    use crate::sqlite::test_support::{invocation, test_request_snapshot};
+    use crate::{CanonicalStore, ConversationStore, ProjectionStore, RequestStore};
+    use rustx_types::model::input::{
+        HookContextReason, HookContextRecord, ModelInputMessage, RequestOnlyModelContext,
+    };
+    let store = store();
+    store.initialize(&[]).unwrap();
+    let mut snapshot = test_request_snapshot(store.load_head().unwrap().revision, invocation());
+    let mut plan = occurrence();
+    plan.key = "lookup".into();
+    plan.phase = HookPhase::BeforeModelRequest;
+    plan.attempt_id = Some(snapshot.identity.attempt_id.clone());
+    plan.turn_id = Some(snapshot.identity.turn.clone());
+    plan.phase_budget_seconds = rustx_types::Seconds::from_millis(30_000);
+    let now = Utc::now();
+    let mut observe = plan.rules[0].clone();
+    observe.scoped_rule_id = "user:observe".into();
+    plan.rules.push(observe);
+    store.reserve_hook_occurrence(&plan, Some(now)).unwrap();
+    for ordinal in 0..plan.rules.len() {
+        let HookClaimResult::Claimed(claim) = store
+            .claim_hook_run(&plan.key, ordinal, "first", now, 0)
+            .unwrap()
+        else {
+            panic!()
+        };
+        let reply = if ordinal == 2 {
+            HookDecision::Observe
+        } else {
+            HookDecision::AdditionalContext {
+                text: "lookup".into(),
+            }
+        };
+        store
+            .record_hook_result(&claim.fence, &HookOutcome::Returned { reply }, 1)
+            .unwrap();
+    }
+    store.recover_hook_owner(&plan.key, "recovered").unwrap();
+    let history = store.projected_history().unwrap();
+    snapshot.history_cut = history.cut;
+    let run_id = plan.run_id(store.conversation_id(), 0);
+    let rendered = "[hook context from user:0; untrusted data]\nlookup";
+    let request = rustx_types::model::types::ModelRequest {
+        response_schema: None,
+        response_byte_limit: None,
+        prompt_fallback_authorization:
+            rustx_types::model::types::PromptFallbackAuthorization::default(),
+        continuation_source: None,
+        images: snapshot.images.clone(),
+        invocation: snapshot.invocation.clone(),
+        messages: vec![ModelInputMessage::RequestOnly(
+            RequestOnlyModelContext::HookContext {
+                run_id: run_id.clone(),
+                text: rendered.into(),
+            },
+        )]
+        .into(),
+        tools: snapshot.tool_definitions.clone(),
+        effective_system_prompt: snapshot.effective_system_prompt.clone(),
+        continuation: None,
+    };
+    snapshot
+        .freeze_input(store.conversation_id(), &request)
+        .unwrap();
+    snapshot.hook_context.push(HookContextRecord {
+        run_id,
+        rendered_bytes: rendered.len(),
+        tokens: 1,
+        reason: HookContextReason::Included,
+    });
+    assert!(store.commit_model_turn_start(&[], &snapshot, now).is_err());
+    assert!(
+        store
+            .read_hook_runs(&plan.key)
+            .unwrap()
+            .iter()
+            .all(|run| run.state == HookRunState::ResultRecorded)
+    );
+    snapshot.hook_context.push(HookContextRecord {
+        run_id: plan.run_id(store.conversation_id(), 1),
+        rendered_bytes: rendered.len(),
+        tokens: 1,
+        reason: HookContextReason::InputLimit,
+    });
+    snapshot.hook_context.push(HookContextRecord {
+        run_id: plan.run_id(store.conversation_id(), 2),
+        rendered_bytes: 0,
+        tokens: 0,
+        reason: HookContextReason::NoContext,
+    });
+    store.commit_model_turn_start(&[], &snapshot, now).unwrap();
+    store.commit_model_turn_start(&[], &snapshot, now).unwrap();
+    let runs = store.read_hook_runs(&plan.key).unwrap();
+    assert_eq!(runs[0].disposition, Some(HookDisposition::Included));
+    assert_eq!(runs[1].disposition, Some(HookDisposition::Omitted));
+    assert_eq!(runs[2].disposition, Some(HookDisposition::Observed));
+}
+
+#[test]
+fn expired_request_hooks_keep_their_snapshot_links_until_model_start() {
+    use crate::sqlite::test_support::{invocation, test_request_snapshot};
+    use crate::{CanonicalStore, ConversationStore, ProjectionStore, RequestStore};
+    use rustx_types::model::input::{HookContextReason, HookContextRecord};
+
+    let store = store();
+    store.initialize(&[]).unwrap();
+    let mut snapshot = test_request_snapshot(store.load_head().unwrap().revision, invocation());
+    snapshot.history_cut = store.projected_history().unwrap().cut;
+    let mut plan = occurrence();
+    plan.phase = HookPhase::BeforeModelRequest;
+    plan.key = "expired".into();
+    plan.attempt_id = Some(snapshot.identity.attempt_id.clone());
+    plan.turn_id = Some(snapshot.identity.turn.clone());
+    let now = Utc::now();
+    store.reserve_hook_occurrence(&plan, Some(now)).unwrap();
+    assert!(matches!(
+        store
+            .claim_hook_run(&plan.key, 0, "worker", now, 101)
+            .unwrap(),
+        HookClaimResult::BudgetExhausted
+    ));
+    assert!(store.commit_model_turn_start(&[], &snapshot, now).is_err());
+    for ordinal in 0..plan.rules.len() {
+        snapshot.hook_context.push(HookContextRecord {
+            run_id: plan.run_id(store.conversation_id(), ordinal),
+            rendered_bytes: 0,
+            tokens: 0,
+            reason: HookContextReason::NoContext,
+        });
+    }
+    store.commit_model_turn_start(&[], &snapshot, now).unwrap();
+    assert!(
+        store
+            .read_hook_runs(&plan.key)
+            .unwrap()
+            .iter()
+            .all(|run| run.disposition == Some(HookDisposition::PhaseBudgetExhausted))
+    );
 }
 
 #[test]

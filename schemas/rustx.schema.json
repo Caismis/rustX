@@ -1069,6 +1069,18 @@
     "phase_budget_seconds": {
       "additionalProperties": false,
       "properties": {
+        "after_run": {
+          "format": "seconds",
+          "minimum": 0,
+          "multipleOf": 0.001,
+          "type": "number"
+        },
+        "before_model_request": {
+          "format": "seconds",
+          "minimum": 0,
+          "multipleOf": 0.001,
+          "type": "number"
+        },
         "post_tool_use": {
           "format": "seconds",
           "minimum": 0,

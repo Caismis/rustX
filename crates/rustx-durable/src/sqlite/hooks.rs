@@ -11,14 +11,16 @@ use crate::hooks::{
 };
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, Transaction};
+use rustx_types::events::types::{RuntimeEvent, RuntimeEventEnvelope};
 use rustx_types::hooks::{HookDisposition, HookOutcome, HookPhase};
-use rustx_types::runtime::identity::ConversationId;
+use rustx_types::message::types::UserMessageBlock;
+use rustx_types::runtime::identity::{AttemptId, ConversationId, TurnId};
 
 mod budget;
 mod journal;
 use budget::Budget;
 pub(super) use budget::HookClock;
-pub(super) use journal::{HookJournal, before_attempt_terminal};
+pub(super) use journal::{HookJournal, before_attempt_terminal, validate_request_hook_retry};
 
 pub(in crate::sqlite) const OCCURRENCE_KIND: &str = "hook_occurrence";
 pub(in crate::sqlite) const RUN_KIND: &str = "hook_run";
@@ -306,6 +308,24 @@ pub(super) fn reserve(
 }
 
 impl SqliteConversationStore {
+    pub(super) fn reserve_after_run(
+        &self,
+        tx: &Transaction<'_>,
+        plan: &HookOccurrence,
+        attempt: &AttemptId,
+        turn: &TurnId,
+    ) -> Result<(), Error> {
+        if plan.phase != HookPhase::AfterRun
+            || plan.attempt_id.as_ref() != Some(attempt)
+            || plan.turn_id.as_ref() != Some(turn)
+        {
+            return Err(Error::InvalidReference(
+                "AfterRun plan belongs to a different completed turn".into(),
+            ));
+        }
+        reserve(tx, plan, Some(Utc::now()), &self.conn.hook_clock)
+    }
+
     pub(super) fn hook_journal(&self) -> HookJournal<'_> {
         HookJournal {
             guard: &self.conn.event_guard,
@@ -430,7 +450,69 @@ fn open_runs(conn: &Connection, key: &str) -> Result<Vec<usize>, Error> {
         .collect())
 }
 
+fn open_plans(conn: &Connection) -> Result<Vec<HookOccurrence>, Error> {
+    let mut statement = conn
+        .prepare_cached(
+            "SELECT task_key FROM tasks INDEXED BY tasks_open
+         WHERE conversation_id=rustx_conversation_row() AND kind=?1 AND status<>'terminal'",
+        )
+        .map_err(sql)?;
+    let mut keys = std::collections::BTreeSet::new();
+    for row in statement
+        .query_map([RUN_KIND], |row| row.get::<_, String>(0))
+        .map_err(sql)?
+    {
+        let mut id = row.map_err(sql)?;
+        let separator = id
+            .rfind('/')
+            .ok_or_else(|| storage("invalid hook run identity"))?;
+        id.truncate(separator);
+        keys.insert(id);
+    }
+    keys.into_iter()
+        .map(|key| Ok(occurrence_of(conn, &key)?.plan))
+        .collect()
+}
+
 impl HookStore for SqliteConversationStore {
+    fn latest_attempt_human(&self, attempt: &AttemptId) -> Result<Option<UserMessageBlock>, Error> {
+        let conn = self.lock()?;
+        let Some(id) = super::reading::latest_attempt_human_id(&conn, attempt)? else {
+            return Ok(None);
+        };
+        match super::canonical::ledger::load_message(&conn, &id)? {
+            super::MessageBlock::User(message) => Ok(Some(message)),
+            _ => Err(storage("Human adoption has no User message")),
+        }
+    }
+
+    fn unfinished_request_hook(&self) -> Result<Option<HookOccurrence>, Error> {
+        let conn = self.lock()?;
+        Ok(open_plans(&conn)?
+            .into_iter()
+            .find(|plan| plan.phase == HookPhase::BeforeModelRequest))
+    }
+
+    fn unfinished_after_run(&self) -> Result<Option<HookOccurrence>, Error> {
+        let conn = self.lock()?;
+        Ok(open_plans(&conn)?
+            .into_iter()
+            .find(|plan| plan.phase == HookPhase::AfterRun))
+    }
+
+    fn complete_after_stop(
+        &self,
+        event: RuntimeEventEnvelope,
+        plan: Option<&HookOccurrence>,
+    ) -> Result<RuntimeEventEnvelope, Error> {
+        if !matches!(event.event, RuntimeEvent::AttemptCompleted { .. }) {
+            return Err(Error::InvalidReference(
+                "Stop must commit AttemptCompleted".into(),
+            ));
+        }
+        self.append_event_internal(event, super::journal::AppendOrigin::Stop(plan.cloned()))
+    }
+
     fn stop_boundary(&self) -> Result<Option<crate::hooks::StopBoundary>, Error> {
         let conn = self.lock()?;
         Ok(super::recovery_frontier::read(&conn)?.stop_boundary)
@@ -711,13 +793,18 @@ impl HookStore for SqliteConversationStore {
                         HookDisposition::PhaseBudgetExhausted
                     };
                     let mut run = run;
-                    run.state = 3;
                     run.outcome = (!skipped).then_some(HookOutcome::PhaseBudgetExhausted);
-                    run.disposition = Some(disposition);
+                    if phase == HookPhase::BeforeModelRequest {
+                        run.state = 2;
+                        run.owner = Some(owner.into());
+                    } else {
+                        run.state = 3;
+                        run.disposition = Some(disposition);
+                    }
                     put_run(tx, key, item, &run)?;
                     store
                         .hook_journal()
-                        .append_hook_fact(tx, key, item, Some(disposition))?;
+                        .append_hook_fact(tx, key, item, run.disposition)?;
                 }
                 return Ok(HookClaimResult::BudgetExhausted);
             }
@@ -890,4 +977,4 @@ impl HookStore for SqliteConversationStore {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

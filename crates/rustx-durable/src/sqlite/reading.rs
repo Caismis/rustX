@@ -303,10 +303,10 @@ pub const OPENING_PROMPT_FILTER: &str = "json_extract(l.header_json,'$.opening_p
 
 #[must_use]
 pub fn local_prompt_sql() -> String {
-    adoption_prompt_sql(OPENING_PROMPT_FILTER)
+    adoption_prompt_sql(OPENING_PROMPT_FILTER, false)
 }
 
-fn adoption_prompt_sql(eligible: &str) -> String {
+fn adoption_prompt_sql(eligible: &str, latest: bool) -> String {
     format!(
         concat!(
             concat!(
@@ -328,8 +328,9 @@ fn adoption_prompt_sql(eligible: &str) -> String {
         SELECT m.value FROM adoptions e CROSS JOIN json_each(e.event_json,'$.event.message_ids') m
         CROSS JOIN conversation_entries l ON l.message_id=m.value
         WHERE {eligible}
-        ORDER BY e.wire_sequence,CAST(m.key AS INTEGER) LIMIT 1"
+        ORDER BY e.wire_sequence{order},CAST(m.key AS INTEGER){order} LIMIT 1"
         ),
+        order = if latest { " DESC" } else { "" },
         eligible = eligible
     )
 }
@@ -338,6 +339,22 @@ pub fn attempt_prompt(
     connection: &Connection,
     attempt: &AttemptId,
     through: u64,
+) -> Result<Option<MessageId>, ConversationStoreError> {
+    adopted_prompt(connection, attempt, through, false)
+}
+
+pub(super) fn latest_attempt_human_id(
+    connection: &Connection,
+    attempt: &AttemptId,
+) -> Result<Option<MessageId>, ConversationStoreError> {
+    adopted_prompt(connection, attempt, i64::MAX as u64, true)
+}
+
+fn adopted_prompt(
+    connection: &Connection,
+    attempt: &AttemptId,
+    through: u64,
+    latest_human: bool,
 ) -> Result<Option<MessageId>, ConversationStoreError> {
     let started:Option<i64>=connection.query_row_cached(concat!("SELECT wire_sequence FROM entries INDEXED BY entries_journal_attempt_kind_idx WHERE conversation_id=rustx_conversation_row() AND attempt_key = ", crate::sqlite::event_owner_key::attempt_parameter!("?1"), " AND wire_sequence<=?2 AND event_kind_key=x'0002' ORDER BY wire_sequence LIMIT 1"),params![attempt.as_str(),seq_to_i64(through)?],|row|row.get(0)).optional().map_err(|e|storage(e.to_string()))?;
     let Some(sequence) = started else {
@@ -348,7 +365,7 @@ pub fn attempt_prompt(
     // original source excludes notices, Context and text-free media. Retry and
     // lineage must not depend on a generated display header or its preview.
     connection.prepare_cached(&adoption_prompt_sql(
-        "l.ordinary_user=1 AND l.opening_preview IS NOT NULL AND (json_extract(l.message_json,'$.source')='human' OR json_type(l.message_json,'$.source.agent')='object')",
+        if latest_human { "l.ordinary_human=1" } else { "l.ordinary_user=1 AND l.opening_preview IS NOT NULL AND (json_extract(l.message_json,'$.source')='human' OR json_type(l.message_json,'$.source.agent')='object')" }, latest_human,
     )).map_err(|error| crate::sqlite::sqlite_error(&error,error.to_string()))?
         .query_row(params![attempt.as_str(),sequence,seq_to_i64(through)?], |row| row.get::<_,String>(0))
         .optional().map(|id|id.map(MessageId::new)).map_err(|error|crate::sqlite::sqlite_error(&error,error.to_string()))

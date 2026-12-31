@@ -27,7 +27,7 @@ export function traceInspectionHead(page:CheckpointPage,recordId:string):TraceIn
  if(content.type==='hook'){
   const run=content.run;
   if(!object(run)||typeof run.run_id!=='string'||typeof run.scoped_rule_id!=='string'
-    ||!['session_start','user_prompt_submit','pre_tool_use','post_tool_use','stop'].includes(String(run.phase))
+    ||!['session_start','user_prompt_submit','before_model_request','pre_tool_use','post_tool_use','stop','after_run'].includes(String(run.phase))
     ||(run.tool_call_id!=null&&typeof run.tool_call_id!=='string')
     ||(content.outcome!=null&&(!object(content.outcome)||typeof content.outcome.status!=='string'))
     ||(content.disposition!=null&&typeof content.disposition!=='string'))throw Error('Invalid native hook inspection.');

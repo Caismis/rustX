@@ -8579,6 +8579,17 @@ and newly runnable post-result observers. Session startup and Human submission
 can veto before any input is accepted. The Stop continuation allowance belongs
 to the original Attempt and remains spent after a queued continuation is displaced.
 
+`BeforeModelRequest` has one occurrence per logical turn. Cancellation before
+start displaces its results without a request snapshot. A retry never resamples
+the lookup. A smaller recovery budget can remove only a suffix of admitted items.
+The Ledger never contains that temporary input.
+
+Only `AttemptCompleted` can reserve `AfterRun`. An intermediate answer,
+continuation, failure, or cancellation cannot reserve it. The completed answer
+stays visible while this Conversation holds queued work. Shutdown stops new
+claims and waits for physical settlement. Reopen charges downtime to the
+original budget and fences lost owners before any new dispatch.
+
 
 ## Mutable workspace uploads
 

@@ -329,6 +329,21 @@ enum ObserverReply {
 
 #[derive(Deserialize)]
 #[serde(tag = "decision", rename_all = "snake_case", deny_unknown_fields)]
+enum AfterRunReply {
+    Observe {},
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "decision", rename_all = "snake_case", deny_unknown_fields)]
+enum RequestReply {
+    Observe {
+        #[serde(default, rename = "additional_context")]
+        text: String,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "decision", rename_all = "snake_case", deny_unknown_fields)]
 enum StopReply {
     Allow,
     ContinueOnce { reason: String },
@@ -363,6 +378,18 @@ pub(crate) fn decode_reply(phase: HookPhase, bytes: &[u8]) -> HookOutcome {
                 GateReply::Allow => HookDecision::Allow,
                 GateReply::Deny { reason } => HookDecision::Deny { reason },
             })
+        }
+        HookPhase::BeforeModelRequest => {
+            reply::<RequestReply>(bytes).map(|RequestReply::Observe { text }| {
+                if text.trim().is_empty() {
+                    HookDecision::Observe
+                } else {
+                    HookDecision::AdditionalContext { text }
+                }
+            })
+        }
+        HookPhase::AfterRun => {
+            reply::<AfterRunReply>(bytes).map(|AfterRunReply::Observe {}| HookDecision::Observe)
         }
         HookPhase::PostToolUse => {
             reply::<ObserverReply>(bytes).map(|ObserverReply::Observe| HookDecision::Observe)
@@ -517,10 +544,92 @@ pub(crate) fn mcp_execution_digest(
 
 #[cfg(test)]
 mod observation_tests {
-    use super::observe_result;
+    use super::{
+        HookDecision, HookFileDocument, HookOutcome, HookPhase, decode_reply, observe_result,
+    };
     use crate::tools::types::{ToolExecutionResult, ToolExecutionStatus, ToolResultContent};
     use rustx_execution_protocol::process::MAX_PROCESS_DATA_BYTES;
     use serde_json::{Value, json};
+
+    #[test]
+    fn observer_documents_reject_tool_selectors_for_both_handlers() {
+        for phase in ["before_model_request", "after_run"] {
+            for handler in [
+                r#"{ type = "command", argv = ["./memory"] }"#,
+                r#"{ type = "mcp_tool", server = "memory", tool = "lookup", arguments = { id = "${event.run_id}" } }"#,
+            ] {
+                let source =
+                    format!("phase = '{phase}'\ndeadline_seconds = 1\nhandler = {handler}");
+                let parse = |text: &str| {
+                    toml::from_str::<HookFileDocument>(text)
+                        .unwrap()
+                        .into_rule("memory".into())
+                };
+                assert_eq!(
+                    serde_json::to_value(parse(&source).unwrap().phase).unwrap(),
+                    phase
+                );
+                assert!(parse(&format!("{source}\ntool_id = 'builtin:bash'")).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn observer_replies_are_closed_and_preserve_nonblank_text() {
+        let before = HookPhase::BeforeModelRequest;
+        let after = HookPhase::AfterRun;
+        let decode = |phase, result| {
+            decode_reply(
+                phase,
+                &serde_json::to_vec(&json!({"version":1,"result":result})).unwrap(),
+            )
+        };
+        let observed = HookOutcome::Returned {
+            reply: HookDecision::Observe,
+        };
+        for phase in [before, after] {
+            assert_eq!(decode(phase, json!({"decision":"observe"})), observed);
+            for result in [
+                json!({"decision":"allow"}),
+                json!({"decision":"continue_once","reason":"again"}),
+                json!({"decision":"observe","role":"system"}),
+                json!({"decision":"observe","additional_context":null}),
+                json!({"decision":"observe","additional_context":["text"]}),
+            ] {
+                assert!(matches!(
+                    decode(phase, result),
+                    HookOutcome::HandlerFailed { .. }
+                ));
+            }
+            for bytes in [
+                r#"{"version":2,"result":{"decision":"observe"}}"#,
+                r#"{"version":1,"result":{"decision":"observe"},"extra":true}"#,
+            ] {
+                assert!(matches!(
+                    decode_reply(phase, bytes.as_bytes()),
+                    HookOutcome::HandlerFailed { .. }
+                ));
+            }
+        }
+        assert_eq!(
+            decode(
+                before,
+                json!({"decision":"observe","additional_context":" \n"})
+            ),
+            observed
+        );
+        let context = json!({"decision":"observe","additional_context":"  revision 7\n"});
+        assert!(matches!(
+            decode(after, context.clone()),
+            HookOutcome::HandlerFailed { .. }
+        ));
+        let reply = HookDecision::AdditionalContext {
+            text: "  revision 7\n".into(),
+        };
+        assert!(before.accepts(&reply));
+        assert!(!after.accepts(&reply));
+        assert_eq!(decode(before, context), HookOutcome::Returned { reply });
+    }
 
     fn result() -> ToolExecutionResult {
         serde_json::from_value(json!({"status":{"type":"success"}, "duration_ms":1,

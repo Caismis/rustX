@@ -3372,6 +3372,12 @@
             "$ref": "#/$defs/TraceContributionMetadata"
           }
         },
+        "hook_context": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HookContextRecord"
+          }
+        },
         "request_id": {
           "$ref": "#/$defs/RequestId"
         },
@@ -3503,6 +3509,7 @@
         "tool_associations",
         "tool_associations_truncated",
         "contributions",
+        "hook_context",
         "request_id",
         "attempt_id",
         "step_id",
@@ -4906,6 +4913,45 @@
         "pending",
         "in_progress",
         "completed"
+      ]
+    },
+    "HookContextRecord": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "type": "string"
+        },
+        "rendered_bytes": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "tokens": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,18}|18446744073709551615|1[0-7][0-9]{18}|18[0-3][0-9]{17}|184[0-3][0-9]{16}|1844[0-5][0-9]{15}|18446[0-6][0-9]{14}|184467[0-3][0-9]{13}|1844674[0-3][0-9]{12}|184467440[0-6][0-9]{10}|1844674407[0-2][0-9]{9}|18446744073[0-6][0-9]{8}|1844674407370[0-8][0-9]{6}|18446744073709[0-4][0-9]{5}|184467440737095[0-4][0-9]{4}|1844674407370955[0-0][0-9]{3}|18446744073709551[0-5][0-9]{2}|184467440737095516[0-0][0-9]{1}|1844674407370955161[0-4][0-9]{0})$(?![\\s\\S])"
+        },
+        "reason": {
+          "$ref": "#/$defs/HookContextReason"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "rendered_bytes",
+        "tokens",
+        "reason"
+      ]
+    },
+    "HookContextReason": {
+      "type": "string",
+      "enum": [
+        "included",
+        "no_context",
+        "contribution_limit",
+        "step_limit",
+        "input_limit",
+        "recovery_limit"
       ]
     },
     "TraceRequestOption": {
@@ -7696,9 +7742,11 @@
       "enum": [
         "session_start",
         "user_prompt_submit",
+        "before_model_request",
         "pre_tool_use",
         "post_tool_use",
-        "stop"
+        "stop",
+        "after_run"
       ]
     },
     "HookOutcome": {
@@ -7826,6 +7874,23 @@
         {
           "type": "object",
           "properties": {
+            "text": {
+              "type": "string"
+            },
+            "decision": {
+              "type": "string",
+              "const": "additional_context"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "decision",
+            "text"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
             "reason": {
               "type": "string"
             },
@@ -7847,6 +7912,8 @@
       "enum": [
         "applied",
         "observed",
+        "included",
+        "omitted",
         "denied",
         "phase_budget_exhausted",
         "skipped_by_native_policy",
@@ -34043,6 +34110,14 @@
             "null"
           ],
           "properties": {
+            "after_run": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,16})(\\.[0-9]{0,2}[1-9])?$(?![\\s\\S])"
+            },
+            "before_model_request": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,16})(\\.[0-9]{0,2}[1-9])?$(?![\\s\\S])"
+            },
             "post_tool_use": {
               "type": "string",
               "pattern": "^(0|[1-9][0-9]{0,16})(\\.[0-9]{0,2}[1-9])?$(?![\\s\\S])"

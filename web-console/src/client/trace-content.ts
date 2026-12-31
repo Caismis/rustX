@@ -253,7 +253,7 @@ export async function readRequestField(reader: TraceFieldReader, cut: Checkpoint
   if (!requestedField) throw Error('Original request field is unavailable.');
   const field = requestedField === 'previous_tools' ? 'tools'
     : requestedField === 'previous_system_prompt' ? 'effective_system_prompt' : requestedField;
-  const array = ['options', 'tools', 'contributions', 'messages'].includes(field);
+  const array = ['options', 'tools', 'contributions', 'hook_context', 'messages'].includes(field);
   const entries: [string, unknown][] = [];
   for (const row of rows) {
     const value = await readTraceValue(reader, cut, { domain, item_offset: Number(row.offset), path: [] }, current);

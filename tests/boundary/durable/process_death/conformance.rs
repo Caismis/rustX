@@ -3019,6 +3019,94 @@ argv = ["/bin/sh","-c","""cat >/dev/null && echo ran >> prompt-starts && printf 
     }
 }
 
+#[test]
+fn hook_before_request_survives_process_death_without_resampling() {
+    for (point, expected) in [
+        ("before:hook_dispatch_claim", 1),
+        ("after:hook_dispatch_claim", 0),
+        ("after:hook_result_recorded", 1),
+    ] {
+        let lab = Lab::new();
+        let hooks = lab.root().join(".test-host/rustx/.agents/hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        std::fs::write(hooks.join("lookup.toml"), br#"phase = "before_model_request"
+deadline_seconds = 10
+[handler]
+type = "command"
+argv = ["/bin/sh","-c","""cat >/dev/null && echo ran >> lookups && printf '%s' '{"version":1,"result":{"decision":"observe","additional_context":"revision 7"}}'"""]
+"#).unwrap();
+        let mut original = lab.spawn(child::TEXT_TURN, Some(point));
+        original.wait_reached(point);
+        original.sigkill();
+        assert_eq!(lab.durable().request_snapshots().len(), 0);
+        let mut resumed = lab.spawn(child::RESUME_STOP_SETTLED, None);
+        resumed.wait_note("stop-settled");
+        resumed.sigkill();
+        let durable = lab.durable();
+        let snapshots = durable.request_snapshots();
+        assert_eq!(snapshots.len(), 1, "{point}");
+        assert_eq!(snapshots[0].hook_context.len(), 1);
+        assert_eq!(
+            snapshots[0].hook_context[0].included(),
+            expected == 1,
+            "{point}"
+        );
+        let lookups = std::fs::read_to_string(lab.workspace().join("lookups")).unwrap_or_default();
+        assert_eq!(lookups, "ran\n".repeat(expected), "{point}");
+    }
+}
+
+#[test]
+fn hook_after_run_reopens_without_repeating_an_uncertain_write() {
+    use rustx_types::hooks::HookOutcome;
+    for (point, count) in [
+        ("after:settle_model_turn", 1),
+        ("before:hook_dispatch_claim", 1),
+        ("after:hook_dispatch_claim", 0),
+        ("after:hook_result_recorded", 1),
+    ] {
+        let lab = Lab::new();
+        let hooks = lab.root().join(".test-host/rustx/.agents/hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        std::fs::write(hooks.join("memory.toml"), br#"phase = "after_run"
+deadline_seconds = 10
+[handler]
+type = "command"
+argv = ["/bin/sh","-c","""cat >/dev/null && echo ran >> memory-writes && printf '%s' '{"version":1,"result":{"decision":"observe"}}'"""]
+"#).unwrap();
+        let mut original = lab.spawn(child::TEXT_TURN, Some(point));
+        original.wait_reached(point);
+        original.sigkill();
+        let plan = lab
+            .durable()
+            .store()
+            .unfinished_after_run()
+            .unwrap()
+            .unwrap();
+        let mut resumed = lab.spawn(child::RESUME_AFTER_RUN, None);
+        resumed.wait_note("observers-settled");
+        resumed.sigkill();
+        let durable = lab.durable();
+        assert_eq!(
+            durable.count_events(|event| matches!(event, RuntimeEvent::AttemptCompleted { .. })),
+            1
+        );
+        let rows = durable.store().read_hook_runs(&plan.key).unwrap();
+        assert_eq!(rows.len(), 1);
+        if count == 0 {
+            assert_eq!(rows[0].outcome, Some(HookOutcome::OutcomeUnknown));
+        } else {
+            assert!(
+                matches!(rows[0].outcome, Some(HookOutcome::Returned { .. })),
+                "{point}: {rows:?}"
+            );
+        }
+        let writes =
+            std::fs::read_to_string(lab.workspace().join("memory-writes")).unwrap_or_default();
+        assert_eq!(writes, "ran\n".repeat(count), "{point}");
+    }
+}
+
 fn configure_stop_continuation(lab: &Lab) {
     let hooks = lab.root().join(".test-host/rustx/.agents/hooks");
     std::fs::create_dir_all(&hooks).unwrap();

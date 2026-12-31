@@ -817,6 +817,14 @@ displaced disposition are independent fields. A claimed command or MCP request
 can have an unknown external outcome after a crash. Reopening Trace reads
 committed evidence without executing handlers.
 
+Match a `before_model_request` run to the request's `hook_context` entry by
+`run_id`. `rendered_bytes` and `tokens` include the source label and framing.
+`reason` distinguishes `included`, `no_context`, `contribution_limit`,
+`step_limit`, `input_limit`, and `recovery_limit`. The request messages show
+only the included text. Inspect the Hook outcome to distinguish an empty
+reply from a handler failure. An `after_run` event identifies the completed
+Attempt, final Assistant message, and normalized finish reason.
+
 Command stdout and stderr and the MCP arguments and reply have separate
 bounded field reads. A fork persists its immediate source's Journal ceiling.
 List, detail and field reads use that source's Journal coordinates together

@@ -45,21 +45,7 @@ impl AgentExecution<'_> {
             turn: Some(TurnId::new(self.turn.to_string())),
             key: format!("{message}:stop"),
         };
-        let mut assistant = String::new();
-        let mut truncated = false;
-        let limit = rustx_execution_protocol::process::MAX_PROCESS_DATA_BYTES / 8;
-        for block in content {
-            if let AssistantContentBlock::Text(text) = block {
-                let keep = text
-                    .text
-                    .floor_char_boundary((limit - assistant.len()).min(text.text.len()));
-                assistant.push_str(&text.text[..keep]);
-                if keep < text.text.len() {
-                    truncated = true;
-                    break;
-                }
-            }
-        }
+        let (assistant, truncated) = super::observers::assistant_prefix(content);
         hooks
             .freeze(
                 &policy,
@@ -115,6 +101,21 @@ impl AgentExecution<'_> {
             Ok(result) => result,
             Err(error) => return Some(self.durable_failure_terminal("settle Stop hooks", &error)),
         };
+        if decision.continuation.is_none() {
+            let Some(id) = plan
+                .rules
+                .first()
+                .and_then(|rule| rule.ledger_anchor.as_ref())
+            else {
+                return Some(
+                    self.durable_failure_terminal("recover Stop answer", &"missing Assistant ID"),
+                );
+            };
+            self.after_run = match self.plan_after_run(id, None, &boundary.finish_reason).await {
+                Ok(plan) => plan,
+                Err(error) => return Some(self.durable_failure_terminal("plan AfterRun", &error)),
+            };
+        }
         let mailbox = self.tool_runtime.mailbox();
         let mut steering = mailbox.steering.lock().expect("Stop steering arbitration");
         if self.cancellation.is_cancelled() {
@@ -140,7 +141,7 @@ impl AgentExecution<'_> {
                     .map(|queued| (Some(queued), None))
             } else {
                 store
-                    .append_event(terminal)
+                    .complete_after_stop(terminal, self.after_run.as_ref())
                     .map(|event| (None, Some(event)))
             }
         });
@@ -232,6 +233,12 @@ mod tests {
         let config = crate::local_runtime::authoring::RuntimeLayer {
             hooks:Some(serde_json::from_value(serde_json::json!([{
             "id":"one-more","phase":"stop","deadline_seconds":5,"handler":{"type":"command","argv":["/bin/sh","-c",r#"cat >/dev/null && printf '%s' '{"version":1,"result":{"decision":"continue_once","reason":"check the answer"}}'"#]}
+        }, {
+            "id":"lookup","phase":"before_model_request","deadline_seconds":10,
+            "handler":{"type":"command","argv":["/bin/sh","-c",r#"cat >/dev/null && echo '{"version":1,"result":{"decision":"observe","additional_context":"provisional"}}'"#]}
+        }, {
+            "id":"memory","phase":"after_run","deadline_seconds":10,
+            "handler":{"type":"command","argv":["/bin/sh","-c",r#"cat >>final.json && echo '{"version":1,"result":{"decision":"observe"}}'"#]}
         }])).unwrap()),
             ..Default::default()
         };
@@ -298,6 +305,25 @@ mod tests {
         );
         assert_eq!(store.conversation_id(), tools.conversation_id());
         assert_stop_journal(&store, winner);
+        assert_observed_answer(&tools.workspace().root().join("final.json"), winner);
+    }
+
+    fn assert_observed_answer(path: &std::path::Path, winner: Winner) {
+        if winner == Winner::Cancel {
+            assert!(!path.exists());
+        } else {
+            let answer: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            assert_eq!(answer["assistant"], "second");
+            assert_eq!(
+                answer["user"],
+                if winner == Winner::Human {
+                    "take the other path"
+                } else {
+                    ""
+                }
+            );
+        }
     }
 
     fn assert_stop_journal(store: &SqliteConversationStore, winner: Winner) {
@@ -327,6 +353,11 @@ mod tests {
             Winner::Cancel => rustx_types::hooks::HookDisposition::DisplacedByCancellation,
             Winner::Human => rustx_types::hooks::HookDisposition::DisplacedBySteering,
         };
-        assert_eq!(events.events.iter().filter(|e|matches!(&e.event,RuntimeEvent::HookRunSettled{disposition:recorded,..} if *recorded==disposition)).count(),1);
+        assert_eq!(events.events.iter().filter(|e|matches!(&e.event,RuntimeEvent::HookRunSettled{run,disposition:recorded,..} if run.phase == HookPhase::Stop && *recorded==disposition)).count(),1);
+        if winner == Winner::Cancel {
+            assert!(events.events.iter().any(|event| matches!(&event.event,
+                RuntimeEvent::HookRunSettled { run, disposition: rustx_types::hooks::HookDisposition::DisplacedByCancellation, .. } if run.phase == HookPhase::BeforeModelRequest)));
+            assert!(!events.events.iter().any(|event| matches!(&event.event, RuntimeEvent::HookRunStarted { run, .. } if run.phase == HookPhase::AfterRun)));
+        }
     }
 }

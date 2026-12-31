@@ -72,6 +72,7 @@ pub(super) fn request_detail(
         max_retries: snapshot.max_retries,
         retry_delay_ms: snapshot.retry_delay_ms,
         contributions,
+        hook_context: snapshot.hook_context.clone(),
         predecessor: previous.identity(),
         previous_system_prompt: previous.prompt(),
         request_id: snapshot.request_id.clone(),

@@ -1,5 +1,117 @@
+use crate::hooks::{HookClaimResult, HookStore};
 use crate::observation::EnvelopeNativeObservation;
 use crate::{CommittedModelTurn, ModelTurnBoundary, ModelTurnSettlement};
+use rustx_types::hooks::{HookDecision, HookDisposition, HookOutcome, HookPhase};
+
+#[test]
+fn after_run_is_atomic_with_both_completion_paths_and_reopens_without_redispatch() {
+    for through_stop in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("observer.sqlite");
+        let id = ConversationId::generate();
+        let fixture =
+            FinalFixture::with_store(SqliteConversationStore::open(id.clone(), &path).unwrap());
+        let mut plan = crate::sqlite::hooks::tests::occurrence();
+        plan.phase = HookPhase::AfterRun;
+        plan.key = "after-run".into();
+        plan.attempt_id = Some(fixture.start.attempt_id.clone());
+        plan.turn_id = Some(fixture.start.turn_id.clone());
+        plan.phase_budget_seconds = rustx_types::Seconds::from_millis(30_000);
+        let mut invalid = plan.clone();
+        invalid.rules[1].scoped_rule_id.clear();
+        let mut candidate = fixture.candidate(None);
+        if through_stop {
+            let mut stop = plan.clone();
+            stop.phase = HookPhase::Stop;
+            stop.key = "stop".into();
+            candidate.stop_hooks = Some(&stop);
+            candidate.after_run_hooks = Some(&plan);
+            let result = fixture.store.settle_model_turn(candidate).unwrap();
+            assert!(result.boundary.unwrap().attempt_completed.is_none());
+            assert!(fixture.store.unfinished_after_run().unwrap().is_none());
+            let terminal = fixture.candidate(None).boundary.unwrap().attempt_completed;
+            assert!(
+                fixture
+                    .store
+                    .complete_after_stop(terminal.clone(), Some(&invalid))
+                    .is_err()
+            );
+            assert!(fixture.store.stop_boundary().unwrap().is_some());
+            assert!(
+                fixture
+                    .store
+                    .read_hook_occurrence(&plan.key)
+                    .unwrap()
+                    .is_none()
+            );
+            fixture
+                .store
+                .complete_after_stop(terminal, Some(&plan))
+                .unwrap();
+            assert!(fixture.store.stop_boundary().unwrap().is_none());
+        } else {
+            candidate.after_run_hooks = Some(&invalid);
+            assert!(fixture.store.settle_model_turn(candidate).is_err());
+            assert!(
+                fixture
+                    .store
+                    .read_hook_occurrence(&plan.key)
+                    .unwrap()
+                    .is_none()
+            );
+            let mut candidate = fixture.candidate(None);
+            candidate.after_run_hooks = Some(&plan);
+            let result = fixture.store.settle_model_turn(candidate).unwrap();
+            assert!(result.boundary.unwrap().attempt_completed.is_some());
+        }
+        drop(fixture);
+        verify_reopened_observers(id, &path, &plan);
+    }
+}
+
+fn verify_reopened_observers(id: ConversationId, path: &std::path::Path, plan: &crate::hooks::HookOccurrence) {
+        let store = SqliteConversationStore::open(id.clone(), path).unwrap();
+        assert_eq!(store.unfinished_after_run().unwrap().as_ref(), Some(plan));
+        let HookClaimResult::Claimed(lost) = store
+            .claim_hook_run(&plan.key, 0, "old", Utc::now(), 0)
+            .unwrap()
+        else {
+            panic!()
+        };
+        let HookClaimResult::Claimed(recorded) = store
+            .claim_hook_run(&plan.key, 1, "old", Utc::now(), 0)
+            .unwrap()
+        else {
+            panic!()
+        };
+        let outcome = HookOutcome::Returned {
+            reply: HookDecision::Observe,
+        };
+        store
+            .record_hook_result(&recorded.fence, &outcome, 0)
+            .unwrap();
+        drop(store);
+        let store = SqliteConversationStore::open(id.clone(), path).unwrap();
+        store.recover_hook_owner(&plan.key, "new").unwrap();
+        assert!(store.record_hook_result(&lost.fence, &outcome, 0).is_err());
+        let runs = store.read_hook_runs(&plan.key).unwrap();
+        assert_eq!(runs[0].outcome, Some(HookOutcome::OutcomeUnknown));
+        assert_eq!(runs[1].outcome, Some(outcome));
+        for (index, run) in runs.iter().enumerate() {
+            assert_eq!(
+                store
+                    .claim_hook_run(&plan.key, index, "new", Utc::now(), 0)
+                    .unwrap(),
+                HookClaimResult::AlreadyClaimed
+            );
+            store
+                .settle_hook_run(run.fence.as_ref().unwrap(), HookDisposition::Observed)
+                .unwrap();
+        }
+        drop(store);
+        let store = SqliteConversationStore::open(id, path).unwrap();
+        assert!(store.unfinished_after_run().unwrap().is_none());
+}
 
 struct FinalFixture {
     store: SqliteConversationStore,
@@ -95,8 +207,9 @@ impl FinalFixture {
         };
         ModelTurnSettlement {
             start_tools: &[],
-                pre_tool_hooks: None,
-                stop_hooks: None,
+            pre_tool_hooks: None,
+            stop_hooks: None,
+            after_run_hooks: None,
             start: &self.start,
             provider: self.event(
                 "provider",

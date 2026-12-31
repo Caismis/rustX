@@ -159,6 +159,11 @@ impl<'a> AgentExecution<'a> {
         };
     }
 
+    pub(crate) fn resume_request_turn(&mut self, turn: u32) {
+        self.turn = turn - 1;
+        self.next_turn_started = true;
+    }
+
     async fn run_owned(mut self) -> SettledExecution<'a> {
         let mut pending_attempt = (!self.next_turn_started
             && self.staged_inbound.is_none()
@@ -249,6 +254,7 @@ impl<'a> AgentExecution<'a> {
             }
         }
         self.settle(&terminal);
+        self.run_completion_observers().await;
         SettledExecution {
             execution: self,
             terminal,
@@ -756,6 +762,24 @@ impl<'a> AgentExecution<'a> {
             self.plan_stop(&assistant_message_id, &turn_assembly.content)
                 .await
         };
+        self.after_run = if has_tool_calls || stop.is_some() {
+            None
+        } else {
+            match self
+                .plan_after_run(
+                    &assistant_message_id,
+                    Some(&turn_assembly.content),
+                    &finish_reason,
+                )
+                .await
+            {
+                Ok(plan) => plan,
+                Err(error) => return Some(self.durable_failure_terminal("plan AfterRun", &error)),
+            }
+        };
+        if !has_tool_calls && self.cancellation.is_cancelled() {
+            return Some(self.cancelled_terminal());
+        }
         let boundary = match self.commit_assistant_message(
             &assistant_message_id,
             turn_assembly.content,

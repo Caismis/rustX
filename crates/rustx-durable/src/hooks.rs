@@ -1,7 +1,9 @@
 //! Frozen lifecycle obligations. A claim is committed before a backend may start.
 use crate::ConversationStoreError;
 use chrono::{DateTime, Utc};
+use rustx_types::events::types::RuntimeEventEnvelope;
 use rustx_types::hooks::{HookDisposition, HookOutcome, HookPhase};
+use rustx_types::message::types::UserMessageBlock;
 use rustx_types::runtime::identity::{AttemptId, ToolCallId, TurnId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -29,6 +31,19 @@ pub struct HookOccurrence {
     pub turn_id: Option<TurnId>,
     pub phase_budget_seconds: rustx_types::Seconds,
     pub rules: Vec<FrozenHook>,
+}
+
+impl HookOccurrence {
+    #[must_use]
+    pub fn run_id(
+        &self,
+        conversation: &rustx_types::runtime::identity::ConversationId,
+        ordinal: usize,
+    ) -> String {
+        let identity = serde_json::to_vec(&(conversation.as_str(), &self.key, ordinal))
+            .expect("hook identity contains only strings and an ordinal");
+        blake3::hash(&identity).to_hex().to_string()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,6 +136,17 @@ pub enum HookSubmissionStatus {
 pub use rustx_types::hooks::{StopBoundary, StopBoundaryState};
 
 pub trait HookStore: Send + Sync {
+    fn latest_attempt_human(
+        &self,
+        attempt: &AttemptId,
+    ) -> Result<Option<UserMessageBlock>, ConversationStoreError>;
+    fn unfinished_request_hook(&self) -> Result<Option<HookOccurrence>, ConversationStoreError>;
+    fn unfinished_after_run(&self) -> Result<Option<HookOccurrence>, ConversationStoreError>;
+    fn complete_after_stop(
+        &self,
+        event: RuntimeEventEnvelope,
+        plan: Option<&HookOccurrence>,
+    ) -> Result<RuntimeEventEnvelope, ConversationStoreError>;
     fn stop_boundary(&self) -> Result<Option<StopBoundary>, ConversationStoreError>;
     fn queue_hook_continuation(
         &self,

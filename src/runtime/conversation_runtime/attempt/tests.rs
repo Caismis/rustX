@@ -204,5 +204,8 @@ async fn started_request_then_cancellation_settles_the_in_flight_request() {
     );
 }
 
+#[cfg(unix)]
+mod observers;
+
 #[cfg(target_os = "linux")]
 mod workspace_changes;

@@ -876,18 +876,52 @@ the valid decision.
 | Phase | Valid replies inside `result` |
 | --- | --- |
 | `session_start`, `user_prompt_submit`, `pre_tool_use` | `{"decision":"allow"}` or `{"decision":"deny","reason":"..."}` |
-| `post_tool_use` | `{"decision":"observe"}` |
+| `post_tool_use`, `after_run` | `{"decision":"observe"}` |
+| `before_model_request` | `{"decision":"observe"}` or `{"decision":"observe","additional_context":"..."}` |
 | `stop` | `{"decision":"allow"}` or `{"decision":"continue_once","reason":"..."}` |
 
 For example, a passing gate writes `{"version":1,"result":{"decision":"allow"}}`.
 A tool-phase event includes `version`, `phase`, `conversation_id`,
-`attempt_id`, `tool_id`, `tool_call_id` and `arguments`. An observer also
+`attempt_id`, `tool_id`, `tool_call_id` and `arguments`. A PostToolUse observer also
 receives the canonical result status, duration, exit code and bounded result content.
 A Stop event identifies the committed Assistant message with `assistant_message_id`.
 The `assistant` field contains its text prefix and `assistant_truncated` records whether the prefix was shortened. MCP handlers return the same reply in
 `structuredContent`. In argument values, an entire event reference preserves the
 field's JSON type. Interpolated fields must be scalar. `$${` emits a literal
 `${`. References to absent or disallowed fields fail the handler.
+
+`before_model_request` and `after_run` run only in the Root Conversation's
+primary loop. Both reject `tool_id`. Each receives `version`, `phase`,
+`conversation_id`, `attempt_id`, `turn_id`, `run_id`, `user_message_id`,
+`user`, and `user_truncated`. The last selected Human input in this Attempt
+wins, including adopted steering. Without one, the last three fields are
+`null`, `""`, and `false`. `after_run` also receives `assistant_message_id`,
+`assistant`, `assistant_truncated`, and `finish_reason`. Each text prefix
+contains up to 8 KiB of plain text, cut at a UTF-8 boundary. Attachments,
+reasoning, and queued input stay private.
+
+For a lookup before each logical step, configure a Command or MCP rule.
+
+```toml
+[[hooks]]
+id = "project-state"
+phase = "before_model_request"
+deadline_seconds = 2
+handler = { type = "command", argv = ["/opt/rustx-hooks/project-state"] }
+```
+
+A reply such as `{"version":1,"result":{"decision":"observe","additional_context":"revision 7"}}`
+adds untrusted data to this request only. Blank text adds nothing. The runtime
+counts framing and source labels. It skips whole items over 2,500 tokens or
+over the space left in the smaller of 8,000 tokens and 10% of the hard input
+limit. Ordinary input takes priority. A transport retry reuses the snapshot.
+
+`after_run` observes a committed final answer. Queued input waits for the
+handlers. A failed observer leaves later rules eligible within the shared
+budget. Both clocks start at reservation. Events, MCP arguments, and replies
+each have a 64 KiB limit. Deduplicate external writes by `conversation_id`
+and `run_id`. A crash after a claim can lose a write. The runtime never
+resends a claim with an unknown outcome. See the [hook decisions](hooks/decisions.md).
 
 Workspace rule authorization belongs to `[[hook_grants]]` in User configuration.
 A grant identifies the canonical `workspace`, the `rule_id` and its

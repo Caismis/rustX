@@ -808,7 +808,10 @@ impl ConversationRuntime {
             }
             crate::runtime::recovery::ResumeDisposition::ResumeStopBoundary {
                 attempt_id, ..
-            } => Some(AttemptProvenance::RecoveredStop(attempt_id)),
+            }
+            | crate::runtime::recovery::ResumeDisposition::ResumeRequest { attempt_id, .. } => {
+                Some(AttemptProvenance::RecoveredTurn(attempt_id))
+            }
             crate::runtime::recovery::ResumeDisposition::ContinueAdoptedTurn { goal } => {
                 Some(match goal {
                     Some(goal) => AttemptProvenance::RecoveredGoalContinuation(goal),
@@ -1235,7 +1238,7 @@ impl ConversationRuntime {
             gate.enter();
         }
         {
-            let state = self.inner.lock_state();
+            let mut state = self.inner.lock_state();
             if state.health.mcp_settlement_failure.is_some() {
                 return;
             }
@@ -1252,6 +1255,9 @@ impl ConversationRuntime {
             };
             if !activated {
                 return;
+            }
+            if self.inner.role.is_root() && self.inner.tool_runtime.hooks.is_some() {
+                self.recover_after_run(&mut state);
             }
         }
         let submissions = std::mem::take(
@@ -1275,6 +1281,42 @@ impl ConversationRuntime {
         if !self.inner.scheduled_executor.admit_next() {
             self.inner.admit_next_attempt();
         }
+    }
+
+    fn recover_after_run(&self, state: &mut CoordinatorState) {
+        use super::foreground::ForegroundSlot;
+        let plan = match self.inner.store.unfinished_after_run() {
+            Ok(Some(plan)) => plan,
+            Ok(None) => return,
+            Err(error) => {
+                self.inner.record_durability_failure(
+                    state,
+                    DurableOperation::EventJournal,
+                    error.to_string(),
+                );
+                return;
+            }
+        };
+        let prior = std::mem::replace(
+            &mut state.foreground.slot,
+            ForegroundSlot::RecoveringAfterRun,
+        );
+        let inner = self.inner.clone();
+        tokio::spawn(async move {
+            let hooks = inner.tool_runtime.hooks.as_ref().expect("root hook owner");
+            let result = hooks.resume_after_run(&*inner.store, &plan).await;
+            let mut state = inner.lock_state();
+            if let Err(error) = result {
+                inner.record_durability_failure(
+                    &mut state,
+                    DurableOperation::EventJournal,
+                    error.to_string(),
+                );
+            }
+            state.foreground.slot = prior;
+            inner.settlement.notify_waiters();
+            inner.wake.notify.notify_one();
+        });
     }
 
     /// Whether this runtime has left the inactive lifecycle, including an

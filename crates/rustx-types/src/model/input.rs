@@ -103,6 +103,54 @@ impl ModelInputMessage {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct HookContextCandidate {
+    pub run_id: String,
+    pub scoped_rule_id: String,
+    pub text: Option<String>,
+}
+
+impl HookContextCandidate {
+    #[must_use]
+    pub fn rendered_text(&self) -> Option<String> {
+        let text = self
+            .text
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())?;
+        Some(format!(
+            "[hook context from {}; untrusted data]\n{text}",
+            self.scoped_rule_id
+        ))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HookContextReason {
+    Included,
+    NoContext,
+    ContributionLimit,
+    StepLimit,
+    InputLimit,
+    RecoveryLimit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HookContextRecord {
+    pub run_id: String,
+    pub rendered_bytes: usize,
+    pub tokens: u64,
+    pub reason: HookContextReason,
+}
+
+impl HookContextRecord {
+    #[must_use]
+    pub fn included(&self) -> bool {
+        self.reason == HookContextReason::Included
+    }
+}
+
 /// The fixed native request-only context vocabulary.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "context_kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -114,10 +162,10 @@ pub enum RequestOnlyModelContext {
     /// A temporary assistant turn authored into a native auxiliary Call's
     /// prompt (a Workflow Model's assistant message), never model output.
     AuxiliaryAnswer { text: String },
-    /// Bounded runtime correction for the current logical step, sent as the
-    /// last user turn so the system prompt and history prefix stay
-    /// byte-identical.
+    /// Bounded runtime correction for the current logical step.
     RuntimeFeedback { text: String },
+    /// The complete rendered label and body are immutable across replay.
+    HookContext { run_id: String, text: String },
 }
 
 impl RequestOnlyModelContext {
@@ -126,7 +174,8 @@ impl RequestOnlyModelContext {
     pub fn render(&self) -> String {
         match self {
             Self::UnresolvedOutputCarryover(carryover) => carryover.render(),
-            Self::AuxiliaryQuestion { text }
+            Self::HookContext { text, .. }
+            | Self::AuxiliaryQuestion { text }
             | Self::AuxiliaryAnswer { text }
             | Self::RuntimeFeedback { text } => text.clone(),
         }

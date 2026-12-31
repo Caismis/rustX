@@ -264,6 +264,34 @@ pub fn adopt(
         .unwrap();
 }
 #[test]
+fn latest_attempt_human_follows_adopted_steering_and_stays_within_the_attempt() {
+    use crate::hooks::HookStore;
+    let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
+    adopt(&store, UserSource::Human, "opening", None);
+    start(&store, "first");
+    adopt(&store, UserSource::Human, "steering", Some("first"));
+    adopt(&store, UserSource::ExternalSystem, "notice", Some("first"));
+    timeout(&store, "first");
+    start(&store, "second");
+    let human = store
+        .latest_attempt_human(&AttemptId::new("first"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        human.content,
+        vec![UserContentBlock::Text(TextBlock {
+            text: "steering".into()
+        })]
+    );
+    assert!(
+        store
+            .latest_attempt_human(&AttemptId::new("second"))
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
 fn turn_previews_are_the_opening_human_prompt_and_the_settled_final_response() {
     let store = SqliteConversationStore::in_memory(ConversationId::generate()).unwrap();
     adopt(&store, UserSource::Human, "Open   turn\none", None);

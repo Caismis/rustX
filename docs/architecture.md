@@ -351,6 +351,14 @@ claims, results, and commit-time dispositions. Command handlers use the
 admitted Execution Client. MCP handlers use the existing transport owner.
 The App Server exposes the rule catalog and native Trace projection.
 
+For [logical step and completion observers](hooks/decisions.md), the Agent Loop
+selects the latest Human input in the Attempt. The Context Engine fits ordinary
+input first and appends admitted `BeforeModelRequest` data to the frozen input.
+The first request transaction records each contribution's disposition.
+Both paths to `AttemptCompleted` reserve `AfterRun` in the completion transaction.
+The Conversation holds foreground ownership through dispatch and settlement.
+On reopen, the coordinator restores that ownership before admitting queued work.
+
 ## Native invocation ownership
 
 | Concern | Owner |

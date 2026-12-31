@@ -237,7 +237,10 @@ impl RequestStore for SqliteConversationStore {
                 ));
             }
             if snapshot.identity.retry_number != 0 {
+                super::hooks::validate_request_hook_retry(transaction, &store.conversation_id, &snapshot)?;
                 verify_frozen_contributions_tx(transaction, &snapshot, &context)?;
+            } else {
+                store.hook_journal().settle_request_hooks(transaction, &snapshot)?;
             }
             let (mut persisted, input) = store.insert_fresh_start_tx(
                 transaction,

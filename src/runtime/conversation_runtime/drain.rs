@@ -169,6 +169,9 @@ impl RuntimeInner {
                     if parent_lost {
                         self.interaction.abandon_after_parent_loss();
                     }
+                    if let Some(hooks) = &self.tool_runtime.hooks {
+                        hooks.after_run_shutdown.cancel();
+                    }
                     state.foreground.slot.cancel_for_drain();
                     interaction_cancel_reason = state.foreground.slot.attempt_cancel_reason();
                     self.cancel_async_compaction();

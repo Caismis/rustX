@@ -429,6 +429,7 @@ impl CommandOperation {
         if let HookOutcome::Returned {
             reply:
                 rustx_types::hooks::HookDecision::Deny { reason }
+                | rustx_types::hooks::HookDecision::AdditionalContext { text: reason }
                 | rustx_types::hooks::HookDecision::ContinueOnce { reason },
         } = &mut outcome
         {
@@ -493,6 +494,33 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn client_hook_receives_one_json_value_and_settles_without_a_tool_call() {
+        check_command(
+            HookPhase::PreToolUse,
+            r#"{"decision":"allow"}"#,
+            HookDecision::Allow,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn command_observers_accept_context_only_before_model_request() {
+        check_command(
+            HookPhase::BeforeModelRequest,
+            r#"{"decision":"observe","additional_context":"revision 7"}"#,
+            HookDecision::AdditionalContext {
+                text: "revision 7".into(),
+            },
+        )
+        .await;
+        check_command(
+            HookPhase::AfterRun,
+            r#"{"decision":"observe"}"#,
+            HookDecision::Observe,
+        )
+        .await;
+    }
+
+    async fn check_command(phase: HookPhase, result: &str, expected: HookDecision) {
         let root = tempfile::tempdir().unwrap();
         let workspace = root.path().join("workspace");
         std::fs::create_dir(&workspace).unwrap();
@@ -507,7 +535,7 @@ mod tests {
             private.as_ref().map(tempfile::TempDir::path),
         );
         let program =
-            r#"cat > hook-input && printf '%s' '{"version":1,"result":{"decision":"allow"}}'"#;
+            format!(r#"cat > hook-input && printf '%s' '{{"version":1,"result":{result}}}'"#);
         if private.is_some() {
             std::fs::write(workspace.join("check-hook"), "#!/bin/sh\ntouch server-ran").unwrap();
             std::fs::set_permissions(
@@ -535,22 +563,20 @@ mod tests {
         )
         .await
         .unwrap();
-        let event = br#"{"version":1,"phase":"pre_tool_use","conversation_id":"test"}"#;
+        let event = serde_json::to_vec(
+            &serde_json::json!({"version":1,"phase":phase,"conversation_id":"test"}),
+        )
+        .unwrap();
         let outcome = operation
             .run(
-                HookPhase::PreToolUse,
-                event.to_vec(),
+                phase,
+                event.clone(),
                 deadline,
                 CancellationSignal::new(),
                 Arc::new(|| true),
             )
             .await;
-        assert_eq!(
-            outcome.outcome,
-            HookOutcome::Returned {
-                reply: HookDecision::Allow
-            }
-        );
+        assert_eq!(outcome.outcome, HookOutcome::Returned { reply: expected });
         assert_eq!(std::fs::read(physical.join("hook-input")).unwrap(), event);
         if private.is_some() {
             assert!(!workspace.join("server-ran").exists());

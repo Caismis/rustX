@@ -128,6 +128,7 @@ pub struct RequestSnapshot {
     pub unresolved_output_carryover_anchor: Option<RequestOnlyInsertionAnchor>,
     /// Frozen accepted contributions visible in this actual request.
     pub contributions: Vec<ContributionStart>,
+    pub hook_context: Vec<rustx_types::model::input::HookContextRecord>,
 }
 
 /// A historical reconstruction failure.
@@ -346,6 +347,7 @@ impl RequestSnapshot {
             unresolved_output_carryover: None,
             unresolved_output_carryover_anchor: None,
             contributions: Vec::new(),
+            hook_context: Vec::new(),
         }
     }
 

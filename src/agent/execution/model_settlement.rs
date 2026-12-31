@@ -84,6 +84,7 @@ impl AgentExecution<'_> {
                     start_tools,
                     pre_tool_hooks,
                     stop_hooks,
+                    after_run_hooks: self.after_run.as_ref(),
                     start: &start,
                     provider: completion,
                     frames: &frames,

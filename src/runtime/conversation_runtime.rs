@@ -765,7 +765,7 @@ pub(crate) enum AttemptProvenance {
     Inbound,
     GoalContinuation(crate::goal::GoalRef),
     RecoveredContinuation,
-    RecoveredStop(AttemptId),
+    RecoveredTurn(AttemptId),
     RecoveredTools(AttemptId),
     RecoveredGoalContinuation(crate::goal::GoalRef),
 }

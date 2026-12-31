@@ -110,6 +110,7 @@ pub(crate) const RESUME_IDLE: &str = "resume_idle";
 pub(crate) const RESUME_STOP_SETTLED: &str = "resume_stop_settled";
 pub(crate) const HOOK_PROMPT: &str = "hook_prompt";
 pub(crate) const RESUME_HOOK_PROMPT: &str = "resume_hook_prompt";
+pub(crate) const RESUME_AFTER_RUN: &str = "resume_after_run";
 pub(crate) const PROMPT_ID: &str = "0199c989-03a0-7000-8000-000000000632";
 pub(crate) const RESUME_STOP_CANCEL: &str = "resume_stop_cancel";
 pub(crate) const RESUME_STOP_STEER: &str = "resume_stop_steer";
@@ -1628,6 +1629,19 @@ async fn scenario_body(root: &Path, scenario: &str) {
                 "historical auxiliary work never enters an adapter after reopen"
             );
             note("auxiliary-reopen:idle:shutdown-ok");
+            park_owning(child).await;
+        }
+        RESUME_AFTER_RUN => {
+            let child = Child::require(root, vec![], false, true).await;
+            let store = child.runtime().store();
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                while store.unfinished_after_run().unwrap().is_some() {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("AfterRun settlement");
+            note("observers-settled");
             park_owning(child).await;
         }
         HOOK_PROMPT | RESUME_HOOK_PROMPT => {

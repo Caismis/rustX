@@ -305,6 +305,12 @@ function BoundInput({ record, cut, reader, inline, retry }: InputProps) {
       <Messages first={page.items.map(item => inputItem(item, request))} total={Number(page.total)} source={source} request={request} onForceRetry={retry} />
     }</Read> : <Messages first={inline!.messages.map((message, ordinal) => ({ message, ordinal: message.request_occurrence?.item_index ?? ordinal }))} total={inline!.messages.length} request={request} />}
     {!source && inline && (inline.messages_truncated || inline.tools_truncated || inline.effective_system_prompt.truncated) && <ReadError partial />}
+    <Disclosure label={tx('trajectory:field.hook_context')}>
+      {source ? <Pages onForceRetry={retry} load={async offset => {
+        const page = await source.page('hook_context', offset);
+        return { items: page.items, next: page.next_offset == null ? undefined : Number(page.next_offset) };
+      }}>{items => items.map(item => <Value key={item.offset} value={item.value} />)}</Pages> : <Value value={inline!.hook_context} />}
+    </Disclosure>
     <Disclosure label={tx('trajectory:input.details')}>
       <Value value={{ request_id: request.request_id ?? inline?.request_id, predecessor: request.predecessor, input_relation: request.input_relation, compaction_adoption: request.compaction_adoption }} />
       {source ? <Read onForceRetry={retry} load={() => source.field('input_header')}>{value => <Value value={value} />}</Read> : <Value value={inline!.input_header} />}
