@@ -198,10 +198,6 @@ fn main() {
     println!("test lane coverage holds on {host}");
 }
 
-/// The workspace doctest listings `check` asks for first: each focused doc
-/// step's own selection, the whole universe and each required doc suite, all
-/// without `--ignored` except the universe, whose empty `--ignored` answer
-/// lets `list` skip the filtered ones.
 fn doctest_queries(
     steps: &[Step],
     host: Platform,
@@ -1146,8 +1142,6 @@ struct CargoDiscovery<'a> {
     acquire_count: std::cell::Cell<usize>,
     harnesses: std::cell::RefCell<BTreeMap<HarnessKey, PathBuf>>,
     cache: std::cell::RefCell<BTreeMap<ListKey, BTreeSet<String>>>,
-    /// One workspace-wide doctest listing per `(features, libtest, ignored)`,
-    /// keyed by the crate name of each `Doc-tests` block.
     doctests: std::cell::RefCell<BTreeMap<DoctestKey, BTreeMap<String, BTreeSet<String>>>>,
 }
 
@@ -1293,7 +1287,6 @@ impl<'a> CargoDiscovery<'a> {
             })
     }
 
-    /// The crate names of the workspace's doc targets, as `Doc-tests` prints them.
     fn doc_crates(&self) -> BTreeSet<String> {
         self.metadata
             .targets
@@ -1490,7 +1483,6 @@ struct ArtifactIdentity<'a> {
     target: &'a Target,
 }
 
-/// The checked-out commit, which every receipt must name.
 fn git_head(root: &Path) -> Result<String, String> {
     let output = Command::new("git")
         .args(["rev-parse", "HEAD"])
@@ -1503,7 +1495,6 @@ fn git_head(root: &Path) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-/// Only successful, complete Cargo streams of this commit can supply harnesses.
 fn read_receipts(paths: &[PathBuf], head: &str) -> Result<Vec<serde_json::Value>, String> {
     let mut artifacts = Vec::new();
     for path in paths {
@@ -2328,7 +2319,6 @@ jobs:
         findings.iter().filter(|f| f.contains(needle)).count()
     }
 
-    /// Records the doctest queries `check` makes through a fake discovery.
     struct Recording<'a>(&'a Fake, std::cell::RefCell<BTreeSet<DoctestKey>>);
 
     impl Discovery for Recording<'_> {
@@ -2367,8 +2357,6 @@ jobs:
                 MACOS,
                 &recording,
             );
-            // A filtered `--ignored` query is answered from the empty
-            // unfiltered one, so it is never listed.
             let asked: BTreeSet<DoctestKey> = recording
                 .1
                 .into_inner()
@@ -3310,7 +3298,6 @@ all doctests ran in 1.40s; merged doctests compilation took 1.38s
             crate_of(&format!("{banner}{zero}")).unwrap().blocks,
             vec![(0, 0), (0, 0)]
         );
-        // Each crate's tests belong to the banner Cargo printed before them.
         let workspace = "\
     Finished `test` profile [unoptimized + debuginfo] target(s) in 0.46s
    Doc-tests rustx

@@ -357,7 +357,6 @@ class ShardToolCase(unittest.TestCase):
         self.env["WARN_SLOW"] = "1"
         self.assertEqual(self.run_shard(0, runs).returncode, 0)
         durations = json.loads((runs / "shard-0" / "report.json").read_text())["durations"]
-        # One batch and no batch without slow tests: an even spread.
         self.assertEqual(len(set(durations.values())), 1)
         self.assertEqual(len(durations), 4)
 
@@ -367,6 +366,14 @@ class ShardToolCase(unittest.TestCase):
             "h::a": 2.0, "h::b": 2.0, "h::c": 2.0, "h::d": 2.0,
             "h::e": 2.0, "h::f": 2.0, "h::g": 2.0, "h::s": 47.0, "h::t": 47.0,
         })
+
+    def test_sparse_batches_cannot_overallocate_the_next_batch(self) -> None:
+        durations = rust_test_shards.batch_durations([
+            (50.0, ["alone"], set()),
+            (61.0, ["first", "second", "slow"], {"slow"}),
+        ])
+        self.assertAlmostEqual(sum(durations.values()), 111.0)
+        self.assertGreaterEqual(durations["slow"], durations["first"])
 
     def test_weights_average_each_test_over_runs(self) -> None:
         for run, seconds in (("one", 1.0), ("two", 3.0)):

@@ -375,6 +375,102 @@ mod tests {
         }
     }
 
+    #[derive(Clone, Copy, Debug)]
+    enum GoalStep {
+        Retry,
+        Disarm,
+        Adopt,
+        Pause,
+        Reopen,
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config {
+            failure_persistence: None,
+            ..Default::default()
+        })]
+        #[test]
+        #[ignore = "nightly TLC goal histories"]
+        fn nightly_goal_history(
+            rollback in proptest::bool::ANY,
+            reopen_before_admission in proptest::bool::ANY,
+            steps in proptest::collection::vec(proptest::sample::select(vec![
+                GoalStep::Retry, GoalStep::Disarm, GoalStep::Adopt, GoalStep::Pause, GoalStep::Reopen,
+            ]), 1..12),
+        ) {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("goal.db");
+            let open = || {
+                let id = ConversationId::new("conv_d49a7973-f760-78bf-880e-0af69c0eddca");
+                let store = Arc::new(SqliteConversationStore::open(id, &path).unwrap());
+                let domain = GoalDomain::new(store.clone());
+                (store, domain)
+            };
+            let (mut store, mut domain) = open();
+            let mut history = Vec::new();
+            let mut observe = |action: &str, store: &SqliteConversationStore| {
+                history.push(serde_json::json!({
+                    "action": action,
+                    "journal": store.read_events(None, 64).unwrap().events,
+                    "goal": store.load_goal().unwrap().unwrap(),
+                    "pending": store.load_pending().unwrap().into_iter()
+                        .map(|item| item.message_id).collect::<Vec<_>>(),
+                }));
+            };
+            create(&domain);
+            observe("create", &store);
+            if rollback {
+                store.arm_fail_next_accept_commit();
+                assert!(matches!(
+                    domain.reserve_and_accept(draft),
+                    Err(ConversationStoreError::Storage(_))
+                ));
+                observe("rollback", &store);
+            }
+            if reopen_before_admission {
+                drop((domain, store));
+                (store, domain) = open();
+                observe("reopen", &store);
+            }
+            let accepted = domain.reserve_and_accept(draft).unwrap().unwrap();
+            observe("admit", &store);
+            let mut adopted = false;
+            for step in steps {
+                match step {
+                    GoalStep::Retry if !adopted => {
+                        assert!(domain.reserve_and_accept(draft).unwrap().is_none());
+                        observe("retry", &store);
+                    }
+                    GoalStep::Disarm if domain.authorizes_continuation().unwrap() => {
+                        domain.disarm().unwrap();
+                        observe("disarm", &store);
+                    }
+                    GoalStep::Adopt if !adopted => {
+                        store.adopt_pending_batch(accepted.sequence, None).unwrap();
+                        adopted = true;
+                        observe("adopt", &store);
+                    }
+                    GoalStep::Pause if adopted => {
+                        let current = store.load_goal().unwrap().unwrap();
+                        domain.pause_if_current(&current.reference).unwrap().unwrap();
+                        observe("pause", &store);
+                        break;
+                    }
+                    GoalStep::Reopen => {
+                        drop((domain, store));
+                        (store, domain) = open();
+                        observe("reopen", &store);
+                    }
+                    _ => {}
+                }
+            }
+            drop((domain, store));
+            let (store, _domain) = open();
+            observe("reopen", &store);
+            println!("TLC_OBS {}", serde_json::Value::Array(history));
+        }
+    }
+
     fn assert_completed_goal_is_final(domain: &GoalDomain, goal: &GoalSnapshot) {
         for mutation in [
             GoalMutation::Resume,

@@ -198,11 +198,6 @@ export function pack(stage: string, root = repository) {
   return manifest;
 }
 
-/**
- * Verify the staged archive (`identity` of its manifest against `expected`,
- * and every staged file) and install `files(manifest)` into a checkout
- * holding none of them.
- */
 function verifiedInstall(stage: string, root: string, expected: NativeIdentity, identity: (prepared: Identity) => NativeIdentity, files: (manifest: Manifest) => string[]) {
   const path = join(stage, MANIFEST);
   if (!existsSync(path)) throw new Error(`No prepared browser manifest at ${path}`);

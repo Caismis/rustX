@@ -37,7 +37,6 @@ TEST_LINE = re.compile(
     r"^test (\S+)(?: - should panic)? \.\.\. "
     r"(ok|FAILED|ignored|bench: .*)$"
 )
-# libtest's own warning, printed once per test that outlasts 60 s.
 SLOW_LINE = re.compile(r"^test (\S+) has been running for over 60 seconds$")
 
 
@@ -203,32 +202,23 @@ def run_shard(
 def batch_durations(
     batches: list[tuple[float, list[str], set[str]]]
 ) -> dict[str, float]:
-    """Each test's share of its shard's wall time, from (seconds, tests,
-    slow tests) per batch. Stable libtest has no per-test timing, so a
-    batch's time is spread evenly over its tests. libtest runs a batch in
-    parallel, though, so a batch with tests it reported running over 60 s
-    lasts as long as those: its other tests count at the mean share of the
-    shard's batches without slow tests, and the slow tests split the rest."""
     quick = [(seconds, keys) for seconds, keys, slow in batches if not slow]
     rate = (sum(seconds for seconds, _ in quick) / sum(len(keys) for _, keys in quick)
             if quick else None)
     durations: dict[str, float] = {}
     for seconds, keys, slow in batches:
-        if not slow or rate is None:
-            durations.update(dict.fromkeys(keys, round(seconds / len(keys), 3)))
+        equal_share = seconds / len(keys)
+        if not slow or rate is None or rate >= equal_share:
+            durations.update(dict.fromkeys(keys, equal_share))
             continue
         rest = [key for key in keys if key not in slow]
-        durations.update(dict.fromkeys(rest, round(rate, 3)))
-        share = max(seconds - rate * len(rest), 0.0) / len(slow)
-        durations.update(dict.fromkeys(slow, round(share, 3)))
+        durations.update(dict.fromkeys(rest, rate))
+        share = (seconds - rate * len(rest)) / len(slow)
+        durations.update(dict.fromkeys(slow, share))
     return durations
 
 
 def collect_weights(runs_dirs: list[Path]) -> dict[str, float]:
-    """Mean measured seconds per test name over completed runs, for the
-    next run's LPT assignment. Each directory holds one run's shard report
-    directories. Names are bare because harness paths carry Cargo hashes
-    that change with every build."""
     totals: dict[str, list[float]] = {}
     for runs_dir in runs_dirs:
         run: dict[str, float] = {}

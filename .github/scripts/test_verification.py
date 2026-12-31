@@ -486,8 +486,7 @@ class Workflow(unittest.TestCase):
                      "test-support/verify_lifecycles.py", "web-console/src/app/settings/forms/bridge.tsx"):
             with self.subTest(path=path):
                 run = v.plan("pull_request", modified(path))["run"]
-                for job in ("formal-verification", "native-conformance",
-                            "native-schedules", "rust-contracts-report", "rust-boundaries-report", "web-client"):
+                for job in ("formal-verification", "native-schedules", "rust-contracts-report", "rust-boundaries-report", "web-client"):
                     self.assertTrue(run[job], job)
         jobs = self.jobs()
         self.assertIn("test-support/verify_lifecycles.py --formal-only", jobs["formal-verification"])
@@ -495,41 +494,16 @@ class Workflow(unittest.TestCase):
         self.assertIn("test-support/verify_lifecycles.py --member-results", jobs["rust-contracts-post"])
         self.assertIn("docs/fleet/verification/check.sh", jobs["formal-verification"])
         self.assertIn('test-support/verify_loom.py', jobs['native-schedules'])
-        self.assertIn('test-support/verify_traces.py --prepared', jobs['native-conformance'])
-
-    def test_verus_runs_only_on_manual_dispatch(self):
-        planned = v.plan("pull_request", modified("test-support/verify_verus.sh"))
-        self.assertNotIn("production-proofs", planned["run"])
-        self.assertEqual(v.gate(planned, passing(planned), "abc", "abc"), [])
-        ci = WORKFLOW.read_text(encoding="utf-8")
-        self.assertNotIn("production-proofs", ci)
-        self.assertNotIn("verify_verus.sh", ci)
-
-        workflow = WORKFLOW.with_name("verus.yml").read_text(encoding="utf-8")
-        header, job = workflow.split("\njobs:\n")
-        self.assertEqual(header.split("\non:\n")[1].strip(),
-                         "workflow_dispatch:\n\npermissions:\n  contents: read")
-        self.assertNotIn("needs:", job)
-        self.assertIn("uses: ./.github/actions/libclang", job)
-        self.assertIn("hashFiles('.github/workflows/verus.yml', 'test-support/verify_verus.sh'", job)
-        self.assertIn("!target/verus/debug/build/rustx*", job)
-        self.assertIn("run: bash test-support/verify_verus.sh", job)
 
     def test_native_consumers_share_the_root_build_and_do_not_wait_for_shards(self):
         jobs = self.jobs()
-        producers = {'root': 'rust-contracts', 'member': 'rust-member-build'}
-        for role, producer in producers.items():
-            self.assertIn(f'test-support/trace_artifacts.py {role} ', jobs[producer])
-            self.assertIn(f'name: trace-harness-{role}', jobs[producer])
-        for consumer in ('native-conformance', 'rust-contracts-post'):
-            self.assertIn('needs: [plan, rust-contracts, rust-member-build]', jobs[consumer])
         for lane in ('contracts', 'boundaries'):
             job = jobs[f'rust-{lane}-shard']
             self.assertIn('needs: [plan, rust-contracts, rust-member-build]', job)
             self.assertIn('test-support/native_companions.py', job)
             self.assertIn(f'name: rust-{lane}-prepared', job)
             self.assertIn(f'--spec test-support/rust-lanes/{lane}.json', job)
-        self.assertIn('name: trace-harness-helpers', jobs['rust-member-build'])
+        self.assertIn('name: rust-shard-helpers', jobs['rust-member-build'])
         self.assertIn('member_tests.py pack', jobs['rust-member-build'])
         self.assertNotIn('member_tests.py --', jobs['rust-member-build'])
         self.assertIn('name: rust-members-prepared', jobs['rust-contracts-post'])

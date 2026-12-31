@@ -1,5 +1,3 @@
-"""Pack FULL member test executables or run one verified suite without rebuilding."""
-
 import json
 import os
 from pathlib import Path

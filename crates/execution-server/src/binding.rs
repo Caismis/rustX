@@ -141,10 +141,6 @@ impl ConnectionOwner {
         if inner.phase == BindingPhase::Live && inner.connection.as_ref() == Some(connection) {
             inner.end_pair(recoverable)
         } else {
-            #[cfg(test)]
-            if inner.phase == BindingPhase::Live {
-                crate::tests::observe("close", (connection, &inner.connection));
-            }
             FencedHandles::EMPTY
         }
     }
@@ -161,10 +157,6 @@ impl ConnectionOwner {
                 .as_ref()
                 .is_some_and(|control| &control.connection == connection)
         {
-            #[cfg(test)]
-            if inner.settlement != PhysicalSettlement::Confirmed {
-                crate::tests::observe("detach", connection);
-            }
             inner.end_pair(recoverable)
         } else {
             FencedHandles::EMPTY
@@ -181,8 +173,6 @@ impl ConnectionOwner {
             && Instant::now() < inner.clamp_cutoff(deadline)
         {
             inner.settlement = PhysicalSettlement::Confirmed;
-            #[cfg(test)]
-            crate::tests::observe("confirm", connection);
             if let Some(proof) = &mut inner.recovery {
                 proof.deadline = None;
             }
@@ -654,8 +644,6 @@ impl Binding {
             shutdown: None,
             wake: None,
         });
-        #[cfg(test)]
-        crate::tests::observe("reserve", format!("{:?}", inner.phase));
         Ok(Ok((nonce, attempt, self.admission(), deadline)))
     }
 
@@ -761,15 +749,6 @@ impl Binding {
             shutdown: control_shutdown,
             handle: control_handle,
         });
-        #[cfg(test)]
-        crate::tests::observe(
-            "pair",
-            (
-                &inner.connection,
-                &inner.control.as_ref().unwrap().connection,
-                self.reservation.generation,
-            ),
-        );
         Ok(PairCommit {
             channel: pending.channel.take().expect("channel checked above"),
             connection: pending.connection,
@@ -944,10 +923,6 @@ impl Binding {
     pub fn begin_revocation(&self) {
         let mut inner = self.inner.inner();
         inner.closing = true;
-        #[cfg(test)]
-        if let Some(control) = &inner.control {
-            crate::tests::observe("closing", &control.connection);
-        }
         if inner.settlement == PhysicalSettlement::NeverAdmitted {
             inner.phase = BindingPhase::Revoked;
             inner.pending = None;

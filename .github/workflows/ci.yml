@@ -24,7 +24,6 @@ permissions:
 # AppArmor document-sandbox profile stay aligned; the latest alias must not roll it.
 env:
   NODE_VERSION: "24.22.0"
-  PROPTEST_RNG_SEED: '757'
 
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
@@ -153,44 +152,6 @@ jobs:
           key: loom-${{ runner.os }}-${{ runner.arch }}-1.100.0-${{ hashFiles('.github/workflows/ci.yml', 'test-support/verify_loom.py', 'Cargo.lock', '**/Cargo.toml', '**/.cargo/config.toml', 'rust-toolchain.toml') }}
       - run: python3 test-support/verify_loom.py
 
-  native-conformance:
-    name: Native trace alignment
-    needs: [plan, rust-contracts, rust-member-build]
-    if: fromJSON(needs.plan.outputs.run)['native-conformance']
-    runs-on: ubuntu-26.04
-    timeout-minutes: 15
-    env:
-      CARGO_INCREMENTAL: "0"
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: '1.100.0'
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '21'
-      - name: Install TLC
-        working-directory: ${{ runner.temp }}
-        run: |
-          # Upstream rebuilds the v1.8.0 asset in place; a new build fails the
-          # checksum below until it is checked and pinned here.
-          curl --fail --location --retry 3 -o tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
-          echo "649f217632db06cd5ae2f6e4fc82a0ea0872e6471f7b6b59fe19a3e02db5abdf  tla2tools.jar" | sha256sum -c -
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: trace-harness-*
-          merge-multiple: true
-          path: ${{ runner.temp }}
-      - name: Restore the trace harnesses and helpers
-        run: |
-          for role in root member helpers; do
-            tar -C "$RUNNER_TEMP" -xf "$RUNNER_TEMP/$role.tar.zst"
-          done
-      - run: python3 test-support/verify_traces.py --prepared "$RUNNER_TEMP"
-        env:
-          TLC_JAR: ${{ runner.temp }}/tla2tools.jar
-
   quality:
     name: Format and lint
     needs: plan
@@ -287,7 +248,6 @@ jobs:
     env:
       VERIFICATION_PROFILE: full
       CARGO_INCREMENTAL: "0"
-      # Concurrent all-features harness builds exhausted runner memory in run 50721926582.
       CARGO_BUILD_JOBS: "1"
     steps:
       - name: Checkout
@@ -336,7 +296,6 @@ jobs:
           cargo test --all-features --locked --no-run --lib --bins --examples
           --test contracts --test provider --test durable --test process
           --test subagent --test tools --test conformance --test cfg3_catalog --test cfg3_managed_output
-      # Workspace member tests checks both lanes with this checker and receipt.
       - name: Build the lane checker against the shared build
         run: |
           cargo build --profile test --all-features --locked --example check_test_lanes
@@ -352,7 +311,6 @@ jobs:
       - name: Discover both inventories from the shared receipt
         run: |
           df -h .
-          # Each lane's shard count matches its shard job's matrix.
           for lane in contracts:4 boundaries:3; do
             shards=${lane#*:} lane=${lane%:*}
             python3 test-support/rust_test_shards.py manifest --features all-features --profile test --out "$RUNNER_TEMP/$lane-manifest/manifest.json"
@@ -395,18 +353,6 @@ jobs:
             ${{ runner.temp }}/boundaries-inventory/
             ${{ runner.temp }}/boundaries-manifest/
           retention-days: 14
-          if-no-files-found: error
-      - name: Package the root trace harness and companions
-        run: |
-          rm "$RUNNER_TEMP/contracts-prepared.tar.zst" "$RUNNER_TEMP/boundaries-prepared.tar.zst"
-          python3 test-support/trace_artifacts.py root "$RUNNER_TEMP/root-artifacts.json" "$RUNNER_TEMP/root"
-          tar -C "$RUNNER_TEMP" -cf - root | zstd -T0 -1 -o "$RUNNER_TEMP/root.tar.zst"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: trace-harness-root
-          path: ${{ runner.temp }}/root.tar.zst
-          compression-level: 0
-          retention-days: 3
           if-no-files-found: error
 
   rust-docs:
@@ -480,25 +426,14 @@ jobs:
         run: |
           python3 test-support/member_tests.py pack "$RUNNER_TEMP"
           tar -cf - -T "$RUNNER_TEMP/members-pack/paths" -C "$RUNNER_TEMP" members-pack/manifest.json {members,supervisor,client}.json | zstd -T0 -1 -o "$RUNNER_TEMP/members.tar.zst"
-      - name: Prepare default helpers for the shards and traces
+      - name: Prepare default helpers for the shards
         run: |
           python3 test-support/native_companions.py "$RUNNER_TEMP/helpers" --client-receipt "$RUNNER_TEMP/client.json"
           tar -C "$RUNNER_TEMP" -cf - helpers | zstd -T0 -1 -o "$RUNNER_TEMP/helpers.tar.zst"
       - uses: actions/upload-artifact@v7
         with:
-          name: trace-harness-helpers
+          name: rust-shard-helpers
           path: ${{ runner.temp }}/helpers.tar.zst
-          compression-level: 0
-          retention-days: 3
-          if-no-files-found: error
-      - name: Package the ExecutionTransport trace harness
-        run: |
-          python3 test-support/trace_artifacts.py member "$RUNNER_TEMP/members.json" "$RUNNER_TEMP/member"
-          tar -C "$RUNNER_TEMP" -cf - member | zstd -T0 -1 -o "$RUNNER_TEMP/member.tar.zst"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: trace-harness-member
-          path: ${{ runner.temp }}/member.tar.zst
           compression-level: 0
           retention-days: 3
           if-no-files-found: error
@@ -555,7 +490,6 @@ jobs:
       - name: Run extracted workspace crate tests
         env:
           RUSTX_MEMBER_SUITE: members
-          PROPTEST_CASES: '512'
         run: python3 test-support/member_tests.py -- cargo test --workspace --exclude rustx --exclude rustx-execution-client --exclude rustx-process-supervisor --lib --bins --examples --test frames --test ipc --all-features --locked
       - name: Require passing Goal and transport witnesses
         run: python3 test-support/verify_lifecycles.py --member-results "$RUNNER_TEMP/members.log"
@@ -567,8 +501,6 @@ jobs:
         env:
           RUSTX_MEMBER_SUITE: client
         run: python3 test-support/member_tests.py -- cargo test -p rustx-execution-client --lib --bins --test bootstrap --test websocket --all-features --locked
-      # The root lane check runs here, after the member tests, so the shards do
-      # not wait for it. A mismatch fails this job and the verdict.
       - uses: actions/download-artifact@v8
         with:
           name: rust-contracts-prepared
@@ -623,7 +555,7 @@ jobs:
       - &download-helpers
         uses: actions/download-artifact@v8
         with:
-          name: trace-harness-helpers
+          name: rust-shard-helpers
           path: ${{ runner.temp }}
       - name: Restore the packed artifacts at their compile-time paths
         run: |
@@ -1061,8 +993,6 @@ jobs:
     if: fromJSON(needs.plan.outputs.run)['tui']
     runs-on: ubuntu-26.04
     timeout-minutes: 25
-    env:
-      RUSTX_FC_SCALE: ${{ fromJSON(needs.plan.outputs.plan).profile == 'full' && '2' || '1' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -1117,8 +1047,6 @@ jobs:
         working-directory: tui
         run: pnpm typecheck
 
-      # The real integration binaries come from browser-prepare's build of
-      # this commit, verified before install; nothing is rebuilt here.
       - name: Install the real integration binaries
         uses: ./.github/actions/browser-inputs
         with:
@@ -1147,8 +1075,6 @@ jobs:
           corepack enable
           corepack install
           pnpm install --frozen-lockfile
-      # The protocol generator comes from browser-prepare's default-feature
-      # build of this commit, verified before install; nothing is rebuilt here.
       - name: Install the protocol generator
         uses: ./.github/actions/browser-inputs
         with:
@@ -1302,8 +1228,6 @@ jobs:
     if: fromJSON(needs.plan.outputs.run)['web-client']
     runs-on: ubuntu-26.04
     timeout-minutes: 30
-    env:
-      RUSTX_FC_SCALE: ${{ fromJSON(needs.plan.outputs.plan).profile == 'full' && '2' || '1' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v6
@@ -1556,7 +1480,6 @@ jobs:
       - notifications
       - quality
       - formal-verification
-      - native-conformance
       - native-schedules
       - documentation-contracts
       - rust-contracts

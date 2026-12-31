@@ -1,5 +1,3 @@
-"""Record a build-only receipt for the root or extracted workspace tests."""
-
 from pathlib import Path
 import sys
 

@@ -4219,12 +4219,6 @@ fn a_lost_control_lane_detaches_the_pair_and_blocks_new_dispatch() {
     drop(connection);
 }
 
-pub(super) fn observe(kind: &str, value: impl serde::Serialize) {
-    if std::env::var_os("RUSTX_TLC_TRACE").is_some() {
-        println!("TLC_OBS {}", serde_json::json!([kind, value]));
-    }
-}
-
 fn admit(
     binding: &Binding,
     hello: &Hello,

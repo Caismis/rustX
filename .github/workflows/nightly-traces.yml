@@ -1,0 +1,41 @@
+name: Nightly Goal trace alignment
+
+on:
+  schedule:
+    - cron: '37 2 * * *'
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: Replay a recorded Goal history seed (defaults to the run ID)
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  goal-traces:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_BUILD_JOBS: '3'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.100.0'
+      - uses: ./.github/actions/libclang
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install TLC
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --location --retry 3 -o tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+          echo "649f217632db06cd5ae2f6e4fc82a0ea0872e6471f7b6b59fe19a3e02db5abdf  tla2tools.jar" | sha256sum -c -
+      - name: Check randomized Goal histories
+        env:
+          TLC_JAR: ${{ runner.temp }}/tla2tools.jar
+          SEED: ${{ inputs.seed || github.run_id }}
+        run: python3 test-support/verify_traces.py --seed "$SEED"

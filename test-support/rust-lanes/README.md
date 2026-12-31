@@ -23,19 +23,13 @@ so rustdoc can start before the root artifacts arrive. Charge that build to
 `rust-docs` when comparing runner minutes. The member consumer downloads
 the checker from the root producer and does no compilation.
 
-The member build also supplies the ExecutionTransport library test and a
-separate archive of default-feature helpers. The helper build
+Both shard groups restore the member build's separate archive of default-feature
+helpers and verify its identity and hashes. The helper build
 checks that Cargo reused the two supervisors already staged for the client
 and that their hashes match. The client and supervisor tests use all
 features, including `test-support`. The root tests launch ordinary helpers,
 so their executables must use default features. The worker's workspace
 build can also have a different dependency feature graph.
-
-The root build supplies nine histories, including both approval orders. The six shards and the
-trace job depend on both producers. They restore the same helper archive,
-validate its identity and hashes, and place the executables beside the tests.
-The trace job checks the exact test IDs and replays each history and its
-negative control without a Cargo build.
 
 ## Independent discovery
 
@@ -88,11 +82,7 @@ source files directly. It substitutes Loom mutexes and atomics, a small value
 and validation closure, and an empty registry payload. The native suites check
 the schema validator and real registry activity during resume preflight.
 
-FULL runs Loom. The manual [Verus workflow](../../.github/workflows/verus.yml)
-uses its own compiler and `target/verus`. Both cache keys cover runner OS and
-architecture, compiler version, workflow, verification command, Cargo settings,
-manifests and lockfile. Both exclude workspace crate outputs. A cache hit
-still requires a fresh check and verification of the Verus download digest.
+FULL runs Loom in a separate job. Its cache excludes workspace crate outputs.
 
 ## Lane spec (`test-support/rust-lanes/*.json`)
 
@@ -146,13 +136,12 @@ runners. We evaluated it and chose native libtest execution for this lane:
 ## Duration weights
 
 `run` records each test's share of the shard's wall time in the report's
-`durations` map. Stable libtest has no per-test timing (`--report-time` is
-nightly-only), so a batch's time is spread evenly over its tests. A batch runs
-its tests in parallel, so one holding a test that libtest reported running for
-over 60 seconds lasts about as long as that test. Its other tests count at the
-shard's mean share in batches without slow tests, and the slow tests split
-the rest. `weights` averages each test over the runs given, each a directory
-of one run's shard report directories:
+`durations` map. Stable libtest has no per-test timing. The estimator divides
+batch time equally by default. When libtest reports a test running for over
+60 seconds, the other tests receive at most their equal share, capped at the
+mean from batches without warnings. The reported tests split the remaining
+time. `weights` averages each test over the supplied runs. Each directory
+contains the shard reports for one run.
 
 ```
 python3 test-support/rust_test_shards.py weights \

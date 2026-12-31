@@ -1775,7 +1775,6 @@ async fn parallel_tool_results_commit_in_canonical_call_order() {
         vec!["beta".to_owned(), "alpha".to_owned()],
         "B physically completed before A"
     );
-    crate::trace_observation("agent", &result.event_history);
     assert_eq!(
         ledger_shape(&result),
         vec![
@@ -2524,9 +2523,6 @@ async fn resolve_approvals(first: usize, allowed: [bool; 2]) {
         }
     }
     let result = task.await.expect("attempt task");
-    if allowed == [true, true] {
-        crate::trace_observation("agent", &result.event_history);
-    }
     let messages = tool_messages(&result);
     assert_eq!(messages.len(), 2);
     for (index, call) in ["call-a", "call-b"].iter().enumerate() {

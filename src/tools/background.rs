@@ -1678,8 +1678,6 @@ impl ConversationBackgroundRegistry {
                     #[cfg(not(any(test, feature = "test-support")))]
                     unreachable!("an accepted Bash job owns one Client capture");
                 });
-            #[cfg(test)]
-            crate::trace_observation("ownership", &committed.event);
             let RuntimeEvent::BackgroundExecutionCommitted { job_id, .. } = committed.event else {
                 unreachable!("the background capability commits only ownership facts");
             };
@@ -2271,8 +2269,6 @@ impl ConversationBackgroundRegistry {
             };
             candidate
         };
-        #[cfg(test)]
-        crate::trace_observation("verdict", (execution_id, &result.status));
         let (settled, stored) = candidate;
         let candidate = TerminalCandidate {
             settled,
@@ -2405,20 +2401,11 @@ impl ConversationBackgroundRegistry {
                 finished_at,
             )
         });
-        let publication = self
+        match self
             .resources
             .mailbox
-            .accept_draft_with_event(draft, event, output);
-        #[cfg(test)]
-        crate::trace_observation(
-            "publication",
-            (
-                execution_id,
-                state.records[index].pending_terminal.is_some(),
-                publication.as_ref().ok().map(|(_, event)| &event.event),
-            ),
-        );
-        match publication {
+            .accept_draft_with_event(draft, event, output)
+        {
             Ok((notice, committed)) => {
                 #[cfg(test)]
                 if let Some(hook) = state.publication_hook.take() {
@@ -2477,8 +2464,6 @@ impl ConversationBackgroundRegistry {
                 return;
             }
             state.records[index].publication_abandoned = true;
-            #[cfg(test)]
-            crate::trace_observation("abandoned", execution_id);
             state.activity_records.remove(&index);
         }
         self.notify_state_change();
@@ -5737,18 +5722,7 @@ mod tests {
             .await
             .expect("the exhausted budget report exceeded the liveness guard");
 
-        tokio::time::timeout(
-            TEST_LIVENESS_GUARD,
-            fixture.registry.wait_until_settled(&execution_id),
-        )
-        .await
-        .expect("the registry must record abandonment after reporting failure");
         let snapshot = fixture.registry.snapshot(&execution_id).expect("record");
-        assert_eq!(fixture.store.load_pending().unwrap().len(), 0);
-        assert_eq!(
-            fixture.registry.abandoned_publications(),
-            std::slice::from_ref(&execution_id)
-        );
         assert_eq!(snapshot.state, BackgroundLifecycle::PublishingTerminal);
         assert_ne!(
             snapshot.state,

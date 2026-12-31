@@ -363,9 +363,10 @@ A `lean:<theorem>` entry in `mutations.json` requires the model's Lean file.
 Each public theorem needs a negative control and an axiom audit. A lifecycle
 model with no Lean claims can run on its own with just TLC.
 Omit `--formal-only` to run the Rust lifecycle and Web settings tests too.
-CI checks each named Rust witness against the combined contracts and boundary
-inventories. Both shard reports must account for every runnable test exactly
-once. A model counterexample or an unexpected axiom fails verification.
+CI checks root Rust witnesses against both shard inventories and checks Goal
+and transport witnesses against passing workspace member results. Both shard
+reports must account for every runnable test exactly once. A model
+counterexample or an unexpected axiom fails verification.
 
 The `plan` job (`.github/scripts/verification.py`) owns selection. It reads
 the pull request's changed files — each path with GitHub's change status and,
@@ -487,17 +488,13 @@ summarizes them and the lane check below verifies them against Cargo:
   bins, examples, contracts and provider. Three boundary shards run the
   complementary library filter and external integration tests.
   The build uploads the lane checker and its receipt and does not run the check.
-- **rust-member-build** packages member tests, the ExecutionTransport harness
-  and default-feature helpers before any member tests run.
+- **rust-member-build** packages member tests and default-feature helpers before any member tests run.
 - **rust-contracts-post** runs the extracted tests, supervisor and client tests
   including bootstrap and WebSocket, and the emulator suite. It then restores
   both lane archives and checks both root lanes against the uploaded receipt,
   so the shards start without waiting for that check. **rust-docs**
   runs workspace doctests and checks rustdoc coverage independently.
-- **native-conformance** replays ten histories and their negative controls
-  from both producers alongside the shards. **native-schedules** runs Loom.
-  The separate [Verus workflow](../.github/workflows/verus.yml) runs on
-  manual dispatch. See [Rust test shards](../test-support/rust-lanes/README.md)
+- **native-schedules** runs Loom. See [Rust test shards](../test-support/rust-lanes/README.md)
   for evidence and report ownership.
 - **rust-platform-core**, **rust-platform-boundaries** and **desktop-macos**
   are suspended. Their declarations retain platform-specific selection.
@@ -583,8 +580,8 @@ and cancellation through an admitted Client.
 
 The latest refresh used five successful Full runs of #760 with six
 single-worker Playwright 1.63.0 reports each. Every inventory had 927 cases
-with three intentional skips. The table now covers all 180 current spec files
-(previously 171). With weights taken from the other four runs, the slowest
+with three intentional skips. The table covers all 180 spec files.
+With weights taken from the other four runs, the slowest
 shard of each run would fall from 1,177 s to 1,048 s on average. Use the
 original per-shard reports so adjacent test starts include fixture work
 without interleaving workers.
