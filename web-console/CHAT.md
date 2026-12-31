@@ -142,35 +142,25 @@ memoized while native streaming updates the rest of the transcript. Native
 message identity, process membership, history and the single scroll owner are
 preserved. All presentation remains derived from native observations.
 
-# Incremental Session projection and Chat ownership (#420)
+# Current Session views and Chat ownership
 
-`protocol/app-server/projection.ts` folds native events below React. The connection
-owner validates the complete Session/Conversation/incarnation/attachment target and
-connection generation, compares exact decimal cursors, ignores consumed cursors and
-requires the next cursor to be exactly one greater. No provider-specific state or
-mutation replay exists in this fold.
+The Web client reads a bounded checkpoint and subscribes after its version.
+[ViewSubscription](../protocol/app-server/observation.ts) accepts the receipt
+for that exact target and version. Only that registration can deliver a
+newer view. A single view can cover several publications. Reconnect starts
+with a fresh checkpoint. Execution controls wait for subscription approval.
 
-Native `read_domains_updated` publishes the bounded decorated transcript, statistics,
-context occupancy and Todo view when durable observations change these domains.
-Publication suffixes do not dirty these domains. Native projection/cursor publication
-remains under the host lock, but blocking Store reads run outside it and install
-only after their revision/frontier fence validates. Attempt settlement ends execution
-independently of downstream durable enrichment. Trace remains a separate read capability.
-`read_domains_updated.trace: null` preserves pending Trace reads, their cache and
-its original issued cut. `trace_changed` and a full replacement carrying an older Trace cut trigger Trace repair; `read_domains_updated` does not. `session/trace.records` requests bounded
-lifecycle repairs returned as `page.updates`, so older loaded records do not require
-a Session snapshot. `tool_call_assembled.arguments_json` preserves native JSON number
-spelling exactly instead of asking JavaScript to reserialize provider arguments.
+A view supplies the transcript, statistics, context occupancy and Todo
+state. Blocking Store reads run outside the host lock. The native worker
+checks its source revision before installing the result. Attempt settlement
+proceeds independently of display enrichment.
 
-Initial attachment carries a bounded identity receipt. An independent bounded
-checkpoint supplies its native cut and cursor. Checkpoint recovery discards unsafe
-incremental continuation; the native bounded replay owns events arriving during the
-read. After installing C, subscribe after C and consume C+1 onward. Events at/below C
-are no-ops. Acquisition-time resync retains the required subscribe and marks the old
-continuation untrusted; attachment returns to `attached` after that subscribe succeeds.
-Repeated resync coalesces; read failures leave controls
-stale. Replacement clears acquisition work and existing exact target/generation fences
-reject late replies. Explicit readback operations never replay a write.
+[AppServerClient](src/client/app-server.ts) preserves unchanged fields and
+their content bindings. An advance in the journal beyond the embedded
+Trace head schedules a separate read. A pending detail can still complete
+for its original occurrence. A `session/trace` request can name loaded
+records for lifecycle repairs in `page.updates`. Tool assembly retains the
+native `arguments_json` so the browser can show the exact number spelling.
 
 Canonical commits replace the message's provisional content, using the same
 `MessageSeat` and `Message` component in one keyed sibling list. Suffixes cannot
@@ -194,11 +184,9 @@ activity, Goal/Todo/queue, totals, and Trace separately. Immutable unchanged fie
 retain references. Goal/queue controls observe their own native read-domain identity;
 other token updates cannot release a control's readback fence.
 
-TUI already folded events into a terminal-specific presentation model. Its ordinary
-settlement snapshot loop is removed; native read-domain facts enrich the existing
-history adapter. Cursor gaps and coalesced recovery now use the same protocol
-contract. Its terminal renderer and normalized state are deliberately retained.
-No new state-store package or compatibility decoder was introduced.
+The TUI shares the registration and version checks. It replaces the
+projection from each accepted snapshot and maintains its own terminal
+presentation and history window.
 
 # Agent Conversation ownership and resource bounds
 
@@ -353,9 +341,9 @@ terminal authority. Turn jumps page through this same window
 
 Older responses require the same connection generation, complete attachment
 target and window epoch. Ordinary overlapping live refresh does not advance that
-epoch, allowing live append while history is pending. Reconnect, reattach and
-resync discard unsafe history and invalidate in-flight reads. Native bounded replay
-joins the acquired snapshot cursor; timestamps and lexical IDs never order events.
+epoch, allowing a live append during paging. Replacing the attachment
+retires pending reads. Use durable positions to order history and the
+subscription version to order views.
 
 `ChatViewport` measures stable row keys before React mutates the DOM. Prepending
 keeps that row's viewport offset and enters history reading. ResizeObserver marks the frame dirty; its single commit

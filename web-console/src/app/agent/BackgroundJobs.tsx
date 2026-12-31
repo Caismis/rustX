@@ -2,8 +2,7 @@
 import { ListFilter, List, Eraser } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useReadSnapshot } from '../useReadSnapshot';
-import { readFreshCut } from '../../client/trace-content';
-import { retainJobProgress } from '../../client/job-observation';
+import { readJobPage, retainJobProgress } from '../../client/job-observation';
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import type { RuntimeClientJob, RuntimeClientJobPage, TraceRecord, TraceTiming } from '../../../../protocol/app-server/v108';
 import type { AppServerClient } from '../../client/app-server';
@@ -82,7 +81,7 @@ function JobBrowser({ fold, client, sessionId, storeKey, preview, total, records
     setPending(true);
     setError(undefined);
     try {
-      const { page } = await readFreshCut(current, retry => client.request({ method: 'job/list', params: {
+      const { page } = await readJobPage(current, retry => client.request({ method: 'job/list', params: {
         target: client.target(sessionId), active_only: activeOnly, ...(cursor && !retry ? { cursor } : {}),
       } }, 'job_page', undefined, current));
       client.observeJobRows(sessionId, page.jobs, current);

@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { RpcFailure } from '../src/client/errors';
 import type { ForegroundToolExecution, MessageBlock } from '../../protocol/app-server/v108';
 import { JournalSourceProvider } from '../src/app/agent/ObservationSource';
 import { Tool } from '../src/app/agent/Tool';
@@ -81,6 +82,13 @@ it('keeps ordered, progressively disclosed Bash Job controls after a script fail
     expect(server.requests.filter(row => row.request.method === 'job/output')).toHaveLength(2);
     expect(ui.getByText('Job stopped')).toBeTruthy();
     expect(ui.queryByRole('button', { name: 'Stop task job-one' })).toBeNull();
+    server.handlers.set('job/output', () => {
+      throw new RpcFailure({ code: -32000, message: 'Output unavailable', data: { kind: 'read_cut_expired' } });
+    });
+    fireEvent.click(ui.getByRole('button', { name: 'Refresh observation' }));
+    expect((await ui.findByRole('alert')).textContent).toContain('Output unavailable');
+    expect(server.requests.filter(row => row.request.method === 'job/output')).toHaveLength(3);
+    expect(ui.getByText('Job stopped')).toBeTruthy();
     await act(async () => server.update('A', { ...snapshot(), jobs: [live] }));
     render(<BackgroundJobs client={server.client} sessionId="A"/>);
     expect(document.querySelector('[data-job-id="native"]')?.getAttribute('data-job-state')).toBe('cancelled');

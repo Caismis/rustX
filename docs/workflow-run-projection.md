@@ -4,8 +4,8 @@ Live WorkflowRun/WorkflowRuntime owns execution. Its process-local
 WorkflowReadModel commits bounded native read records directly at execution
 boundaries. No Event Journal entry is input to this read model. The journal
 continues to own evidence/history and durable workspace recovery facts.
-RuntimeClientProjection owns external projection, cursor allocation, replay,
-and subscriptions. TUI owns formatting, expansion, focus and navigation only.
+RuntimeClientProjection publishes the latest Workflow snapshot to display
+subscribers. The TUI owns formatting, expansion, focus and navigation.
 
 ## Identity and state
 
@@ -89,25 +89,16 @@ cut under a leaf mutex. It releases that mutex before sending a coalescing watch
 wakeup. No callbacks into other execution owners or client locks occur there.
 The watch carries no execution data; execution never waits for a subscriber.
 
-Every Runtime Client host lock acquisition drains ordinary native observations,
-then reads the retained native cuts after its last WorkflowRevision. It folds
-each cut, allocates its own cursor and publishes WorkflowsUpdated while still
-holding the client lock. Snapshot copying and cursor return use this same lock.
-After reading cuts it drains ordinary observations again: the coordinator
-publishes settlement before returning to a Workflow human waiter. Correlation
-only annotates an already-native matching wait, using the exact run, block,
-node and visit; it cannot turn a settled row back into a pending interaction.
-Thus a native mutation concurrent with a prepared cut is either in that cut or
-in a later retained cut. The watch is subscribed before the worker waits; a
-notification concurrent with folding remains observable to its next changed
-call. Requests also read native cuts directly without depending on worker timing.
+The [native read model](../src/runtime/workflow/read_model.rs) retains
+a bounded chain of revisions. The [projection](../src/runtime_client/projection/observe.rs)
+installs newer cuts and correlates coordinator waits by run, block, node
+and visit. A settled row stays settled. The worker subscribes before
+waiting for changes. Concurrent requests can also read the native cuts.
 
-If the first available native revision skips revisions, the client installs the
-authoritative cut and invalidates older replay cursors. Consumers receive
-resync_required and obtain a fresh snapshot. Expiration of the external replay
-ring has the same explicit repair behavior. Neither case consults journal
-absence. WorkflowsUpdated is a complete replacement: event folding and snapshot
-replacement converge without a client-side Workflow interpreter.
+The client receives the latest Workflow state in a bounded view. A revision
+jump installs that view and retires page requests for superseded data.
+A missing intermediate view establishes nothing about execution or the
+Journal.
 
 ## Bounds and lifetime
 
@@ -118,7 +109,7 @@ replacement converge without a client-side Workflow interpreter.
 | Settled rows per run | 128 |
 | Serialized run record | 256 KiB |
 | Native coherent cuts | 128 and 8 MiB, whichever is reached first |
-| Runtime Client replay | configured event count (default 4096); Workflow payloads additionally capped at 16 MiB |
+| Runtime Client delivery | One in-flight view and a wakeup for the latest version per subscriber |
 | Program block nesting | existing maximum 8 |
 
 Finished rows retire first, then other rows if necessary to
@@ -156,18 +147,16 @@ eviction. All ordinary results have no Workflow identity metadata.
 
 Detailed retirement is a process-local retention decision. Process reopen loses
 all live run details but may retain legitimately committed outer-result identity.
-Neither restores execution or waiters. Client replay expiration instead requires
-a fresh snapshot of the current surface, including these existing result facts.
-Event Journal evidence remains separate and is never replayed to recover details.
+A new display joins the current surface, including existing result facts.
+No read of Journal evidence recreates an execution or waiter.
 
 The real stdio regression executes nine native terminal Workflow calls, asserts
 eight retained runs and one omitted run, keeps the oldest canonical call visible,
 and renders it through production reduction/correlation/Tool-card code. It checks
 explicit unavailability versus an otherwise identical ordinary card, reconnect
 and process reopen, unchanged canonical history and exact provider request count.
-Provider gates separate the nine invocations with snapshot cuts, independently
-of OS scheduling and replay throughput. There are exactly ten scripted provider
-requests; inspecting or reopening adds none.
+Provider gates separate the nine invocations with snapshot cuts. Inspecting
+and reopening leave the ten scripted provider requests unchanged.
 
 ### Execution cancellation
 
@@ -183,26 +172,20 @@ terminal cancellation is published only after actual Workflow settlement.
 Repeated cancellation intent does not publish another draining transition.
 Cancellation does not roll back completed workspace effects.
 
-Live detach/reconnect/resync reads the same process-owned records and pending
-coordinator references. It admits no work or human requests. Fresh process
+Live detach and reconnect preserve process-owned records and pending
+coordinator references. They admit no work or human requests. Fresh process
 composition creates an empty Workflow read model. Durable inspection can show
 existing committed evidence/resource recovery outcomes, but never rebuilds
 Workflow ownership, continuations, waiters, or cancellation controls. New
 attempt/invocation identities reject stale old-run observations and references.
 
-Runtime Client protocol 22 adds required snapshot workflows and the
-workflows_updated replacement event. Rust, TypeScript, negotiation tests and
-the connection event allow-list change together; protocol 21 is rejected.
-
 ## Regression boundaries
 
-The native read-model tests gate a prepared snapshot before cancellation or
-node completion and fold it only after the concurrent native commit. The
-subsequent cut must remain observable after the returned client cursor.
-`workflow_skipped_revision_requires_resync_and_snapshot_repairs` exercises the
-complementary expired-cut path; `native_observation_lag_does_not_change_loop_requests_or_outcome`
-runs 100 real native check iterations without consuming observations and
-checks exact starts, exhaustion, truncation and canonical isolation.
+The [read-model tests](../src/runtime/workflow/read_model.rs) gate a prepared
+snapshot across node completion and check that the later cut remains visible.
+The [projection test](../src/runtime_client/projection/tests.rs) publishes
+revisions 37 and 41. Both views must match a fresh checkpoint. A read of
+the previous run collection must fail once its revision changes.
 
 The concurrent child tests now assert simultaneous concrete child rows
 and observe draining before releasing staged child cancellation settlement.

@@ -1,5 +1,4 @@
 import { useClientSelector } from '../../client/selectors';
-import { readFreshCut } from '../../client/trace-content';
 import { regressesJob } from '../../client/job-observation';
 import { useState } from 'react';
 import type { AppServerClient } from '../../client/app-server';
@@ -31,7 +30,7 @@ function JobControls({ client, sessionId, jobId }: { client: AppServerClient; se
     void request.run(async (client, target, current) => {
       const params = { target, job_id: jobId };
       const { result } = stop ? await client.request({ method: 'job/kill', params }, 'job_kill', undefined, current)
-        : await readFreshCut(current, () => client.request({ method: 'job/output', params: { ...params, wait: false } }, 'job_output', undefined, current));
+        : await client.request({ method: 'job/output', params: { ...params, wait: false } }, 'job_output', undefined, current);
       const row = jobResultItems(result)?.[0];
       if (!row || row.jobId !== jobId) throw Error('Job identity changed.');
       if (observation) client.observeJobRows(sessionId, [{ ...observation, state: row.state }], current);

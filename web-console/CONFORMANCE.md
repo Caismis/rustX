@@ -140,7 +140,7 @@ runs the same production entry path.
 
 | Contract | Deterministic evidence |
 | --- | --- |
-| Cold attach, transcript/subscription, replay gap and stale generation/target/incarnation | `client.test.ts`, `transcript.test.ts`, native App Server contracts |
+| Cold attachment, current views, skipped versions and superseded registrations | `client.test.ts`, `transcript.test.ts`, `bounded-observation-native.test.ts`, native App Server contracts |
 | Streaming/native canonical identity, reasoning/Tool order | `chat.test.tsx`, `presentation.test.tsx`, `agent.test.tsx` |
 | One Tool lifecycle, cross-page results, native status and unknown fallback | native `agent_transcript_tools_resolve_native_results_across_page_boundaries`; `agent.test.tsx` |
 | Approval absent-browser recovery, one response, acknowledgement is not settlement | `agent.test.tsx`, existing `client.test.ts` uncertainty contracts |

@@ -157,3 +157,57 @@ it('recovers an unavailable first checkpoint without opening a second attachment
   expect(s.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(1);
   expect(s.requests.filter(row => row.request.method === 'session/subscribe')).toHaveLength(1);
 });
+
+it.each(['session/checkpoint', 'session/subscribe'] as const)('repairs a quiet view after %s hits request capacity', async method => {
+  const s = new Server(); servers.push(s); await s.attached('A');
+  vi.useFakeTimers();
+  const target = s.target('A');
+  const registration = s.registrations.get(JSON.stringify(target))!;
+  const count = (name: string) => s.requests.filter(row => row.request.method === name).length;
+  const settingsReads = count('session/settings');
+  s.socket.view(target, checkpoint(snapshot(), '51'), registration);
+  s.held.add(method);
+  s.cursor = 58n;
+  const rejected = expect(s.client.refresh('A')).rejects.toThrow();
+  const pending = await s.waitFor(method, 2);
+  s.socket.deliver({ jsonrpc: '2.0', id: pending.id, error: { code: -32000, message: 'Operation rejected', data: { kind: 'request_capacity' } } });
+  await rejected;
+  s.held.delete(method);
+  s.socket.view(target, checkpoint(snapshot(), '65'), registration);
+  s.cursor = 66n;
+  expect(s.client.getSnapshot().views.A.cursor).toBe(method === 'session/checkpoint' ? '51' : '58');
+  await vi.advanceTimersByTimeAsync(999);
+  expect(count('session/checkpoint')).toBe(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(s.client.getSnapshot().views.A.cursor).toBe('66');
+  expect(s.client.getSnapshot().views.A.observationState).toBe('following');
+  s.socket.view(target, checkpoint(snapshot(), '67'), registration);
+  expect(s.client.getSnapshot().views.A.cursor).toBe('66');
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(count('session/checkpoint')).toBe(3);
+  expect(count('session/subscribe')).toBe(method === 'session/checkpoint' ? 2 : 3);
+  expect(count('session/settings')).toBe(settingsReads);
+  expect(count('thread/resume')).toBe(1);
+  expect(count('turn/start')).toBe(0);
+});
+
+it.each(['session/checkpoint', 'session/subscribe'] as const)('restores missing settings when the initial %s is refused', async method => {
+  const s = new Server(); servers.push(s); await s.connect();
+  vi.useFakeTimers();
+  s.held.add('session/settings');
+  s.held.add(method);
+  const opening = expect(s.client.attach('A')).rejects.toThrow();
+  for (const request of ['session/settings', method] as const) {
+    const first = await s.waitFor(request);
+    s.socket.deliver({ jsonrpc: '2.0', id: first.id, error: { code: -32000, message: 'Operation rejected', data: { kind: 'request_capacity' } } });
+    s.held.delete(request);
+  }
+  await opening;
+  await vi.advanceTimersByTimeAsync(60_000);
+  const view = s.client.getSnapshot().views.A;
+  expect(view.observationState).toBe('following');
+  expect(view.settings?.cwd).toBe('/workspace/A');
+  expect(s.requests.filter(row => row.request.method === 'thread/resume')).toHaveLength(1);
+  expect(s.requests.filter(row => row.request.method === 'session/settings')).toHaveLength(2);
+  expect(s.requests.some(row => row.request.method === 'turn/start')).toBe(false);
+});

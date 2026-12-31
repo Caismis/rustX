@@ -15,17 +15,22 @@ for (const width of [1440, 390]) test(`child native turn directory locates dista
   const rail = page.getByRole('navigation', { name: 'Turn navigation', exact: true });
   if (width < 600) {
     await expect(rail).toHaveCount(0);
-    await page.getByRole('button', { name: 'Load earlier', exact: true }).click();
-    const earlierReport = page.getByRole('heading', { name: 'Child report 126', exact: true });
+    const earlier = page.getByRole('button', { name: 'Load earlier', exact: true });
+    const earlierReport = page.getByRole('heading', { name: 'Child report 77', exact: true });
+    await expect(earlier).toBeEnabled();
+    await expect(earlierReport).toHaveCount(0);
+    await earlier.scrollIntoViewIfNeeded();
     await expect(earlierReport).toBeVisible();
     const input = page.getByRole('textbox', { name: 'Message Agent Verify findings', exact: true });
     await input.fill('Keep composing while reading history');
     await earlierReport.scrollIntoViewIfNeeded();
+    await expect(earlierReport).toBeInViewport();
     await expect(page.getByRole('button', { name: 'Load later', exact: true })).toHaveCount(0);
     await page.screenshot({ path: '/tmp/rustx-history-controls-mobile.png' });
     await page.getByRole('button', { name: 'Return to latest', exact: true }).click();
     await expect(input).toHaveValue('Keep composing while reading history');
     await expect(earlierReport).toBeAttached();
+    await expect(page.getByRole('heading', { name: 'Child report 130', exact: true })).toBeInViewport();
     const calls = await page.evaluate(() => (window as any).startupFixture.requests());
     expect(calls.some((request: any) => request.method === 'agent/turns')).toBe(true);
     expect(calls.some((request: any) => request.method === 'agent/transcript' && request.params.at.type === 'older')).toBe(true);

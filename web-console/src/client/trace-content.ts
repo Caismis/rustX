@@ -7,20 +7,7 @@ import { validateCanonicalInspectionPage, traceInspectionMessage } from '../../.
 import { parseJson } from '../../../protocol/app-server/json';
 import { PagedOriginal, readContentText, STRUCTURED_BYTES, textPage } from './content-text';
 import { TraceScopeReplacedError } from './errors';
-import { isReadCutExpiredError } from './trace-errors';
 import type { TraceFieldReader } from './trace';
-
-export const MAX_CUT_RECOVERY_ATTEMPTS = 2;
-
-/** Restart a read-only request at its head. Never replay a control operation. */
-export async function readFreshCut<T>(current: () => boolean, read: (retry: boolean) => Promise<T>): Promise<T> {
-  for (let attempt = 0; ; attempt++) {
-    try { return await read(attempt > 0); }
-    catch (error) {
-      if (!isReadCutExpiredError(error) || attempt >= MAX_CUT_RECOVERY_ATTEMPTS || !current()) throw error;
-    }
-  }
-}
 
 export async function readTraceValue(reader: Pick<TraceFieldReader, 'value'>, cut: ViewSources, field: TraceValueField | TraceValueSelector, current: () => boolean) {
   const range = (at: number, owns: () => boolean, end?: number) => {

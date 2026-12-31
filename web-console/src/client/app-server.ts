@@ -46,6 +46,12 @@ import { type CancellationTarget, type ClientView, type ConnectionState, type Op
 
 const retryableClose = (code: number) => ![1002, 1003, 1008, 4001, 4003, 4401, 4403].includes(code);
 
+function retryableObservation(error: unknown) {
+  if (!(error instanceof RpcFailure)) return false;
+  const kind = error.error.data?.kind;
+  return kind === 'observation_unavailable' || kind === 'request_capacity';
+}
+
 type SessionAdmission = (id: string, current: () => boolean) => Promise<false | OperationAdmission>;
 interface SessionAdmissionOwner { readonly admit: SessionAdmission }
 /** One native rustX connection. All retained snapshots are replaceable read caches.
@@ -381,7 +387,7 @@ export class AppServerClient {
         try {
           checkpoint = (await this.request({ method: 'session/checkpoint', params: { target: result.target, trace_records: [] } }, 'checkpoint', undefined, current)).checkpoint;
         } catch (error) {
-          if (current() && error instanceof RpcFailure && error.error.data?.kind === 'observation_unavailable') this.observationUnavailable(id);
+          if (current() && retryableObservation(error)) this.observationUnavailable(id);
           throw error;
         }
         if (!current()) return;
@@ -422,11 +428,6 @@ export class AppServerClient {
           });
         } else if (saved) this.setSession(id, { readingBookmark: undefined });
         for (const record of offlineDetails) void this.traces.loadTraceDetail(id, record, { force: true });
-        void this.reads.readSettings(id,current).then(settings=>{
-          if(!current())return;
-          this.setSession(id,{settings:settings.settings});
-          this.sourceRepairs.visit(settings.settings.cwd);
-        }).catch(error=>{if(current())this.setSession(id,{error:String(error)});});
         void this.catalog.refreshDisplaySummary(id).catch(() => {});
       },
       refresh: () => this.refresh(id),
@@ -749,6 +750,7 @@ export class AppServerClient {
 
   private async subscribeView(target: AttachmentTarget, after_cursor: string, current: () => boolean) {
     const id = target.session_id;
+    const previous = this.subscriptions.get(id);
     const subscription = new ViewSubscription(target, after_cursor);
     this.subscriptions.set(id, subscription);
     try {
@@ -756,13 +758,21 @@ export class AppServerClient {
         receipt => subscription.accept(receipt), current);
     } catch (error) {
       if (!current() || this.subscriptions.get(id) !== subscription) return false;
-      if (error instanceof RpcFailure && error.error.data?.kind === 'observation_unavailable') this.observationUnavailable(id);
+      if (retryableObservation(error)) this.observationUnavailable(id);
       throw error;
     }
     if (!current() || this.subscriptions.get(id) !== subscription) return false;
     if (subscription.phase === 'unavailable') throw new Error(this.state.views[id]?.error ?? 'Observation unavailable.');
     if (subscription.phase !== 'following') throw new Error('Subscription receipt does not match this view.');
     this.cancelObservationRetry(id);
+    const known = this.state.views[id]?.settings;
+    if (!previous || !sameTarget(previous.target, target) || !known) {
+      void this.reads.readSettings(id, current).then(({ settings }) => {
+        if (!current()) return;
+        this.setSession(id, { settings });
+        this.sourceRepairs.visit(settings.cwd);
+      }).catch(error => { if (current()) this.setSession(id, { error: String(error) }); });
+    } else if (!previous.registrationId) this.sourceRepairs.visit(known.cwd);
     return true;
   }
 
@@ -1139,7 +1149,7 @@ export class AppServerClient {
       }
     } catch (error) {
       if (current()) {
-        if (error instanceof RpcFailure && error.error.data?.kind === 'observation_unavailable' && this.subscriptions.get(id)?.phase !== 'unavailable') {
+        if (retryableObservation(error) && this.subscriptions.get(id)?.phase !== 'unavailable') {
           this.observationUnavailable(id);
         }
         this.lifecycles.event(id, { type: 'OBSERVATION', proof, status: 'stale', error: String(error) });

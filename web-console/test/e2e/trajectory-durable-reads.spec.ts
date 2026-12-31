@@ -75,10 +75,17 @@ test('Issue #668: Trajectory stays readable across concurrent streaming, multiby
     const displayedInitialPrompt = await inspector.getByRole('tabpanel').textContent();
     expect(displayedInitialPrompt).toContain('INITIAL_PROMPT_668_ALPHA');
 
-    await ledger.locator('[data-kind="tool"]').filter({ hasText: 'multibyte-668.txt' }).click();
-    await inspector.getByRole('tab', { name: 'Result', exact: true }).click();
-    await expect(inspector.getByRole('tabpanel')).toContainText('MULTIBYTE_HEAD_668_日本語🚀');
-    await expect(inspector.getByRole('alert')).toHaveCount(0);
+    const saved = capturedMidStream[1].body.messages.find((row: { role: string }) => row.role === 'tool').content;
+    expect(saved).toContain('MULTIBYTE_HEAD_668_日本語🚀');
+    const inspectSavedResult = async () => {
+      await ledger.locator('[data-kind="tool"]').filter({ hasText: 'multibyte-668.txt' }).click();
+      await inspector.getByRole('tab', { name: 'Result', exact: true }).click();
+      const result = inspector.getByRole('tabpanel');
+      await expect(result).toContainText('MULTIBYTE_HEAD_668_日本語🚀');
+      expect(await result.textContent()).toBe(saved);
+      await expect(inspector.getByRole('alert')).toHaveCount(0);
+    };
+    await inspectSavedResult();
 
     await fixture.release('turn2-streaming');
     const updatedPromptRow = ledger.locator('[data-display-type="SystemPromptCell"]').filter({ hasText: 'System Prompt Updated' }).last();
@@ -92,6 +99,7 @@ test('Issue #668: Trajectory stays readable across concurrent streaming, multiby
 
     await inspector.getByRole('button', { name: 'Close details', exact: true }).click();
     const listsBeforeRestart = wire.requests.filter(request => request.method === 'session/list').length;
+    writeFileSync(join(fixture.workspaceA, 'multibyte-668.txt'), 'replacement after the read');
     await fixture.restartApp();
     const reconnectButton = page.getByRole('button', { name: 'Reconnect now', exact: true });
     await reconnectButton.waitFor({ state: 'visible', timeout: 15_000 }).catch(() => {});
@@ -110,6 +118,7 @@ test('Issue #668: Trajectory stays readable across concurrent streaming, multiby
     await expect(inspector.getByRole('tabpanel')).toContainText('INITIAL_PROMPT_668_ALPHA');
     await expect(inspector.getByRole('alert')).toHaveCount(0);
     expect(wire.requests.filter(request => request.method === 'session/traceHistoryDetail').length).toBeGreaterThan(detailCountAfterRestart);
+    await inspectSavedResult();
     await inspector.getByRole('button', { name: 'Close details', exact: true }).click();
 
     await page.getByRole('tab', { name: 'Chat', exact: true }).click();
@@ -130,6 +139,7 @@ test('Issue #668: Trajectory stays readable across concurrent streaming, multiby
     await forkedUpdatedPrompt.click();
     await expect(inspector.getByRole('tabpanel')).toContainText('UPDATED_PROMPT_668_BETA');
     await expect(inspector.getByRole('alert')).toHaveCount(0);
+    await inspectSavedResult();
 
     expect(wire.requests.some(request => request.method === 'session/traceDetail')).toBe(false);
     expect(wire.requests.some(request => request.method === 'session/traceHistoryDetail')).toBe(true);

@@ -1811,9 +1811,8 @@ limit from 1 through 256; the response is chronological within the page and
 returns the exclusive cursor for the next older page. The caller passes that
 `next_cursor` unchanged on the next older-page request: it is the current
 page's oldest boundary, not a newest-entry cursor. This transcript cursor is
-independent from the live Runtime Client event cursor: snapshot plus
-subscribe-after-cursor repairs live projection state, while transcript page
-requests repair durable history and never move the live cursor. Every live
+independent of the subscription version. Clients page through durable
+history without advancing the display. Every live
 transcript-visible observation carries the cursor allocated by the same
 durable transaction as its owning fact, so live, snapshot, reattach, headless,
 cold reopen, and paging folds have one order. A detached, reattached,
@@ -1836,7 +1835,7 @@ The TUI therefore sends user input through the App Server and renders it
 only after durable acceptance. It does not maintain an optimistic semantic
 echo or a parallel transcript. Page-up reads older durable pages and merges
 live and historical entries by their durable transcript cursors without
-moving the live event cursor; identity only rejects the same fact twice.
+moving the live view version. Entry identity detects duplicates.
 Historical audits are non-actionable presentation rows.
 
 ## Agent Plugin packages
@@ -5126,14 +5125,14 @@ observation/                   native bounded observation contracts:
                                runtime and storage depend only on these
 runtime_client/projection.rs   RuntimeClientProjection: the client read
   (+ projection/)              model linearization owner (fold, cursor
-                               allocation, bounded replay, subscribers);
+                               allocation, current view, subscribers),
                                children: lifecycle, observe/fold/journal/
                                canonical, publication, subscription,
                                read/read_domains/checkpoint_seed, views
 runtime_client/host.rs         RuntimeClientHost: the projection + control
   (+ host/)                    + attachment adapter over ConversationRuntime
                                — attachment admission, snapshot/cursor
-                               reads, event subscriptions, protocol
+                               reads, view subscriptions, protocol
                                adaptation; it owns no canonical
                                conversation/session/admission state;
                                children: construction/bootstrap/worker,
@@ -5142,7 +5141,7 @@ runtime_client/host.rs         RuntimeClientHost: the projection + control
 runtime_client/attachment.rs   RuntimeAttachment: one control attachment
                                plus read-only inspection attachments,
                                RAII/explicit detach, request dispatch,
-                               event subscription delivery
+                               view subscription delivery
 runtime_client/endpoint.rs     RuntimeClientEndpoint: the transport-neutral
                                semantic entry point that dispatches every
                                Runtime Client request, `initialize` included
@@ -5926,7 +5925,7 @@ The following describes that internal framing adapter.
 
 - **The endpoint remains the semantic owner.** A transport calls
   `RuntimeClientEndpoint::handle_request` and forwards
-  `EventSubscription` deliveries. It implements no protocol-version
+  `ViewSubscription` deliveries. It implements no protocol-version
   negotiation, no attachment admission, no `AttachmentId` allocation, and
   no snapshot, cancellation, replay, or shutdown semantics. The governing
   transport invariant is that only a complete, valid, in-bound-size
@@ -7196,14 +7195,12 @@ settlement, cancellation or recovery. Its dedicated Trace cursor and newest
 snapshot window remain separate from canonical messages, transcript paging and
 live observation cursors.
 
-The live read-domain worker enriches bounded Session domains without reading
-the deep Trace page. A Session-only `read_domains_updated` carries a null Trace
-value and preserves the previously issued Trace cut and its Source pins.
-`trace_changed` independently announces Trace work. A replacement carrying an older Trace cut requests a separate repair without cancelling pending Trace readers. The checkpoint advertises the Trace record count without loading a page.
-Clients fetch the newest page separately and retain its published cut. Browser Session updates
-also preserve pending Trace page/detail work unless a supplied Trace head owns
-the new cut. Runtime Client 73 / App Server 51 advance every reader together.
-Native commits, publication cadence, recovery and persistence layouts are unchanged.
+The checkpoint advertises the Trace record count. The projection can
+update the transcript without fetching a deep Trace page. If a view
+advances the journal past its Trace head, the Web client schedules a
+separate [Trace read](trace.md). Unchanged Trace state keeps pending
+detail reads valid. The client can also submit loaded record identities
+for lifecycle updates without replacing the whole window.
 
 See [Shared workspace uploads](session-uploads.md) for receipt admission, model paths, shared mutable batches and last-owner cleanup.
 

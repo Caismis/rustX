@@ -248,10 +248,10 @@ See the [protocol contract](app-server-protocol.md) and
 
 ## Job and Agent control
 
-The TUI folds `snapshot.jobs`/`job_updated` and `snapshot.agents`/`agent_updated`
-independently. Agent selection uses stable AgentId, never activation ID; Active →
-Inactive → resumed retains the same row and child transcript. Details show parent
-lineage, current/latest activation, frozen profile and child ConversationId.
+The TUI installs `snapshot.jobs` and `snapshot.agents` from each accepted
+view. Selection follows the AgentId across activation changes. A resumed
+Agent keeps its row and child transcript. Details show parent lineage,
+current and latest activation, frozen profile and child ConversationId.
 `/send-message`, `/wait-agent` and `/interrupt-agent` invoke native owner operations
 without status preflight. `/jobs`, `/job-status`, `/job-wait` and `/job-cancel`
 control finite Jobs. `/cancel` addresses only the primary attempt. Job completion

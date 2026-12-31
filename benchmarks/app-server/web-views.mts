@@ -5,9 +5,10 @@ import {setTimeout as measureInterval} from 'node:timers/promises';
 import {AppServerHost} from '../../tui/src/app-server/host.ts';
 import {connectRemote} from '../../web-console/test/e2e/shell-actions.ts';
 
-const [manifest, proof, output, count = '50', repetitions = '2'] = process.argv.slice(2);
+const [manifest, proof, output, count = '50', repetitions = '2', retirement] = process.argv.slice(2);
 const size = Number(count), passes = Number(repetitions);
 assert.ok(Number.isSafeInteger(size) && size >= 1 && Number.isSafeInteger(passes) && passes >= 1);
+assert.ok(retirement === undefined || (retirement === '--check-retirement' && size > 1));
 const state = JSON.parse(readFileSync(manifest, 'utf8'));
 const seed = JSON.parse(readFileSync(proof, 'utf8'));
 assert.ok(seed.matchesExpectedReport && seed.providerOk && seed.catalogHasSession);
@@ -62,7 +63,7 @@ try {
       });
     });
     page.on('pageerror', () => failures.push({phase, reason: 'pageerror'}));
-    async function snapshot(visited: number) {
+    async function snapshot(visited: number, timing?: {elapsedMs: number; graceMs?: number}) {
       const before = {...requests};
       await measureInterval(1000);
       const quiet = Object.fromEntries(Object.entries(requests).flatMap(([method, total]) => {
@@ -71,12 +72,21 @@ try {
       }));
       await cdp.send('HeapProfiler.collectGarbage');
       const heap = await cdp.send('Runtime.getHeapUsage');
-      const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('rustx-console-view-v3') ?? '{}').openViews?.length);
+      const views: string[] = await page.evaluate(() => JSON.parse(localStorage.getItem('rustx-console-view-v3') ?? '{}').openViews ?? []);
       const {snapshot} = await host.client.call('server/diagnostics', {}, 'diagnostics');
-      stats.push({phase, visited, saved, sent, received, generation, quiet, requests: {...requests},
+      stats.push({phase, visited, ...timing, saved: views.length, sent, received, generation, quiet, requests: {...requests},
         heapBytes: heap.usedSize, attachments: snapshot.external_attachments, loaded: snapshot.loaded,
         active: snapshot.active_roots, deliveryFailures: snapshot.transport.delivery_failures});
       save();
+      if (retirement && visited > 0) {
+        assert.equal(snapshot.external_attachments, 1);
+        assert.equal(snapshot.active_roots, 0);
+        assert.equal(Number(snapshot.transport.delivery_failures), 0);
+        const expected = phase === 'first' ? sessions.slice(-visited)
+          : phase === 'restore' || phase === 'idle' ? sessions.slice(0, visited) : sessions;
+        assert.deepEqual(views.sort(), [...expected].sort());
+      }
+      return snapshot;
     }
     const connect = async () => {
       await page.goto(state.webUrl, {waitUntil: 'domcontentloaded'});
@@ -144,6 +154,64 @@ try {
       if (saved.length !== tabs || !views.every(id => saved.includes(id))) {
         failures.push({phase, visit, reason: 'lost_tabs', saved: saved.length});
       }
+    }
+    if (retirement) {
+      const id = sessions.at(-1)!;
+      const composer = page.getByRole('textbox', {name: 'Message', exact: true});
+      const draft = 'Review after the runtime retires';
+      const inspect = async () => (await host.client.call('server/diagnostics', {}, 'diagnostics')).snapshot;
+      const attached = async (target: string) => {
+        await expect.poll(async () => {
+          const current = await inspect();
+          return current.external_attachments === 1 && current.sessions.some(
+            entry => entry.session_id === target && entry.external_attachments === 1,
+          );
+        }).toBe(true);
+      };
+      phase = 'draft';
+      await select(id);
+      await attached(id);
+      await composer.fill(draft);
+      await select(seed.sessionId);
+      await attached(seed.sessionId);
+      await expect(composer).toHaveValue('');
+      const before = await snapshot(size);
+      const prior = before.sessions.find(entry => entry.session_id === id);
+      assert.ok(prior?.incarnation);
+      assert.equal(prior.external_attachments, 0);
+      const connection = generation;
+      const atRest = {...requests};
+      const graceMs = Number(before.policy.idle_grace_seconds) * 1000;
+      assert.ok(Number.isFinite(graceMs) && graceMs > 0);
+
+      phase = 'retired';
+      const start = performance.now();
+      await measureInterval(graceMs);
+      await expect.poll(async () => {
+        const state = await inspect();
+        return state.loaded === 1 && !state.loading && !state.unloading;
+      }, {timeout: 30_000, intervals: [500, 1000]}).toBe(true);
+      await attached(seed.sessionId);
+      const retired = await snapshot(size, {graceMs, elapsedMs: performance.now() - start});
+      assert.equal(retired.loaded, 1);
+      assert.equal(generation, connection);
+      for (const [method, total] of Object.entries(requests)) {
+        if (method !== 'thread/list' && method !== 'thread/status/read') {
+          assert.equal(total, atRest[method] ?? 0, method);
+        }
+      }
+      assert.equal(Number(retired.unload_failures), 0);
+
+      phase = 'reopen';
+      const began = performance.now();
+      await select(id);
+      await attached(id);
+      await expect(composer).toHaveValue(draft);
+      const resumed = await snapshot(size, {elapsedMs: performance.now() - began});
+      const current = resumed.sessions.find(entry => entry.session_id === id);
+      assert.ok(current?.incarnation);
+      assert.notEqual(current.incarnation, prior.incarnation);
+      assert.equal(generation, connection);
     }
     assert.ok(sent && received && generation >= passes + 1);
     assert.deepEqual(failures, []);

@@ -95,9 +95,10 @@ status observer wakeups and capture jobs, status capture calls, transport
 serialization attempts and the peak number of reserved or occupied slots
 sampled at sends. Concurrent writes include work waiting for a reply.
 The session writer and the transport have separate queues.
-The replay census counts known allocations once per projection. It omits
-nested data, allocator overhead and SQLite. RSS and its high-water mark come
-from the kernel. A SQLite file descriptor alone cannot establish connection
+The baseline counted known replay allocations once per projection. The
+current counters track published views, materializations and subscribers.
+Neither measures the whole heap. RSS and its high-water mark come from
+the kernel. A SQLite file descriptor alone cannot establish connection
 ownership.
 
 ## Browser workload
@@ -126,7 +127,22 @@ node "$scripts/launch.ts" --scenario web_large_write --run-id "$run" --state "$s
 trap 'node "$scripts/cleanup.ts" --state "$state"' EXIT
 node "$scripts/doctor.ts" --state "$state"
 node "$scripts/drive-chat.ts" --state "$state" --evidence-dir "$evidence"
-node benchmarks/app-server/web-views.mts "$state" "$evidence/side-effects.json" "$out/web.json" 50 2
+node benchmarks/app-server/web-views.mts "$state" "$evidence/side-effects.json" "$out/web.json" 50 2 --check-retirement
+```
+
+The final argument adds a check after the baseline sequence. Omit it to
+run just the two visits and restores. The extra check leaves a draft on a
+fork and selects the original. It waits the server's idle grace period
+before checking for one resident runtime. During that interval the browser
+may refresh the Thread directory or statuses. A new connection or a body
+read fails the check. Reopening the fork must show the same draft and
+answer on a new runtime incarnation, with every tab still saved.
+
+To split Web and terminal samples into the records used here, run
+
+```sh
+jq -c '{run:del(.stats,.samples,.failures)}, (.stats[] | {stats:.}), (.samples[] | {samples:.}), (.failures[] | {failures:.})' "$out/web.json" > "$out/web.jsonl"
+jq -c '{run:del(.measurements)}, .measurements[]' "$out/tui.json" > "$out/terminal.jsonl"
 ```
 
 The Vitest workload uses the real Web client and a simulated socket. It

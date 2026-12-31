@@ -510,7 +510,7 @@ it('a replacement carrying an older Trace cut repairs it without cancelling pend
   expect(server.requests.filter(row=>row.request.method==='session/checkpoint')).toHaveLength(1);
 });
 
-it('native TraceChanged coalesces burst reads independently of Session enrichment', async () => {
+it('coalesces 100 journal advances during a Trace read without fetching on Session enrichment', async () => {
   server = new Server(); await server.attached('A');
   server.held.add('session/trace');
   let cursor = 0;

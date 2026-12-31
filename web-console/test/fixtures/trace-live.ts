@@ -4,7 +4,6 @@ import { checkpoint, type Server } from '../fixture';
 import { nativeTraceFixture } from '../native-trace-fixture';
 import { requestDetail, traceRecord, traceTool } from '../trace-fixture';
 
-/** Native tool location followed by TraceChanged-only tail publications. */
 export function traceFollowing(server: Server, historical = false) {
   const tool = traceTool(7, { state: 'running', has_detail: false });
   const records = [traceRecord(6, { kind: 'user', request: null, has_detail: false, preview: { text: 'Run the command and report the result', truncated: false } }), tool];

@@ -1,6 +1,5 @@
 import type { RuntimeClientJob } from '../../../../protocol/app-server/v108';
 import { snapshotState } from '../../bindings/jobs';
-import { readFreshCut } from '../../client/trace-content';
 import { jobActive } from './job-state';
 import { useSyncExternalStore } from 'react';
 import { useReadSnapshot } from '../useReadSnapshot';
@@ -32,7 +31,7 @@ export function useLiveJobOutput(client: AppServerClient | undefined, session: s
     const sample = async () => {
       if (!current()) return;
       try {
-        const { result } = await readFreshCut(current, () => client.request({ method: 'job/output', params: { target: proof.target, job_id: job, wait: false } }, 'job_output', undefined, current, signal));
+        const { result } = await client.request({ method: 'job/output', params: { target: proof.target, job_id: job, wait: false } }, 'job_output', undefined, current, signal);
         if (result.job.id !== job) throw Error('Job identity changed.');
         last = { text: result.full_output_error && !result.output ? last?.text ?? '' : result.output, truncated: result.truncated && !!result.output, error: result.full_output_error ?? undefined };
         const state = snapshotState(result.job.status);

@@ -811,12 +811,10 @@ Transcript bootstrap is bounded to the newest 64 entries. The Runtime Client
 `transcript_page_get` operation accepts an exclusive `before_cursor` and a
 limit from 1 through 256. Entries are chronological within each page and the
 returned `next_cursor` is the exclusive boundary for the next older page.
-Transcript cursors are independent of Runtime Client event cursors, so page
-walking cannot invalidate snapshot-plus-subscribe resynchronization. A page
-walk must be stable, duplicate-free, and gap-free under the durable ordering
-spine; clients merge live and older pages by durable transcript cursor. Entry
-identity only detects the same durable fact, and page reads do not move the
-live event cursor.
+A transcript cursor orders durable entries. Page reads leave the subscription
+version unchanged. Walking a fixed prefix must return every entry in order
+exactly once. Clients merge older pages and live entries by transcript cursor
+and use identity to recognize duplicates.
 
 App Server reads a Turn window using the `ConversationReadCut` of the selected
 outline. The visible prefix fixes positions across later inbox edits and new
@@ -2057,7 +2055,7 @@ replace tool arguments. The ordinary editor submits inbound messages.
 Recovering a read never submits a message or repeats a decision.
 
 Subagent
-children project through `AgentUpdated` events and `snapshot.agents`;
+children appear in `snapshot.agents` in each current view.
 since Issue #178 each entry also carries the child's latest-value live
 activity `observation`, its redacted `execution_profile`, and `started_at`.
 The TUI renders these as diagnostics from projection state and owns no
@@ -2588,24 +2586,19 @@ second authority:
   `SubagentActivity` keyed by subagent identity (a lifecycle push evicts
   a queued activity snapshot of the same subagent) and `ToolProgress`
   keyed by tool call (a settlement push evicts the queued progress of
-  that call). At the Runtime Client boundary the projection surfaces
-  through `AgentUpdated` events and `snapshot.agents`.
+  that call). The Runtime Client includes the latest activity in
+  `snapshot.agents`.
 - **Agent details have one read owner.** Public status, collection pages,
   identity pages and selected values use the native registry at their captured
-  collection cut. Projection owns its working snapshot, published snapshot and
-  replay, but retains no redundant Agent detail source. Activity acceptance
+  collection cut. The projection retains the working and published snapshots.
+  The registry owns Agent detail. Activity acceptance
   uses the current working activation/lifecycle/revision even when a native
   source-prefix gap delays publication. Another Agent's valid activity is
   never rejected solely because the collection generation advanced.
-- **Only superseded observations are coalescible.** Lifecycle,
-  cancellation, and terminal publication stay reliable and exactly-once;
-  activity delivery is latest-value: a watch overwrite or a replay-ring
-  eviction may drop a superseded observation, and a lagging consumer
-  converges on the newest projection through `resync_required` and the
-  next snapshot repair. Observation delivery or drop never determines
-  terminality, and a child with zero observers or a stalled observer
-  executes identically to an observed one — the watch publish can never
-  block the child Agent Loop.
+- **A slow observer cannot block a child.** The registry owns lifecycle,
+  cancellation and terminal publication. A watch or a display may skip
+  intermediate progress. A lagging consumer receives the newest view.
+  A child runs and settles with zero observers or a stalled observer.
 - **Settlement resets the projection to terminal-neutral.** The registry's
   terminal settlement sets the activity to `awaiting_activity` and bumps
   the revision, retaining the counters and the last-activity timestamp as

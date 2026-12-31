@@ -397,7 +397,6 @@
         "../../client/app-server",
         "../../client/job-observation",
         "../../client/selectors",
-        "../../client/trace-content",
         "../../locale/react",
         "../../presentation/primitives/HoverCard",
         "../../presentation/primitives/icons",
@@ -412,7 +411,7 @@
         "react"
       ],
       "excluded_dependencies": [],
-      "local_sha256": "dc7e1a46dc65ccdd41158d2b4f3380e9cc9c9563754a076af0b9134078f0560b"
+      "local_sha256": "e4ffc5e0abd872906d42e04900483a40d32e07d52badc54ae3217d3c349b041a"
     },
     {
       "upstream": "packages/client/ui-chat/src/client/chat/ContextInjectionRow.tsx",

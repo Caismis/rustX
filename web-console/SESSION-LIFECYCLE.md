@@ -195,8 +195,8 @@ must ask the actor whether the same object still owns the same generation, Node,
 Conversation and native claim. Retained cleanup targets never satisfy this proof.
 Control additionally requires the `attached` phase. Observation remains valid
 through `resynchronizing` (and explicit repair of an unrevoked failed read), while
-controls stay disabled. Runtime event folding still requires a contiguous cursor
-and either attached observation or the current subscription replay window.
+controls stay disabled. Only a newer view on the accepted registration
+can advance the display. Versions may skip intermediate publications.
 
 Release, Switch, Delete, Route closure and authority retirement revoke the proof.
 Revocation also retires local read workers and their loading markers, preserving
@@ -214,12 +214,10 @@ Session/Node/Conversation/intent/generation scope before Attachment commitment.
 Correlated mutation acknowledgements continue settling their own transactions;
 only reconciliation against current Runtime observations requires this proof.
 
-Observation regression evidence is in `test/observation-authority.test.ts`:
-held detach/switch ACKs plus revoked Runtime events; held Snapshot and all three
-Trace read forms; held Turn outline, historical page and navigation across
-Release/Switch/Delete; Snapshot dispatch behind eight real RPC slots and an async
-validation barrier; resync Snapshot → contiguous replay → subscribe ACK; failed
-cleanup; and old-generation/old-proof completion after fresh Attachment admission.
+[Observation tests](test/observation-authority.test.ts) delay attachment
+and release replies, Trace reads, history and navigation across a switch
+or deletion. They exercise revocation while a read waits for capacity,
+subscription admission and late replies after a new generation starts.
 Assertions cover exact requests and targets, unchanged content/cursors, retired
 loading markers, and native claim counts. Six stale-publication regressions fail
 at their intended assertions on `71ba45c5` and pass with actor observation admission.
@@ -249,11 +247,9 @@ request's pending marker or draft, or start a current Snapshot refresh. Separate
 request owners keep wait and interrupt independent. This presentation ownership
 never cancels or reclassifies a transmitted native operation.
 
-Pending-inbound invalidation publishes its navigation/loading change once. The
-Runtime event continuation rechecks its original proof immediately afterwards,
-before History/Outline publication or event folding. Authorized subscription
-replay still advances the contiguous cursor while execution controls wait for
-the subscribe acknowledgement.
+Rechecking the current proof after navigation invalidation prevents a
+retired read from installing history or an outline for the new selection.
+The subscription receipt enables delivery for its own registration.
 
 `dispatch-linearization.test.ts` asserts socket invocation before diagnostic
 Release, proven-unsent capacity/validation revocation, single uncertain send

@@ -505,21 +505,15 @@ Later admissions are excluded and each page reads current lifecycle states.
 Oversized fields remain deferred. A different registry or filter invalidates
 the cursor. Omit it to start a fresh listing.
 
-Version 27 / Runtime Client 52 add `read_domains_updated`: native bounded decorated
-transcript (including response/TurnProcess/statistics), occupancy and Todo facts.
-Tool assembly carries exact native `arguments_json`; `session/trace` accepts bounded
-loaded record identities and returns independent `page.updates` lifecycle repairs.
-Ordinary publication suffixes remain deltas. Clients require contiguous exact
-cursors; snapshots initialize, recover, or explicitly reconcile. The Web reducer
-and Chat frame contract are documented in [CHAT.md](../web-console/CHAT.md).
+A bounded view carries the transcript, process and response details,
+statistics, occupancy and Todo state. Match the target and registration
+before comparing versions. A newer view can skip intermediate versions.
+See the [Chat contract](../web-console/CHAT.md) for display and scrolling.
 
-`jobs`/`job_updated` carry
-`job_id` and terminal lifecycle; `agents`/`agent_updated` carry stable `agent_id`,
-parent lineage, child ConversationId, current/latest activation identity and explicit
-Admitting/Active/Stopping/Inactive/Unavailable state. Controls route directly to each domain owner. A
-resumed activation updates the same Agent row. Only current v108 generated artifacts are retained, following repository policy;
-Older peers are rejected without a compatibility decoder. See
-[Jobs and continuable Agents](jobs-and-agents.md).
+The `jobs` and `agents` collections identify rows by `job_id` and `agent_id`.
+A resumed activation updates the same Agent row. The Agent retains its
+parent, child Conversation, activation identity and lifecycle state.
+[Job and Agent controls](jobs-and-agents.md) use their native owners.
 
 
 The reviewed #406 contract introduced App Server v23 / Runtime Client v49. The
@@ -727,7 +721,7 @@ nor remote attachment grants Product Host Workspace filesystem authority.
 
 | Bound | Value | Terminal behavior |
 | --- | --- | --- |
-| Complete JSON-RPC record | 1,048,576 encoded UTF-8 bytes | Reject oversized input before dispatch; substitute a bounded correlated response error or exact-registration Resync for oversized output |
+| Complete JSON-RPC record | 1,048,576 encoded UTF-8 bytes | Reject oversized input. Return a bounded correlated error for an oversized reply or `session/observationUnavailable` for an oversized view on the current registration. |
 | Stdio read buffer | 8 KiB | Incremental bounded record assembly |
 | In-flight request-ID associations per connection | 50 | Bounded request-capacity refusal; 32 attachment lifecycle waits, eight Child observations, six ordinary RPCs, two Session metadata operations and two reserved controls |
 | Outbound queue per connection | 32 messages | Pause candidate production; a completed reply waits at most 10 seconds for capacity |
@@ -1032,7 +1026,7 @@ See [Fleets](fleets.md) for `fleet/list`, `fleet/board`, `fleet/task`, `fleet/ca
 | `session/submissionIntent` | Capture first native submission receipt for the Session/node before MCP-dependent attachment or loading; no inbound content or model request |
 | `thread/resume`, `session/detach` | Load/reuse a runtime and acquire/release its external control attachment |
 | `session/switchNode` | Switch to a selected branch; manager owns retirement and composition |
-| `session/checkpoint`, `session/subscribe`, `session/boundaries` | Authoritative projection, bounded replay and lineage-specific user-message pages |
+| `session/checkpoint`, `session/subscribe`, `session/boundaries` | Current view, live registration and lineage-specific user-message pages |
 | `session/turns`, `session/history` | The selected node supplies Turn outlines and transcript windows at the same published boundary |
 | `conversation/changes`, `conversation/changeDiff` | Read-only, attachment-bound completed-Attempt workspace summaries and immutable per-file comparison hunks |
 | `turn/start`, `turn/steer`, `turn/interrupt` | Native inbound and attempt-cancellation owners; acceptance is not terminal execution |
@@ -1207,7 +1201,7 @@ subscriptions. Detach/connection loss release only that client's resources;
 accepted work, pending native interactions, residency and durable history remain
 server-owned. There is no exclusive controller or handoff.
 
-`RuntimeAttachment`, `EventSubscription`, and the local single-runtime endpoint
+`RuntimeAttachment`, `ViewSubscription` and the local single-runtime endpoint
 hold weak host references. The resident composition owns the host and live
 resource graph. A successful unload can release that graph and native
 allocation locks while stale handles remain alive. Only manager-admitted
@@ -1622,17 +1616,17 @@ ArtifactStore identities. There is no artifact upload method.
 
 `session/trace { target, before?: TraceCursor, limit: 1..32 }` is a mandatory read,
 returning `{ type: "trace", page: TracePage, refreshed: number }`. The checkpoint reports the
-Trace collection size so clients can request a separate page when needed. Payloadless `trace_changed` notifications
-use the existing subscription as invalidation signals. Neither historical reads
-nor Trace cursors advance a subscription cursor. See [Trace architecture](trace.md)
+Trace collection size. A view can advance the journal beyond the Trace
+head it carries. Clients can then refresh that head independently. A
+historical read leaves the subscription version alone. See [Trace](trace.md)
 for source authorities, ordering, read cuts, repair, bounds and unavailable facts.
 
 Generated Rust Schema/TypeScript, Web Console and TUI negotiate App Server v108
 and Runtime Client v101 in their independent version domains.
 Earlier versions are rejected; there are no aliases or dual-version paths.
-Live Assistant messages carry their provider `request_id` when opened by a model
-request. Live block and foreground pages use the checkpoint revision to resolve
-that request's retained output prefix on the server.
+A live Assistant message carries the provider `request_id` when opened by
+a model request. Read a live range by stream identity and the advertised
+prefix. A replacement stream needs its own reference.
 
 `session/trace` accepts optional `records: TraceCursor[]` (maximum 128) and returns
 `page.updates` for a complete bounded prefix of those interests without a Session snapshot.
@@ -2541,9 +2535,10 @@ The local controls below operate on the attached Conversation. `job/status`,
 `job/wait` and `job/cancel` use `RuntimeClientJob.job_id`, the native execution
 identity that also keys Trace records and deferred observation reads.
 
-Job status is non-blocking and `job/wait` waits on the registry's exact finite
-Job ID through physical settlement. No client poll loop discovers completion;
-`job_updated` and canonical inbound publish terminal facts proactively.
+`job/status` returns without waiting for settlement. `job/wait` follows
+one Job ID through physical settlement. The Job collection and canonical
+inbound delivery publish terminal facts. A live text preview can sample
+`job/output` while the operation runs.
 
 `agent/sendMessage` accepts stable AgentId, message and Session-owned upload receipts. Text may be empty when an attachment is present. Active-vs-Inactive
 arbitration, resume reservation and guidance/seal ordering belong to the registry.
@@ -2587,7 +2582,7 @@ from diagnostic/activity snapshots.
 
 Agent lifecycle publication is one combined owner cut: AgentSnapshot and latest
 activation install before their single Event Journal receipt releases. A fresh
-`agent/status`, reconnect snapshot and live `agent_updated` after the same cut
+`agent/status`, a reconnect snapshot and a live view of the same cut
 agree. Clients must not derive AgentState from finite activation state.
 `agent/list` captures all returned Agent/activation pairs in one registry lock.
 
